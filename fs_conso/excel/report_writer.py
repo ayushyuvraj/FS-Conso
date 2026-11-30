@@ -329,7 +329,8 @@ class ExcelReportWriter:
         ws.row_dimensions[3].height = 24
 
         curr_row = 4
-        for pair in elimination_result.pairs:
+        pairs = elimination_result.pairs if elimination_result else []
+        for pair in pairs:
             ws.cell(row=curr_row, column=1, value=f"VOUCHER_{curr_row-3:03d}").alignment = Alignment(horizontal="center")
             ws.cell(row=curr_row, column=2, value=pair.entity_code).alignment = Alignment(horizontal="center")
             ws.cell(row=curr_row, column=3, value=pair.counterparty_code).alignment = Alignment(horizontal="center")

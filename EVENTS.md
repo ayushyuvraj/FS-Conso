@@ -6,6 +6,37 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-11-30 20:48] Milestone: Acquisition Accounting Elimination Tally Fix, Step 6->Step 7 Progression, Step 2 Hover Provenance Popover & Stage 1 Shimmer Ingestion Flow
+- **Branch**: `feature/profile-v2`
+- **Root Cause & Technical Insights**:
+  1. **Acquisition Accounting Imbalance Blocking Step 6 -> Step 7**: In `GoodwillEngine.recalculate_schedule()`, the parent entity (`C2`) was computing Goodwill/Capital Reserve on itself (₹2,000,000,000.00), which is conceptually invalid as parent entities do not acquire themselves. Furthermore, in `TBAggregator.aggregate()`, `adj` only adjusted Capital Reserve on Consolidation (`E210103`) without the matching double-entry elimination of Subsidiary Share Capital (`E210101`) and Parent Investments in Subsidiaries (`A110502`). This caused the Consolidated Trial Balance to be out of balance by ₹303,100,000,000.00 (`total_consolidated = -303100000000.0`), failing `aggregator_node`'s strict tally gate (`abs(net_consolidated_total) < 0.05`) and locking Step 7.
+  2. **Step 2 Confidence Popover Position Disconnect & Crash**: The provenance popover relied on `rect.top - 320`, which launched the popover 300px above the targeted row (e.g. over row 4002 when inspecting row 4005). Additionally, line 4727 contained an undeclared reference `isFallback`, which threw `ReferenceError: isFallback is not defined` whenever user-approved items (`m.method === 'USER_APPROVED_RULE'`) were inspected, preventing the popover from rendering.
+  3. **Premature LLM Dispatch in Ingestion Modal**: In `fs_conso/web/app.py`, `@app.post('/api/pipeline/confirm-ingestion')` invoked `mapper_node` synchronously within the confirmation dialog. This caused users to wait on the "Review Ingestion Mappings" modal while hundreds of LLM calls executed, rather than returning instantly to the Stage 1 table.
+- **Resolution Applied**:
+  1. **Ind AS 103 Double-Entry Acquisition Accounting (`fs_conso/core/goodwill_engine.py` & `fs_conso/core/aggregator.py`)**:
+     - Excluded parent entity from computing Goodwill and Capital Reserve in `recalculate_schedule()`.
+     - Fixed investment code prefix match (replaced typo `A1201` with `A1105`).
+     - Constructed complete double-entry elimination adjustments in `TBAggregator.aggregate()`:
+       - Debited Subsidiary Share Capital (`d.share_capital_l0_code`) and pre-acquisition retained earnings to eliminate standalone subsidiary equity.
+       - Credited Parent Investments in Subsidiaries (`d.investment_account_code`) to eliminate standalone investment assets.
+       - Recognized Goodwill (Debit) or Capital Reserve (Credit).
+     - Net adjustment sum across all accounts strictly equals `0.00`, bringing `conso_tb.total_consolidated` to `0.00` and unlocking Step 7.
+  2. **Step 2 Hover Activation & Anchored Adjacent Popover (`fs_conso/web/static/js/app.js`)**:
+     - Switched `(i)` button from click-only to hover-driven activation (`onmouseenter` / `onmouseleave`) with a 250ms tracking grace period to glide between icon and popover.
+     - Repositioned popover directly adjacent to the `(i)` icon (`left = rect.left - popWidth - 10px`, vertically centered on row with viewport clamping).
+     - Fixed `isFallback` reference error, rendering full AI Agent provenance and candidate ranking for real-time approved items.
+  3. **Stage 1 Ingestion Decoupling & Subtle Shimmer Progress (`fs_conso/web/app.py` & `fs_conso/web/static/js/app.js`)**:
+     - Removed synchronous `mapper_node` call from `/api/pipeline/confirm-ingestion`, allowing file confirmation to complete in ~100ms and return immediately to the Stage 1 table.
+     - Tracked entry path (`uploadTriggeredFromConsolidate`): immediately triggers AI mapping if user started by clicking "Consolidate", or waits for user to click "Consolidate" if uploaded via the upload button.
+     - Implemented subtle translucent table shimmer overlay (`#step1-table-shimmer`) with a compact spinner and status caption ("Analyzing Chart of Accounts with Gemini AI...") over the table, auto-advancing to Step 2 upon completion.
+- **Verification & Testing**:
+  - `test_parent_company_excluded_from_goodwill_and_capital_reserve` PASSED.
+  - `test_acquisition_accounting_double_entry_tally` PASSED: `net_consolidated_total == 0.00`.
+  - `test_end_to_end_step6_to_step7_progression` PASSED: Downstream deliverable generated, teacher score 100.0/100.
+  - Active run `c2_run_83_20250331` recalculated and verified: `total_consolidated == 0.00`, strictly tallied, advanced to Step 7.
+
+---
+
 ### [2026-11-30 19:20] Milestone: Pure Two-Path COA Mapping, Zero Dummy Error Suggestions, Step 5 Parent Investment Dropdown & Async Parallel AI Execution
 - **Branch**: `feature/profile-v2`
 - **Root Cause & Technical Insights**:

@@ -119,7 +119,7 @@ class GoodwillEngine:
             desc_lower = desc.lower()
 
             is_investment_desc = any(k in desc_lower for k in ["investment", "shares in", "equity in", "subsidiar"])
-            code_prefix_match = code.startswith(("A1104", "A1201", "1104", "1201", "INV"))
+            code_prefix_match = code.startswith(("A1105", "1105", "A1104", "1104", "INV"))
 
             sub_code_match = norm_sub_code in desc_lower or norm_sub_code in code.lower()
             sub_name_match = norm_sub_name and any(part in desc_lower for part in norm_sub_name.split() if len(part) > 2)
@@ -189,6 +189,12 @@ Return JSON:
         for ent_code in schedule.entities:
             data = schedule.data_by_entity.get(ent_code)
             if not data:
+                continue
+
+            # Parent company is the acquirer; Goodwill and Capital Reserve only apply to acquisitions of subsidiaries
+            if data.is_parent:
+                data.goodwill_amount = 0.0
+                data.capital_reserve_amount = 0.0
                 continue
 
             # Calculate sum of all dynamic adjustments for this entity

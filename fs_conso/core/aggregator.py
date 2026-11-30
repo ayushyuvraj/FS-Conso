@@ -174,6 +174,8 @@ class TBAggregator:
 
         # 3. Ind AS 103 Acquisition Accounting (Goodwill, Capital Reserve, NCI)
         acq_result = AcquisitionAccountingResult()
+        adj_map: Dict[str, float] = {}
+
         if goodwill_schedule:
             acq_result.goodwill_total = goodwill_schedule.total_goodwill
             acq_result.capital_reserve_total = goodwill_schedule.total_capital_reserve
@@ -186,6 +188,25 @@ class TBAggregator:
                         "goodwill": d.goodwill_amount,
                         "capital_reserve": d.capital_reserve_amount
                     }
+                    # Double-entry Acquisition Accounting Eliminations under Ind AS 103:
+                    # 1. Eliminate Subsidiary Share Capital (Debit adjustment to eliminate standalone credit equity)
+                    sc_code = d.share_capital_l0_code or "E210101"
+                    adj_map[sc_code] = round(adj_map.get(sc_code, 0.0) + d.share_capital_amount, 2)
+
+                    # 2. Eliminate Subsidiary Pre-Acquisition Retained Earnings if specified
+                    if getattr(d, "retained_earnings_amount", 0.0):
+                        re_code = getattr(d, "retained_earnings_l0_code", None) or "E210102"
+                        adj_map[re_code] = round(adj_map.get(re_code, 0.0) + d.retained_earnings_amount, 2)
+
+                    # 3. Eliminate Parent Investment in Subsidiary (Credit adjustment to eliminate standalone debit asset)
+                    inv_code = d.investment_account_code or "A110502"
+                    adj_map[inv_code] = round(adj_map.get(inv_code, 0.0) - d.investment_amount, 2)
+
+                    # 4. Recognize Goodwill (Debit asset) or Capital Reserve (Credit equity)
+                    if d.goodwill_amount > 0:
+                        adj_map["A110301"] = round(adj_map.get("A110301", 0.0) + d.goodwill_amount, 2)
+                    if d.capital_reserve_amount > 0:
+                        adj_map["E210103"] = round(adj_map.get("E210103", 0.0) - d.capital_reserve_amount, 2)
         elif entity_hierarchy:
             for ent_code in entity_codes:
                 legal_ent = entity_hierarchy.get_entity(ent_code)
@@ -209,6 +230,12 @@ class TBAggregator:
                             "nci_equity": nci_val
                         }
 
+        # Ensure all adjustment accounts are registered in all_accounts
+        for adj_code in adj_map:
+            if adj_code not in all_accounts:
+                item = coa.get_item(adj_code) if coa else None
+                all_accounts[adj_code] = (item.level_0_account or item.account_name) if item else adj_code
+
         # 4. Build Consolidated Rows in sorted Group COA order
         sorted_codes = sorted(
             all_accounts.keys(),
@@ -226,12 +253,7 @@ class TBAggregator:
 
             tot_ent = round(sum(ent_bals.values()), 2)
             elim = round(elim_map.get(code, 0.0), 2)
-            adj = 0.0
-            if goodwill_schedule:
-                if code == "A110301" and goodwill_schedule.total_goodwill > 0:
-                    adj = round(goodwill_schedule.total_goodwill, 2)
-                elif code == "E210103" and goodwill_schedule.total_capital_reserve > 0:
-                    adj = round(-goodwill_schedule.total_capital_reserve, 2)
+            adj = adj_map.get(code, 0.0)
             conso_tot = round(tot_ent + elim + adj, 2)
 
             # Build individual entity elimination allocations for this account

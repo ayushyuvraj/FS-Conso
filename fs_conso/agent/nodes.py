@@ -165,6 +165,12 @@ def mapper_node(state: ConsolidationState) -> ConsolidationState:
     if state.is_blocked and 1 not in state.completed_steps:
         return state
 
+    # If Step 2 is already complete with zero pending reviews, preserve mappings and continue
+    if 2 in state.completed_steps and state.standardized_tbs and state.mapping_decisions and not any(d.needs_review for d in state.mapping_decisions):
+        state.is_blocked = False
+        state.error_message = ""
+        return state
+
     # Step 1 has passed; clear previous Step 2 block state for fresh evaluation
     state.is_blocked = False
     state.error_message = ""

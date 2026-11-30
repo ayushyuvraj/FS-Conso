@@ -1349,13 +1349,6 @@ async def confirm_ingestion(payload: ConfirmIngestionPayload):
         session.state.current_step = 2
         session.state.is_blocked = False
 
-        # Auto-compute COA Mappings for Step 2 so tabs are pre-populated
-        try:
-            from fs_conso.agent.nodes import mapper_node
-            session.state = await asyncio.to_thread(mapper_node, session.state)
-        except Exception as exc:
-            logging.getLogger(__name__).warning(f"Auto COA mapping error during ingestion confirmation: {exc}")
-
         session.state.audit_trail.append({
             "node_id": "Ingestion",
             "event": "STEP_1_CONFIRMED",
