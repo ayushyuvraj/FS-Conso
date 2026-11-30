@@ -123,3 +123,31 @@ async def test_end_to_end_step6_to_step7_progression():
 
     st_audit = auditor_node(st_final)
     assert st_audit.teacher_score >= 95.0
+
+
+@pytest.mark.anyio
+async def test_pipeline_data_does_not_invoke_mapper_node_when_mapping_empty():
+    """Verify that GET /api/pipeline-data returns immediately without invoking heavy mapper_node."""
+    session.initialize_company("company-p", load_samples=False)
+    from fs_conso.models.trial_balance import RawTrialBalance, RawTBRow
+    session.state = ConsolidationState(company_id="company-p", period="31-Mar-2024")
+    # Add raw trial balances with empty mapping decisions
+    session.state.raw_tbs = [
+        RawTrialBalance(
+            entity_code="P",
+            period="31-Mar-2024",
+            currency="INR",
+            rows=[RawTBRow(account_code="1001", account_description="Cash", debit=100.0, credit=0.0)]
+        )
+    ]
+    session.state.mapping_decisions = []
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.get("/api/pipeline-data")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert len(data["raw_tbs"]) == 1
+        assert data["raw_tbs"][0]["entity_code"] == "P"
+        # mapping_decisions should still be empty (not triggered by GET request)
+        assert len(data["mapping_decisions"]) == 0

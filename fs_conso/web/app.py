@@ -2019,22 +2019,15 @@ async def get_pipeline_data():
             "is_parent": True
         })
 
-    # Auto-heal legacy or missing mapping decisions so entity_code and amounts are strictly populated
-    if st.raw_tbs:
-        needs_heal = False
-        if not st.mapping_decisions:
-            needs_heal = True
-        elif any(getattr(d, "entity_code", None) is None or getattr(d, "amount", None) is None for d in st.mapping_decisions):
-            needs_heal = True
-        if needs_heal:
-            try:
-                from fs_conso.agent.nodes import mapper_node
-                st = mapper_node(st)
-                session.state = st
-                if session.active_company_id and session.active_run_id:
-                    run_manager.save_run_state(session.active_company_id, session.active_run_id, st)
-            except Exception as exc:
-                logging.getLogger(__name__).warning(f"Auto-heal mapping decisions failed: {exc}")
+    # Ensure legacy mapping decisions have entity_code populated if missing (without invoking mapper_node)
+    if st.mapping_decisions and st.raw_tbs:
+        code_to_entity = {}
+        for tb in st.raw_tbs:
+            for r in tb.rows:
+                code_to_entity[r.account_code] = tb.entity_code
+        for d in st.mapping_decisions:
+            if getattr(d, "entity_code", None) is None and d.source_account_code in code_to_entity:
+                d.entity_code = code_to_entity[d.source_account_code]
 
     # Strict generic gating: if any mapping decision needs review, step 2 and subsequent steps cannot be completed
     if st.mapping_decisions and any(getattr(d, "needs_review", False) for d in st.mapping_decisions):
@@ -2354,7 +2347,14 @@ async def confirm_goodwill_schedule():
         sched = session.state.goodwill_schedule
         sched = GoodwillEngine.recalculate_schedule(sched)
         sched.is_completed = True
+        for d in sched.data_by_entity.values():
+            d.needs_hitl = False
         session.state.goodwill_schedule = sched
+        session.state.is_blocked = False
+        session.state.error_message = None
+        session.state.halted_node = None
+        session.state.halted_stage = None
+        session.state.remediation_items = []
 
         if 5 not in session.state.completed_steps:
             session.state.completed_steps.append(5)

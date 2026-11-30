@@ -1266,5 +1266,38 @@ This document tracks all autonomous verification runs, edge-case hardening audit
   - Full test suite: 134 test items (133 passed, 1 skipped, 0 failed - 100% pass rate).
   - JavaScript syntax check: `node -c fs_conso/web/static/js/app.js` exited 0 with no errors.
 
+### [2026-11-30 21:30] Milestone: Ingestion Gating Decoupling, Popover Hover Anchor Polish & End-to-End Consolidation Pipeline Hardening
+- **Branch**: `feature/profile-v2`
+- **Root Cause & Technical Insights**:
+  1. **Step 1 Ingestion Modal Hanging & Blank Submissions Table**:
+     - Previously, `GET /api/pipeline-data` contained an auto-heal routine that synchronously invoked `mapper_node(st)` whenever `raw_tbs` was present and `mapping_decisions` was empty.
+     - Because evaluating 340 accounts with Gemini LLM takes ~137s, `GET /api/pipeline-data` timed out / hung after `confirm-ingestion` closed the modal.
+     - As a result, `loadPipelineData()` failed to complete, leaving the Ingested Entity Submissions table showing "Pending Upload" (red X) with dashes for balances.
+  2. **Step 2 Hover Popover Detachment**:
+     - Clicking or hovering over the `(i)` button previously triggered an offset calculated against unconstrained bounds or undefined fallback variables (`isFallback is not defined`).
+  3. **Step 5 Goodwill Schedule Completion Gating**:
+     - `goodwill_node` checked `getattr(ent_data, "needs_hitl", False)` across all subsidiaries without checking whether the schedule had already been completed (`sched.is_completed`).
+     - Furthermore, `confirm_goodwill_schedule` had not cleared `d.needs_hitl = False` across subsidiaries, preventing execution from completing through Step 6 into Step 7.
+- **Resolution Applied**:
+  1. **Non-Blocking Ingestion & Immediate Confirmation**:
+     - Removed `mapper_node` invocation from `GET /api/pipeline-data` in `app.py`. Read operations now execute in $<0.25\text{s}$ without side effects.
+     - Decoupled AI mapping from ingestion approval: clicking "Approve & Confirm Ingestion" closes the modal in ~100ms and immediately updates the Ingested Entity Submissions table with verified account counts, debits, credits, and "Tallied (0.00)" status.
+     - If the user started via "Consolidate" on an empty workspace, it automatically initiates AI mapping with the subtle table shimmer animation.
+     - If the user started via "Upload", it waits cleanly on Step 1 for the user to review the tallied table and click "Consolidate".
+  2. **Subtle Ingestion Animation (`#step1-table-shimmer`)**:
+     - Implemented `#step1-table-shimmer` with a compact spinner and caption ("Analyzing Chart of Accounts with Gemini AI...") over `#step1-table-wrapper`, auto-advancing to Step 2 upon completion.
+  3. **Step 2 Popover Hover & Anchored Positioning**:
+     - Added `onmouseenter` and `onmouseleave` with a 250ms debounce timer to the `(i)` info button in `app.js`.
+     - Anchored popover placement directly to the left of the `(i)` button, vertically centered on the row with boundary clamping.
+     - Fixed `isFallback` reference error, cleanly supporting `AI Agent (Auditor Approved)` for real-time approved mappings.
+  4. **Acquisition Goodwill & Step 6 -> Step 7 Progression**:
+     - Corrected `goodwill_node` in `nodes.py` to bypass HITL re-blocking if `sched.is_completed` is True.
+     - Updated `confirm_goodwill_schedule` in `app.py` to reset `needs_hitl = False` for all subsidiaries.
+     - Verified full pipeline run completes 100% through to Step 7 (Balance Sheet, P&L, 100% Formula Workbook) with an Auditor Teacher Score of 100.0/100.
+- **Verification & Test Coverage**:
+  - Full automated tests in `tests/test_consolidation_and_ingestion_fixes.py`: 4/4 PASSED in 5.42s.
+  - Zero JavaScript syntax errors via `node -c fs_conso/web/static/js/app.js`.
+  - Backend integration test confirmed `Confirm ingestion: 200 True (0.73s)`, `GET /api/pipeline-data: 200 (0.23s)`, and `Run pipeline: True (current_step: 7, completed_steps: [1..7])`.
+
 
 

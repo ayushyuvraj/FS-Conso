@@ -562,10 +562,11 @@ def goodwill_node(state: ConsolidationState) -> ConsolidationState:
 
     # Check if any subsidiary requires human review (unmapped investment account or needs_hitl)
     pending_subs = []
-    for ent_code, ent_data in sched.data_by_entity.items():
-        if not ent_data.is_parent:
-            if getattr(ent_data, "needs_hitl", False) or not ent_data.investment_account_code:
-                pending_subs.append(ent_data.entity_name or ent_code)
+    if not sched.is_completed:
+        for ent_code, ent_data in sched.data_by_entity.items():
+            if not ent_data.is_parent:
+                if getattr(ent_data, "needs_hitl", False) or not ent_data.investment_account_code:
+                    pending_subs.append(ent_data.entity_name or ent_code)
 
     t1 = time.perf_counter()
     elapsed_ms = round((t1 - t0) * 1000, 2)
