@@ -34,55 +34,9 @@ class MappingDecision(BaseModel):
     is_ambiguous: bool = False
 
 
-# Canonical accounting synonym heuristics mapping normalized patterns to Group COA codes (strictly Level 0 leaf accounts)
-ACCOUNTING_SYNONYMS = [
-    # Equity
-    (re.compile(r"equity\s*(share)?\s*capital|common\s*stock|share\s*capital", re.IGNORECASE), "E210101", 0.98, "Matched standard Equity Share Capital line item."),
-    (re.compile(r"retained\s*earnings|accumulated\s*profit", re.IGNORECASE), "E210201", 0.98, "Matched standard Opening Retained Earnings line item."),
-    # Cash & Bank
-    (re.compile(r"cash\s*(and|&)?\s*bank|bank\s*and\s*cash|cash\s*at\s*bank|bank\s*cash|cash\s*and\s*cash\s*equivalents", re.IGNORECASE), "A120402", 0.98, "Matched Bank Balances standard Group COA."),
-    (re.compile(r"cash\s*on\s*hand", re.IGNORECASE), "A120401", 0.98, "Matched Cash on Hand standard Group COA."),
-    (re.compile(r"fixed\s*deposits?|term\s*deposits?|fd\b", re.IGNORECASE), "A120403", 0.95, "Matched Bank Deposits standard Group COA."),
-    # Trade Receivables / Payables
-    (re.compile(r"trade\s*receivables|debtors|customer\s*balances", re.IGNORECASE), "A120301", 0.95, "Matched Trade Receivables asset line."),
-    (re.compile(r"trade\s*payables|trade\s*creditors|vendor\s*balances", re.IGNORECASE), "L320302", 0.95, "Matched Trade Creditors liability line."),
-    # Intercompany Receivables / Payables / Loans
-    (re.compile(r"intercompany\s*receivable|ic\s*rec|inter-company\s*receivable", re.IGNORECASE), "A120302", 0.95, "Matched Related Party / Intercompany Trade Receivable."),
-    (re.compile(r"intercompany\s*payable|ic\s*pay|inter-company\s*payable", re.IGNORECASE), "L320401", 0.95, "Matched Related Party / Intercompany Trade Payable."),
-    (re.compile(r"intercompany\s*loan(\s*payable)?|ic\s*loan(\s*payable)?|loan\s*from\s*(parent|related\s*part(y|ies))", re.IGNORECASE), "L310104", 0.98, "Matched Inter-corporate Deposits from Related Parties standard Group COA."),
-    # Lease Liabilities (Strict Level 0 Leaf Accounts)
-    (re.compile(r"lease\s*liabilit(y|ies).*non.*current", re.IGNORECASE), "L310201", 0.98, "Matched Lease Liabilities - Non-Current standard Group COA."),
-    (re.compile(r"lease\s*liabilit(y|ies).*current|lease\s*liabilit(y|ies)", re.IGNORECASE), "L320201", 0.98, "Matched Lease Liabilities - Current standard Group COA."),
-    # Statutory & Employee Dues
-    (re.compile(r"\bpf\s*payable\b|provident\s*fund\s*payable|statutory\s*dues(\s*payable)?", re.IGNORECASE), "L320601", 0.98, "Matched Statutory Dues Payable standard Group COA."),
-    (re.compile(r"gst\s*payable|tds\s*payable|vat\s*payable|service\s*tax\s*payable", re.IGNORECASE), "L320601", 0.98, "Matched Statutory Dues / Tax Payable (Liability)."),
-    (re.compile(r"gst\s*receivable|tds\s*receivable|input\s*tax\s*credit|gst\s*credit|vat\s*receivable", re.IGNORECASE), "A120702", 0.98, "Matched Balances with Government Authorities - Current (Tax Asset)."),
-    (re.compile(r"gratuity(\s*provision)?.*non.*current|gratuity\s*provision", re.IGNORECASE), "L310401", 0.98, "Matched Provision for Gratuity - Non-Current standard Group COA."),
-    (re.compile(r"gratuity(\s*provision)?.*current", re.IGNORECASE), "L320501", 0.98, "Matched Provision for Gratuity - Current standard Group COA."),
-    # Borrowings & Loans
-    (re.compile(r"working\s*capital\s*loan|cash\s*credit|cc\s*loan", re.IGNORECASE), "L320102", 0.98, "Matched Working Capital Loan from Bank standard Group COA."),
-    (re.compile(r"term\s*loan|bank\s*term\s*loan", re.IGNORECASE), "L310101", 0.98, "Matched Term Loans from Banks standard Group COA."),
-    # Deferred Taxes
-    (re.compile(r"deferred\s*tax\s*(asset|net)", re.IGNORECASE), "A110801", 0.98, "Matched Deferred Tax Asset, Net standard Group COA."),
-    (re.compile(r"deferred\s*tax\s*(liability|provision)", re.IGNORECASE), "L310501", 0.98, "Matched Deferred Tax Liability, Net standard Group COA."),
-    # Revenue lines
-    (re.compile(r"patient\s*healthcare\s*revenue|hospital\s*services|healthcare\s*revenue|hospital\s*revenue", re.IGNORECASE), "I410101", 0.95, "Matched Hospital / Healthcare Services operating revenue."),
-    (re.compile(r"diagnostic\s*scan\s*revenue|diagnostic\s*revenue|scan\s*revenue", re.IGNORECASE), "I410101", 0.95, "Matched Diagnostic Healthcare Services revenue."),
-    (re.compile(r"pharmacy\s*(drug)?\s*sales|drug\s*sales|pharmacy\s*revenue", re.IGNORECASE), "I410102", 0.95, "Matched Pharmacy Sales revenue line."),
-    (re.compile(r"revenue\s*from\s*(operating\s*)?management|management\s*fee\s*revenue|revenue\s*from\s*operations", re.IGNORECASE), "I410103", 0.95, "Matched Other Operating Revenue."),
-    # Inventories & Purchases
-    (re.compile(r"pharmaceutical\s*inventories|drug\s*inventory|inventories|inventory", re.IGNORECASE), "A120101", 0.95, "Matched Inventories - Raw Materials / Traded Goods."),
-    (re.compile(r"drug\s*purchases|purchase\s*of\s*stock|purchases", re.IGNORECASE), "X520101", 0.95, "Matched Purchase of Stock-in-Trade expense."),
-    (re.compile(r"medical\s*consumables\s*expense|consumables\s*expense", re.IGNORECASE), "X510101", 0.95, "Matched Raw Materials and Consumables Consumed expense."),
-    # Fixed Assets & Depreciation
-    (re.compile(r"medical\s*equipment|equipment|plant\s*&\s*machinery", re.IGNORECASE), "A110103", 0.95, "Matched Plant & Machinery / Medical Equipment asset."),
-    (re.compile(r"equipment\s*depreciation|depreciation\s*on\s*plant|depreciation", re.IGNORECASE), "A110111", 0.95, "Matched Depreciation - Plant & Machinery asset contra."),
-    (re.compile(r"\bcwip\b|capital\s*work\s*in\s*progress", re.IGNORECASE), "A110109", 0.95, "Matched Capital Work-in-Progress asset line."),
-    # Personnel, Financing & Operating Sundries
-    (re.compile(r"employee\s*benefits?|salaries(\s*and\s*wages)?|wages\s*and\s*salaries", re.IGNORECASE), "X540101", 0.95, "Matched Salaries, Wages and Bonus expense line."),
-    (re.compile(r"finance\s*costs?|borrowing\s*costs?", re.IGNORECASE), "X560101", 0.95, "Matched Finance Costs / Interest expense line."),
-    (re.compile(r"export\s*incentive|duty\s*drawback|freight.*recovery", re.IGNORECASE), "I410103", 0.95, "Matched Other Operating Revenue line item."),
-]
+# Pure Two-Path Architecture: Only Direct Code Match & Exact Name Match evaluate deterministically.
+# All other lines are routed directly to Gemini LLM as an expert accounting judge.
+ACCOUNTING_SYNONYMS = []
 
 
 class COAMappingEngine:
@@ -265,11 +219,28 @@ Your role is to act as an expert accounting judge to standardize subsidiary and 
                 self.last_token_usage["completion_tokens"] += c_tok
                 self.last_token_usage["total_tokens"] += t_tok
 
-            text = response.text.strip()
-            if text.startswith("```"):
-                text = text.split("```")[1]
-                if text.startswith("json"):
-                    text = text[4:].strip()
+            text = (response.text or "").strip()
+            # Robust JSON extraction: handle markdown fences or conversational preambles
+            if "```" in text:
+                parts = text.split("```")
+                for p in parts:
+                    p_clean = p.strip()
+                    if p_clean.startswith("json"):
+                        p_clean = p_clean[4:].strip()
+                    if p_clean.startswith("[") or p_clean.startswith("{"):
+                        text = p_clean
+                        break
+            if not (text.startswith("[") or text.startswith("{")):
+                s_idx = text.find("[")
+                e_idx = text.rfind("]")
+                if s_idx != -1 and e_idx != -1 and e_idx > s_idx:
+                    text = text[s_idx:e_idx + 1]
+                else:
+                    s_idx = text.find("{")
+                    e_idx = text.rfind("}")
+                    if s_idx != -1 and e_idx != -1 and e_idx > s_idx:
+                        text = text[s_idx:e_idx + 1]
+
             items = json.loads(text)
             if isinstance(items, dict):
                 items = items.get("mappings") or items.get("accounts") or [items]
@@ -385,41 +356,20 @@ Your role is to act as an expert accounting judge to standardize subsidiary and 
                     # Stale or non-Level 0 entry, evict from cache
                     self._global_decision_cache.pop(cache_key, None)
 
-            # 1. Historical mappings (Level 0 only)
-            hist_key = (raw_tb.entity_code, local_code)
-            if hist_key in self.historical_mappings:
-                target_code = self.historical_mappings[hist_key]
-                target_item = self.coa.get_item(target_code)
-                if target_item and target_item.is_level_0:
-                    pending_rows.append((idx, local_code, local_desc, signed_amount, target_item, "HISTORICAL_RULE", 1.0, "Matched via prior approved mapping table."))
-                    continue
-
-            # 2. Direct code match in COA (Level 0 only)
+            # 1. Direct code match in Group COA (Level 0 leaf only)
             if local_code in self.coa.items:
                 target_item = self.coa.get_item(local_code)
                 if target_item and target_item.is_level_0:
                     pending_rows.append((idx, local_code, local_desc, signed_amount, target_item, "DIRECT_CODE_MATCH", 1.0, "Local GL code directly matches Group COA code."))
                     continue
 
-            # 2. Exact or fuzzy description match in COA (Level 0 only)
+            # 2. Exact normalized title match in Group COA (Level 0 leaf only)
             found = self.coa.find_by_name(local_desc)
             if found and found.is_level_0:
                 pending_rows.append((idx, local_code, local_desc, signed_amount, found, "EXACT_NAME_MATCH", 1.0, f"Account description matched '{found.account_name}'."))
                 continue
 
-            # 4. Standard accounting synonym heuristics (Level 0 only)
-            synonym_matched = False
-            for pattern, syn_code, syn_conf, syn_reas in ACCOUNTING_SYNONYMS:
-                if pattern.search(local_desc) or pattern.search(local_code):
-                    target_item = self.coa.get_item(syn_code)
-                    if target_item and target_item.is_level_0:
-                        pending_rows.append((idx, local_code, local_desc, signed_amount, target_item, "ACCOUNTING_SYNONYM", syn_conf, syn_reas))
-                        synonym_matched = True
-                        break
-            if synonym_matched:
-                continue
-
-            # 5. Row needs AI inference
+            # 3. Everything else -> Route directly to Gemini LLM as a Judge
             pending_rows.append((idx, local_code, local_desc, signed_amount, None, "PENDING_AI", 0.0, None))
             unmapped_for_ai.append((raw_tb.entity_code, local_code, local_desc))
 

@@ -52,7 +52,7 @@ class GoodwillSchedule(BaseModel):
     company_id: str
     period: str
     reporting_currency: str = "INR"
-    parent_entity_code: str = "Company_P"
+    parent_entity_code: str = "Parent"
     entities: List[str] = Field(default_factory=list, description="Ordered list of entity codes: [Parent, Sub1, Sub2, ...]")
     adjustments: List[GoodwillAdjustmentItem] = Field(default_factory=list, description="Dynamic adjustment rows (up to 100)")
     data_by_entity: Dict[str, GoodwillEntityData] = Field(default_factory=dict, description="Entity data keyed by entity_code")

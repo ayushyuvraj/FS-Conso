@@ -1352,7 +1352,7 @@ async def confirm_ingestion(payload: ConfirmIngestionPayload):
         # Auto-compute COA Mappings for Step 2 so tabs are pre-populated
         try:
             from fs_conso.agent.nodes import mapper_node
-            session.state = mapper_node(session.state)
+            session.state = await asyncio.to_thread(mapper_node, session.state)
         except Exception as exc:
             logging.getLogger(__name__).warning(f"Auto COA mapping error during ingestion confirmation: {exc}")
 
@@ -1387,7 +1387,7 @@ async def run_coa_mapping():
         session.state.is_blocked = False
         session.state.error_message = ""
         session.state.ai_mapping_error = None
-        session.state = mapper_node(session.state)
+        session.state = await asyncio.to_thread(mapper_node, session.state)
         if session.active_company_id and session.active_run_id and session.state:
             run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
     return {
@@ -1865,7 +1865,7 @@ async def remap_trial_balances():
         session.state.is_blocked = False
         session.state.error_message = ""
         session.state.ai_mapping_error = None
-        session.state = mapper_node(session.state)
+        session.state = await asyncio.to_thread(mapper_node, session.state)
         if session.active_company_id and session.active_run_id:
             run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
         return {
@@ -2172,32 +2172,44 @@ async def get_goodwill_schedule():
             session.state.goodwill_schedule = GoodwillEngine.recalculate_schedule(session.state.goodwill_schedule)
 
     sched = session.state.goodwill_schedule
-    parent_code = sched.parent_entity_code
+    # Robustly resolve parent code from schedule, hierarchy, profile, or first TB
+    parent_code = (
+        (sched.parent_entity_code if sched.parent_entity_code not in ("Company_P", "Parent") else None)
+        or (prof.entity_hierarchy.parent_code if prof and getattr(prof, "entity_hierarchy", None) and prof.entity_hierarchy.parent_code else None)
+        or (getattr(prof, "company_code", None) if prof else None)
+        or (session.state.raw_tbs[0].entity_code if session.state and session.state.raw_tbs else "Parent")
+    )
+
+    # Sync schedule parent code if it was outdated
+    if sched.parent_entity_code != parent_code:
+        sched.parent_entity_code = parent_code
 
     # Extract parent TB accounts for manual selection / HITL
     parent_tb_accounts = []
-    if session.state.translated_tbs:
-        for tb in session.state.translated_tbs:
-            if tb.entity_code.upper() == parent_code.upper():
-                for r in tb.rows:
-                    parent_tb_accounts.append({
-                        "code": r.account_code,
-                        "description": r.account_description,
-                        "amount": abs(r.translated_amount),
-                        "category": r.category
-                    })
-                break
-    if not parent_tb_accounts and session.state.raw_tbs:
-        for tb in session.state.raw_tbs:
-            if tb.entity_code.upper() == parent_code.upper():
-                for r in tb.rows:
-                    parent_tb_accounts.append({
-                        "code": r.account_code,
-                        "description": getattr(r, "account_name", r.account_code),
-                        "amount": abs(getattr(r, "amount", 0.0)),
-                        "category": "Asset"
-                    })
-                break
+    parent_norm = parent_code.strip().upper()
+    parent_slug = parent_norm.replace("_", "").replace("-", "")
+
+    parent_tb = None
+    tbs = session.state.translated_tbs or session.state.raw_tbs or []
+    for tb in tbs:
+        ent = (getattr(tb, "entity_code", "") or "").strip().upper()
+        if ent == parent_norm or ent.replace("_", "").replace("-", "") == parent_slug:
+            parent_tb = tb
+            break
+    if not parent_tb and tbs:
+        parent_tb = tbs[0]
+
+    if parent_tb:
+        for r in parent_tb.rows:
+            desc = getattr(r, "account_description", None) or getattr(r, "account_name", r.account_code)
+            amt = abs(getattr(r, "translated_amount", None) or getattr(r, "source_amount", None) or getattr(r, "amount", 0.0) or getattr(r, "debit", 0.0) or 0.0)
+            cat = getattr(r, "category", "Asset")
+            parent_tb_accounts.append({
+                "code": r.account_code,
+                "description": desc,
+                "amount": amt,
+                "category": cat
+            })
 
     return {
         "success": True,

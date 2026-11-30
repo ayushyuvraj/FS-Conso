@@ -4634,47 +4634,31 @@ function openCandidatePopover(event, entityCode, localCode) {
     const threshold = Math.round((appStatus && appStatus.ai_confidence_threshold ? appStatus.ai_confidence_threshold : 0.85) * 100);
     const method = m.method || (m.needs_review ? 'UNMAPPED_EXCEPTION' : 'DIRECT_CODE_MATCH');
     const isGemini = method === 'GEMINI_AI';
-    const isFallback = method === 'HEURISTIC_FALLBACK';
+    const isDeterministic = !isGemini && method !== 'UNMAPPED_EXCEPTION';
     const confPct = Math.round((m.confidence || 0) * 100);
 
     let methodBadgeHtml = '';
     let methodExplainHtml = '';
 
     if (isGemini) {
-        methodBadgeHtml = `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200">LLM as a Judge</span>`;
+        methodBadgeHtml = `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200">AI Agent</span>`;
         methodExplainHtml = `
             <div class="px-2 py-1 rounded bg-purple-50/80 border border-purple-200/70 text-[10px] text-purple-900 font-medium mb-1.5 flex items-center space-x-1.5">
                 <svg class="w-3 h-3 text-purple-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-                <span>Ranked leaf Level 0 candidates evaluated by Gemini LLM.</span>
+                <span>Evaluated semantically by AI agent (Gemini LLM) with candidate ranking.</span>
             </div>
         `;
-    } else if (isFallback) {
-        methodBadgeHtml = `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">Fallback Mechanism</span>`;
-        methodExplainHtml = `
-            <div class="px-2 py-1 rounded bg-amber-50/80 border border-amber-200/80 text-[10px] text-amber-900 font-medium mb-1.5 flex items-center space-x-1.5">
-                <svg class="w-3 h-3 text-amber-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
-                <span>Semantic accounting fallback rules (LLM offline/unavailable).</span>
-            </div>
-        `;
-    } else if (method === 'DIRECT_CODE_MATCH' || method === 'HEURISTIC_EXACT' || method === 'ACCOUNTING_SYNONYM') {
-        const synLabel = method === 'ACCOUNTING_SYNONYM' ? 'Accounting Synonym' : (method === 'HEURISTIC_EXACT' ? 'Exact Title Match' : 'GL Code Match');
+    } else if (isDeterministic) {
+        const detLabel = method === 'EXACT_NAME_MATCH' ? 'Exact Title Match' : 'Direct GL Code Match';
         methodBadgeHtml = `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">Deterministic Match</span>`;
         methodExplainHtml = `
             <div class="px-2 py-1 rounded bg-emerald-50/80 border border-emerald-200/70 text-[10px] text-emerald-900 font-medium mb-1.5 flex items-center space-x-1.5">
                 <svg class="w-3 h-3 text-emerald-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-                <span>Matched deterministically via canonical Group COA rules (${synLabel}).</span>
-            </div>
-        `;
-    } else if (method === 'HISTORICAL_RULE' || method === 'USER_APPROVED_RULE') {
-        methodBadgeHtml = `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200">Auditor Verified Rule</span>`;
-        methodExplainHtml = `
-            <div class="px-2 py-1 rounded bg-indigo-50/80 border border-indigo-200/70 text-[10px] text-indigo-900 font-medium mb-1.5 flex items-center space-x-1.5">
-                <svg class="w-3 h-3 text-indigo-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
-                <span>Approved in learning memory (Confidence: 100%).</span>
+                <span>Matched deterministically via Group COA rules (${detLabel}).</span>
             </div>
         `;
     } else {
-        methodBadgeHtml = `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">Review Required</span>`;
+        methodBadgeHtml = `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">Unmapped (Review Required)</span>`;
         methodExplainHtml = `
             <div class="px-2 py-1 rounded bg-amber-50/80 border border-amber-200/70 text-[10px] text-amber-900 font-medium mb-1.5 flex items-center space-x-1.5">
                 <svg class="w-3 h-3 text-amber-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
@@ -5876,6 +5860,7 @@ function selectGoodwillInvestAccount(entityCode, accountCode) {
 
     renderStep5(document.getElementById("step-content"));
     recalcGoodwillClientSide();
+    saveGoodwillScheduleManual(false);
 }
 
 function recalcGoodwillClientSide() {

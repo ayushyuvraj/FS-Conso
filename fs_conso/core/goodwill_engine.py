@@ -95,18 +95,16 @@ class GoodwillEngine:
         norm_sub_code = (sub_code or "").strip().lower()
         norm_sub_name = (sub_name or "").strip().lower()
 
-        # Extract parent TB rows
+        # Extract parent TB rows (slug and case-insensitive matching with fallback to first entity)
         parent_rows = []
-        if state and getattr(state, "translated_tbs", None):
-            for tb in state.translated_tbs:
-                if (getattr(tb, "entity_code", "") or "").strip().upper() == norm_parent:
-                    parent_rows = getattr(tb, "rows", [])
-                    break
-        elif state and getattr(state, "raw_tbs", None):
-            for tb in state.raw_tbs:
-                if (getattr(tb, "entity_code", "") or "").strip().upper() == norm_parent:
-                    parent_rows = getattr(tb, "rows", [])
-                    break
+        tbs = getattr(state, "translated_tbs", None) or getattr(state, "raw_tbs", None) or []
+        for tb in tbs:
+            ent = (getattr(tb, "entity_code", "") or "").strip().upper()
+            if ent == norm_parent or ent.replace("_", "").replace("-", "") == norm_parent.replace("_", "").replace("-", ""):
+                parent_rows = getattr(tb, "rows", [])
+                break
+        if not parent_rows and tbs:
+            parent_rows = getattr(tbs[0], "rows", [])
 
         if not parent_rows:
             return None, None, 0.0, 0.0, "HITL", True
@@ -242,22 +240,42 @@ Return JSON:
             rep_curr = state.reporting_currency
 
         # Determine entities: Parent first, then Subsidiaries
-        hierarchy = getattr(company_profile, "entity_hierarchy", None) if company_profile else None
-        parent_code = "Company_P"
+        from fs_conso.models.entity import EntityHierarchy
+        from fs_conso.core.loader import load_entity_hierarchy_for_company
+
+        hierarchy = None
+        if isinstance(company_profile, EntityHierarchy):
+            hierarchy = company_profile
+        elif company_profile and getattr(company_profile, "entity_hierarchy", None):
+            hierarchy = company_profile.entity_hierarchy
+        elif company_id:
+            try:
+                hierarchy = load_entity_hierarchy_for_company(company_id)
+            except Exception:
+                hierarchy = None
+
+        parent_code = "Parent"
         entities_list: List[str] = []
         entity_info_map: Dict[str, Dict[str, Any]] = {}
 
         if hierarchy and getattr(hierarchy, "entities", None):
-            parent_code = hierarchy.parent_code or "Company_P"
+            parent_code = hierarchy.parent_code or (getattr(company_profile, "company_code", None) if company_profile else None)
+            if not parent_code and hierarchy.entities:
+                for e_code, ent in hierarchy.entities.items():
+                    if ent.is_parent or ent.parent_entity_code is None:
+                        parent_code = e_code
+                        break
+                if not parent_code:
+                    parent_code = list(hierarchy.entities.keys())[0]
+
             # Put parent first
             p_ent = hierarchy.get_entity(parent_code)
-            if p_ent:
-                entities_list.append(parent_code)
-                entity_info_map[parent_code] = {
-                    "name": p_ent.entity_name,
-                    "is_parent": True,
-                    "currency": p_ent.input_currency or rep_curr
-                }
+            entities_list.append(parent_code)
+            entity_info_map[parent_code] = {
+                "name": p_ent.entity_name if p_ent else (getattr(company_profile, "company_name", parent_code) or parent_code),
+                "is_parent": True,
+                "currency": (p_ent.input_currency if p_ent else None) or rep_curr
+            }
 
             # Put subsidiaries next
             for e_code, ent in hierarchy.entities.items():
@@ -268,15 +286,16 @@ Return JSON:
                         "is_parent": False,
                         "currency": ent.input_currency or rep_curr
                     }
-        elif state and getattr(state, "raw_tbs", None):
+        elif state and getattr(state, "raw_tbs", None) and state.raw_tbs:
             # Fallback from raw TBs
+            parent_code = state.raw_tbs[0].entity_code
             for tb in state.raw_tbs:
                 code = tb.entity_code
                 if code not in entities_list:
                     entities_list.append(code)
                     entity_info_map[code] = {
                         "name": getattr(tb, "entity_name", code) or code,
-                        "is_parent": (code == entities_list[0]),
+                        "is_parent": (code == parent_code),
                         "currency": tb.currency or rep_curr
                     }
 

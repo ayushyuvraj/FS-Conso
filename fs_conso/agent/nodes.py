@@ -185,13 +185,17 @@ def mapper_node(state: ConsolidationState) -> ConsolidationState:
     }
     mapper = COAMappingEngine(coa, hist_mappings)
 
-    std_tbs = []
-    all_decisions = []
+    from concurrent.futures import ThreadPoolExecutor
+    def _map_tb(raw_tb):
+        return mapper.standardize_trial_balance(raw_tb, use_ai=True)
 
-    for raw_tb in state.raw_tbs:
-        std_tb, decisions = mapper.standardize_trial_balance(raw_tb, use_ai=True)
-        std_tbs.append(std_tb)
-        all_decisions.extend(decisions)
+    with ThreadPoolExecutor(max_workers=min(4, len(state.raw_tbs) or 1)) as executor:
+        tb_results = list(executor.map(_map_tb, state.raw_tbs))
+
+    std_tbs = [r[0] for r in tb_results]
+    all_decisions = []
+    for r in tb_results:
+        all_decisions.extend(r[1])
 
     state.standardized_tbs = std_tbs
     state.mapping_decisions = all_decisions
@@ -243,9 +247,13 @@ def mapper_node(state: ConsolidationState) -> ConsolidationState:
                 "entity_code": d.entity_code,
                 "local_code": d.local_code,
                 "local_description": d.local_description,
-                "suggested_group_code": d.group_code,
+                "suggested_group_code": "" if d.group_code == "999999" else d.group_code,
+                "group_code": "" if d.group_code == "999999" else d.group_code,
+                "group_description": d.group_description if d.group_code != "999999" else "",
                 "confidence": d.confidence,
-                "reasoning": d.reasoning
+                "reasoning": d.reasoning,
+                "method": d.method,
+                "candidates": d.candidates
             }
             for d in unmapped
         ]

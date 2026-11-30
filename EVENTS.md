@@ -6,6 +6,37 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-11-30 19:20] Milestone: Pure Two-Path COA Mapping, Zero Dummy Error Suggestions, Step 5 Parent Investment Dropdown & Async Parallel AI Execution
+- **Branch**: `feature/profile-v2`
+- **Root Cause & Technical Insights**:
+  1. **User Requirement for Pure Two-Path Matching**: Eliminated all intermediate/third categories (`Auditor Verified Rule`, `LLM as a Judge`, `Fallback Mechanism`) and removed synonym tables and historical learning memory pre-assignments from deterministic matching. Invariant: Deterministic Match = ONLY Direct Code Match or Exact Normalized Name Match against leaf Level 0 Group COA accounts. All other accounts route directly to Gemini AI judge.
+  2. **Step 5 Parent Investment Account Dropdown Empty**: `GoodwillEngine.initialize_schedule()` failed to resolve `parent_code` when `company_profile` was passed as an `EntityHierarchy` object rather than a `CompanyProfile`, falling back to `"Company_P"`. Because C2's parent entity code is `"C2"`, `tb.entity_code == "Company_P"` returned zero accounts.
+  3. **Dummy 999999 Code in HITL Drawer**: When Gemini was unreachable due to quote-wrapped keys, `mapper_node` stored `999999` in `state.hitl_pending_reviews` without a `method` tag. The old UI template blindly read `item.suggested_group_code` and rendered `Gemini Agent Suggestion: 999999` with an `Approve Suggestion` button.
+  4. **Synchronous Blocking in FastAPI**: Synchronous Gemini inference in `mapper_node` blocked FastAPI's single asyncio loop thread during remap.
+- **Resolution Applied**:
+  1. **Strict Pure Two-Path Engine (`fs_conso/core/mapper.py`)**:
+     - Retained strictly `DIRECT_CODE_MATCH` and `EXACT_NAME_MATCH` for deterministic resolution.
+     - Emptied `ACCOUNTING_SYNONYMS = []` and eliminated historical memory pre-assignments.
+     - Upgraded JSON parsing from Gemini to handle conversational preambles and bracket extraction.
+  2. **Step 5 Goodwill Dropdown Fix (`fs_conso/core/goodwill_engine.py` & `fs_conso/web/app.py`)**:
+     - Safely unpacked `EntityHierarchy` and `CompanyProfile` to dynamically resolve `parent_code` (`C2`).
+     - Added slug-tolerant matching and fallback to `tbs[0]` for parent trial balance rows.
+     - Populated `parent_tb_accounts` with all 70 accounts from Parent C2.
+  3. **Zero Dummy Error Codes & HITL Sanitization (`fs_conso/agent/nodes.py` & `fs_conso/web/static/js/app.js`)**:
+     - Sanitized `state.hitl_pending_reviews` to set `suggested_group_code = ""` when `group_code == "999999"`, passing `method` explicitly.
+     - Prohibited `999999` from ever rendering as an AI suggestion; rendered as `Status: Unmapped Exception (No AI Match)` in rose red with `Assign Target Code` and `Retry AI`.
+     - Guarded `approveHITLItem` against approving `999999`.
+  4. **Asynchronous Non-Blocking & Parallel Mapping (`fs_conso/web/app.py` & `fs_conso/agent/nodes.py`)**:
+     - Wrapped `mapper_node` calls in `await asyncio.to_thread(mapper_node, session.state)` to prevent blocking the event loop.
+     - Parallelized entity trial balance mapping across threads with `ThreadPoolExecutor(max_workers=min(4, len(state.raw_tbs)))`.
+- **Verification & Testing**:
+  - Live Gemini API inference verified: All 340 trial balance accounts across C2 and subsidiaries mapped with strictly two paths (`Decision methods breakdown: {'GEMINI_AI': 303, 'EXACT_NAME_MATCH': 37}`).
+  - Accounts from user screenshot (`1030 Other Payables`, `1032 Salary Payable`, `1042 Interest Payable`, `1048 Domestic Revenue`, etc.) mapped semantically to Level 0 codes (`L320604`, `L320402`, `L320403`, `I410103`) with 90%–98% confidence.
+  - Step 5 parent investment accounts dropdown verified live: returns 70 accounts from Parent C2.
+  - Full automated tests: **33 passed, 0 failed** across all test suites.
+
+---
+
 ### [2026-11-30 17:50] Milestone: Gemini Key Quote Sanitization, Dual Persistence, Step 2 Refresh Mapping & HITL Drawer Remediation
 - **Branch**: `feature/profile-v2`
 - **Root Cause & Technical Insights**:

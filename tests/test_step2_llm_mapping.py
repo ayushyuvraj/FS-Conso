@@ -255,37 +255,39 @@ def test_2025_intangible_assets_candidates_are_strictly_level_0():
         assert coa.get_item(c_code).is_level_0 is True
 
 
-def test_standard_accounting_synonyms_deterministic_resolution():
-    """Verifies that common trial balance lines resolve deterministically with high confidence without triggering HITL review."""
+def test_pure_deterministic_code_and_name_resolution():
+    """Verifies Pure Two-Path architecture: only direct code matches and exact normalized name matches resolve deterministically."""
     from fs_conso.agent.nodes import load_coa_for_company
     coa = load_coa_for_company("c2")
     engine = COAMappingEngine(coa)
 
-    test_lines = [
-        ("1035", "PF Payable", "L320601"),
-        ("1036", "Gratuity Provision", "L310401"),
-        ("1037", "Lease Liability Current", "L320201"),
-        ("1038", "Lease Liability Non Current", "L310201"),
-        ("1039", "Working Capital Loan", "L320102"),
-        ("1040", "Term Loan", "L310101"),
-        ("1041", "IC Loan Payable", "L310104"),
-        ("1043", "Deferred Tax Asset", "A110801")
+    # 1. Exact Code Match & Exact Name Match -> Must resolve deterministically
+    tb_rows = [
+        RawTBRow(account_code="A120401", account_description="Cash Account", amount=5000.0),
+        RawTBRow(account_code="9001", account_description="Cash on Hand", amount=5000.0),
+        RawTBRow(account_code="9002", account_description="Custom Non-Matching Account Name", amount=5000.0),
     ]
-
-    tb_rows = [RawTBRow(account_code=code, account_description=desc, amount=1000.0) for code, desc, _ in test_lines]
     raw_tb = RawTrialBalance(entity_code="C2", period="31-Mar-2025", currency="INR", rows=tb_rows)
 
     std_tb, decisions = engine.standardize_trial_balance(raw_tb, use_ai=False)
     dec_map = {d.local_code: d for d in decisions}
 
-    for code, desc, expected_group in test_lines:
-        assert code in dec_map
-        d = dec_map[code]
-        assert d.group_code == expected_group
-        assert d.method == "ACCOUNTING_SYNONYM"
-        assert d.confidence >= 0.95
-        assert d.needs_review is False
-        assert d.is_ambiguous is False
+    # Direct code match
+    assert dec_map["A120401"].group_code == "A120401"
+    assert dec_map["A120401"].method == "DIRECT_CODE_MATCH"
+    assert dec_map["A120401"].confidence == 1.0
+    assert dec_map["A120401"].needs_review is False
+
+    # Exact name match
+    assert dec_map["9001"].group_code == "A120401"
+    assert dec_map["9001"].method == "EXACT_NAME_MATCH"
+    assert dec_map["9001"].confidence == 1.0
+    assert dec_map["9001"].needs_review is False
+
+    # Non-matching line without AI routes to unmapped exception (synonyms removed)
+    assert dec_map["9002"].group_code == "999999"
+    assert dec_map["9002"].method == "UNMAPPED_EXCEPTION"
+    assert dec_map["9002"].needs_review is True
 
 
 def test_nature_gating_prevents_cross_category():
