@@ -12,6 +12,12 @@ from fs_conso.agent.state import ConsolidationState
 from fs_conso.config import config
 from fs_conso.core.company_manager import CompanyManager, company_manager as default_company_manager
 from fs_conso.core.step_registry import step_registry
+from fs_conso.models.denomination import (
+    normalize_denomination,
+    get_denomination_factor,
+    get_denomination_label,
+    Denomination,
+)
 
 
 class RunSummary(BaseModel):
@@ -23,6 +29,9 @@ class RunSummary(BaseModel):
     company_code: str
     run_date: str
     reporting_currency: str
+    denomination: str = "units"
+    denomination_factor: float = 1.0
+    denomination_label: str = "Units"
     current_step: int = 1
     completed_steps: List[int] = Field(default_factory=list)
     status: str = "IN_PROGRESS"  # "IN_PROGRESS", "HALTED", "COMPLETED", "FINALIZED"
@@ -62,7 +71,7 @@ class RunManager:
                 continue
         return max_num + 1
 
-    def create_run(self, company_id: str, run_date: str) -> Dict[str, Any]:
+    def create_run(self, company_id: str, run_date: str, denomination: Optional[str] = "units") -> Dict[str, Any]:
         """Creates a fresh consolidation run record with sequential naming and initialized state."""
         prof = self.company_manager.get_company(company_id)
         if not prof:
@@ -71,6 +80,10 @@ class RunManager:
         clean_date = str(run_date).strip()
         if not clean_date:
             clean_date = datetime.now().strftime("%Y-%m-%d")
+
+        norm_denom = normalize_denomination(denomination)
+        denom_factor = get_denomination_factor(norm_denom)
+        denom_label = get_denomination_label(norm_denom)
 
         run_num = self._get_next_run_number(prof.company_id)
         run_name = f"{prof.company_name} - Run {run_num} - {clean_date}"
@@ -90,7 +103,9 @@ class RunManager:
             current_step=1,
             completed_steps=[],
             is_blocked=False,
-            error_message=None
+            error_message=None,
+            denomination=norm_denom,
+            denomination_factor=denom_factor
         )
 
         record = {
@@ -101,6 +116,9 @@ class RunManager:
             "company_code": prof.company_code,
             "run_date": clean_date,
             "reporting_currency": prof.reporting_currency,
+            "denomination": norm_denom,
+            "denomination_factor": denom_factor,
+            "denomination_label": denom_label,
             "current_step": 1,
             "completed_steps": [],
             "status": "IN_PROGRESS",
@@ -138,6 +156,10 @@ class RunManager:
             data = json.loads(run_file.read_text(encoding="utf-8"))
             data["current_step"] = state.current_step
             data["completed_steps"] = state.completed_steps
+            if getattr(state, "denomination", None):
+                data["denomination"] = state.denomination
+                data["denomination_factor"] = getattr(state, "denomination_factor", 1.0)
+                data["denomination_label"] = get_denomination_label(state.denomination)
             is_finalized = bool(getattr(state, "is_finalized", False))
             data["is_finalized"] = is_finalized
             terminal_step_num = step_registry.get_terminal_step().step_number
@@ -156,6 +178,34 @@ class RunManager:
             run_file.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
         except Exception:
             pass
+
+    def update_run_denomination(self, company_id: str, run_id: str, denomination: str) -> Optional[Dict[str, Any]]:
+        """Updates the active run's presentation denomination and scales run metadata."""
+        runs_dir = self._runs_dir(company_id)
+        run_file = runs_dir / f"{run_id}.json"
+        if not run_file.exists():
+            for cdir in self.workspaces_dir.iterdir():
+                if cdir.is_dir() and (cdir / "runs" / f"{run_id}.json").exists():
+                    run_file = cdir / "runs" / f"{run_id}.json"
+                    break
+        if not run_file.exists():
+            return None
+        try:
+            data = json.loads(run_file.read_text(encoding="utf-8"))
+            norm_denom = normalize_denomination(denomination)
+            denom_factor = get_denomination_factor(norm_denom)
+            denom_label = get_denomination_label(norm_denom)
+            data["denomination"] = norm_denom
+            data["denomination_factor"] = denom_factor
+            data["denomination_label"] = denom_label
+            if "state" in data and isinstance(data["state"], dict):
+                data["state"]["denomination"] = norm_denom
+                data["state"]["denomination_factor"] = denom_factor
+            data["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            run_file.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+            return data
+        except Exception:
+            return None
 
     def create_revision(self, parent_run_id: str, company_id: Optional[str] = None) -> Dict[str, Any]:
         """Creates a versioned child revision of a finalized consolidation run for audit adjustments."""

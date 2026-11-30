@@ -56,6 +56,8 @@ class ConsolidationState(BaseModel):
     is_blocked: bool = False
     is_finalized: bool = False
     proceed_despite_exceptions: bool = False
+    denomination: str = "units"
+    denomination_factor: float = 1.0
     ai_mapping_error: Optional[str] = None
     error_message: Optional[str] = None
     current_stage: Optional[str] = None

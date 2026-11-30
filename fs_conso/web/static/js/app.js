@@ -24,6 +24,9 @@ let sidebarCollapsed = false;
 let availableCompanies = [];
 let pendingHITLItems = [];
 let collapseEntityColumns = false;
+let activeDenomination = 'units';
+let activeDenominationFactor = 1.0;
+let activeDenominationLabel = 'Units';
 
 document.addEventListener("DOMContentLoaded", async () => {
     initSidebar();
@@ -933,6 +936,11 @@ async function fetchStatus() {
     try {
         const res = await fetch("/api/status");
         appStatus = await res.json();
+        if (appStatus && appStatus.denomination) {
+            activeDenomination = appStatus.denomination;
+            activeDenominationFactor = appStatus.denomination_factor || 1.0;
+            activeDenominationLabel = appStatus.denomination_label || 'Units';
+        }
         renderHeaderStatus();
         renderStepperState();
         renderPrerequisiteBanner();
@@ -946,6 +954,11 @@ async function loadPipelineData() {
     try {
         const res = await fetch("/api/pipeline-data");
         pipelineData = await res.json();
+        if (pipelineData && pipelineData.denomination) {
+            activeDenomination = pipelineData.denomination;
+            activeDenominationFactor = pipelineData.denomination_factor || 1.0;
+            activeDenominationLabel = pipelineData.denomination_label || 'Units';
+        }
         if (activeNavSection === 'COMPANIES') {
             renderCompanyWorkspace();
         } else if (activeNavSection === 'PIPELINE') {
@@ -985,6 +998,11 @@ function renderHeaderStatus() {
     }
     if (dispCurr) {
         dispCurr.textContent = (!isLauncherActive && appStatus.active_company_id) ? (appStatus.reporting_currency || "—") : "—";
+    }
+
+    const topDenomSelect = document.getElementById("top-nav-denomination-select");
+    if (topDenomSelect && activeDenomination) {
+        topDenomSelect.value = activeDenomination;
     }
 
     // Active Company Titles & Badges
@@ -1066,6 +1084,38 @@ function renderHeaderStatus() {
     };
 
     updateObsEl(badgeObs);
+}
+
+async function onTopNavDenominationChange(val) {
+    if (!val) return;
+    activeDenomination = val;
+    try {
+        const res = await fetch("/api/runs/denomination", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ denomination: val })
+        });
+        const data = await res.json();
+        if (data && data.success) {
+            activeDenomination = data.denomination;
+            activeDenominationFactor = data.denomination_factor || 1.0;
+            activeDenominationLabel = data.denomination_label || 'Units';
+            if (appStatus) {
+                appStatus.denomination = data.denomination;
+                appStatus.denomination_factor = data.denomination_factor;
+                appStatus.denomination_label = data.denomination_label;
+            }
+            if (pipelineData) {
+                pipelineData.denomination = data.denomination;
+                pipelineData.denomination_factor = data.denomination_factor;
+                pipelineData.denomination_label = data.denomination_label;
+            }
+            showToast("Denomination Updated", `Display scaled to ${activeDenominationLabel}.`, "info");
+            renderActiveStepContent();
+        }
+    } catch (err) {
+        console.error("Failed to update presentation denomination:", err);
+    }
 }
 
 function renderPrerequisiteBanner() {
@@ -2401,9 +2451,9 @@ function renderStep1(el) {
                             <th>Entity Name & Code</th>
                             <th>Currency</th>
                             <th class="num-cell">GL Accounts</th>
-                            <th class="num-cell">Total Debits</th>
-                            <th class="num-cell">Total Credits</th>
-                            <th class="num-cell">Signed Balance</th>
+                            <th class="num-cell">Total Debits${getDenominationHeaderSuffix()}</th>
+                            <th class="num-cell">Total Credits${getDenominationHeaderSuffix()}</th>
+                            <th class="num-cell">Signed Balance${getDenominationHeaderSuffix()}</th>
                             <th class="text-center">Validation Status</th>
                         </tr>
                     </thead>
@@ -4206,7 +4256,7 @@ function renderStep2(el) {
                             </th>
                             <th onclick="toggleStep2Sort('amount')" class="num-cell cursor-pointer hover:bg-slate-200/80 transition select-none" style="width: 140px;" title="Click to sort by Amount">
                                 <div class="flex items-center justify-end space-x-1.5">
-                                    <span>Amount</span>
+                                    <span>Amount${getDenominationHeaderSuffix()}</span>
                                     <span id="sort-icon-amount" class="text-[10px] text-slate-300 opacity-60 font-mono">▲▼</span>
                                 </div>
                             </th>
@@ -5140,7 +5190,7 @@ function renderStep3(el) {
                             <th class="py-2.5 px-3 text-left">Currency</th>
                             <th class="py-2.5 px-3 num-cell">Source Amount</th>
                             <th class="py-2.5 px-3 num-cell">FX Rate Applied</th>
-                            <th class="py-2.5 px-3 num-cell">Translated (${escapeHtml(repCurr)})</th>
+                            <th class="py-2.5 px-3 num-cell">Translated (${escapeHtml(repCurr)})${getDenominationHeaderSuffix()}</th>
                         </tr>
                     </thead>
                     <tbody id="step3-table-tbody" class="divide-y divide-gray-100">
@@ -5244,9 +5294,9 @@ function renderStep4(el) {
                             <th>Entity</th>
                             <th>Counterparty</th>
                             <th>Account</th>
-                            <th class="num-cell">Entity Amount</th>
-                            <th class="num-cell">Counterparty Amount</th>
-                            <th class="num-cell">Net Variance</th>
+                            <th class="num-cell">Entity Amount${getDenominationHeaderSuffix()}</th>
+                            <th class="num-cell">Counterparty Amount${getDenominationHeaderSuffix()}</th>
+                            <th class="num-cell">Net Variance${getDenominationHeaderSuffix()}</th>
                             <th class="text-center">Status</th>
                         </tr>
                     </thead>
@@ -6401,10 +6451,10 @@ function renderStep6(el) {
                                 Intercompany Eliminations (Linked to Step 4)
                             </th>
                             <th rowspan="2" class="num-cell min-w-[125px] px-3 py-2 bg-amber-100/80 text-amber-950 font-bold border-l border-r border-amber-300">
-                                Total Eliminations
+                                Total Eliminations${getDenominationHeaderSuffix()}
                             </th>
                             <th rowspan="2" class="num-cell min-w-[130px] px-3 py-2 bg-slate-900 text-[#ACEAFF] font-bold">
-                                Consolidated Total
+                                Consolidated Total${getDenominationHeaderSuffix()}
                             </th>
                         </tr>
 
@@ -6416,14 +6466,14 @@ function renderStep6(el) {
                     </thead>
                             ${entHeaders}
                             <th class="num-cell min-w-[120px] px-3 py-2 bg-blue-50/70 text-kpmg-navy font-bold border-l border-r border-slate-200">
-                                Total Entities
+                                Total Entities${getDenominationHeaderSuffix()}
                             </th>
                             ${elimHeaders}
                             <th class="num-cell min-w-[125px] px-3 py-2 bg-amber-100/80 text-amber-950 font-bold border-l border-r border-amber-300">
-                                Total Eliminations
+                                Total Eliminations${getDenominationHeaderSuffix()}
                             </th>
                             <th class="num-cell min-w-[130px] px-3 py-2 bg-slate-900 text-[#ACEAFF] font-bold">
-                                Consolidated Total
+                                Consolidated Total${getDenominationHeaderSuffix()}
                             </th>
                         </tr>
                     </thead>
@@ -6512,7 +6562,7 @@ async function renderStep7(el) {
     const headersHtml = cols.map((c, idx) => {
         if (idx === 0) return `<th class="min-w-[240px]">Line Item</th>`;
         if (idx === 1) return `<th class="w-14 text-center">Note</th>`;
-        return `<th class="num-cell min-w-[120px]">${escapeHtml(c)}</th>`;
+        return `<th class="num-cell min-w-[120px]">${escapeHtml(c)}${getDenominationHeaderSuffix()}</th>`;
     }).join("");
 
     const rowsHtml = stData.rows.map(r => {
@@ -7273,10 +7323,12 @@ function updateLauncherState() {
 async function triggerStartFreshRun() {
     const compSelect = document.getElementById("launcher-company-select");
     const dateInput = document.getElementById("launcher-run-date");
+    const denomSelect = document.getElementById("launcher-denomination-select");
     const startBtn = document.getElementById("btn-start-run");
 
     const compId = compSelect ? compSelect.value : "";
     const runDate = dateInput ? dateInput.value : "";
+    const denomVal = denomSelect ? denomSelect.value : "units";
 
     if (!compId) {
         showToast("Company Required", "Please select a client company from the dropdown.", "warning");
@@ -7296,7 +7348,7 @@ async function triggerStartFreshRun() {
         const res = await fetch("/api/runs/create", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ company_id: compId, run_date: runDate })
+            body: JSON.stringify({ company_id: compId, run_date: runDate, denomination: denomVal })
         });
         const data = await res.json();
         if (!res.ok || !data.success) {
@@ -7312,6 +7364,9 @@ async function triggerStartFreshRun() {
         activeRunId = data.run.run_id;
         activeRunName = data.run.run_name;
         activeRunPeriod = runDate || data.run.run_date || "";
+        activeDenomination = data.run.denomination || denomVal;
+        activeDenominationFactor = data.run.denomination_factor || 1.0;
+        activeDenominationLabel = data.run.denomination_label || 'Units';
 
         await fetchStatus();
         await loadPipelineData();
@@ -7730,6 +7785,11 @@ async function triggerResumeRun(runId) {
         activeRunId = data.run_id;
         activeRunName = data.run_name;
         activeRunPeriod = data.run_date || (data.state && data.state.period) || "";
+        if (data.denomination) {
+            activeDenomination = data.denomination;
+            activeDenominationFactor = data.denomination_factor || 1.0;
+            activeDenominationLabel = data.denomination_label || 'Units';
+        }
 
         await fetchStatus();
         await loadPipelineData();
@@ -7765,6 +7825,11 @@ async function triggerViewRun(runId) {
         activeRunId = data.run_id;
         activeRunName = data.run_name;
         activeRunPeriod = data.run_date || (data.state && data.state.period) || "";
+        if (data.denomination) {
+            activeDenomination = data.denomination;
+            activeDenominationFactor = data.denomination_factor || 1.0;
+            activeDenominationLabel = data.denomination_label || 'Units';
+        }
 
         await fetchStatus();
         await loadPipelineData();
@@ -8233,9 +8298,25 @@ function hideFormula() {
     if (pop) pop.classList.add("hidden");
 }
 
-function formatNum(val) {
+function formatNum(val, isAbsolute = false) {
+    if (val === undefined || val === null || isNaN(val)) return "0.00";
+    let num = Number(val);
+    if (!isAbsolute && activeDenominationFactor && activeDenominationFactor !== 1.0) {
+        num = num / activeDenominationFactor;
+    }
+    return num.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function formatRawAbsolute(val) {
     if (val === undefined || val === null || isNaN(val)) return "0.00";
     return Number(val).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function getDenominationHeaderSuffix() {
+    if (!activeDenomination || activeDenomination === 'units' || activeDenominationFactor === 1.0) {
+        return "";
+    }
+    return ` (in ${activeDenominationLabel || activeDenomination})`;
 }
 
 function escapeHtml(str) {

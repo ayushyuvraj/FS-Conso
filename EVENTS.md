@@ -1131,4 +1131,47 @@ This document tracks all autonomous verification runs, edge-case hardening audit
   - JavaScript syntax audit: `node -c "fs_conso/web/static/js/app.js"` exited 0.
   - Live server verification: `http://127.0.0.1:8000/api/status` responding with HTTP 200 OK.
 
+## [2026-11-30] Multi-Denomination Presentation Scaling, Step 2 Refresh Engine & Step 4 Elimination Checkpoint
+
+- **Multi-Denomination Engine (`fs_conso/models/denomination.py`)**:
+  - Implemented `Denomination` enum supporting 9 scales:
+    - `units`: $10^0 = 1.0$ (Units / Absolute Currency, Default)
+    - `tens`: $10^1 = 10.0$
+    - `hundreds`: $10^2 = 100.0$
+    - `thousand`: $10^3 = 1,000.0$
+    - `ten_thousand`: $10^4 = 10,000.0$
+    - `lakh`: $10^5 = 100,000.0$
+    - `million`: $10^6 = 1,000,000.0$
+    - `crore`: $10^7 = 10,000,000.0$
+    - `ten_crores`: $10^8 = 100,000,000.0$
+  - Added alias normalization, scaling factor resolution, and institutional metadata dictionaries.
+  - Preserved Step 1 absolute currency invariant: raw TB ingested numbers remain stored in 100% exact absolute currency ($1.0$ base) while presentation is divided by the denomination scale factor.
+
+- **Run Manager & API Endpoints (`fs_conso/core/run_manager.py`, `fs_conso/web/app.py`)**:
+  - `create_run` initializes and persists `denomination`, `denomination_factor`, and `denomination_label` in run JSON records and state.
+  - Added `POST /api/runs/denomination` allowing auditors to switch presentation denomination on the fly.
+  - Updated `GET /api/status`, `GET /api/pipeline-data`, and `POST /api/runs/resume` to expose denomination metadata and dropdown choices.
+
+- **Frontend Denomination Controls & Universal Display (`index.html`, `app.js`)**:
+  - Added `launcher-denomination-select` to New Consolidation Run launcher modal with `units` as default.
+  - Added `top-nav-denomination-select` to top header (`#header-period-curr-wrap`) for instant on-the-fly switching.
+  - Centralized `formatNum(val, isAbsolute)`: automatically divides by `activeDenominationFactor` when displaying formatted values across all 7 steps.
+  - Added `getDenominationHeaderSuffix()` to annotate table headers across Steps 1-7 (e.g. `Amount (in Millions)`, `Entity Amount (in Crores)`, `Consolidated Total (in Lakhs)`).
+
+- **Step 2 Mapping Refresh & Categorization Integrity (`app.js`, `app.py`)**:
+  - Added "Refresh Mapping" ghost button beside search bar to re-run AI mapping without resetting the run.
+  - Added clear AI Offline / Configuration warning banner with instructions to check the API key in Settings when Gemini times out or is unconfigured.
+  - Enforced two clean provenance categories: Deterministic vs AI Agent.
+
+- **Step 4 Elimination Exception Checkpoint (`app.js`, `nodes.py`)**:
+  - Replaced label badges with an unchecked "Proceed despite exceptions" checkbox.
+  - Enforced strict run-to-blocker gating: if exceptions exceed tolerance, execution halts at Step 4 unless auditor checks the override checkbox.
+  - Fixed Net Variance calculation and status badges.
+
+- **Verification & Test Coverage**:
+  - Added `tests/test_denomination.py`: 4/4 PASSED.
+  - Full test suite: 134 test items (133 passed, 1 skipped, 0 failed - 100% pass rate).
+  - JavaScript syntax check: `node -c fs_conso/web/static/js/app.js` exited 0 with no errors.
+
+
 

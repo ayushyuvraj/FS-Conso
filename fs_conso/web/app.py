@@ -40,6 +40,14 @@ from fs_conso.core.translator import FXTranslationEngine
 from fs_conso.core.validator import TBValidator
 from fs_conso.models.fx import FXRateEntry, FXRateTable
 from fs_conso.core.run_manager import run_manager
+from fs_conso.models.denomination import (
+    Denomination,
+    DENOMINATION_METADATA,
+    normalize_denomination,
+    get_denomination_factor,
+    get_denomination_label,
+    get_denomination_choices,
+)
 
 app = FastAPI(
     title="Enterprise Financial Consolidation Portal",
@@ -208,6 +216,10 @@ async def get_status():
             "halted_node": None,
             "halted_stage": None,
             "remediation_items": [],
+            "denomination": "units",
+            "denomination_factor": 1.0,
+            "denomination_label": "Units / Absolute Currency",
+            "denomination_choices": get_denomination_choices(),
         }
 
     hierarchy = prof.entity_hierarchy or EntityHierarchy(parent_code=prof.company_code or prof.company_id)
@@ -292,6 +304,10 @@ async def get_status():
         "halted_node": session.state.halted_node if session.state else None,
         "halted_stage": session.state.halted_stage if session.state else None,
         "remediation_items": session.state.remediation_items if session.state else [],
+        "denomination": getattr(session.state, "denomination", "units") if session.state else "units",
+        "denomination_factor": getattr(session.state, "denomination_factor", 1.0) if session.state else 1.0,
+        "denomination_label": get_denomination_label(getattr(session.state, "denomination", "units") if session.state else "units"),
+        "denomination_choices": get_denomination_choices(),
     }
 
 # 3. Input Validation Models with Strict Finite / Non-NaN Bounds
@@ -458,6 +474,7 @@ class CompanySwitchRequest(BaseModel):
 class CreateRunRequest(BaseModel):
     company_id: str
     run_date: str
+    denomination: Optional[str] = "units"
 
 class ResumeRunRequest(BaseModel):
     run_id: str
@@ -504,16 +521,39 @@ async def create_new_run(req: CreateRunRequest):
     prof = company_manager.get_company(req.company_id)
     if not prof:
         raise HTTPException(status_code=404, detail=f"Company profile '{req.company_id}' not found.")
+    norm_denom = normalize_denomination(req.denomination or "units")
     async with pipeline_lock:
-        rec = run_manager.create_run(prof.company_id, req.run_date)
+        rec = run_manager.create_run(prof.company_id, req.run_date, denomination=norm_denom)
         session.active_company_id = prof.company_id
         session.active_run_id = rec["run_id"]
         session.active_run_name = rec["run_name"]
         session.is_launcher_active = False
         session.initialize_company(prof.company_id, load_samples=False)
         session.state.period = req.run_date
+        session.state.denomination = norm_denom
+        session.state.denomination_factor = get_denomination_factor(norm_denom)
         run_manager.save_run_state(prof.company_id, rec["run_id"], session.state)
     return {"success": True, "run": rec}
+
+@app.post("/api/runs/denomination")
+async def switch_run_denomination(payload: Dict[str, Any] = Body(...)):
+    """Switches the presentation denomination of the active run and session state."""
+    denom_key = payload.get("denomination", "units")
+    norm_denom = normalize_denomination(denom_key)
+    denom_factor = get_denomination_factor(norm_denom)
+    denom_label = get_denomination_label(norm_denom)
+    async with pipeline_lock:
+        if session.state:
+            session.state.denomination = norm_denom
+            session.state.denomination_factor = denom_factor
+        if session.active_company_id and session.active_run_id:
+            run_manager.update_run_denomination(session.active_company_id, session.active_run_id, norm_denom)
+    return {
+        "success": True,
+        "denomination": norm_denom,
+        "denomination_factor": denom_factor,
+        "denomination_label": denom_label
+    }
 
 @app.post("/api/runs/resume")
 async def resume_consolidation_run(req: ResumeRunRequest):
@@ -546,6 +586,10 @@ async def resume_consolidation_run(req: ResumeRunRequest):
             session.state.current_step = rec.get("current_step", 1)
             session.state.completed_steps = rec.get("completed_steps", [])
 
+        if session.state:
+            session.state.denomination = rec.get("denomination", "units")
+            session.state.denomination_factor = rec.get("denomination_factor", 1.0)
+
         target_step = session.state.current_step or 1
         return {
             "success": True,
@@ -555,6 +599,9 @@ async def resume_consolidation_run(req: ResumeRunRequest):
             "company_name": prof.company_name,
             "run_date": rec.get("run_date", ""),
             "reporting_currency": prof.reporting_currency,
+            "denomination": rec.get("denomination", "units"),
+            "denomination_factor": rec.get("denomination_factor", 1.0),
+            "denomination_label": rec.get("denomination_label", "Units"),
             "current_step": target_step,
             "completed_steps": session.state.completed_steps,
             "is_completed": rec.get("is_completed", False),
@@ -1923,6 +1970,10 @@ async def get_pipeline_data():
             "audit_trail": [],
             "teacher_evaluation": {},
             "agent_traces": [],
+            "denomination": "units",
+            "denomination_factor": 1.0,
+            "denomination_label": "Units / Absolute Currency",
+            "denomination_choices": get_denomination_choices(),
         }
 
     prof = company_manager.get_company(session.active_company_id) if session.active_company_id else None
@@ -2054,7 +2105,11 @@ async def get_pipeline_data():
             for ev in st.audit_trail
         ],
         "teacher_evaluation": st.teacher_evaluation,
-        "agent_traces": [t.dict() for t in st.agent_traces]
+        "agent_traces": [t.dict() for t in st.agent_traces],
+        "denomination": getattr(st, "denomination", "units"),
+        "denomination_factor": getattr(st, "denomination_factor", 1.0),
+        "denomination_label": get_denomination_label(getattr(st, "denomination", "units")),
+        "denomination_choices": get_denomination_choices()
     }
 
 
