@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from fs_conso.agent.state import ConsolidationState
 from fs_conso.core.company_manager import CompanyManager
 from fs_conso.core.run_manager import RunManager
+from fs_conso.core.step_registry import step_registry
 from fs_conso.models.company import CompanyProfile
 from fs_conso.models.entity import EntityHierarchy, LegalEntity
 from fs_conso.web.app import app, session
@@ -80,9 +81,10 @@ def test_run_state_save_and_recovery(temp_workspace):
     assert saved["status"] == "IN_PROGRESS"
     assert saved["is_completed"] is False
 
-    # Simulate completing the run at step 6
-    state.current_step = 6
-    state.completed_steps = [1, 2, 3, 4, 5, 6]
+    # Simulate completing the run at the terminal step
+    term_step = step_registry.get_terminal_step().step_number
+    state.current_step = term_step
+    state.completed_steps = list(range(1, term_step + 1))
     rm.save_run_state("acme", run_id, state)
 
     completed = rm.get_run(run_id, "acme")

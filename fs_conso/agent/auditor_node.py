@@ -100,10 +100,12 @@ class StrictTeacherAuditor:
             feedback.append("Failing Pillar 3: Intercompany elimination was not evaluated.")
 
         # Pillar 4: Provenance and Flow (25 pts)
-        if state.current_step >= 6 and len(state.audit_trail) >= 5:
+        from fs_conso.core.step_registry import step_registry
+        total_steps = step_registry.get_total_steps()
+        if state.current_step >= total_steps and len(state.audit_trail) >= 5:
             scores["provenance_and_flow"] = 25.0
         else:
-            scores["provenance_and_flow"] = round(25.0 * (state.current_step / 6.0), 2)
+            scores["provenance_and_flow"] = round(25.0 * (state.current_step / float(total_steps)), 2)
             feedback.append("Pillar 4: Pipeline did not complete all sequential steps.")
 
         total_score = round(sum(scores.values()), 1)

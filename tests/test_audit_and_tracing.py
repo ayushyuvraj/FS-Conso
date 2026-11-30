@@ -355,4 +355,59 @@ def test_run_branching_and_versioned_lineage(client):
     assert child_in_list.get("version") == 2
 
 
+def test_pipeline_steps_api_endpoint(client):
+    """Verify /api/pipeline/steps returns all dynamic steps from StepRegistry."""
+    res = client.get("/api/pipeline/steps")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["total_steps"] >= 7
+    assert data["terminal_step"]["step_number"] == 7
+    assert data["terminal_step"]["name"] == "Statements"
+    step_numbers = [s["step_number"] for s in data["steps"]]
+    assert step_numbers == list(range(1, data["total_steps"] + 1))
+
+
+def test_run_details_telemetry_endpoint(client):
+    """Verify /api/runs/{run_id}/details returns deep telemetry with cost in USD and INR."""
+    comps = client.get("/api/companies").json().get("companies", [])
+    if not comps:
+        return
+    comp_id = comps[0]["company_id"]
+    runs = client.get(f"/api/runs?company_id={comp_id}").json().get("runs", [])
+    if not runs:
+        # Create a run if needed
+        create_res = client.post("/api/runs/create", json={"company_id": comp_id, "run_date": "2024-03-31"})
+        run_id = create_res.json()["run"]["run_id"]
+    else:
+        run_id = runs[0]["run_id"]
+
+    res = client.get(f"/api/runs/{run_id}/details")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["success"] is True
+    assert "telemetry" in data
+    assert "step_breakdown" in data
+    telemetry = data["telemetry"]
+    assert "prompt_tokens" in telemetry
+    assert "completion_tokens" in telemetry
+    assert "total_tokens" in telemetry
+    assert "cost_usd" in telemetry
+    assert "cost_inr" in telemetry
+    assert "cost_inr_formatted" in telemetry
+    assert "steps" in telemetry
+
+    # Verify step breakdown structure
+    breakdown = data["step_breakdown"]
+    assert len(breakdown) >= 7
+    for step_item in breakdown:
+        assert "step_number" in step_item
+        assert "name" in step_item
+        assert "status" in step_item
+        assert "deterministic_decisions" in step_item
+        assert "llm_decisions" in step_item
+        assert "cost_usd_formatted" in step_item
+        assert "cost_inr_formatted" in step_item
+
+
+
 

@@ -7,6 +7,7 @@ from fs_conso.agent.nodes import (
     aggregator_node,
     elimination_node,
     excel_builder_node,
+    goodwill_node,
     mapper_node,
     translator_node,
     validator_node,
@@ -27,6 +28,7 @@ def build_consolidation_graph():
     builder.add_node("mapper", mapper_node)
     builder.add_node("translator", translator_node)
     builder.add_node("elimination", elimination_node)
+    builder.add_node("goodwill", goodwill_node)
     builder.add_node("aggregator", aggregator_node)
     builder.add_node("excel_builder", excel_builder_node)
     builder.add_node("auditor", auditor_node)
@@ -51,6 +53,11 @@ def build_consolidation_graph():
     )
     builder.add_conditional_edges(
         "elimination",
+        _check_blocked,
+        {"blocked": END, "continue": "goodwill"}
+    )
+    builder.add_conditional_edges(
+        "goodwill",
         _check_blocked,
         {"blocked": END, "continue": "aggregator"}
     )

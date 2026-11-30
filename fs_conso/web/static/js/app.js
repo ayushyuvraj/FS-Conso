@@ -35,6 +35,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     populateProfileCurrencySelects();
     await fetchCompanies();
     await fetchStatus();
+    await loadPipelineStepsMetadata();
     await syncCachedApiKeyIfAvailable();
     const savedNav = localStorage.getItem("fs_conso_active_nav_section") || 'COMPANIES';
     switchNavSection(savedNav);
@@ -1903,9 +1904,9 @@ function renderStepperState() {
     const mappings = (pipelineData && pipelineData.mapping_decisions) ? pipelineData.mapping_decisions : [];
     const hasPendingStep2Reviews = mappings.some(m => m.needs_review);
     const isFinalized = isRunFinalized();
-    const stepLabels = ["Ingestion", "Mapping", "Translation", "Eliminations", "Goodwill", "Consolidation", "Statements"];
+    const totalSteps = getTotalPipelineSteps();
 
-    for (let s = 1; s <= 7; s++) {
+    for (let s = 1; s <= totalSteps; s++) {
         const btn = document.getElementById(`step-btn-${s}`);
         if (!btn) continue;
 
@@ -1914,10 +1915,11 @@ function renderStepperState() {
         // Subtle lock glyph on step label when finalized
         const labelSpan = btn.querySelector("span:last-child");
         if (labelSpan) {
+            const title = getStepTitle(s);
             if (isFinalized) {
-                labelSpan.innerHTML = `${stepLabels[s - 1]} <svg class="inline-block w-2.5 h-2.5 ml-0.5 text-slate-400 -mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>`;
+                labelSpan.innerHTML = `${title} <svg class="inline-block w-2.5 h-2.5 ml-0.5 text-slate-400 -mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>`;
             } else {
-                labelSpan.textContent = stepLabels[s - 1];
+                labelSpan.textContent = title;
             }
         }
 
@@ -1949,7 +1951,7 @@ function switchStep(step) {
         switchNavSection('PIPELINE');
     }
     if (isRunFinalized()) {
-        activeStep = Math.min(7, Math.max(1, step));
+        activeStep = Math.min(getTotalPipelineSteps(), Math.max(1, step));
         renderStepperState();
         renderActiveStepContent();
         return;
@@ -7247,16 +7249,38 @@ function returnToLauncher() {
     switchNavSection('PIPELINE');
 }
 
+let globalPipelineSteps = [
+    { step_number: 1, name: "Ingestion", step_id: "ingestion", agent_role: "TBValidatorAgent" },
+    { step_number: 2, name: "Mapping", step_id: "mapping", agent_role: "COAMappingAgent" },
+    { step_number: 3, name: "Translation", step_id: "translation", agent_role: "IndAS21FXTranslatorAgent" },
+    { step_number: 4, name: "Eliminations", step_id: "eliminations", agent_role: "IntercompanyMatchingAgent" },
+    { step_number: 5, name: "Goodwill", step_id: "goodwill", agent_role: "GoodwillEngineAgent" },
+    { step_number: 6, name: "Consolidation", step_id: "consolidation", agent_role: "ConsolidationAggregatorAgent" },
+    { step_number: 7, name: "Statements", step_id: "statements", agent_role: "DeliverableBuilderAgent", is_terminal: true },
+];
+
+async function loadPipelineStepsMetadata() {
+    try {
+        const res = await fetch("/api/pipeline/steps");
+        const data = await res.json();
+        if (data.success && Array.isArray(data.steps) && data.steps.length > 0) {
+            globalPipelineSteps = data.steps;
+        }
+    } catch (_) { }
+}
+
 function getStepTitle(step) {
-    switch (step) {
-        case 1: return "Ingestion";
-        case 2: return "Mapping";
-        case 3: return "Translation";
-        case 4: return "Eliminations";
-        case 5: return "Consolidation";
-        case 6: return "Statements";
-        default: return `Step ${step}`;
-    }
+    const s = globalPipelineSteps.find(item => item.step_number === step);
+    return s ? s.name : `Step ${step}`;
+}
+
+function getTotalPipelineSteps() {
+    return globalPipelineSteps.length || 7;
+}
+
+function getTerminalStepTitle() {
+    const term = globalPipelineSteps.find(s => s.is_terminal);
+    return term ? term.name : (globalPipelineSteps[globalPipelineSteps.length - 1]?.name || "Statements");
 }
 
 // -------------------------------------------------------------
@@ -7410,54 +7434,68 @@ function renderAuditRunsTable() {
         const run = item.run;
         const isChild = item.isChild;
         const isFinalized = Boolean(run.is_finalized || run.status === "FINALIZED");
-        const isDone = run.is_completed || run.current_step === 6 || isFinalized;
+        const totalSteps = getTotalPipelineSteps();
+        const terminalTitle = getTerminalStepTitle();
+        const isDone = Boolean(run.is_completed || (run.completed_steps && run.completed_steps.includes(totalSteps)) || run.current_step >= totalSteps || isFinalized);
         const stepNum = run.current_step || 1;
         const stepTitle = getStepTitle(stepNum);
 
-        let statusBadge = "";
+        let statusText = "";
         if (isFinalized) {
-            statusBadge = isChild
-                ? `<span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200"><svg class="w-2.5 h-2.5 mr-1 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg> Finalized (v${run.version || 2})</span>`
-                : `<span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200"><svg class="w-2.5 h-2.5 mr-1 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg> Finalized (Original)</span>`;
+            statusText = isChild ? `Finalized (v${run.version || 2})` : `Finalized (Original)`;
         } else if (isDone) {
-            statusBadge = isChild
-                ? `<span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-blue-50 text-kpmg-blue border border-blue-200">Statements (Draft Revision)</span>`
-                : `<span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">✓ Step 6: Statements (Completed)</span>`;
+            statusText = isChild ? `${terminalTitle} (Draft Revision)` : `Step ${totalSteps}: ${terminalTitle} (Completed)`;
         } else {
-            statusBadge = isChild
-                ? `<span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-purple-50 text-purple-800 border border-purple-200">Step ${stepNum}: ${escapeHtml(stepTitle)} (Revision)</span>`
-                : `<span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">Step ${stepNum}: ${escapeHtml(stepTitle)} (In Progress)</span>`;
+            statusText = isChild
+                ? `Step ${stepNum}: ${escapeHtml(stepTitle)} (Revision)`
+                : `Step ${stepNum}: ${escapeHtml(stepTitle)} (In Progress)`;
         }
+
+        const inspectBtn = `
+            <button onclick="event.stopPropagation(); openRunTelemetryDrawer('${escapeHtml(run.run_id)}', event)"
+                class="w-7 h-7 rounded text-slate-400 hover:text-kpmg-blue hover:bg-blue-50 transition flex items-center justify-center mr-1 cursor-pointer btn-tactile"
+                title="Inspect Step Telemetry & Token Cost">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+                </svg>
+            </button>
+        `;
 
         let actionButton = "";
         if (isFinalized) {
             actionButton = `
-                <button onclick="triggerViewRun('${escapeHtml(run.run_id)}')"
-                    class="h-7 px-3 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-kpmg-navy text-[11px] font-semibold transition flex items-center space-x-1 border border-slate-200 shadow-2xs btn-tactile cursor-pointer"
-                    title="View Final Deliverable (Read-Only)">
-                    <svg class="w-3 h-3 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-                    </svg>
-                    <span>View</span>
-                </button>
+                <div class="flex items-center space-x-1">
+                    ${inspectBtn}
+                    <button onclick="event.stopPropagation(); triggerViewRun('${escapeHtml(run.run_id)}')"
+                        class="h-7 px-3 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-kpmg-navy text-[11px] font-semibold transition flex items-center space-x-1 border border-slate-200 shadow-2xs btn-tactile cursor-pointer"
+                        title="View Final Deliverable (Read-Only)">
+                        <svg class="w-3 h-3 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                        </svg>
+                        <span>View</span>
+                    </button>
+                </div>
             `;
         } else {
             actionButton = `
-                <button onclick="triggerResumeRun('${escapeHtml(run.run_id)}')"
-                    class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1 shadow-xs btn-tactile cursor-pointer"
-                    title="Resume Consolidation Run at Step ${stepNum}">
-                    <svg class="w-3 h-3 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
-                    </svg>
-                    <span>${isChild ? 'Resume Revision' : 'Resume'}</span>
-                </button>
+                <div class="flex items-center space-x-1">
+                    ${inspectBtn}
+                    <button onclick="event.stopPropagation(); triggerResumeRun('${escapeHtml(run.run_id)}')"
+                        class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1 shadow-xs btn-tactile cursor-pointer"
+                        title="Resume Consolidation Run at Step ${stepNum}">
+                        <svg class="w-3 h-3 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
+                        </svg>
+                        <span>${isChild ? 'Resume Revision' : 'Resume'}</span>
+                    </button>
+                </div>
             `;
         }
 
         const rowBg = isChild
-            ? 'bg-slate-50/50 hover:bg-slate-100/70 border-b border-slate-100'
-            : 'hover:bg-slate-50/80 transition-colors border-b border-slate-100';
+            ? 'bg-slate-50/50 hover:bg-slate-100/70 border-b border-slate-100 cursor-pointer transition'
+            : 'hover:bg-slate-50/80 transition-colors border-b border-slate-100 cursor-pointer';
 
         const runNameCell = isChild
             ? `
@@ -7489,7 +7527,7 @@ function renderAuditRunsTable() {
             `;
 
         return `
-            <tr class="${rowBg}">
+            <tr class="${rowBg}" onclick="openRunTelemetryDrawer('${escapeHtml(run.run_id)}', event)" title="Click to view deep step telemetry & AI token cost breakdown">
                 ${runNameCell}
                 <td class="py-2.5 px-3">
                     <div class="font-semibold text-xs text-slate-800">${escapeHtml(run.company_name || '—')}</div>
@@ -7504,8 +7542,8 @@ function renderAuditRunsTable() {
                 <td class="py-2.5 px-3 text-xs text-slate-600">
                     <span class="font-semibold text-slate-800">${run.entity_count || 1}</span> Entities
                 </td>
-                <td class="py-2.5 px-3">
-                    ${statusBadge}
+                <td class="py-2.5 px-3 font-medium text-xs text-slate-700 whitespace-nowrap">
+                    ${statusText}
                 </td>
                 <td class="py-2.5 px-3 text-xs text-slate-500 whitespace-nowrap">
                     ${formatDateTime(run.created_at)}
@@ -7608,7 +7646,8 @@ async function triggerResumeRun(runId) {
         switchNavSection('PIPELINE');
         isNavigatingDirectly = false;
 
-        const targetStep = Math.max(1, Math.min(6, data.current_step || 1));
+        const totalSteps = getTotalPipelineSteps();
+        const targetStep = Math.max(1, Math.min(totalSteps, data.current_step || 1));
         switchStep(targetStep);
 
         showToast("Run Resumed", `Resumed ${data.run_name} at Step ${targetStep}`, "success");
@@ -7642,11 +7681,196 @@ async function triggerViewRun(runId) {
         switchNavSection('PIPELINE');
         isNavigatingDirectly = false;
 
-        switchStep(7);
+        const totalSteps = getTotalPipelineSteps();
+        switchStep(totalSteps);
         showToast("Viewing Run", `Loaded completed statements for ${data.run_name}`, "info");
     } catch (err) {
         showToast("View Error", "Network error opening run: " + err, "error");
     }
+}
+
+async function openRunTelemetryDrawer(runId, event) {
+    if (event && event.stopPropagation) event.stopPropagation();
+    const drawer = document.getElementById("telemetry-drawer");
+    const backdrop = document.getElementById("drawer-backdrop");
+    const container = document.getElementById("telemetry-drawer-content");
+    const subTitle = document.getElementById("telemetry-run-subtitle");
+
+    if (backdrop) backdrop.classList.remove("hidden");
+    if (drawer) drawer.classList.remove("translate-x-full");
+
+    if (container) {
+        container.innerHTML = `
+            <div class="p-12 text-center text-slate-500">
+                <svg class="w-8 h-8 text-kpmg-blue animate-spin mx-auto mb-3" fill="none" viewBox="0 0 24 24">
+                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                    <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
+                </svg>
+                <div class="text-xs font-semibold text-kpmg-navy">Loading execution telemetry & cost analysis...</div>
+            </div>
+        `;
+    }
+
+    try {
+        const res = await fetch(`/api/runs/${encodeURIComponent(runId)}/details`);
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+            if (container) container.innerHTML = `<div class="p-6 text-center text-rose-600">Failed to load run telemetry: ${escapeHtml(data.detail || 'Unknown error')}</div>`;
+            return;
+        }
+
+        if (subTitle) {
+            subTitle.textContent = `${data.company_name || data.company_code} · ${data.run_name || data.run_id}`;
+        }
+
+        const cost = data.total_cost || {};
+        const steps = data.step_breakdowns || [];
+
+        let stepCardsHtml = steps.map(s => {
+            const tok = s.token_usage || {};
+            const sCost = s.cost || {};
+            const isCompleted = s.status === 'SUCCESS';
+            const isWarning = s.status === 'WARNING';
+            const isFailed = s.status === 'FAILED';
+
+            const statusClass = isCompleted
+                ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                : isWarning
+                    ? 'text-amber-700 bg-amber-50 border-amber-200'
+                    : isFailed
+                        ? 'text-rose-700 bg-rose-50 border-rose-200'
+                        : 'text-slate-600 bg-slate-100 border-slate-200';
+
+            const detHtml = (s.deterministic_summary && s.deterministic_summary.length > 0)
+                ? s.deterministic_summary.map(d => `<li class="flex items-start space-x-1.5"><span class="text-emerald-600 font-bold">✓</span><span>${escapeHtml(d)}</span></li>`).join("")
+                : `<li class="text-slate-400 italic">No deterministic rules logged for this step.</li>`;
+
+            const llmHtml = (s.llm_summary && s.llm_summary.length > 0)
+                ? s.llm_summary.map(l => `<li class="flex items-start space-x-1.5"><span class="text-blue-500 font-bold">&bull;</span><span>${escapeHtml(l)}</span></li>`).join("")
+                : `<li class="text-slate-400 italic">Deterministic execution only (Zero LLM queries needed).</li>`;
+
+            return `
+                <div class="border border-slate-200/90 rounded-xl bg-white shadow-2xs overflow-hidden">
+                    <div class="px-4 py-3 bg-slate-50/80 border-b border-slate-200/80 flex items-center justify-between">
+                        <div class="flex items-center space-x-2">
+                            <span class="w-5 h-5 rounded-full bg-kpmg-navy text-white text-[10px] font-bold flex items-center justify-center">${s.step_number}</span>
+                            <div>
+                                <span class="font-bold text-xs text-kpmg-navy">${escapeHtml(s.name)}</span>
+                                <span class="text-[10px] font-mono text-slate-400 ml-1.5">(${escapeHtml(s.agent_role)})</span>
+                            </div>
+                        </div>
+                        <div class="flex items-center space-x-2">
+                            <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${statusClass}">${s.status}</span>
+                            <span class="text-[10px] font-mono text-slate-500">${s.execution_time_ms ? s.execution_time_ms + 'ms' : '—'}</span>
+                        </div>
+                    </div>
+
+                    <div class="p-4 space-y-3">
+                        <!-- Cost & Token Metric Box -->
+                        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-50 p-2.5 rounded-lg border border-slate-100">
+                            <div>
+                                <div class="text-[10px] text-slate-400 font-medium">Prompt Tokens</div>
+                                <div class="font-mono font-bold text-slate-700 text-xs">${(tok.prompt_tokens || 0).toLocaleString()}</div>
+                            </div>
+                            <div>
+                                <div class="text-[10px] text-slate-400 font-medium">Completion Tokens</div>
+                                <div class="font-mono font-bold text-slate-700 text-xs">${(tok.completion_tokens || 0).toLocaleString()}</div>
+                            </div>
+                            <div>
+                                <div class="text-[10px] text-slate-400 font-medium">Step Tokens</div>
+                                <div class="font-mono font-bold text-kpmg-navy text-xs">${(tok.total_tokens || 0).toLocaleString()}</div>
+                            </div>
+                            <div>
+                                <div class="text-[10px] text-slate-400 font-medium">Tentative Cost</div>
+                                <div class="font-mono font-bold text-emerald-700 text-xs">${sCost.cost_usd_formatted || '$0.00'} <span class="text-[10px] font-normal text-slate-500">(${sCost.cost_inr_formatted || '₹0.00'})</span></div>
+                            </div>
+                        </div>
+
+                        <!-- Deterministic Actions -->
+                        <div>
+                            <div class="text-[11px] font-bold text-slate-700 mb-1 flex items-center space-x-1">
+                                <svg class="w-3.5 h-3.5 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+                                <span>Deterministic Decisions (Accounting Rules & Formulas)</span>
+                            </div>
+                            <ul class="space-y-1 text-[11px] text-slate-600 pl-1">
+                                ${detHtml}
+                            </ul>
+                        </div>
+
+                        <!-- LLM Reasoning & Usage -->
+                        <div>
+                            <div class="text-[11px] font-bold text-slate-700 mb-1 flex items-center space-x-1">
+                                <svg class="w-3.5 h-3.5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
+                                <span>LLM Reasoning & Attribution</span>
+                            </div>
+                            <ul class="space-y-1 text-[11px] text-slate-600 pl-1">
+                                ${llmHtml}
+                            </ul>
+                        </div>
+
+                        ${s.details ? `
+                            <div class="text-[10px] font-mono text-slate-400 pt-1 border-t border-slate-100">
+                                <strong>Telemetry:</strong> ${escapeHtml(s.details)}
+                            </div>
+                        ` : ''}
+                    </div>
+                </div>
+            `;
+        }).join("");
+
+        if (container) {
+            container.innerHTML = `
+                <!-- Executive Summary KPI Card -->
+                <div class="rounded-xl p-4 bg-gradient-to-br from-kpmg-navy to-[#002B66] text-white shadow-sm space-y-3">
+                    <div class="flex items-center justify-between border-b border-white/10 pb-2.5">
+                        <div>
+                            <span class="text-[10px] uppercase font-bold tracking-wider text-blue-200">Active AI Model</span>
+                            <div class="font-mono font-bold text-sm text-white">${escapeHtml(data.model || 'gemini-1.5-flash')}</div>
+                        </div>
+                        <div class="text-right">
+                            <span class="text-[10px] uppercase font-bold tracking-wider text-blue-200">Teacher Quality Score</span>
+                            <div class="font-mono font-bold text-sm text-[#ACEAFF]">${data.teacher_score || 100}/100</div>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-3 pt-1">
+                        <div class="bg-white/10 rounded-lg p-2.5 border border-white/10">
+                            <div class="text-[10px] text-blue-200 font-medium">Total Token Usage</div>
+                            <div class="font-mono font-bold text-base text-white mt-0.5">${(cost.total_tokens || 0).toLocaleString()} <span class="text-[10px] font-normal text-blue-300">tokens</span></div>
+                            <div class="text-[10px] font-mono text-blue-300 mt-0.5">Prompt: ${(cost.prompt_tokens || 0).toLocaleString()} · Comp: ${(cost.completion_tokens || 0).toLocaleString()}</div>
+                        </div>
+                        <div class="bg-white/10 rounded-lg p-2.5 border border-white/10">
+                            <div class="text-[10px] text-blue-200 font-medium">Tentative Model Cost</div>
+                            <div class="font-mono font-bold text-base text-[#ACEAFF] mt-0.5">${cost.cost_usd_formatted || '$0.00'}</div>
+                            <div class="text-[10px] font-mono text-blue-200 mt-0.5">Approx. ${cost.cost_inr_formatted || '₹0.00'} (@ ₹86.5/$)</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Section Header -->
+                <div class="flex items-center justify-between pt-1">
+                    <h4 class="font-bold text-xs uppercase tracking-wider text-slate-500">Stepwise Execution Ledger (${steps.length} Steps)</h4>
+                    <span class="text-[10px] font-mono text-slate-400">Total Events: ${data.audit_trail_count || 0}</span>
+                </div>
+
+                <!-- Step Cards -->
+                <div class="space-y-3">
+                    ${stepCardsHtml}
+                </div>
+            `;
+        }
+    } catch (err) {
+        if (container) {
+            container.innerHTML = `<div class="p-6 text-center text-rose-600">Network error fetching run telemetry: ${escapeHtml(String(err))}</div>`;
+        }
+    }
+}
+
+function closeRunTelemetryDrawer() {
+    const drawer = document.getElementById("telemetry-drawer");
+    const backdrop = document.getElementById("drawer-backdrop");
+    if (drawer) drawer.classList.add("translate-x-full");
+    if (backdrop) backdrop.classList.add("hidden");
 }
 
 function renderObservabilityConsole() {
@@ -7805,9 +8029,11 @@ function toggleSettingsDrawer(forceOpen = false) {
 function closeAllDrawers() {
     const sDrawer = document.getElementById("settings-drawer");
     const hDrawer = document.getElementById("hitl-drawer");
+    const tDrawer = document.getElementById("telemetry-drawer");
     const backdrop = document.getElementById("drawer-backdrop");
     if (sDrawer) sDrawer.classList.add("translate-x-full");
     if (hDrawer) hDrawer.classList.add("translate-x-full");
+    if (tDrawer) tDrawer.classList.add("translate-x-full");
     if (backdrop) backdrop.classList.add("hidden");
 }
 

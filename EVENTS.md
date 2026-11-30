@@ -6,6 +6,44 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-11-30 14:30] Milestone: Generalized Multi-Step Pipeline, Universal Run-to-Blocker Consolidation, Step 7 Terminal Delivery & Audit Deep Telemetry Drawer
+- **Branch**: `feature/profile-v2`
+- **Root Cause & Technical Insights**:
+  1. Isolated hardcoded step count bug: When Step 5 (Goodwill on Consolidation) was added into the pipeline, the terminal deliverable (IND AS Statements & 100% Formula Workbook) shifted from Step 6 to Step 7. Hardcoded references (`is_done = 6 in state.completed_steps` in `run_manager.py`, `✓ Step 6: Statements (Completed)` in `app.js`, `Math.min(6, data.current_step)` in `triggerResumeRun`) caused completed runs to misreport as Step 6, Step 7 to render blank, and resuming to clamp back to Step 6.
+  2. Identified execution disconnect: Clicking "Consolidate" in intermediate stages previously did not consistently flow through to the terminal step when inputs were clean and unblocked, requiring manual clicks on downstream tabs.
+  3. Evaluated audit typography and observability: Colored status badges (green, yellow, purple) created visual distraction in the institutional Audit ledger. Lack of granular step telemetry hindered transparency into AI token consumption, model costs (USD and INR), and deterministic vs LLM decision attribution.
+- **Resolution Applied**:
+  1. **Dynamic Step Registry (`fs_conso/core/step_registry.py`)**:
+     - Created `StepRegistry`, `PipelineStep`, and extensible `PIPELINE_STEPS` (1..7), eliminating all hardcoded step numbers.
+     - Registered canonical steps: 1: Ingestion & Validation, 2: Mapping, 3: Translation, 4: Eliminations, 5: Goodwill, 6: Consolidation, 7: Statements.
+     - Dynamic completion invariant: A run is complete if and only if all registered steps in `PIPELINE_STEPS` are present in `state.completed_steps`.
+     - Built-in token pricing model matrix (Gemini 1.5 Flash, Pro, 2.0/2.5/3.8 Flash) with USD to INR conversion at ₹86.50/$.
+  2. **Universal Run-to-Blocker Consolidation Engine**:
+     - Wired orchestrator and LangGraph flow so pressing "Consolidate" executes sequentially across all remaining steps toward Step 7, halting **only** when human intervention is required:
+       - Step 1: Missing files, imbalanced TB (`Debit != Credit`), missing foreign FX rates, or missing API key.
+       - Step 2: Unmapped local GL accounts or mappings requiring human review (`needs_review = True`).
+       - Step 3: Unresolved translation discrepancies or missing spot rates.
+       - Step 4: Intercompany exceptions exceeding tolerance (`exception_count > 0`).
+       - Step 5: Subsidiary investment accounts requiring human review (`needs_hitl = True` or unmapped investment code).
+       - Step 6: Consolidated Trial Balance Matrix imbalanced (`abs(net_consolidated_total) >= 0.05`).
+     - When unblocked, runs execute cleanly all the way through to Step 7 (Financial Statements & 100% Formula Workbook).
+  3. **Audit Ledger Plain-Text Typography Refinement**:
+     - Removed all colored badge boxes, borders, and pills (green, yellow, purple) from the Progress / Status column in `renderAuditRunsTable()`.
+     - Replaced with simple institutional typography (`Step 7: Statements (Completed)`, `Step N: Title (In Progress)`, `Finalized (v2)`) matching the Run Date and Scope columns.
+  4. **Deep Step Telemetry & Cost Drill-Down Drawer**:
+     - Added `#telemetry-drawer` institutional slide-over drawer in `index.html`.
+     - Implemented `GET /api/runs/{run_id}/details` returning executive KPI summaries and a step-by-step breakdown across all pipeline steps.
+     - Telemetry includes total prompt/completion tokens, tentative cost in USD and ₹ INR, latency (ms), deterministic decision summaries vs LLM reasoning calls.
+     - Made Audit table rows interactive: clicking any row or the telemetry inspect button opens the drawer.
+  5. **Rules & Invariants Codification (Rule 9)**:
+     - Codified **Rule 9: Generalized Multi-Step Pipeline, Run-to-Blocker Orchestration & Deep Telemetry Invariant** across `AGENTS.md`, `.agent/AGENTS.md`, `.agents/AGENTS.md`, `.agent/rules/run_to_blocker_and_telemetry.md`, and `.agents/rules/run_to_blocker_and_telemetry.md`.
+- **Verification & Testing**:
+     - Unit tests created in `tests/test_step_registry.py` verifying registration, dynamic extensibility for future steps (8, 9, 10), and cost calculations (5 passed).
+     - Integration tests added in `tests/test_audit_and_tracing.py` verifying `/api/pipeline/steps` and `/api/runs/{run_id}/details` (11 passed).
+     - End-to-end tests updated in `tests/test_langgraph_flow.py` and `tests/test_run_manager.py`.
+     - Full automated test suite across all 25 test files: 124 passed, 1 skipped, 0 failures.
+     - Zero JavaScript syntax errors via `node -c fs_conso/web/static/js/app.js`.
+
 ### [2026-11-30 12:10] Milestone: Step 2 Mapping Optimization, Nature Gating, Strict Provenance Truth, Scrollbar-Free Popover & Batch Approval
 - **Branch**: `feature/profile-v2`
 - **Root Cause & Technical Insights**:

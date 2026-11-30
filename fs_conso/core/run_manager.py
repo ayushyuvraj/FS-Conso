@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from fs_conso.agent.state import ConsolidationState
 from fs_conso.config import config
 from fs_conso.core.company_manager import CompanyManager, company_manager as default_company_manager
+from fs_conso.core.step_registry import step_registry
 
 
 class RunSummary(BaseModel):
@@ -139,7 +140,8 @@ class RunManager:
             data["completed_steps"] = state.completed_steps
             is_finalized = bool(getattr(state, "is_finalized", False))
             data["is_finalized"] = is_finalized
-            is_done = 6 in state.completed_steps
+            terminal_step_num = step_registry.get_terminal_step().step_number
+            is_done = terminal_step_num in state.completed_steps or step_registry.is_pipeline_complete(state.completed_steps)
             data["is_completed"] = is_done
             if is_finalized:
                 data["status"] = "FINALIZED"
@@ -198,6 +200,8 @@ class RunManager:
             state_dict["audit_trail"] = audit
 
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        total_steps = step_registry.get_total_steps()
+        all_step_nums = list(range(1, total_steps + 1))
         child_record = {
             "run_id": new_run_id,
             "run_name": new_run_name,
@@ -206,8 +210,8 @@ class RunManager:
             "company_code": parent_rec.get("company_code", ""),
             "run_date": parent_rec.get("run_date", ""),
             "reporting_currency": parent_rec.get("reporting_currency", "INR"),
-            "current_step": parent_rec.get("current_step", 7),
-            "completed_steps": parent_rec.get("completed_steps", [1, 2, 3, 4, 5, 6]),
+            "current_step": parent_rec.get("current_step", total_steps),
+            "completed_steps": parent_rec.get("completed_steps", all_step_nums),
             "status": "IN_PROGRESS",
             "is_completed": False,
             "is_finalized": False,

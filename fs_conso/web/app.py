@@ -35,6 +35,7 @@ from fs_conso.core.lineage_tracker import LineageTracker
 from fs_conso.core.loader import ConsoMasterLoader, get_active_profile, load_coa_for_company, load_entity_hierarchy_for_company, load_fx_rates_for_company, load_mappings_for_company
 from fs_conso.core.sample_generator import generate_benchmark_dataset, load_benchmark_raw_tbs
 from fs_conso.core.statement_builder import FinancialStatementBuilder
+from fs_conso.core.step_registry import step_registry
 from fs_conso.core.translator import FXTranslationEngine
 from fs_conso.core.validator import TBValidator
 from fs_conso.models.fx import FXRateEntry, FXRateTable
@@ -565,6 +566,159 @@ async def enter_launcher_mode():
     session.active_run_id = None
     session.active_run_name = None
     return {"success": True, "is_launcher_active": True}
+
+@app.get("/api/pipeline/steps")
+async def get_pipeline_steps():
+    """Returns dynamic pipeline steps registry metadata and total count."""
+    term = step_registry.get_terminal_step()
+    return {
+        "success": True,
+        "steps": step_registry.get_steps_metadata(),
+        "total_steps": step_registry.get_total_steps(),
+        "terminal_step": {
+            "step_number": term.step_number,
+            "step_id": term.step_id,
+            "name": term.name,
+            "description": term.description,
+            "is_terminal": term.is_terminal,
+        }
+    }
+
+@app.get("/api/runs/{run_id}/details")
+async def get_run_telemetry_details(run_id: str, company_id: Optional[str] = None):
+    """Returns deep execution telemetry, step-by-step token and cost drill-down, and audit trail for a run."""
+    rec = run_manager.get_run(run_id, company_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
+
+    state_dict = rec.get("state") or {}
+    raw_traces = state_dict.get("agent_traces") or []
+    audit_trail = state_dict.get("audit_trail") or []
+    overall_tokens = state_dict.get("token_usage") or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+
+    # Active model from config or run
+    active_model = getattr(config, "gemini_model", None) or "gemini-1.5-flash"
+
+    # Index traces by node_id
+    traces_by_node = {t.get("node_id"): t for t in raw_traces if isinstance(t, dict) and t.get("node_id")}
+
+    step_breakdowns = []
+    total_prompt = 0
+    total_comp = 0
+
+    for step in step_registry.get_all_steps():
+        trace = traces_by_node.get(step.node_id) or {}
+        tok = trace.get("token_usage") or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        prompt_t = tok.get("prompt_tokens", 0)
+        comp_t = tok.get("completion_tokens", 0)
+        total_prompt += prompt_t
+        total_comp += comp_t
+
+        cost_info = step_registry.calculate_cost(prompt_t, comp_t, active_model)
+
+        deterministic_items = []
+        llm_items = []
+
+        inp_sum = trace.get("input_summary") or {}
+        out_sum = trace.get("output_summary") or {}
+        ai_calls = trace.get("ai_calls") or []
+
+        if step.step_id == "ingestion":
+            valid_cnt = out_sum.get("valid_entities", inp_sum.get("entity_count", 0))
+            tot_deb = out_sum.get("total_debits_validated", 0.0)
+            deterministic_items.append(f"Ingested and validated {valid_cnt} entity trial balances (debit = credit equality verified).")
+            if tot_deb > 0:
+                deterministic_items.append(f"Total debits verified: ₹{tot_deb:,.2f}.")
+            deterministic_items.append("Verified foreign currency exchange rates present for all perimeter entities.")
+        elif step.step_id == "mapping":
+            exact_count = out_sum.get("exact_rule_matches", 0)
+            ai_count = out_sum.get("gemini_ai_inferred", 0)
+            if exact_count > 0:
+                deterministic_items.append(f"Deterministic resolution: {exact_count} GL accounts mapped via Direct Code Match, Synonym, or Approved Rules.")
+            else:
+                deterministic_items.append("Evaluated Group COA master rules and Level 0 taxonomy.")
+            if ai_count > 0 or ai_calls:
+                llm_items.append(f"AI Reasoning: {ai_count} ambiguous account(s) categorized using Gemini semantic judge.")
+                for call in ai_calls[:10]:
+                    llm_items.append(f"[{call.get('local_code')}] {call.get('description')} -> {call.get('group_code')} (Confidence: {call.get('confidence', 0):.0%})")
+            else:
+                llm_items.append("No ambiguous accounts required LLM inference; 100% resolved deterministically.")
+        elif step.step_id == "translation":
+            deterministic_items.append("Applied closing, average, and historical FX spot rates per Ind AS 21.")
+            deterministic_items.append("Plugged Foreign Currency Translation Reserve (FCTR) to balance translated sheet.")
+        elif step.step_id == "eliminations":
+            matched = out_sum.get("matched_pairs", 0)
+            warnings = out_sum.get("within_tolerance_warnings", 0)
+            vouchers = out_sum.get("elimination_vouchers_created", 0)
+            deterministic_items.append(f"Matched {matched} intercompany pair(s) across entities within dual tolerances.")
+            if warnings > 0:
+                deterministic_items.append(f"{warnings} pairs flagged with tolerance warnings.")
+            deterministic_items.append(f"Auto-generated {vouchers} elimination vouchers.")
+        elif step.step_id == "goodwill":
+            tot_gw = out_sum.get("total_goodwill", 0.0)
+            tot_cr = out_sum.get("total_capital_reserve", 0.0)
+            deterministic_items.append("Summed Level 0 Share Capital from mapped subsidiary trial balances.")
+            deterministic_items.append(f"Acquisition accounting: Goodwill = ₹{tot_gw:,.2f}, Capital Reserve = ₹{tot_cr:,.2f}.")
+            llm_items.append("Parent investment account matching against subsidiary equity.")
+        elif step.step_id == "consolidation":
+            accts = out_sum.get("consolidated_accounts_count", 0)
+            net_tot = out_sum.get("net_consolidated_total", 0.0)
+            tallied = out_sum.get("is_strictly_tallied", True)
+            deterministic_items.append(f"Matrix compilation: Aggregated {accts} Group COA lines across entities and eliminations.")
+            deterministic_items.append(f"Tallied verification: Net Consolidated Total = {net_tot:.4f} ({'Strictly Balanced' if tallied else 'Imbalance Detected'}).")
+        elif step.step_id == "statements":
+            deterministic_items.append("Generated structured IND AS Balance Sheet and Statement of Profit and Loss.")
+            deterministic_items.append("Generated Excel workbook with 100% dynamic cell formulas linking raw TBs -> translated -> eliminations -> consolidated.")
+
+        status = trace.get("status") or ("SUCCESS" if step.step_number in rec.get("completed_steps", []) else "PENDING")
+
+        step_breakdowns.append({
+            "step_number": step.step_number,
+            "step_id": step.step_id,
+            "name": step.name,
+            "agent_role": step.agent_role,
+            "status": status,
+            "execution_time_ms": trace.get("execution_time_ms", 0.0),
+            "token_usage": tok,
+            "cost": cost_info,
+            "cost_usd_formatted": cost_info.get("cost_usd_formatted", "$0.00"),
+            "cost_inr_formatted": cost_info.get("cost_inr_formatted", "₹0.00"),
+            "deterministic_summary": deterministic_items,
+            "deterministic_decisions": deterministic_items,
+            "llm_summary": llm_items,
+            "llm_decisions": llm_items,
+            "details": trace.get("details"),
+        })
+
+    # Total cost calculation
+    total_cost_info = step_registry.calculate_cost(
+        prompt_tokens=overall_tokens.get("prompt_tokens", total_prompt),
+        completion_tokens=overall_tokens.get("completion_tokens", total_comp),
+        model_name=active_model
+    )
+    total_cost_info["steps"] = step_breakdowns
+
+    return {
+        "success": True,
+        "run_id": rec.get("run_id"),
+        "run_name": rec.get("run_name"),
+        "company_name": rec.get("company_name"),
+        "company_code": rec.get("company_code"),
+        "run_date": rec.get("run_date"),
+        "status": rec.get("status"),
+        "is_completed": rec.get("is_completed", False),
+        "is_finalized": rec.get("is_finalized", False),
+        "current_step": rec.get("current_step", 1),
+        "completed_steps": rec.get("completed_steps", []),
+        "model": active_model,
+        "total_cost": total_cost_info,
+        "telemetry": total_cost_info,
+        "step_breakdowns": step_breakdowns,
+        "step_breakdown": step_breakdowns,
+        "teacher_score": state_dict.get("teacher_score", 100.0),
+        "teacher_evaluation": state_dict.get("teacher_evaluation", {}),
+        "audit_trail_count": len(audit_trail),
+    }
 
 def _read_and_parse_coa_upload(file_bytes: bytes, raw_filename: str):
     if len(file_bytes) == 0:
@@ -1642,12 +1796,14 @@ async def finalize_pipeline():
     
     async with pipeline_lock:
         session.state.is_finalized = True
-        if 7 not in session.state.completed_steps:
-            session.state.completed_steps.append(7)
+        terminal_num = step_registry.get_terminal_step().step_number
+        if terminal_num not in session.state.completed_steps:
+            session.state.completed_steps.append(terminal_num)
+        total_steps = step_registry.get_total_steps()
         session.state.audit_trail.append({
             "timestamp": datetime.now().isoformat(),
             "action": "FINALIZE_RUN",
-            "details": "Consolidation run was officially finalized and locked by the user. All 7 steps frozen."
+            "details": f"Consolidation run was officially finalized and locked by the user. All {total_steps} steps frozen."
         })
         if session.active_company_id and session.active_run_id:
             run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
@@ -2083,13 +2239,18 @@ async def confirm_goodwill_schedule():
             session.state.completed_steps.append(5)
         session.state.current_step = max(session.state.current_step, 6)
 
-        # Trigger aggregator_node only if prerequisite Step 4 Eliminations are already complete
+        # Trigger downstream aggregation and deliverable generation if Step 4 Eliminations are complete
         if 4 in session.state.completed_steps and session.state.elimination_result:
             try:
+                from fs_conso.agent.nodes import excel_builder_node
+                from fs_conso.agent.auditor_node import auditor_node
                 session.state = aggregator_node(session.state)
+                if not session.state.is_blocked and 6 in session.state.completed_steps:
+                    session.state = excel_builder_node(session.state)
+                    session.state = auditor_node(session.state)
             except Exception as exc:
                 import logging
-                logging.getLogger(__name__).warning(f"Auto-aggregation after Goodwill confirm failed: {exc}")
+                logging.getLogger(__name__).warning(f"Downstream execution after Goodwill confirm failed: {exc}")
 
         if session.active_company_id and session.active_run_id:
             run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)

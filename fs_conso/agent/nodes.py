@@ -394,44 +394,81 @@ def elimination_node(state: ConsolidationState) -> ConsolidationState:
     all_ents = [tb.entity_code for tb in state.translated_tbs]
     res = engine.process_intercompany_pairs(raw_pairs, all_entity_codes=all_ents)
     state.elimination_result = res
-    state.current_step = max(state.current_step, 5)
-    if 4 not in state.completed_steps:
-        state.completed_steps.append(4)
 
     t1 = time.perf_counter()
     elapsed_ms = round((t1 - t0) * 1000, 2)
     end_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
-    _log_event(state, "Elimination", "EliminationArbiter", f"Processed {len(res.pairs)} intercompany pairs", "PASSED", f"Matched: {res.matched_count}, Warnings: {res.tolerance_warning_count}, Exceptions: {res.exception_count}", "DETERMINISTIC")
-
-    state.agent_traces.append(AgentNodeTrace(
-        node_id="elimination",
-        agent_role="IntercompanyMatchingAgent",
-        status="SUCCESS",
-        start_time=start_ts,
-        end_time=end_ts,
-        execution_time_ms=elapsed_ms,
-        input_summary={
-            "intercompany_pairs_checked": len(raw_pairs),
-            "abs_tolerance": config.ic_absolute_tolerance,
-            "pct_tolerance": config.ic_percent_tolerance
-        },
-        output_summary={
-            "matched_pairs": res.matched_count,
-            "within_tolerance_warnings": res.tolerance_warning_count,
-            "exceptions_flagged": res.exception_count,
-            "elimination_vouchers_created": len(res.vouchers)
-        },
-        decisions_count=len(res.pairs),
-        state_mutations=["elimination_result", "current_step", "completed_steps"],
-        details=f"Dual-tolerance elimination matched {res.matched_count} pairs ({len(res.vouchers)} vouchers) in {elapsed_ms}ms."
-    ))
+    if res.exception_count > 0:
+        state.is_blocked = True
+        state.current_step = 4
+        state.completed_steps = [s for s in state.completed_steps if s < 4]
+        state.halted_node = "elimination"
+        state.halted_stage = "Intercompany Eliminations"
+        state.error_message = f"Intercompany Reconciliation Incomplete: {res.exception_count} variance exception(s) exceed tolerance threshold."
+        state.remediation_items = [
+            f"{res.exception_count} intercompany pair(s) exceeded tolerance limit. Review and resolve variances in Step 4 Eliminations or adjust tolerances in Settings."
+        ]
+        _log_event(state, "Elimination", "EliminationArbiter", f"Intercompany exceptions flagged ({res.exception_count})", "REVIEW_REQUIRED", state.error_message, "HUMAN_IN_THE_LOOP")
+        state.agent_traces.append(AgentNodeTrace(
+            node_id="elimination",
+            agent_role="IntercompanyMatchingAgent",
+            status="WARNING",
+            start_time=start_ts,
+            end_time=end_ts,
+            execution_time_ms=elapsed_ms,
+            input_summary={
+                "intercompany_pairs_checked": len(raw_pairs),
+                "abs_tolerance": config.ic_absolute_tolerance,
+                "pct_tolerance": config.ic_percent_tolerance
+            },
+            output_summary={
+                "matched_pairs": res.matched_count,
+                "within_tolerance_warnings": res.tolerance_warning_count,
+                "exceptions_flagged": res.exception_count,
+                "elimination_vouchers_created": len(res.vouchers)
+            },
+            decisions_count=len(res.pairs),
+            state_mutations=["elimination_result", "current_step", "completed_steps"],
+            details=f"Dual-tolerance elimination flagged {res.exception_count} exception(s) requiring human review."
+        ))
+    else:
+        state.is_blocked = False
+        state.current_step = max(state.current_step, 5)
+        if 4 not in state.completed_steps:
+            state.completed_steps.append(4)
+        state.halted_node = None
+        state.error_message = None
+        state.remediation_items = []
+        _log_event(state, "Elimination", "EliminationArbiter", f"Processed {len(res.pairs)} intercompany pairs", "PASSED", f"Matched: {res.matched_count}, Warnings: {res.tolerance_warning_count}, Exceptions: 0", "DETERMINISTIC")
+        state.agent_traces.append(AgentNodeTrace(
+            node_id="elimination",
+            agent_role="IntercompanyMatchingAgent",
+            status="SUCCESS",
+            start_time=start_ts,
+            end_time=end_ts,
+            execution_time_ms=elapsed_ms,
+            input_summary={
+                "intercompany_pairs_checked": len(raw_pairs),
+                "abs_tolerance": config.ic_absolute_tolerance,
+                "pct_tolerance": config.ic_percent_tolerance
+            },
+            output_summary={
+                "matched_pairs": res.matched_count,
+                "within_tolerance_warnings": res.tolerance_warning_count,
+                "exceptions_flagged": res.exception_count,
+                "elimination_vouchers_created": len(res.vouchers)
+            },
+            decisions_count=len(res.pairs),
+            state_mutations=["elimination_result", "current_step", "completed_steps"],
+            details=f"Dual-tolerance elimination matched {res.matched_count} pairs ({len(res.vouchers)} vouchers) in {elapsed_ms}ms."
+        ))
 
     return state
 
 
-def aggregator_node(state: ConsolidationState) -> ConsolidationState:
-    """Consolidation Aggregator Agent: Compiles dynamic Consolidated TB and Ind AS 103 Acquisition Accounting."""
+def goodwill_node(state: ConsolidationState) -> ConsolidationState:
+    """Goodwill Agent: Computes Ind AS 103 Acquisition Accounting, checks HITL for investment matches."""
     if state.is_blocked:
         return state
 
@@ -442,7 +479,98 @@ def aggregator_node(state: ConsolidationState) -> ConsolidationState:
         state.completed_steps = [s for s in state.completed_steps if s < 4]
         state.halted_node = "elimination"
         state.halted_stage = "Intercompany Eliminations"
-        state.error_message = "Cannot proceed to Consolidation Aggregation: Intercompany Eliminations are not completed."
+        state.error_message = "Cannot proceed to Goodwill Calculation: Intercompany Eliminations are not completed."
+        return state
+
+    state.current_node = "goodwill"
+    state.current_stage = "Calculating Acquisition Goodwill & Capital Reserve (Ind AS 103)..."
+
+    t0 = time.perf_counter()
+    start_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+
+    from fs_conso.core.goodwill_engine import GoodwillEngine
+    hierarchy = load_entity_hierarchy_for_company(state.company_id)
+
+    if state.goodwill_schedule is None:
+        state.goodwill_schedule = GoodwillEngine.initialize_schedule(state.company_id, state.period, state, hierarchy)
+    else:
+        state.goodwill_schedule = GoodwillEngine.recalculate_schedule(state.goodwill_schedule)
+
+    sched = state.goodwill_schedule
+
+    # Check if any subsidiary requires human review (unmapped investment account or needs_hitl)
+    pending_subs = []
+    for ent_code, ent_data in sched.data_by_entity.items():
+        if not ent_data.is_parent:
+            if getattr(ent_data, "needs_hitl", False) or not ent_data.investment_account_code:
+                pending_subs.append(ent_data.entity_name or ent_code)
+
+    t1 = time.perf_counter()
+    elapsed_ms = round((t1 - t0) * 1000, 2)
+    end_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+
+    if pending_subs:
+        state.is_blocked = True
+        state.current_step = 5
+        state.completed_steps = [s for s in state.completed_steps if s < 5]
+        state.halted_node = "goodwill"
+        state.halted_stage = "Goodwill & Acquisition Accounting"
+        state.error_message = f"Goodwill Review Required: Investment accounts require human verification for {', '.join(pending_subs)}."
+        state.remediation_items = [
+            f"Verify and select investment account in Step 5 Goodwill schedule for {', '.join(pending_subs)}."
+        ]
+        _log_event(state, "Goodwill", "GoodwillEngineAgent", "Goodwill Review Required", "REVIEW_REQUIRED", state.error_message, "HUMAN_IN_THE_LOOP")
+        state.agent_traces.append(AgentNodeTrace(
+            node_id="goodwill",
+            agent_role="GoodwillEngineAgent",
+            status="WARNING",
+            start_time=start_ts,
+            end_time=end_ts,
+            execution_time_ms=elapsed_ms,
+            input_summary={"entities": sched.entities, "subsidiaries": len(sched.entities) - 1},
+            output_summary={"pending_subsidiaries": pending_subs, "total_goodwill": sched.total_goodwill, "total_capital_reserve": sched.total_capital_reserve},
+            decisions_count=len(sched.entities),
+            details=f"Goodwill acquisition schedule requires human review for {len(pending_subs)} subsidiary/subsidiaries."
+        ))
+    else:
+        state.is_blocked = False
+        state.current_step = max(state.current_step, 6)
+        if 5 not in state.completed_steps:
+            state.completed_steps.append(5)
+        state.halted_node = None
+        state.error_message = None
+        state.remediation_items = []
+        _log_event(state, "Goodwill", "GoodwillEngineAgent", "Calculated Goodwill & Reserves", "PASSED", f"Goodwill: ₹{sched.total_goodwill:,.2f}, Capital Reserve: ₹{sched.total_capital_reserve:,.2f}", "DETERMINISTIC")
+        state.agent_traces.append(AgentNodeTrace(
+            node_id="goodwill",
+            agent_role="GoodwillEngineAgent",
+            status="SUCCESS",
+            start_time=start_ts,
+            end_time=end_ts,
+            execution_time_ms=elapsed_ms,
+            input_summary={"entities": sched.entities, "subsidiaries": len(sched.entities) - 1},
+            output_summary={"total_goodwill": sched.total_goodwill, "total_capital_reserve": sched.total_capital_reserve},
+            decisions_count=len(sched.entities),
+            state_mutations=["goodwill_schedule", "current_step", "completed_steps"],
+            details=f"Ind AS 103 goodwill schedule resolved in {elapsed_ms}ms with zero pending exceptions."
+        ))
+
+    return state
+
+
+def aggregator_node(state: ConsolidationState) -> ConsolidationState:
+    """Consolidation Aggregator Agent: Compiles dynamic Consolidated TB and Ind AS 103 Acquisition Accounting."""
+    if state.is_blocked:
+        return state
+
+    # GENERIC GATING: Cannot proceed if Step 5 is not completed
+    if 5 not in state.completed_steps or not state.goodwill_schedule:
+        state.is_blocked = True
+        state.current_step = 5
+        state.completed_steps = [s for s in state.completed_steps if s < 5]
+        state.halted_node = "goodwill"
+        state.halted_stage = "Goodwill & Acquisition Accounting"
+        state.error_message = "Cannot proceed to Consolidation Aggregation: Step 5 Goodwill calculations are not completed."
         return state
 
     state.current_node = "aggregator"
@@ -454,12 +582,6 @@ def aggregator_node(state: ConsolidationState) -> ConsolidationState:
     coa = load_coa_for_company(state.company_id)
     hierarchy = load_entity_hierarchy_for_company(state.company_id)
     vouchers = state.elimination_result.vouchers if state.elimination_result else []
-
-    if state.goodwill_schedule is None:
-        from fs_conso.core.goodwill_engine import GoodwillEngine
-        state.goodwill_schedule = GoodwillEngine.initialize_schedule(state.company_id, state.period, state, hierarchy)
-        if 5 not in state.completed_steps:
-            state.completed_steps.append(5)
 
     conso_tb = TBAggregator.aggregate(
         coa=coa,
@@ -478,36 +600,68 @@ def aggregator_node(state: ConsolidationState) -> ConsolidationState:
     pl = FinancialStatementBuilder.build_profit_and_loss(conso_tb)
     state.financial_statements = {"balance_sheet": bs, "profit_and_loss": pl}
 
-    state.current_step = max(state.current_step, 7)
-    if 6 not in state.completed_steps:
-        state.completed_steps.append(6)
-
     t1 = time.perf_counter()
     elapsed_ms = round((t1 - t0) * 1000, 2)
     end_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
-    _log_event(state, "Aggregation", "AggregatorAgent", "Compiled Consolidated Trial Balance", "PASSED", f"Net Consolidated Sum: {conso_tb.total_consolidated:.2f} (strictly tallied).", "DETERMINISTIC")
-
-    state.agent_traces.append(AgentNodeTrace(
-        node_id="aggregator",
-        agent_role="ConsolidationAggregatorAgent",
-        status="SUCCESS",
-        start_time=start_ts,
-        end_time=end_ts,
-        execution_time_ms=elapsed_ms,
-        input_summary={
-            "entity_count": len(state.translated_tbs),
-            "elimination_vouchers": len(vouchers)
-        },
-        output_summary={
-            "consolidated_accounts_count": len(conso_tb.rows),
-            "net_consolidated_total": round(conso_tb.total_consolidated, 4),
-            "is_strictly_tallied": abs(conso_tb.total_consolidated) < 0.01
-        },
-        decisions_count=len(conso_tb.rows),
-        state_mutations=["consolidated_tb", "current_step", "completed_steps"],
-        details=f"Consolidated matrix compiled ({len(conso_tb.rows)} Group COA rows, Net 0.00) in {elapsed_ms}ms."
-    ))
+    if abs(conso_tb.total_consolidated) >= 0.05:
+        state.is_blocked = True
+        state.current_step = 6
+        state.completed_steps = [s for s in state.completed_steps if s < 6]
+        state.halted_node = "aggregator"
+        state.halted_stage = "Consolidated Trial Balance Aggregation"
+        state.error_message = f"Consolidated Trial Balance does not strictly tally (Net discrepancy: {conso_tb.total_consolidated:.2f})."
+        state.remediation_items = ["Investigate imbalance in Consolidated Trial Balance Matrix."]
+        _log_event(state, "Aggregation", "AggregatorAgent", "Consolidated Matrix Imbalanced", "FAILED", state.error_message, "DETERMINISTIC")
+        state.agent_traces.append(AgentNodeTrace(
+            node_id="aggregator",
+            agent_role="ConsolidationAggregatorAgent",
+            status="FAILED",
+            start_time=start_ts,
+            end_time=end_ts,
+            execution_time_ms=elapsed_ms,
+            input_summary={
+                "entity_count": len(state.translated_tbs),
+                "elimination_vouchers": len(vouchers)
+            },
+            output_summary={
+                "consolidated_accounts_count": len(conso_tb.rows),
+                "net_consolidated_total": round(conso_tb.total_consolidated, 4),
+                "is_strictly_tallied": False
+            },
+            decisions_count=len(conso_tb.rows),
+            state_mutations=["consolidated_tb"],
+            details=f"Consolidated matrix compilation failed tally test (Net {conso_tb.total_consolidated:.2f})."
+        ))
+    else:
+        state.is_blocked = False
+        state.current_step = max(state.current_step, 7)
+        if 6 not in state.completed_steps:
+            state.completed_steps.append(6)
+        state.halted_node = None
+        state.error_message = None
+        state.remediation_items = []
+        _log_event(state, "Aggregation", "AggregatorAgent", "Compiled Consolidated Trial Balance", "PASSED", f"Net Consolidated Sum: {conso_tb.total_consolidated:.2f} (strictly tallied).", "DETERMINISTIC")
+        state.agent_traces.append(AgentNodeTrace(
+            node_id="aggregator",
+            agent_role="ConsolidationAggregatorAgent",
+            status="SUCCESS",
+            start_time=start_ts,
+            end_time=end_ts,
+            execution_time_ms=elapsed_ms,
+            input_summary={
+                "entity_count": len(state.translated_tbs),
+                "elimination_vouchers": len(vouchers)
+            },
+            output_summary={
+                "consolidated_accounts_count": len(conso_tb.rows),
+                "net_consolidated_total": round(conso_tb.total_consolidated, 4),
+                "is_strictly_tallied": True
+            },
+            decisions_count=len(conso_tb.rows),
+            state_mutations=["consolidated_tb", "current_step", "completed_steps"],
+            details=f"Consolidated matrix compiled ({len(conso_tb.rows)} Group COA rows, Net 0.00) in {elapsed_ms}ms."
+        ))
 
     return state
 
