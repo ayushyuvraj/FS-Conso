@@ -63,4 +63,23 @@ Once a UX interaction, styling choice, button layout, or component behavior is e
 2. **Design Continuity & Unification**: Always match established button sizes, typography scales, paddings, and interaction physics (e.g., standard action buttons, morphing brand toggles, navigation persistence).
 3. **Strict Scope Discipline**: Never make unauthorized aesthetic or functional assumptions. If in doubt, ask before modifying working features.
 
+---
+
+## 8. Accounting Nature Gating, Provenance Truth & Mapping Invariants (MANDATORY)
+
+1. **Balance Sheet Nature Gating**:
+   - Accounts must strictly map within their fundamental accounting nature (Liabilities/Equity <-> Liabilities/Equity, Assets <-> Assets, Income <-> Income, Expense <-> Expense).
+   - Under no circumstances may a Liability line (e.g., Lease Liability, Provision, Borrowing, Payable) be matched or suggested to an Asset account (e.g., Deposit to Related Party, Prepayments), and vice versa.
+2. **Provenance & Attribution Truth**:
+   - 100% honesty and accuracy in AI vs heuristic reporting.
+   - If an account is matched via semantic fallback rules because the Gemini LLM is offline, unconfigured, or timed out, it MUST be tagged and displayed as `Fallback Mechanism` (`HEURISTIC_FALLBACK`), never `LLM as a Judge` or `Gemini AI`.
+   - If resolved via canonical accounting rules, tag as `Deterministic Match` (`ACCOUNTING_SYNONYM` or `DIRECT_CODE_MATCH`).
+   - If approved by auditor, tag as `Auditor Verified Rule` (`USER_APPROVED_RULE`).
+3. **Step 2 Popover Zero-Scrollbar Constraint**:
+   - The provenance popover must be concise and compact, fitting comfortably within viewport height without internal vertical scrolling (<240px).
+   - Eliminate redundant narrative boilerplate text; present clear, high-density candidate cards (`Opt 1`, Account Code, Title, Confidence %).
+4. **Batch Approval Capability**:
+   - Provide an "Approve All" action for accounts that have proposed Level 0 candidates, allowing auditors to rapidly accept unambiguous suggestions while preserving true exceptions (`999999`) for manual review.
+
+
 

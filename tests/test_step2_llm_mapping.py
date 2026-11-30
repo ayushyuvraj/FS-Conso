@@ -214,3 +214,135 @@ def test_2025_intangible_assets_candidates_are_strictly_level_0():
     assert "110300" not in cand_codes
     for c_code in cand_codes:
         assert coa.get_item(c_code).is_level_0 is True
+
+
+def test_standard_accounting_synonyms_deterministic_resolution():
+    """Verifies that common trial balance lines resolve deterministically with high confidence without triggering HITL review."""
+    from fs_conso.agent.nodes import load_coa_for_company
+    coa = load_coa_for_company("c2")
+    engine = COAMappingEngine(coa)
+
+    test_lines = [
+        ("1035", "PF Payable", "L320601"),
+        ("1036", "Gratuity Provision", "L310401"),
+        ("1037", "Lease Liability Current", "L320201"),
+        ("1038", "Lease Liability Non Current", "L310201"),
+        ("1039", "Working Capital Loan", "L320102"),
+        ("1040", "Term Loan", "L310101"),
+        ("1041", "IC Loan Payable", "L310104"),
+        ("1043", "Deferred Tax Asset", "A110801")
+    ]
+
+    tb_rows = [RawTBRow(account_code=code, account_description=desc, amount=1000.0) for code, desc, _ in test_lines]
+    raw_tb = RawTrialBalance(entity_code="C2", period="31-Mar-2025", currency="INR", rows=tb_rows)
+
+    std_tb, decisions = engine.standardize_trial_balance(raw_tb, use_ai=False)
+    dec_map = {d.local_code: d for d in decisions}
+
+    for code, desc, expected_group in test_lines:
+        assert code in dec_map
+        d = dec_map[code]
+        assert d.group_code == expected_group
+        assert d.method == "ACCOUNTING_SYNONYM"
+        assert d.confidence >= 0.95
+        assert d.needs_review is False
+        assert d.is_ambiguous is False
+
+
+def test_nature_gating_prevents_cross_category_fallback():
+    """Verifies that balance sheet nature gating prevents Liabilities from mapping to Assets in fallback ranker."""
+    from fs_conso.agent.nodes import load_coa_for_company
+    coa = load_coa_for_company("c2")
+    engine = COAMappingEngine(coa)
+
+    # An unknown liability line that fallback must rank
+    unmapped = [("C2", "9901", "Unsecured bank borrowing payable")]
+    results = engine._fallback_semantic_ranking(unmapped)
+
+    assert "9901" in results
+    res = results["9901"]
+    assert res["method"] == "HEURISTIC_FALLBACK"
+    # Target item must be a liability (starts with L)
+    assert res["group_code"].startswith("L")
+    for cand in res["candidates"]:
+        assert cand["group_account_code"].startswith("L")
+
+
+def test_batch_resolve_hitl_endpoint(test_client):
+    """Verifies that /api/hitl/batch-resolve resolves all reviewable accounts with assigned Level 0 codes."""
+    test_client.post("/api/reset-baseline")
+
+    # Seed two pending decisions for entity A
+    d1 = MappingDecision(
+        local_code="8001",
+        local_description="Custom Factory Expense",
+        group_code="E510201",
+        group_description="Factory Consumables",
+        method="HEURISTIC_FALLBACK",
+        confidence=0.80,
+        needs_review=True,
+        entity_code="A",
+        currency="INR",
+        amount=50000.0,
+        level_0_code="E510201",
+        level_0_name="Factory Consumables",
+        is_ambiguous=False
+    )
+    d2 = MappingDecision(
+        local_code="8002",
+        local_description="Custom Office Supplies",
+        group_code="E520101",
+        group_description="Office Consumables",
+        method="HEURISTIC_FALLBACK",
+        confidence=0.82,
+        needs_review=True,
+        entity_code="A",
+        currency="INR",
+        amount=25000.0,
+        level_0_code="E520101",
+        level_0_name="Office Consumables",
+        is_ambiguous=False
+    )
+    # And one true unmapped exception (999999) which should NOT be resolved by batch resolve
+    d_unmapped = MappingDecision(
+        local_code="9999",
+        local_description="Mysterious Account",
+        group_code="999999",
+        group_description="Unmapped Account",
+        method="UNMAPPED_EXCEPTION",
+        confidence=0.0,
+        needs_review=True,
+        entity_code="A",
+        currency="INR",
+        amount=100.0,
+        level_0_code="999999",
+        level_0_name="Unmapped Account",
+        is_ambiguous=False
+    )
+
+    session.state.mapping_decisions = [d1, d2, d_unmapped]
+    session.state.hitl_pending_reviews = [
+        {"entity_code": "A", "local_code": "8001"},
+        {"entity_code": "A", "local_code": "8002"},
+        {"entity_code": "A", "local_code": "9999"}
+    ]
+
+    # Call batch-resolve for entity A
+    res = test_client.post("/api/hitl/batch-resolve", json={
+        "entity_code": "A",
+        "reasoning": "Batch approved by auditor"
+    })
+    assert res.status_code == 200
+    data = res.json()
+    assert data["success"] is True
+    assert data["resolved_count"] == 2
+    assert data["remaining_count"] == 1  # 999999 remains for human resolution
+
+    # Verify d1 and d2 are approved and converted to USER_APPROVED_RULE
+    updated_d1 = next(d for d in session.state.mapping_decisions if d.local_code == "8001")
+    assert updated_d1.needs_review is False
+    assert updated_d1.method == "USER_APPROVED_RULE"
+
+    updated_unmapped = next(d for d in session.state.mapping_decisions if d.local_code == "9999")
+    assert updated_unmapped.needs_review is True
+

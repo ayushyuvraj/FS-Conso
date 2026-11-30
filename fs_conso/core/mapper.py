@@ -21,7 +21,7 @@ class MappingDecision(BaseModel):
     local_description: str
     group_code: str
     group_description: str
-    method: str  # "HISTORICAL_RULE", "DIRECT_CODE_MATCH", "HEURISTIC_EXACT", "ACCOUNTING_SYNONYM", "GEMINI_AI", "MANUAL", "UNMAPPED_EXCEPTION"
+    method: str  # "HISTORICAL_RULE", "DIRECT_CODE_MATCH", "HEURISTIC_EXACT", "ACCOUNTING_SYNONYM", "GEMINI_AI", "HEURISTIC_FALLBACK", "USER_APPROVED_RULE", "MANUAL", "UNMAPPED_EXCEPTION"
     confidence: float = 1.0
     reasoning: Optional[str] = None
     needs_review: bool = False
@@ -49,7 +49,20 @@ ACCOUNTING_SYNONYMS = [
     # Intercompany Receivables / Payables / Loans
     (re.compile(r"intercompany\s*receivable|ic\s*rec|inter-company\s*receivable", re.IGNORECASE), "A120302", 0.95, "Matched Related Party / Intercompany Trade Receivable."),
     (re.compile(r"intercompany\s*payable|ic\s*pay|inter-company\s*payable", re.IGNORECASE), "L320401", 0.95, "Matched Related Party / Intercompany Trade Payable."),
-    (re.compile(r"intercompany\s*loan|ic\s*loan|loan\s*from\s*parent", re.IGNORECASE), "L310104", 0.95, "Matched Intercompany / Related Party Borrowing line."),
+    (re.compile(r"intercompany\s*loan(\s*payable)?|ic\s*loan(\s*payable)?|loan\s*from\s*(parent|related\s*part(y|ies))", re.IGNORECASE), "L310104", 0.98, "Matched Inter-corporate Deposits from Related Parties standard Group COA."),
+    # Lease Liabilities (Strict Level 0 Leaf Accounts)
+    (re.compile(r"lease\s*liabilit(y|ies).*non.*current", re.IGNORECASE), "L310201", 0.98, "Matched Lease Liabilities - Non-Current standard Group COA."),
+    (re.compile(r"lease\s*liabilit(y|ies).*current|lease\s*liabilit(y|ies)", re.IGNORECASE), "L320201", 0.98, "Matched Lease Liabilities - Current standard Group COA."),
+    # Statutory & Employee Dues
+    (re.compile(r"\bpf\s*payable\b|provident\s*fund\s*payable|statutory\s*dues(\s*payable)?", re.IGNORECASE), "L320601", 0.98, "Matched Statutory Dues Payable standard Group COA."),
+    (re.compile(r"gratuity(\s*provision)?.*non.*current|gratuity\s*provision", re.IGNORECASE), "L310401", 0.98, "Matched Provision for Gratuity - Non-Current standard Group COA."),
+    (re.compile(r"gratuity(\s*provision)?.*current", re.IGNORECASE), "L320501", 0.98, "Matched Provision for Gratuity - Current standard Group COA."),
+    # Borrowings & Loans
+    (re.compile(r"working\s*capital\s*loan|cash\s*credit|cc\s*loan", re.IGNORECASE), "L320102", 0.98, "Matched Working Capital Loan from Bank standard Group COA."),
+    (re.compile(r"term\s*loan|bank\s*term\s*loan", re.IGNORECASE), "L310101", 0.98, "Matched Term Loans from Banks standard Group COA."),
+    # Deferred Taxes
+    (re.compile(r"deferred\s*tax\s*(asset|net)", re.IGNORECASE), "A110801", 0.98, "Matched Deferred Tax Asset, Net standard Group COA."),
+    (re.compile(r"deferred\s*tax\s*(liability|provision)", re.IGNORECASE), "L310501", 0.98, "Matched Deferred Tax Liability, Net standard Group COA."),
     # Revenue lines
     (re.compile(r"patient\s*healthcare\s*revenue|hospital\s*services|healthcare\s*revenue|hospital\s*revenue", re.IGNORECASE), "I410101", 0.95, "Matched Hospital / Healthcare Services operating revenue."),
     (re.compile(r"diagnostic\s*scan\s*revenue|diagnostic\s*revenue|scan\s*revenue", re.IGNORECASE), "I410101", 0.95, "Matched Diagnostic Healthcare Services revenue."),
@@ -113,6 +126,32 @@ class COAMappingEngine:
                 sections.append(f"### {cat_name} LEVEL 0 ACCOUNTS:\n" + "\n".join(items))
         return "\n\n".join(sections)
 
+    @staticmethod
+    def _detect_accounting_nature(desc_norm: str) -> Optional[str]:
+        """Infers primary accounting nature from account description tokens to prevent invalid cross-category mappings."""
+        liability_keywords = ["liability", "liabilities", "payable", "payables", "borrowing", "borrowings", "provision", "provisions", "dues", "creditor", "creditors", "loan from"]
+        asset_keywords = ["asset", "assets", "receivable", "receivables", "debtor", "debtors", "cash", "bank", "deposit to", "prepaid", "advance", "advances", "inventor", "stock", "equipment", "plant", "machinery", "building", "land", "cwip"]
+        equity_keywords = ["equity", "share capital", "reserve", "surplus", "retained earning"]
+        income_keywords = ["revenue", "sales", "income", "turnover", "fees earned"]
+        expense_keywords = ["expense", "expenses", "cost", "costs", "salary", "salaries", "wages", "depreciation", "amortisation", "interest on", "purchases", "consumed"]
+
+        for kw in liability_keywords:
+            if kw in desc_norm:
+                return "LIABILITY"
+        for kw in equity_keywords:
+            if kw in desc_norm:
+                return "EQUITY"
+        for kw in asset_keywords:
+            if kw in desc_norm:
+                return "ASSET"
+        for kw in income_keywords:
+            if kw in desc_norm:
+                return "INCOME"
+        for kw in expense_keywords:
+            if kw in desc_norm:
+                return "EXPENSE"
+        return None
+
     def _fallback_semantic_ranking(
         self,
         unmapped_rows: List[Tuple[str, str, str]]
@@ -124,9 +163,23 @@ class COAMappingEngine:
         for ent, code, desc in unmapped_rows:
             desc_norm = re.sub(r"[^a-zA-Z0-9\s]", " ", desc.lower()).strip()
             desc_tokens = set(desc_norm.split())
+            detected_nature = self._detect_accounting_nature(desc_norm)
 
             candidates_scored = []
             for item in self.coa.get_level_0_items():
+                item_cat = (item.account_type.value if hasattr(item.account_type, 'value') else str(item.account_type)).upper()
+                # Nature gating: prevent cross-classification (e.g. Liability matching an Asset deposit)
+                if detected_nature == "LIABILITY" and item_cat not in ("LIABILITY", "EQUITY"):
+                    continue
+                if detected_nature == "ASSET" and item_cat != "ASSET":
+                    continue
+                if detected_nature == "EQUITY" and item_cat not in ("EQUITY", "LIABILITY"):
+                    continue
+                if detected_nature == "INCOME" and item_cat != "INCOME":
+                    continue
+                if detected_nature == "EXPENSE" and item_cat != "EXPENSE":
+                    continue
+
                 name_norm = re.sub(r"[^a-zA-Z0-9\s]", " ", item.account_name.lower()).strip()
                 name_tokens = set(name_norm.split())
                 l0_norm = re.sub(r"[^a-zA-Z0-9\s]", " ", (item.level_0_account or "").lower()).strip()
@@ -148,21 +201,27 @@ class COAMappingEngine:
                         score += 0.20
 
                 if score > 0.15:
-                    conf = min(0.96, round(0.55 + min(score, 1.0) * 0.40, 2))
-                    candidates_scored.append((conf, item))
+                    candidates_scored.append((score, item))
 
             candidates_scored.sort(key=lambda x: x[0], reverse=True)
             top_candidates = []
             seen_codes = set()
-            for conf, item in candidates_scored:
+            for rank_idx, (raw_score, item) in enumerate(candidates_scored):
                 if item.account_code not in seen_codes:
                     seen_codes.add(item.account_code)
+                    if rank_idx == 0:
+                        conf = min(0.96, round(0.60 + min(raw_score, 1.0) * 0.35, 2))
+                    elif rank_idx == 1:
+                        conf = round(top_candidates[0]["confidence"] * 0.72, 2)
+                    else:
+                        conf = round(top_candidates[0]["confidence"] * 0.50, 2)
+
                     top_candidates.append({
                         "group_account_code": item.account_code,
                         "group_account_name": item.account_name,
                         "level_0_account": item.level_0_account or item.account_name,
                         "confidence": conf,
-                        "reasoning": f"Semantic alignment with Level 0 Group COA item '{item.account_name}' ({int(conf*100)}% match)."
+                        "reasoning": f"Inferred via semantic fallback mechanism ({int(conf*100)}% match)."
                     })
                     if len(top_candidates) >= 3:
                         break
@@ -173,14 +232,16 @@ class COAMappingEngine:
                     "group_code": top["group_account_code"],
                     "confidence": top["confidence"],
                     "reasoning": top["reasoning"],
-                    "candidates": top_candidates
+                    "candidates": top_candidates,
+                    "method": "HEURISTIC_FALLBACK"
                 }
             else:
                 results[code] = {
                     "group_code": "999999",
                     "confidence": 0.0,
                     "reasoning": "No candidate match found; flagged for user resolution.",
-                    "candidates": []
+                    "candidates": [],
+                    "method": "UNMAPPED_EXCEPTION"
                 }
         return results
 
@@ -296,7 +357,8 @@ Your role is to act as an expert accounting judge to standardize subsidiary and 
                             "group_code": top.get("group_account_code"),
                             "confidence": float(top.get("confidence", 0.90)),
                             "reasoning": top.get("reasoning", "Inferred via Gemini LLM judge."),
-                            "candidates": valid_l0_matches
+                            "candidates": valid_l0_matches,
+                            "method": "GEMINI_AI"
                         }
         except Exception as exc:
             logger.warning(f"Gemini LLM mapping batch call failed, using intelligent semantic fallback: {exc}")
@@ -434,17 +496,18 @@ Your role is to act as an expert accounting judge to standardize subsidiary and 
                         if self.coa.get_item(c.get("group_account_code", "")) and self.coa.get_item(c.get("group_account_code", "")).is_level_0
                     ]
 
+                    ai_method = ai_entry.get("method", "GEMINI_AI") if isinstance(ai_entry, dict) else "GEMINI_AI"
                     if ai_code and self.coa.get_item(ai_code) and self.coa.get_item(ai_code).is_level_0:
                         target_item = self.coa.get_item(ai_code)
-                        method = "GEMINI_AI"
+                        method = ai_method
                         confidence = ai_conf
                         reasoning = ai_reas
                     elif candidates:
                         top_cand = candidates[0]
                         target_item = self.coa.get_item(top_cand["group_account_code"])
-                        method = "GEMINI_AI"
+                        method = ai_method
                         confidence = float(top_cand.get("confidence", 0.90))
-                        reasoning = top_cand.get("reasoning", "Inferred via Gemini LLM judge.")
+                        reasoning = top_cand.get("reasoning", "Inferred via semantic fallback mechanism.")
             elif target_item is not None:
                 # Deterministic match: populate a single candidate option
                 candidates = [{
@@ -473,11 +536,14 @@ Your role is to act as an expert accounting judge to standardize subsidiary and 
 
                 # Check threshold and ambiguity rules
                 threshold = config.ai_confidence_threshold
-                if method == "GEMINI_AI" and candidates:
-                    # Ambiguity rule: if 2 or 3 candidate options are above or near threshold
+                if method in ("GEMINI_AI", "HEURISTIC_FALLBACK") and candidates:
+                    # Ambiguity rule: only trigger if candidate 1 and candidate 2 are closely tied
                     high_conf_candidates = [c for c in candidates if float(c.get("confidence", 0.0)) >= threshold]
                     if len(high_conf_candidates) >= 2:
-                        is_ambiguous = True
+                        c1 = float(candidates[0].get("confidence", 0.0))
+                        c2 = float(candidates[1].get("confidence", 0.0))
+                        if (c1 - c2) <= 0.08:
+                            is_ambiguous = True
                     elif len(candidates) >= 2:
                         c1 = float(candidates[0].get("confidence", 0.0))
                         c2 = float(candidates[1].get("confidence", 0.0))
@@ -486,13 +552,13 @@ Your role is to act as an expert accounting judge to standardize subsidiary and 
 
                     if is_ambiguous:
                         needs_rev = True
-                        reasoning = f"Ambiguous AI Match: {len(candidates)} probable options near threshold ({int(threshold*100)}%). Auditor review required."
+                        reasoning = f"Ambiguous Candidate Match: {len(candidates)} probable options near threshold ({int(threshold*100)}%). Auditor review required."
                     elif confidence < threshold:
                         needs_rev = True
-                        reasoning = f"AI confidence ({int(confidence*100)}%) is below required threshold ({int(threshold*100)}%)."
+                        reasoning = f"Confidence ({int(confidence*100)}%) is below required threshold ({int(threshold*100)}%)."
                     else:
                         needs_rev = False
-                elif method in ("DIRECT_CODE_MATCH", "HISTORICAL_RULE", "USER_APPROVED_RULE"):
+                elif method in ("DIRECT_CODE_MATCH", "HISTORICAL_RULE", "USER_APPROVED_RULE", "ACCOUNTING_SYNONYM"):
                     needs_rev = False
                 else:
                     needs_rev = confidence < threshold

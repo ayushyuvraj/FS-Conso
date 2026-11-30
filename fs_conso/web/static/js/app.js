@@ -4104,9 +4104,21 @@ function renderStep2(el) {
                 </div>
             </div>
 
-            <!-- 2. Dynamic Entity Tabs Bar -->
-            <div class="flex items-center space-x-2 border-b border-slate-200 pb-2.5 overflow-x-auto select-none">
-                ${tabsHtml}
+            <!-- 2. Dynamic Entity Tabs Bar & Approve All Action -->
+            <div class="flex items-center justify-between border-b border-slate-200 pb-2.5 gap-2">
+                <div class="flex items-center space-x-2 overflow-x-auto select-none">
+                    ${tabsHtml}
+                </div>
+                <div class="flex items-center space-x-2 shrink-0 pl-2">
+                    <button id="btn-approve-all-entity" onclick="approveAllMappedAccountsForActiveEntity()"
+                        class="h-7 px-2.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-[11px] font-semibold flex items-center space-x-1.5 transition btn-tactile cursor-pointer shadow-2xs select-none"
+                        title="Approve all proposed mappings with assigned Level 0 accounts for this entity">
+                        <svg class="w-3.5 h-3.5 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
+                        </svg>
+                        <span>Approve All</span>
+                    </button>
+                </div>
             </div>
 
             <!-- 3. High-Density Financial Ledger Table with Clickable Column Sorting -->
@@ -4316,6 +4328,44 @@ function renderStep2TableRows(tbody) {
 // Step 2 Unified In-Place Approval & Scroll Position Retention
 // -------------------------------------------------------------
 
+async function approveAllMappedAccountsForActiveEntity() {
+    const ent = activeStep2Entity;
+    if (!ent) return;
+
+    const ms = getMappingsForEntity(ent);
+    const pendingWithAssignedCode = ms.filter(m => m.needs_review && m.group_code && m.group_code !== '999999');
+
+    if (pendingWithAssignedCode.length === 0) {
+        showToast("Nothing to Approve", "No pending review accounts with assigned candidates found for this entity.", "info");
+        return;
+    }
+
+    try {
+        showToast("Approving Mappings", `Approving ${pendingWithAssignedCode.length} accounts for ${ent}...`, "info");
+        const res = await fetch('/api/hitl/batch-resolve', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                entity_code: ent,
+                reasoning: "Auditor batch-approved all proposed mappings"
+            })
+        });
+        const data = await res.json();
+        if (res.ok && data.success) {
+            showToast("Approved All", `Approved ${data.resolved_count || pendingWithAssignedCode.length} accounts for ${ent}.`, "success");
+            await fetchStatus();
+            await loadPipelineData();
+            const container = document.getElementById("step-content");
+            if (container) renderStep2(container);
+            renderStepperState();
+        } else {
+            showToast("Batch Approve Failed", data.detail || "Unable to batch approve.", "error");
+        }
+    } catch (err) {
+        showToast("Error", "Batch approve error: " + err, "error");
+    }
+}
+
 async function approveMappingItem(entityCode, localCode, groupCode, l0Name, reasoning) {
     if (!groupCode || groupCode === '999999') {
         showToast("Cannot Accept", "No candidate option selected to approve.", "warning");
@@ -4469,87 +4519,51 @@ function openCandidatePopover(event, entityCode, localCode) {
     const threshold = Math.round((appStatus && appStatus.ai_confidence_threshold ? appStatus.ai_confidence_threshold : 0.85) * 100);
     const method = m.method || (m.needs_review ? 'UNMAPPED_EXCEPTION' : 'DIRECT_CODE_MATCH');
     const isGemini = method === 'GEMINI_AI';
+    const isFallback = method === 'HEURISTIC_FALLBACK';
     const confPct = Math.round((m.confidence || 0) * 100);
 
     let methodBadgeHtml = '';
     let methodExplainHtml = '';
 
     if (isGemini) {
-        methodBadgeHtml = `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200">Gemini LLM Judge</span>`;
+        methodBadgeHtml = `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200">LLM as a Judge</span>`;
         methodExplainHtml = `
-            <div class="p-2.5 rounded-lg bg-purple-50/70 border border-purple-200/60 mb-2">
-                <div class="flex items-center space-x-1.5 text-purple-900 font-semibold mb-1">
-                    <svg class="w-3.5 h-3.5 text-purple-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-                    <span>LLM Multi-Candidate Reasoning</span>
-                </div>
-                <p class="text-[11px] text-purple-800 leading-relaxed">
-                    This account could not be classified deterministically by direct GL code or accounting rules. It was routed to the Gemini AI Agentic Brain to evaluate against the Group Master Chart of Accounts.
-                </p>
+            <div class="px-2 py-1 rounded bg-purple-50/80 border border-purple-200/70 text-[10px] text-purple-900 font-medium mb-1.5 flex items-center space-x-1.5">
+                <svg class="w-3 h-3 text-purple-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                <span>Ranked leaf Level 0 candidates evaluated by Gemini LLM.</span>
             </div>
         `;
-    } else if (method === 'DIRECT_CODE_MATCH') {
+    } else if (isFallback) {
+        methodBadgeHtml = `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">Fallback Mechanism</span>`;
+        methodExplainHtml = `
+            <div class="px-2 py-1 rounded bg-amber-50/80 border border-amber-200/80 text-[10px] text-amber-900 font-medium mb-1.5 flex items-center space-x-1.5">
+                <svg class="w-3 h-3 text-amber-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
+                <span>Semantic accounting fallback rules (LLM offline/unavailable).</span>
+            </div>
+        `;
+    } else if (method === 'DIRECT_CODE_MATCH' || method === 'HEURISTIC_EXACT' || method === 'ACCOUNTING_SYNONYM') {
+        const synLabel = method === 'ACCOUNTING_SYNONYM' ? 'Accounting Synonym' : (method === 'HEURISTIC_EXACT' ? 'Exact Title Match' : 'GL Code Match');
         methodBadgeHtml = `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">Deterministic Match</span>`;
         methodExplainHtml = `
-            <div class="p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200/60 mb-2">
-                <div class="flex items-center space-x-1.5 text-emerald-900 font-semibold mb-1">
-                    <svg class="w-3.5 h-3.5 text-emerald-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-                    <span>Deterministic: Direct GL Code Match</span>
-                </div>
-                <p class="text-[11px] text-emerald-800 leading-relaxed">
-                    Local GL Account Code matches an existing standard account in the Group COA directly (Confidence: 100%, above threshold). <strong>Not routed to LLM.</strong>
-                </p>
-            </div>
-        `;
-    } else if (method === 'HEURISTIC_EXACT') {
-        methodBadgeHtml = `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">Deterministic Match</span>`;
-        methodExplainHtml = `
-            <div class="p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200/60 mb-2">
-                <div class="flex items-center space-x-1.5 text-emerald-900 font-semibold mb-1">
-                    <svg class="w-3.5 h-3.5 text-emerald-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-                    <span>Deterministic: Exact Description Match</span>
-                </div>
-                <p class="text-[11px] text-emerald-800 leading-relaxed">
-                    Account description matched standard Group COA title (Confidence: ${confPct}%, above threshold). <strong>Not routed to LLM.</strong>
-                </p>
-            </div>
-        `;
-    } else if (method === 'ACCOUNTING_SYNONYM') {
-        methodBadgeHtml = `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-800 border border-blue-200">Deterministic Rule</span>`;
-        methodExplainHtml = `
-            <div class="p-2.5 rounded-lg bg-blue-50/70 border border-blue-200/60 mb-2">
-                <div class="flex items-center space-x-1.5 text-blue-900 font-semibold mb-1">
-                    <svg class="w-3.5 h-3.5 text-blue-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-                    <span>Deterministic: Accounting Synonym Rule</span>
-                </div>
-                <p class="text-[11px] text-blue-800 leading-relaxed">
-                    Matched deterministically via canonical IND AS / IFRS accounting synonym rules (Confidence: ${confPct}%, above threshold). <strong>Not routed to LLM.</strong>
-                </p>
+            <div class="px-2 py-1 rounded bg-emerald-50/80 border border-emerald-200/70 text-[10px] text-emerald-900 font-medium mb-1.5 flex items-center space-x-1.5">
+                <svg class="w-3 h-3 text-emerald-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                <span>Matched deterministically via canonical Group COA rules (${synLabel}).</span>
             </div>
         `;
     } else if (method === 'HISTORICAL_RULE' || method === 'USER_APPROVED_RULE') {
         methodBadgeHtml = `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200">Auditor Verified Rule</span>`;
         methodExplainHtml = `
-            <div class="p-2.5 rounded-lg bg-indigo-50/70 border border-indigo-200/60 mb-2">
-                <div class="flex items-center space-x-1.5 text-indigo-900 font-semibold mb-1">
-                    <svg class="w-3.5 h-3.5 text-indigo-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
-                    <span>Auditor Approved in Learning Memory</span>
-                </div>
-                <p class="text-[11px] text-indigo-800 leading-relaxed">
-                    Retrieved from verified historical mapping memory (Confidence: 100%). <strong>Not routed to LLM.</strong>
-                </p>
+            <div class="px-2 py-1 rounded bg-indigo-50/80 border border-indigo-200/70 text-[10px] text-indigo-900 font-medium mb-1.5 flex items-center space-x-1.5">
+                <svg class="w-3 h-3 text-indigo-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
+                <span>Approved in learning memory (Confidence: 100%).</span>
             </div>
         `;
     } else {
         methodBadgeHtml = `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">Review Required</span>`;
         methodExplainHtml = `
-            <div class="p-2.5 rounded-lg bg-amber-50/70 border border-amber-200/60 mb-2">
-                <div class="flex items-center space-x-1.5 text-amber-900 font-semibold mb-1">
-                    <svg class="w-3.5 h-3.5 text-amber-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
-                    <span>Manual Mapping Required</span>
-                </div>
-                <p class="text-[11px] text-amber-800 leading-relaxed">
-                    Account confidence (${confPct}%) is below the configured threshold (${threshold}%). Please select or confirm an appropriate Level 0 account.
-                </p>
+            <div class="px-2 py-1 rounded bg-amber-50/80 border border-amber-200/70 text-[10px] text-amber-900 font-medium mb-1.5 flex items-center space-x-1.5">
+                <svg class="w-3 h-3 text-amber-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
+                <span>Manual mapping required by auditor.</span>
             </div>
         `;
     }
@@ -4559,17 +4573,14 @@ function openCandidatePopover(event, entityCode, localCode) {
     let optionsHtml = '';
     if (candidates.length === 0) {
         optionsHtml = `
-            <div class="p-3 rounded-lg border border-slate-100 bg-white">
-                <div class="flex items-center justify-between mb-1">
-                    <span class="font-mono font-bold text-slate-800 text-xs">${escapeHtml(m.group_code || 'Unmapped')}</span>
-                    <span class="font-mono font-bold text-[11px] px-1.5 py-0.5 rounded border ${confPct >= threshold ? 'bg-emerald-100 text-emerald-800 border-emerald-200' : 'bg-amber-100 text-amber-800 border-amber-200'}">
-                        ${confPct}%
-                    </span>
+            <div class="py-1 px-2 rounded border border-slate-200 bg-white flex items-center justify-between">
+                <div class="truncate pr-2">
+                    <span class="font-mono font-bold text-slate-800 text-[11px] mr-1.5">${escapeHtml(m.group_code || 'Unmapped')}</span>
+                    <span class="font-medium text-slate-800 text-[11px]">${escapeHtml(m.level_0_name || m.group_description || 'Standard Account')}</span>
                 </div>
-                <div class="font-medium text-slate-900 text-xs mb-1 truncate">
-                    ${escapeHtml(m.level_0_name || m.group_description || 'Standard Account')}
-                </div>
-                <p class="text-[11px] text-slate-500 italic">${escapeHtml(m.reasoning || 'Standard classification')}</p>
+                <span class="font-mono font-bold text-[10px] px-1.5 py-0.2 rounded border shrink-0 ${confPct >= threshold ? 'bg-emerald-100 text-emerald-800 border-emerald-200' : 'bg-amber-100 text-amber-800 border-amber-200'}">
+                    ${confPct}%
+                </span>
             </div>
         `;
     } else {
@@ -4580,57 +4591,49 @@ function openCandidatePopover(event, entityCode, localCode) {
 
             return `
                 <div onclick="approveMappingItem('${escapeHtml(entityCode)}', '${escapeHtml(localCode)}', '${escapeHtml(c.group_account_code)}', '${escapeHtml(c.level_0_account || c.group_account_name)}', 'Auditor selected candidate option ${i + 1}'); document.getElementById('step2-candidate-popover').classList.add('hidden');"
-                    class="p-2.5 rounded-lg border transition cursor-pointer select-none ${isSelected
-                    ? 'bg-blue-50/70 border-kpmg-blue/40 shadow-xs'
-                    : 'bg-white border-slate-100 hover:bg-slate-50/90 hover:border-slate-300'
+                    class="py-1 px-2 rounded border transition cursor-pointer select-none flex items-center justify-between gap-1.5 ${isSelected
+                    ? 'bg-blue-50/80 border-kpmg-blue/50 shadow-2xs'
+                    : 'bg-white border-slate-200 hover:bg-slate-50 hover:border-slate-300'
                 }">
-                    <div class="flex items-center justify-between mb-1">
-                        <div class="flex items-center space-x-1.5 truncate">
-                            <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Option ${i + 1}</span>
-                            <span class="font-mono font-bold text-slate-800 text-xs">${escapeHtml(c.group_account_code)}</span>
-                            ${isSelected ? '<span class="text-[10px] font-bold text-kpmg-blue px-1.5 py-0.2 bg-blue-100 rounded">Current</span>' : ''}
-                        </div>
-                        <span class="font-mono font-bold text-[11px] px-1.5 py-0.5 rounded border ${confBadgeColor}">
-                            ${cPct}%
-                        </span>
+                    <div class="flex items-center space-x-1.5 truncate min-w-0">
+                        <span class="text-[9px] font-bold uppercase tracking-wider text-slate-400 shrink-0">Opt ${i + 1}</span>
+                        <span class="font-mono font-bold text-slate-800 text-[11px] shrink-0">${escapeHtml(c.group_account_code)}</span>
+                        <span class="font-medium text-slate-800 text-[11px] truncate" title="${escapeHtml(c.level_0_account || c.group_account_name)}">${escapeHtml(c.level_0_account || c.group_account_name)}</span>
+                        ${isSelected ? '<span class="text-[9px] font-bold text-kpmg-blue px-1 py-0.1 bg-blue-100 rounded shrink-0">Current</span>' : ''}
                     </div>
-                    <div class="font-medium text-slate-900 text-xs mb-1 truncate">
-                        ${escapeHtml(c.level_0_account || c.group_account_name)}
-                    </div>
-                    ${c.reasoning
-                    ? `<p class="text-[11px] text-slate-500 italic line-clamp-2 leading-tight">${escapeHtml(c.reasoning)}</p>`
-                    : ''
-                }
+                    <span class="font-mono font-bold text-[10px] px-1.5 py-0.2 rounded border shrink-0 ${confBadgeColor}">
+                        ${cPct}%
+                    </span>
                 </div>
             `;
         }).join("");
     }
 
     popover.innerHTML = `
-        <div class="p-3 bg-slate-50/90 border-b border-slate-200 flex items-center justify-between">
+        <div class="px-2.5 py-2 bg-slate-50/90 border-b border-slate-200 flex items-center justify-between">
             <div class="truncate pr-2">
-                <div class="flex items-center space-x-2 mb-0.5">
+                <div class="flex items-center space-x-1.5 mb-0.5">
                     ${methodBadgeHtml}
-                    <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Account Provenance</span>
+                    <span class="text-[9px] font-bold uppercase tracking-wider text-slate-400">Provenance</span>
                 </div>
                 <div class="font-bold text-xs text-kpmg-navy truncate">${escapeHtml(m.local_code)} - ${escapeHtml(m.local_description)}</div>
             </div>
-            <button onclick="document.getElementById('step2-candidate-popover').classList.add('hidden')" class="text-slate-400 hover:text-slate-600 p-1 cursor-pointer">
+            <button onclick="document.getElementById('step2-candidate-popover').classList.add('hidden')" class="text-slate-400 hover:text-slate-600 p-0.5 cursor-pointer">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
             </button>
         </div>
-        <div class="p-3 max-h-80 overflow-y-auto">
+        <div class="p-2">
             ${methodExplainHtml}
-            <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
-                ${isGemini ? 'Ranked AI Candidates' : 'Assigned Mapping'}
+            <div class="text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                ${isGemini ? 'Ranked AI Candidates' : (isFallback ? 'Probable Fallback Candidates' : 'Assigned Mapping')}
             </div>
-            <div class="space-y-1.5">
+            <div class="space-y-1">
                 ${optionsHtml}
             </div>
-        </div>
-        <div class="p-2 bg-slate-50 border-t border-slate-100 text-[10px] text-slate-400 flex items-center justify-between">
-            <span>${isGemini ? 'Click any candidate option to select & approve' : 'Account mapped & verified'}</span>
-            <span class="font-mono">Threshold: ${threshold}%</span>
+            <div class="flex items-center justify-between text-[9px] text-slate-400 mt-1.5 pt-1 border-t border-slate-100">
+                <span>Click any candidate to select</span>
+                <span class="font-mono">Threshold: ${threshold}%</span>
+            </div>
         </div>
     `;
 

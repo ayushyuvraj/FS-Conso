@@ -1262,6 +1262,10 @@ class HITLResolveRequest(BaseModel):
     group_code: str
     reasoning: Optional[str] = "User approved in HITL workbench"
 
+class HITLBatchResolveRequest(BaseModel):
+    entity_code: Optional[str] = None
+    reasoning: Optional[str] = "Batch approved by auditor"
+
 @app.get("/api/hitl/pending")
 async def get_hitl_pending():
     """Returns items needing Human-in-the-Loop review & learning memory suggestions."""
@@ -1340,6 +1344,70 @@ async def resolve_hitl_item(req: HITLResolveRequest):
         "resolved_code": req.group_code,
         "resolved_name": resolved_item.account_name if resolved_item else req.group_code,
         "level_0_name": (resolved_item.level_0_account or resolved_item.account_name) if resolved_item else req.group_code
+    }
+
+@app.post("/api/hitl/batch-resolve")
+async def batch_resolve_hitl(req: HITLBatchResolveRequest):
+    """Batch approves all candidate-assigned mappings for an entity or all entities."""
+    prof = company_manager.get_company(session.active_company_id)
+    resolved_count = 0
+
+    from fs_conso.core.mapper import COAMappingEngine
+
+    async with pipeline_lock:
+        if session.state:
+            ent_upper = req.entity_code.strip().upper() if req.entity_code else None
+            for d in session.state.mapping_decisions:
+                # Filter by entity if provided
+                if ent_upper and d.entity_code and d.entity_code.strip().upper() != ent_upper:
+                    continue
+                # Only approve items that have an assigned Level 0 code and are not unmapped exceptions
+                if d.needs_review and d.group_code and d.group_code != "999999":
+                    d.needs_review = False
+                    d.is_ambiguous = False
+                    d.confidence = max(d.confidence, 0.95)
+                    d.method = "USER_APPROVED_RULE"
+                    d.reasoning = req.reasoning or "Batch approved by auditor"
+                    resolved_count += 1
+
+                    if prof and d.entity_code:
+                        prof.add_mapping(d.entity_code, d.local_code, d.group_code)
+                    if d.entity_code:
+                        COAMappingEngine._global_decision_cache[(d.entity_code, d.local_code)] = (
+                            d.group_code, 1.0, "USER_APPROVED_RULE", d.reasoning
+                        )
+
+            if prof and resolved_count > 0:
+                company_manager.save_company(prof)
+
+            # Synchronize hitl_pending_reviews list
+            if ent_upper:
+                session.state.hitl_pending_reviews = [
+                    r for r in session.state.hitl_pending_reviews
+                    if (r.get("entity_code") and r.get("entity_code").strip().upper() != ent_upper)
+                ]
+            else:
+                session.state.hitl_pending_reviews = []
+
+            # Unblock step 2 if all reviews resolved
+            if not any(d.needs_review for d in session.state.mapping_decisions):
+                session.state.halted_node = None
+                session.state.is_blocked = False
+                session.state.error_message = None
+                session.state.remediation_items = []
+                if 2 not in session.state.completed_steps:
+                    session.state.completed_steps.append(2)
+                session.state.current_step = max(session.state.current_step, 3)
+
+            if session.active_company_id and session.active_run_id and session.state:
+                run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
+
+    remaining_reviews = sum(1 for d in session.state.mapping_decisions if d.needs_review) if session.state else 0
+    return {
+        "success": True,
+        "resolved_count": resolved_count,
+        "remaining_count": remaining_reviews,
+        "message": f"Successfully approved {resolved_count} accounts."
     }
 
 # 5. Production-Hardened File Upload Endpoint

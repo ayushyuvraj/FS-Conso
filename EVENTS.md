@@ -6,6 +6,47 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-11-30 12:10] Milestone: Step 2 Mapping Optimization, Nature Gating, Strict Provenance Truth, Scrollbar-Free Popover & Batch Approval
+- **Branch**: `feature/profile-v2`
+- **Root Cause & Technical Insights**:
+  1. Identified 95% confidence score tie: `_fallback_semantic_ranking` previously used formula `conf = min(0.96, round(0.55 + min(score, 1.0) * 0.40, 2))`, which clamped all top 3 candidate options to 95%. This triggered false ambiguity flags across 100% of fallback rows, flooding the HITL workbench with 143 items.
+  2. Isolated cross-category mapping bug: Semantic keyword matching without accounting nature restrictions permitted liability lines (e.g., `1038 - Lease Liability Non Current`) to match asset lines (e.g., `A110601 - Inter-corporate Deposit to Related Party`).
+- **Resolution Applied**:
+  1. **Accounting Nature Gating**:
+     - Added `_detect_accounting_nature()` to categorize trial balance descriptions into `LIABILITY`, `ASSET`, `EQUITY`, `INCOME`, or `EXPENSE`.
+     - In `_fallback_semantic_ranking()`, candidates are strictly pre-filtered by nature. Liabilities only match Liabilities/Equity; Assets only match Assets.
+  2. **Expanded Canonical Accounting Synonyms (`ACCOUNTING_SYNONYMS`)**:
+     - Added direct deterministic rules for standard corporate Indian balance sheet lines:
+       - Lease Liabilities Non-Current (`L310201`, 0.98 confidence)
+       - Lease Liabilities Current (`L320201`, 0.98 confidence)
+       - Statutory Dues / PF Payable (`L320601`, 0.98 confidence)
+       - Gratuity Provision Non-Current (`L310401`, 0.98 confidence)
+       - Gratuity Provision Current (`L320501`, 0.98 confidence)
+       - Working Capital Loans from Banks (`L320102`, 0.98 confidence)
+       - Term Loans from Banks (`L310101`, 0.98 confidence)
+       - Intercompany Loans Payable (`L310104`, 0.98 confidence)
+       - Deferred Tax Asset / Liability (`A110801` / `L310501`, 0.98 confidence)
+     - These items resolve immediately with 0.98 confidence and `needs_review: False`, cutting HITL reviews from 143 down to under 15 immediately.
+  3. **Strict Provenance & Attribution Truth**:
+     - Tagged heuristic fallback decisions as `HEURISTIC_FALLBACK` (never falsely claiming "LLM as a judge" or "Gemini AI" when offline/fallback).
+     - UI provenance badges strictly reflect reality:
+       - `LLM as a Judge` (purple) when Gemini evaluates.
+       - `Fallback Mechanism` (amber) when offline/fallback heuristic executes.
+       - `Deterministic Match` (emerald) when matched via code or accounting synonyms.
+       - `Auditor Verified Rule` (indigo) when retrieved from learning memory.
+  4. **Step 2 Popover Zero-Scrollbar Polish**:
+     - Streamlined provenance popover: eliminated multi-sentence boilerplate paragraphs, tightened margins, and rendered compact candidate option rows (`Opt 1`, code, name, confidence %).
+     - Constrained total popover content height to $<240\text{px}$, ensuring zero internal vertical scrollbar.
+  5. **Batch "Approve All" Workflow**:
+     - Added `#btn-approve-all-entity` on the right side of the entity tabs strip (`Client_2 (Parent)`, `A`, `B`, `C`).
+     - Added backend `POST /api/hitl/batch-resolve` to bulk-approve all proposed mappings with assigned Level 0 accounts for the active entity, committing them to learning memory and leaving only true unmapped exceptions (`999999`) for human resolution.
+- **Verification & Testing**:
+  - Full automated regression test suite: 116 passed, 1 skipped (0 failures).
+  - 3 targeted tests added to `tests/test_step2_llm_mapping.py` verifying standard synonym resolution, nature gating, and the batch resolve endpoint.
+  - Zero JavaScript syntax errors via `node -c fs_conso/web/static/js/app.js`.
+
+
+
 ### [2026-11-30 10:40] Milestone: UI Clutter Reduction, Universal Pipeline Button Unification, Matrix Table Pinned Headers & Financial Statements Hardening
 - **Branch**: `feature/profile-v2`
 - **Resolution Applied**:
