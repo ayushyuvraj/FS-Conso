@@ -24,8 +24,11 @@ class RunSummary(BaseModel):
     reporting_currency: str
     current_step: int = 1
     completed_steps: List[int] = Field(default_factory=list)
-    status: str = "IN_PROGRESS"  # "IN_PROGRESS", "HALTED", "COMPLETED"
+    status: str = "IN_PROGRESS"  # "IN_PROGRESS", "HALTED", "COMPLETED", "FINALIZED"
     is_completed: bool = False
+    is_finalized: bool = False
+    version: int = 1
+    parent_run_id: Optional[str] = None
     entity_count: int = 0
     created_at: str
     updated_at: str
@@ -101,6 +104,9 @@ class RunManager:
             "completed_steps": [],
             "status": "IN_PROGRESS",
             "is_completed": False,
+            "is_finalized": False,
+            "version": 1,
+            "parent_run_id": None,
             "entity_count": entity_count,
             "created_at": now_str,
             "updated_at": now_str,
@@ -131,9 +137,13 @@ class RunManager:
             data = json.loads(run_file.read_text(encoding="utf-8"))
             data["current_step"] = state.current_step
             data["completed_steps"] = state.completed_steps
+            is_finalized = bool(getattr(state, "is_finalized", False))
+            data["is_finalized"] = is_finalized
             is_done = 6 in state.completed_steps
             data["is_completed"] = is_done
-            if is_done:
+            if is_finalized:
+                data["status"] = "FINALIZED"
+            elif is_done:
                 data["status"] = "COMPLETED"
             elif state.is_blocked:
                 data["status"] = "HALTED"
@@ -144,6 +154,87 @@ class RunManager:
             run_file.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
         except Exception:
             pass
+
+    def create_revision(self, parent_run_id: str, company_id: Optional[str] = None) -> Dict[str, Any]:
+        """Creates a versioned child revision of a finalized consolidation run for audit adjustments."""
+        parent_rec = self.get_run(parent_run_id, company_id)
+        if not parent_rec:
+            raise ValueError(f"Parent run '{parent_run_id}' not found.")
+
+        comp_id = parent_rec["company_id"]
+        runs_dir = self._runs_dir(comp_id)
+
+        # The root parent run_id is either parent_rec.get("parent_run_id") or parent_rec["run_id"]
+        root_parent_id = parent_rec.get("parent_run_id") or parent_rec["run_id"]
+
+        # Count all existing revisions derived from this root
+        max_ver = max(1, int(parent_rec.get("version", 1)))
+        for f in runs_dir.glob("*.json"):
+            try:
+                rec_data = json.loads(f.read_text(encoding="utf-8"))
+                if rec_data.get("parent_run_id") == root_parent_id or rec_data.get("run_id") == root_parent_id:
+                    max_ver = max(max_ver, int(rec_data.get("version", 1)))
+            except Exception:
+                continue
+
+        next_ver = max_ver + 1
+
+        # Generate new revision id and name
+        base_name = re.sub(r"\s*\(v\d+\)$", "", parent_rec.get("run_name", root_parent_id))
+        new_run_name = f"{base_name} (v{next_ver})"
+        new_run_id = f"{root_parent_id}_v{next_ver}"
+
+        # Copy state and unlock
+        state_dict = dict(parent_rec.get("state", {}))
+        if state_dict:
+            state_dict["is_finalized"] = False
+            audit = list(state_dict.get("audit_trail", []))
+            now_iso = datetime.now().isoformat()
+            audit.append({
+                "timestamp": now_iso,
+                "action": "BRANCH_REVISION",
+                "details": f"Unlocked and branched from finalized run '{parent_run_id}' as revision version {next_ver}."
+            })
+            state_dict["audit_trail"] = audit
+
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        child_record = {
+            "run_id": new_run_id,
+            "run_name": new_run_name,
+            "company_id": comp_id,
+            "company_name": parent_rec.get("company_name", ""),
+            "company_code": parent_rec.get("company_code", ""),
+            "run_date": parent_rec.get("run_date", ""),
+            "reporting_currency": parent_rec.get("reporting_currency", "INR"),
+            "current_step": parent_rec.get("current_step", 7),
+            "completed_steps": parent_rec.get("completed_steps", [1, 2, 3, 4, 5, 6]),
+            "status": "IN_PROGRESS",
+            "is_completed": False,
+            "is_finalized": False,
+            "version": next_ver,
+            "parent_run_id": root_parent_id,
+            "entity_count": parent_rec.get("entity_count", 1),
+            "created_at": now_str,
+            "updated_at": now_str,
+            "state": state_dict,
+        }
+
+        # Write child revision to disk
+        run_file = runs_dir / f"{new_run_id}.json"
+        run_file.write_text(json.dumps(child_record, indent=2, ensure_ascii=False), encoding="utf-8")
+
+        # Ensure parent remains marked finalized on disk
+        if not parent_rec.get("is_finalized"):
+            parent_rec["is_finalized"] = True
+            parent_rec["status"] = "FINALIZED"
+            parent_file = runs_dir / f"{parent_run_id}.json"
+            if parent_file.exists():
+                try:
+                    parent_file.write_text(json.dumps(parent_rec, indent=2, ensure_ascii=False), encoding="utf-8")
+                except Exception:
+                    pass
+
+        return child_record
 
     def get_run(self, run_id: str, company_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Retrieves a full run record by run_id."""
@@ -199,6 +290,9 @@ class RunManager:
                         "completed_steps": data.get("completed_steps", []),
                         "status": data.get("status", "IN_PROGRESS"),
                         "is_completed": data.get("is_completed", False),
+                        "is_finalized": data.get("is_finalized", False),
+                        "version": data.get("version", 1),
+                        "parent_run_id": data.get("parent_run_id", None),
                         "entity_count": data.get("entity_count", 0),
                         "created_at": data.get("created_at", ""),
                         "updated_at": data.get("updated_at", ""),

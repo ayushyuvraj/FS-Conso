@@ -281,3 +281,78 @@ def test_top_nav_pipe_separator_and_normal_currency(client):
     assert 'font-mono text-kpmg-blue font-bold" id="disp-curr"' not in html
 
 
+def test_top_nav_run_id_and_lock_pill(client):
+    """Verifies Run ID subtitle and quiet lock pill element in top nav."""
+    res = client.get("/")
+    assert res.status_code == 200
+    html = res.text
+    assert 'id="header-active-company-name"' in html
+    assert 'id="header-active-run-id"' in html
+    assert 'id="header-active-lock-pill"' in html
+    assert 'text-[10px] font-mono' in html
+
+
+def test_run_branching_and_versioned_lineage(client):
+    """Verifies that unlocking a finalized run creates a versioned revision (v2) and preserves parent."""
+    from fs_conso.core.run_manager import run_manager
+    from fs_conso.web.app import session
+
+    # 1. Initialize active company and fresh run
+    comp_res = client.get("/api/companies")
+    assert comp_res.status_code == 200
+    companies = comp_res.json().get("companies", [])
+    if not companies:
+        pytest.skip("No test companies available")
+    comp_id = companies[0]["company_id"]
+
+    create_res = client.post("/api/runs/create", json={"company_id": comp_id, "run_date": "2026-11-30"})
+    assert create_res.status_code == 200
+    original_run_id = create_res.json()["run"]["run_id"]
+    assert session.active_run_id == original_run_id
+
+    # 2. Finalize the run
+    fin_res = client.post("/api/pipeline/finalize")
+    assert fin_res.status_code == 200
+    assert fin_res.json()["is_finalized"] is True
+
+    parent_record = run_manager.get_run(original_run_id, comp_id)
+    assert parent_record is not None
+    assert parent_record.get("is_finalized") is True
+
+    # 3. Unlock for editing -> should branch into v2
+    unlock_res = client.post("/api/pipeline/unlock")
+    assert unlock_res.status_code == 200
+    data = unlock_res.json()
+    assert data["is_finalized"] is False
+    assert data["version"] == 2
+    assert data["parent_run_id"] == original_run_id
+    child_run_id = data["run_id"]
+    assert child_run_id.endswith("_v2")
+    assert session.active_run_id == child_run_id
+
+    # 4. Verify parent remains finalized on disk
+    parent_after = run_manager.get_run(original_run_id, comp_id)
+    assert parent_after["is_finalized"] is True
+
+    # 5. Verify child is unlocked on disk
+    child_record = run_manager.get_run(child_run_id, comp_id)
+    assert child_record is not None
+    assert child_record["is_finalized"] is False
+    assert child_record["version"] == 2
+    assert child_record["parent_run_id"] == original_run_id
+
+    # 6. Verify list_runs contains both parent and child with lineage
+    runs_res = client.get(f"/api/runs?company_id={comp_id}")
+    assert runs_res.status_code == 200
+    all_runs = runs_res.json()["runs"]
+    parent_in_list = next((r for r in all_runs if r["run_id"] == original_run_id), None)
+    child_in_list = next((r for r in all_runs if r["run_id"] == child_run_id), None)
+    assert parent_in_list is not None
+    assert parent_in_list.get("is_finalized") is True
+    assert child_in_list is not None
+    assert child_in_list.get("is_finalized") is False
+    assert child_in_list.get("parent_run_id") == original_run_id
+    assert child_in_list.get("version") == 2
+
+
+

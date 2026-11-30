@@ -988,6 +988,9 @@ function renderHeaderStatus() {
 
     // Active Company Titles & Badges
     const headerCompany = document.getElementById("header-active-company-name");
+    const headerRunMeta = document.getElementById("header-run-meta");
+    const headerRunId = document.getElementById("header-active-run-id");
+    const headerLockPill = document.getElementById("header-active-lock-pill");
     const sidebarEntityBadge = document.getElementById("sidebar-entity-badge");
     const miniCompanyCode = document.getElementById("sidebar-mini-company-code");
 
@@ -996,6 +999,26 @@ function renderHeaderStatus() {
             headerCompany.textContent = "";
         } else {
             headerCompany.textContent = appStatus.active_company_name || activeRunName || "No Active Profile";
+        }
+    }
+    if (headerRunMeta && headerRunId) {
+        if (activeNavSection === 'COMPANIES' || isLauncherActive || !appStatus.active_company_id || !appStatus.active_run_id) {
+            headerRunMeta.classList.add("hidden");
+            headerRunMeta.classList.remove("flex");
+            headerRunId.textContent = "";
+        } else {
+            headerRunMeta.classList.remove("hidden");
+            headerRunMeta.classList.add("flex");
+            headerRunId.textContent = appStatus.active_run_id;
+            if (headerLockPill) {
+                if (Boolean(appStatus.is_finalized)) {
+                    headerLockPill.classList.remove("hidden");
+                    headerLockPill.classList.add("inline-flex");
+                } else {
+                    headerLockPill.classList.add("hidden");
+                    headerLockPill.classList.remove("inline-flex");
+                }
+            }
         }
     }
     if (miniCompanyCode) {
@@ -1880,12 +1903,23 @@ function renderStepperState() {
     const mappings = (pipelineData && pipelineData.mapping_decisions) ? pipelineData.mapping_decisions : [];
     const hasPendingStep2Reviews = mappings.some(m => m.needs_review);
     const isFinalized = isRunFinalized();
+    const stepLabels = ["Ingestion", "Mapping", "Translation", "Eliminations", "Goodwill", "Consolidation", "Statements"];
 
     for (let s = 1; s <= 7; s++) {
         const btn = document.getElementById(`step-btn-${s}`);
         if (!btn) continue;
 
         btn.classList.remove("active", "completed", "locked", "review-needed", "cursor-not-allowed", "cursor-pointer");
+
+        // Subtle lock glyph on step label when finalized
+        const labelSpan = btn.querySelector("span:last-child");
+        if (labelSpan) {
+            if (isFinalized) {
+                labelSpan.innerHTML = `${stepLabels[s - 1]} <svg class="inline-block w-2.5 h-2.5 ml-0.5 text-slate-400 -mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>`;
+            } else {
+                labelSpan.textContent = stepLabels[s - 1];
+            }
+        }
 
         if (isFinalized) {
             if (s === activeStep) {
@@ -2009,24 +2043,6 @@ function renderActiveStepContent() {
     else if (activeStep === 5) renderStep5(container);
     else if (activeStep === 6) renderStep6(container);
     else if (activeStep === 7) renderStep7(container);
-
-    if (isRunFinalized()) {
-        const banner = document.createElement("div");
-        banner.className = "mb-3 px-3.5 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-center justify-between shadow-2xs font-sans";
-        banner.innerHTML = `
-            <div class="flex items-center space-x-2">
-                <svg class="w-4 h-4 text-emerald-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
-                </svg>
-                <span class="font-semibold text-emerald-900">Consolidation Run Finalized & Locked</span>
-                <span class="text-emerald-700 hidden sm:inline">— All 7 steps are frozen. Editing is disabled.</span>
-            </div>
-            <button onclick="handleUnlockPrompt()" class="text-[11px] font-semibold text-emerald-800 hover:text-emerald-950 underline cursor-pointer ml-3 shrink-0">
-                Unlock for Editing
-            </button>
-        `;
-        container.insertBefore(banner, container.firstChild);
-    }
 }
 
 // ============================================================================
@@ -6452,12 +6468,12 @@ async function renderStep7(el) {
 
     const finishButtonHtml = isFinalized
         ? `<button id="btn-finish-pipeline" onclick="handleUnlockPrompt()"
-               class="h-7 px-3 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
-               title="Consolidation Finalized & Locked (Click to Unlock for Editing)">
-               <svg class="w-3.5 h-3.5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
+               class="h-7 px-3 rounded bg-white hover:bg-slate-50 text-slate-700 hover:text-kpmg-navy text-[11px] font-semibold border border-slate-200 shadow-2xs transition flex items-center space-x-1.5 btn-tactile cursor-pointer"
+               title="Consolidation Finalized & Locked (Click to Unlock & Create Revision)">
+               <svg class="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z" />
                </svg>
-               <span>Finished</span>
+               <span>Unlock as New Version</span>
            </button>`
         : `<button id="btn-finish-pipeline" onclick="handleFinishPipeline()"
                class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
@@ -6537,19 +6553,24 @@ async function handleFinishPipeline() {
 }
 
 async function handleUnlockPrompt() {
-    if (!confirm("This consolidation run is currently finalized and locked. Do you want to unlock it to make adjustments?")) {
+    if (!confirm("This consolidation run is currently finalized and locked. Do you want to unlock it and create a new revision version for editing?")) {
         return;
     }
     try {
+        showToast("Branching Revision", "Creating new revision version for adjustments...", "info");
         const res = await fetch("/api/pipeline/unlock", { method: "POST" });
         const data = await res.json();
         if (res.ok && data.success) {
-            showToast("Run Unlocked", "Consolidation run is now open for editing.", "info");
+            const ver = data.version ? `v${data.version}` : "new revision";
+            showToast("Revision Created", `Created ${escapeHtml(data.run_id || ver)}. Editing is unlocked for this version.`, "success");
             await fetchStatus();
             await loadPipelineData();
             const el = document.getElementById("step-content");
             if (el) renderStep7(el);
             renderStepperState();
+            if (typeof fetchAndRenderAuditRuns === "function") {
+                fetchAndRenderAuditRuns();
+            }
         } else {
             showToast("Unlock Failed", data.detail || "Unable to unlock run.", "error");
         }
@@ -7298,23 +7319,66 @@ function renderAuditRunsTable() {
     const container = document.getElementById("audit-runs-ledger-content");
     if (!container) return;
 
-    let filtered = auditRunsList.slice();
+    // Group runs into parent anchors and child revisions
+    const childrenByParent = {};
+    const childRunsList = [];
+
+    auditRunsList.forEach(r => {
+        if (r.parent_run_id) {
+            if (!childrenByParent[r.parent_run_id]) {
+                childrenByParent[r.parent_run_id] = [];
+            }
+            childrenByParent[r.parent_run_id].push(r);
+            childRunsList.push(r);
+        }
+    });
+
+    Object.keys(childrenByParent).forEach(pId => {
+        childrenByParent[pId].sort((a, b) => (a.version || 1) - (b.version || 1));
+    });
+
+    // Build hierarchical ordered list
+    const hierarchicalList = [];
+    const visitedRuns = new Set();
+
+    auditRunsList.forEach(r => {
+        if (!r.parent_run_id) {
+            hierarchicalList.push({ run: r, isChild: false, parentRunId: null });
+            visitedRuns.add(r.run_id);
+            const kids = childrenByParent[r.run_id] || [];
+            kids.forEach(k => {
+                hierarchicalList.push({ run: k, isChild: true, parentRunId: r.run_id });
+                visitedRuns.add(k.run_id);
+            });
+        }
+    });
+
+    auditRunsList.forEach(r => {
+        if (!visitedRuns.has(r.run_id)) {
+            hierarchicalList.push({ run: r, isChild: Boolean(r.parent_run_id), parentRunId: r.parent_run_id });
+            visitedRuns.add(r.run_id);
+        }
+    });
+
+    let filtered = hierarchicalList.slice();
 
     if (auditRunSearchQuery) {
-        filtered = filtered.filter(r =>
-            (r.run_name || "").toLowerCase().includes(auditRunSearchQuery) ||
-            (r.company_name || "").toLowerCase().includes(auditRunSearchQuery) ||
-            (r.run_date || "").toLowerCase().includes(auditRunSearchQuery) ||
-            (r.run_id || "").toLowerCase().includes(auditRunSearchQuery)
-        );
+        filtered = filtered.filter(item => {
+            const r = item.run;
+            return (r.run_name || "").toLowerCase().includes(auditRunSearchQuery) ||
+                (r.company_name || "").toLowerCase().includes(auditRunSearchQuery) ||
+                (r.run_date || "").toLowerCase().includes(auditRunSearchQuery) ||
+                (r.run_id || "").toLowerCase().includes(auditRunSearchQuery) ||
+                (item.parentRunId || "").toLowerCase().includes(auditRunSearchQuery);
+        });
     }
 
     if (auditFilterCompany !== "ALL") {
-        filtered = filtered.filter(r => (r.company_name || "").toLowerCase() === auditFilterCompany.toLowerCase());
+        filtered = filtered.filter(item => (item.run.company_name || "").toLowerCase() === auditFilterCompany.toLowerCase());
     }
 
     if (auditFilterStatus !== "ALL") {
-        filtered = filtered.filter(r => (r.status || "").toUpperCase() === auditFilterStatus.toUpperCase());
+        filtered = filtered.filter(item => (item.run.status || "").toUpperCase() === auditFilterStatus.toUpperCase());
     }
 
     if (filtered.length === 0) {
@@ -7339,20 +7403,31 @@ function renderAuditRunsTable() {
     const endIndex = Math.min(startIndex + auditPageSize, filtered.length);
     const pagedRuns = filtered.slice(startIndex, endIndex);
 
-    const rowsHtml = pagedRuns.map(run => {
-        const isDone = run.is_completed || run.current_step === 6;
+    const rowsHtml = pagedRuns.map(item => {
+        const run = item.run;
+        const isChild = item.isChild;
+        const isFinalized = Boolean(run.is_finalized || run.status === "FINALIZED");
+        const isDone = run.is_completed || run.current_step === 6 || isFinalized;
         const stepNum = run.current_step || 1;
         const stepTitle = getStepTitle(stepNum);
 
         let statusBadge = "";
-        if (isDone) {
-            statusBadge = `<span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">✓ Step 6: Statements (Completed)</span>`;
+        if (isFinalized) {
+            statusBadge = isChild
+                ? `<span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200"><svg class="w-2.5 h-2.5 mr-1 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg> Finalized (v${run.version || 2})</span>`
+                : `<span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200"><svg class="w-2.5 h-2.5 mr-1 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg> Finalized (Original)</span>`;
+        } else if (isDone) {
+            statusBadge = isChild
+                ? `<span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-blue-50 text-kpmg-blue border border-blue-200">Statements (Draft Revision)</span>`
+                : `<span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">✓ Step 6: Statements (Completed)</span>`;
         } else {
-            statusBadge = `<span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">Step ${stepNum}: ${escapeHtml(stepTitle)} (In Progress)</span>`;
+            statusBadge = isChild
+                ? `<span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-purple-50 text-purple-800 border border-purple-200">Step ${stepNum}: ${escapeHtml(stepTitle)} (Revision)</span>`
+                : `<span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">Step ${stepNum}: ${escapeHtml(stepTitle)} (In Progress)</span>`;
         }
 
         let actionButton = "";
-        if (isDone) {
+        if (isFinalized) {
             actionButton = `
                 <button onclick="triggerViewRun('${escapeHtml(run.run_id)}')"
                     class="h-7 px-3 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-kpmg-navy text-[11px] font-semibold transition flex items-center space-x-1 border border-slate-200 shadow-2xs btn-tactile cursor-pointer"
@@ -7372,17 +7447,47 @@ function renderAuditRunsTable() {
                     <svg class="w-3 h-3 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
                     </svg>
-                    <span>Resume</span>
+                    <span>${isChild ? 'Resume Revision' : 'Resume'}</span>
                 </button>
             `;
         }
 
-        return `
-            <tr class="hover:bg-slate-50/80 transition-colors border-b border-slate-100">
+        const rowBg = isChild
+            ? 'bg-slate-50/50 hover:bg-slate-100/70 border-b border-slate-100'
+            : 'hover:bg-slate-50/80 transition-colors border-b border-slate-100';
+
+        const runNameCell = isChild
+            ? `
                 <td class="py-2.5 px-3">
-                    <div class="font-bold text-xs text-kpmg-navy">${escapeHtml(run.run_name || run.run_id)}</div>
-                    <div class="text-[10px] font-mono text-slate-400">${escapeHtml(run.run_id)}</div>
+                    <div class="flex items-start space-x-2 pl-4 sm:pl-6">
+                        <span class="text-slate-400 font-mono text-sm leading-tight select-none">↳</span>
+                        <div class="min-w-0">
+                            <div class="flex items-center space-x-1.5 flex-wrap">
+                                <span class="font-bold text-xs text-kpmg-navy">${escapeHtml(run.run_name || run.run_id)}</span>
+                                <span class="px-1.5 py-0.2 rounded text-[9px] font-mono bg-purple-50 text-purple-700 border border-purple-200 font-bold">v${run.version || 2} · Revision</span>
+                            </div>
+                            <div class="text-[10px] font-mono text-slate-400 flex items-center space-x-1 mt-0.5">
+                                <span>${escapeHtml(run.run_id)}</span>
+                                <span>·</span>
+                                <span class="text-slate-500">Branched from <strong class="font-mono text-slate-600">${escapeHtml(run.parent_run_id || '')}</strong></span>
+                            </div>
+                        </div>
+                    </div>
                 </td>
+            `
+            : `
+                <td class="py-2.5 px-3">
+                    <div class="flex items-center space-x-1.5 flex-wrap">
+                        <span class="font-bold text-xs text-kpmg-navy">${escapeHtml(run.run_name || run.run_id)}</span>
+                        ${(childrenByParent[run.run_id] && childrenByParent[run.run_id].length > 0) || isFinalized ? `<span class="px-1.5 py-0.2 rounded text-[9px] font-mono bg-slate-100 text-slate-600 font-medium">Original (v1)</span>` : ''}
+                    </div>
+                    <div class="text-[10px] font-mono text-slate-400 mt-0.5">${escapeHtml(run.run_id)}</div>
+                </td>
+            `;
+
+        return `
+            <tr class="${rowBg}">
+                ${runNameCell}
                 <td class="py-2.5 px-3">
                     <div class="font-semibold text-xs text-slate-800">${escapeHtml(run.company_name || '—')}</div>
                     <div class="flex items-center space-x-1.5 mt-0.5">

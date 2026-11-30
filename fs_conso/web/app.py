@@ -1587,30 +1587,54 @@ async def finalize_pipeline():
     return {
         "success": True,
         "is_finalized": True,
+        "run_id": session.active_run_id,
         "message": "Consolidation run has been finalized and locked. Editing is now frozen across all steps."
     }
 
 @app.post("/api/pipeline/unlock")
 async def unlock_pipeline():
-    """Unlocks a finalized consolidation run for audit adjustments."""
+    """Unlocks a finalized consolidation run for audit adjustments by branching into a new revision version."""
     if not session.state:
         raise HTTPException(status_code=400, detail="No active consolidation run to unlock.")
     
     async with pipeline_lock:
-        session.state.is_finalized = False
-        session.state.audit_trail.append({
-            "timestamp": datetime.now().isoformat(),
-            "action": "UNLOCK_RUN",
-            "details": "Consolidation run was unlocked for editing by the user."
-        })
         if session.active_company_id and session.active_run_id:
-            run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
-    
-    return {
-        "success": True,
-        "is_finalized": False,
-        "message": "Consolidation run has been unlocked for editing."
-    }
+            try:
+                rev = run_manager.create_revision(session.active_run_id, session.active_company_id)
+                session.active_run_id = rev["run_id"]
+                session.active_run_name = rev["run_name"]
+                session.state = ConsolidationState(**rev["state"])
+                run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
+                return {
+                    "success": True,
+                    "is_finalized": False,
+                    "run_id": rev["run_id"],
+                    "run_name": rev["run_name"],
+                    "version": rev["version"],
+                    "parent_run_id": rev["parent_run_id"],
+                    "message": f"Created revision {rev['run_id']} (v{rev['version']}). Consolidation run is now open for editing."
+                }
+            except Exception as e:
+                session.state.is_finalized = False
+                session.state.audit_trail.append({
+                    "timestamp": datetime.now().isoformat(),
+                    "action": "UNLOCK_RUN",
+                    "details": f"Consolidation run was unlocked for editing: {str(e)}"
+                })
+                run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
+                return {
+                    "success": True,
+                    "is_finalized": False,
+                    "run_id": session.active_run_id,
+                    "message": "Consolidation run has been unlocked for editing."
+                }
+        else:
+            session.state.is_finalized = False
+            return {
+                "success": True,
+                "is_finalized": False,
+                "message": "Consolidation run has been unlocked for editing."
+            }
 
 @app.get("/api/pipeline-data")
 async def get_pipeline_data():

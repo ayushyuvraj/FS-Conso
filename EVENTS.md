@@ -989,10 +989,38 @@ This document tracks all autonomous verification runs, edge-case hardening audit
   - JavaScript syntax audit: `node -c "fs_conso/web/static/js/app.js"` passed with 0 errors.
   - Live server verification: `http://127.0.0.1:8000/api/pipeline-data` responding with HTTP 200 OK.
 
+---
 
+### Production Audit & Milestone: Subtle Lock Indication, Top Header Run ID & Versioned Lineage Branching (2026-11-30)
+- **Top Header Active Run ID Subtitle & Quiet Lock Pill (`fs_conso/web/templates/index.html`, `fs_conso/web/static/js/app.js`)**:
+  - Displayed the active `run_id` (e.g. `c2_run_30_20261130`) immediately beneath the active company name in the top navigation strip in `text-[10px] font-mono text-slate-500 font-medium`, matching the Audit Ledger styling.
+  - Added quiet inline lock indicator pill (`#header-active-lock-pill` with `🔒 Locked`) beside the Run ID when the consolidation run is finalized.
+  - Automatically hidden in Company Profile or Launcher Mode.
 
+- **Banner Elimination & Subtle Stepper Lock Indicators (`fs_conso/web/static/js/app.js`)**:
+  - Completely removed the loud green finalization banner from `#step-content`.
+  - Added subtle padlock glyphs to the stepper tabs (`renderStepperState`) to convey the locked state with executive restraint across all 7 steps.
+  - Standardized Step 7 action button to morph into an institutional ghost tactile button: **"Unlock as New Version"** when finalized.
 
+- **Backend Run Versioning & Lineage Branching (`fs_conso/core/run_manager.py`, `fs_conso/web/app.py`)**:
+  - Extended run data models (`RunSummary`, run JSON records) with `version`, `parent_run_id`, and `is_finalized`.
+  - Implemented `RunManager.create_revision(parent_run_id)`:
+    - Leaves parent run permanently frozen and immutable on disk as `Finalized (Original)`.
+    - Automatically discovers existing revisions in lineage and increments version (e.g. `v2`, `v3`).
+    - Generates new child run record `{root_parent_id}_v{next_version}` with `parent_run_id` linked, `is_finalized = False`, and `BRANCH_REVISION` audit log entry.
+  - Updated `POST /api/pipeline/finalize` to persist `is_finalized: True` and `status: "FINALIZED"` to disk.
+  - Updated `POST /api/pipeline/unlock` to execute versioned branching, setting active session to the child revision while preserving parent integrity.
 
+- **Audit Ledger Indented Tree Lineage (`fs_conso/web/static/js/app.js`)**:
+  - Implemented hierarchical grouping in `renderAuditRunsTable()`:
+    - Parent anchor runs displayed with `Original (v1)` and `Finalized (Original)` status.
+    - Child revisions nested beneath parent with an elbow branch connector (`↳`), a bold `v2 · Revision` badge, and lineage note (`Branched from <parent_run_id>`).
+    - Action buttons dynamically route to "View" for finalized parent/revisions and "Resume Revision" for active drafts.
 
+- **Verification & Test Coverage**:
+  - `tests/test_audit_and_tracing.py`: 9/9 PASSED (including new tests `test_top_nav_run_id_and_lock_pill` and `test_run_branching_and_versioned_lineage`).
+  - Full test suite: 114 tests (113 passed, 1 skipped, 0 failed - 100% pass rate).
+  - JavaScript syntax audit: `node -c "fs_conso/web/static/js/app.js"` exited 0.
+  - Live server verification: `http://127.0.0.1:8000/api/status` responding with HTTP 200 OK.
 
 

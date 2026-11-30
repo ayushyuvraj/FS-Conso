@@ -78,12 +78,19 @@
             </div>
         </div>
 
-        <!-- Center: Company Name (Absolute Center of Screen) -->
+        <!-- Center: Company Name & Run ID (Absolute Center of Screen) -->
         <div
-            class="hidden sm:flex items-center justify-center absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none max-w-[45vw] text-center">
+            class="hidden sm:flex flex-col items-center justify-center absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none max-w-[45vw] text-center leading-tight">
             <span id="header-active-company-name"
                 class="font-bold text-sm md:text-base tracking-tight text-kpmg-navy truncate pointer-events-auto">No
                 Active Profile</span>
+            <div id="header-run-meta" class="hidden items-center justify-center space-x-1.5 mt-0.5 pointer-events-auto">
+                <span id="header-active-run-id" class="text-[10px] font-mono text-slate-500 font-medium"></span>
+                <span id="header-active-lock-pill" class="hidden inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-medium bg-slate-100 text-slate-600 border border-slate-200">
+                    <svg class="w-2.5 h-2.5 mr-0.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+                    Locked
+                </span>
+            </div>
         </div>
 
         <!-- Right Actions: HITL Review, Period, API Key -->
