@@ -27,6 +27,8 @@ let collapseEntityColumns = false;
 let activeDenomination = 'units';
 let activeDenominationFactor = 1.0;
 let activeDenominationLabel = 'Units';
+let step6SelectedEntity = 'ALL';
+let step7SelectedEntity = 'ALL';
 
 document.addEventListener("DOMContentLoaded", async () => {
     initSidebar();
@@ -2166,35 +2168,41 @@ async function onStep1ConsolidateClick() {
     await startStep1AIMappingAndConsolidation();
 }
 
-async function startStep1AIMappingAndConsolidation() {
-    const wrapper = document.getElementById("step1-table-wrapper");
-    let shimmer = document.getElementById("step1-table-shimmer");
-    if (wrapper && !shimmer) {
-        shimmer = document.createElement("div");
-        shimmer.id = "step1-table-shimmer";
-        shimmer.className = "absolute inset-0 z-20 bg-white/75 backdrop-blur-[1.5px] rounded-lg flex flex-col items-center justify-center space-y-2.5 transition-all duration-300 select-none pointer-events-auto";
-        shimmer.innerHTML = `
-            <div class="absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-transparent via-kpmg-blue to-transparent animate-pulse"></div>
-            <div class="flex items-center space-x-2.5 px-4 py-2 rounded-full bg-white/95 border border-slate-200/90 shadow-sm">
-                <div class="w-4 h-4 rounded-full border-2 border-kpmg-blue border-t-transparent animate-spin"></div>
-                <span class="text-xs font-semibold text-kpmg-navy">Analyzing Chart of Accounts with Gemini AI...</span>
+function showStep2AgenticLoader() {
+    const container = document.getElementById("step2-table-container");
+    if (!container) return;
+    let loader = document.getElementById("step2-agentic-loader");
+    if (!loader) {
+        loader = document.createElement("div");
+        loader.id = "step2-agentic-loader";
+        loader.className = "absolute inset-0 z-30 bg-white/85 backdrop-blur-[2px] rounded-lg flex flex-col items-center justify-center space-y-2.5 transition-all duration-300 select-none pointer-events-auto";
+        loader.innerHTML = `
+            <div class="relative p-[1px] rounded-full bg-gradient-to-r from-kpmg-blue via-[#0091DA] to-kpmg-navy shadow-sm">
+                <div class="flex items-center space-x-2.5 px-4 py-2 rounded-full bg-white">
+                    <div class="w-4 h-4 rounded-full border-2 border-kpmg-blue border-t-transparent animate-spin"></div>
+                    <span class="text-xs font-semibold text-kpmg-navy tracking-wide">Fetch AI Agents Working...</span>
+                </div>
             </div>
-            <p class="text-[11px] text-slate-500 font-medium">Standardizing local GL accounts against Group Chart of Accounts</p>
+            <p class="text-[11px] text-slate-500 font-medium font-sans">Standardizing local GL accounts against Group Chart of Accounts</p>
         `;
-        wrapper.appendChild(shimmer);
+        container.classList.add("relative");
+        container.appendChild(loader);
     }
+}
 
-    const btn = document.getElementById("btn-run-pipeline");
-    if (btn) {
-        btn.disabled = true;
-        btn.innerHTML = `
-            <svg class="w-3.5 h-3.5 text-[#ACEAFF] animate-spin" fill="none" viewBox="0 0 24 24">
-                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
-            </svg>
-            <span>Analyzing...</span>
-        `;
+function hideStep2AgenticLoader() {
+    const loader = document.getElementById("step2-agentic-loader");
+    if (loader && loader.parentNode) {
+        loader.parentNode.removeChild(loader);
     }
+}
+
+async function startStep1AIMappingAndConsolidation() {
+    // 1. Instantly navigate to Step 2 so the user lands directly on the Chart of Accounts Alignment page
+    switchStep(2);
+
+    // 2. Render subtle agentic loader over Step 2's alignment table
+    showStep2AgenticLoader();
 
     try {
         const res = await fetch("/api/pipeline/run-mapping", {
@@ -2206,23 +2214,16 @@ async function startStep1AIMappingAndConsolidation() {
         }
         await fetchStatus();
         await loadPipelineData();
-        switchStep(2);
     } catch (err) {
         showToast("Network Error", "Failed to run mapping: " + err, "error");
     } finally {
-        if (shimmer && shimmer.parentNode) {
-            shimmer.parentNode.removeChild(shimmer);
+        hideStep2AgenticLoader();
+        const container = document.getElementById("step-content");
+        if (container && currentStep === 2) {
+            renderStep2(container);
         }
-        if (btn) {
-            btn.disabled = false;
-            btn.innerHTML = `
-                <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
-                <span>Consolidate</span>
-            `;
-        }
+        refreshHITLCounters();
+        renderHITLBadge();
     }
 }
 
@@ -2543,9 +2544,18 @@ function renderStep1(el) {
                             <th>Entity Name & Code</th>
                             <th>Currency</th>
                             <th class="num-cell">GL Accounts</th>
-                            <th class="num-cell">Total Debits${getDenominationHeaderSuffix()}</th>
-                            <th class="num-cell">Total Credits${getDenominationHeaderSuffix()}</th>
-                            <th class="num-cell">Signed Balance${getDenominationHeaderSuffix()}</th>
+                            <th class="num-cell">
+                                <div>Total Debits</div>
+                                ${getDenominationHeaderSuffix()}
+                            </th>
+                            <th class="num-cell">
+                                <div>Total Credits</div>
+                                ${getDenominationHeaderSuffix()}
+                            </th>
+                            <th class="num-cell">
+                                <div>Signed Balance</div>
+                                ${getDenominationHeaderSuffix()}
+                            </th>
                             <th class="text-center">Validation Status</th>
                         </tr>
                     </thead>
@@ -4357,9 +4367,12 @@ function renderStep2(el) {
                                 </div>
                             </th>
                             <th onclick="toggleStep2Sort('amount')" class="num-cell cursor-pointer hover:bg-slate-200/80 transition select-none" style="width: 140px;" title="Click to sort by Amount">
-                                <div class="flex items-center justify-end space-x-1.5">
-                                    <span>Amount${getDenominationHeaderSuffix()}</span>
-                                    <span id="sort-icon-amount" class="text-[10px] text-slate-300 opacity-60 font-mono">▲▼</span>
+                                <div class="flex flex-col items-end">
+                                    <div class="flex items-center justify-end space-x-1.5">
+                                        <span>Amount</span>
+                                        <span id="sort-icon-amount" class="text-[10px] text-slate-300 opacity-60 font-mono">▲▼</span>
+                                    </div>
+                                    ${getDenominationHeaderSuffix()}
                                 </div>
                             </th>
                             <th onclick="toggleStep2Sort('level_0_mapping')" class="cursor-pointer hover:bg-slate-200/80 transition select-none" style="min-width: 300px;" title="Click to sort by Level 0 Mapping">
@@ -4394,6 +4407,8 @@ function renderStep2(el) {
     if (tbody) {
         renderStep2TableRows(tbody);
         updateStep2HeaderSortIndicators();
+        refreshHITLCounters();
+        renderHITLBadge();
     }
 }
 
@@ -4572,6 +4587,8 @@ async function approveAllMappedAccountsForActiveEntity() {
             const container = document.getElementById("step-content");
             if (container) renderStep2(container);
             renderStepperState();
+            refreshHITLCounters();
+            renderHITLBadge();
         } else {
             showToast("Batch Approve Failed", data.detail || "Unable to batch approve.", "error");
         }
@@ -5302,7 +5319,10 @@ function renderStep3(el) {
                             <th class="py-2.5 px-3 text-left">Currency</th>
                             <th class="py-2.5 px-3 num-cell">Source Amount</th>
                             <th class="py-2.5 px-3 num-cell">FX Rate Applied</th>
-                            <th class="py-2.5 px-3 num-cell">Translated (${escapeHtml(repCurr)})${getDenominationHeaderSuffix()}</th>
+                            <th class="py-2.5 px-3 num-cell">
+                                <div>Translated (${escapeHtml(repCurr)})</div>
+                                ${getDenominationHeaderSuffix()}
+                            </th>
                         </tr>
                     </thead>
                     <tbody id="step3-table-tbody" class="divide-y divide-gray-100">
@@ -5406,9 +5426,18 @@ function renderStep4(el) {
                             <th>Entity</th>
                             <th>Counterparty</th>
                             <th>Account</th>
-                            <th class="num-cell">Entity Amount${getDenominationHeaderSuffix()}</th>
-                            <th class="num-cell">Counterparty Amount${getDenominationHeaderSuffix()}</th>
-                            <th class="num-cell">Net Variance${getDenominationHeaderSuffix()}</th>
+                            <th class="num-cell">
+                                <div>Entity Amount</div>
+                                ${getDenominationHeaderSuffix()}
+                            </th>
+                            <th class="num-cell">
+                                <div>Counterparty Amount</div>
+                                ${getDenominationHeaderSuffix()}
+                            </th>
+                            <th class="num-cell">
+                                <div>Net Variance</div>
+                                ${getDenominationHeaderSuffix()}
+                            </th>
                             <th class="text-center">Status</th>
                         </tr>
                     </thead>
@@ -6385,6 +6414,7 @@ function renderStep6(el) {
                 <div class="text-[9px] font-mono mt-0.5">
                     ${isParent ? '<span class="px-1 py-0.2 rounded bg-blue-100 text-kpmg-blue font-bold text-[9px]">PARENT</span>' : '<span class="px-1 py-0.2 rounded bg-slate-200/70 text-slate-600 font-semibold text-[9px]">SUB</span>'}
                 </div>
+                ${getDenominationHeaderSuffix()}
             </th>
         `;
     }).join("");
@@ -6398,95 +6428,257 @@ function renderStep6(el) {
                 <div class="text-[9px] font-mono mt-0.5">
                     ${isParent ? '<span class="px-1 py-0.2 rounded bg-amber-200/80 text-amber-900 font-bold text-[9px]">PARENT ELIM</span>' : '<span class="px-1 py-0.2 rounded bg-amber-100 text-amber-800 font-semibold text-[9px]">SUB ELIM</span>'}
                 </div>
+                ${getDenominationHeaderSuffix()}
             </th>
         `;
     }).join("");
 
-    // Build Table Rows
-    const rowsHtml = filteredRows.length === 0
-        ? `
-            <tr>
-                <td colspan="${4 + standaloneEnts.length + elimEnts.length}" class="p-8 text-center text-slate-400 text-xs">
-                    No Level 0 accounts match search "${escapeHtml(step6SearchQuery)}".
-                    <button onclick="clearStep6Search()" class="ml-2 font-bold text-kpmg-blue hover:underline cursor-pointer">Clear Search</button>
-                </td>
+    const isSingleEntityView = Boolean(step6SelectedEntity && step6SelectedEntity !== 'ALL' && standaloneEnts.includes(step6SelectedEntity));
+    const selEnt = isSingleEntityView ? step6SelectedEntity : null;
+
+    let displayRows = filteredRows;
+    if (isSingleEntityView && step6ActiveOnly) {
+        displayRows = filteredRows.filter(r => {
+            const bal = (r.entity_balances && r.entity_balances[selEnt]) || 0;
+            const elim = (r.entity_eliminations && r.entity_eliminations[selEnt]) || 0;
+            return Math.abs(bal) > 0.001 || Math.abs(elim) > 0.001;
+        });
+    }
+
+    const entityOptionsHtml = standaloneEnts.map(e => {
+        const isParent = (e === parentCode);
+        const label = `${escapeHtml(e)} (${isParent ? 'Parent' : 'Subsidiary'})`;
+        const isSel = (step6SelectedEntity === e);
+        return `<option value="${escapeHtml(e)}" ${isSel ? 'selected' : ''}>${label}</option>`;
+    }).join("");
+
+    let headersHtml = "";
+    let rowsHtml = "";
+    let footersHtml = "";
+
+    if (isSingleEntityView) {
+        headersHtml = `
+            <tr class="matrix-header-row bg-slate-100 border-b border-slate-200 text-xs font-bold text-kpmg-navy">
+                <th class="col-account-code text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200" style="position: sticky; left: 0px; top: 0px; width: 120px; min-width: 120px; max-width: 120px; z-index: 50;">
+                    Account Code
+                </th>
+                <th class="col-account-desc text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200" style="position: sticky; left: 120px; top: 0px; width: 260px; min-width: 260px; max-width: 260px; z-index: 50;">
+                    Account Description
+                </th>
+                <th class="num-cell min-w-[140px] px-3 py-2 bg-blue-50/70 text-kpmg-navy font-bold border-r border-slate-200">
+                    <div>${escapeHtml(selEnt)} Standalone</div>
+                    ${getDenominationHeaderSuffix()}
+                </th>
+                <th class="num-cell min-w-[140px] px-3 py-2 bg-amber-100/70 text-amber-950 font-bold border-r border-amber-300">
+                    <div>${escapeHtml(selEnt)} Eliminations</div>
+                    ${getDenominationHeaderSuffix()}
+                </th>
+                <th class="num-cell min-w-[140px] px-3 py-2 bg-slate-900 text-[#ACEAFF] font-bold">
+                    <div>${escapeHtml(selEnt)} Net Total</div>
+                    ${getDenominationHeaderSuffix()}
+                </th>
             </tr>
-        `
-        : filteredRows.map(r => {
-            // Standalone Entity Cells
-            const entCells = standaloneEnts.map(e => {
-                const val = (r.entity_balances && r.entity_balances[e] != null) ? r.entity_balances[e] : 0.0;
-                const isNonZero = Math.abs(val) > 0.001;
-                return `
-                    <td class="num-cell py-2 px-3 text-xs font-mono border-r border-slate-100 ${isNonZero ? 'text-slate-900 font-semibold' : 'text-slate-300 font-normal'} formula-interactive"
-                        onmouseenter="showFormula(event, '=SUMIFS(Translated_TB!$G:$G, Translated_TB!$A:$A, \\'${escapeHtml(e)}\\', Translated_TB!$B:$B, \\'${escapeHtml(r.account_code)}\\')', '${escapeHtml(e)} Standalone Translated Balance')"
-                        onmouseleave="hideFormula()">
-                        ${formatNum(val)}
-                    </td>
-                `;
-            }).join("");
+        `;
 
-            // Elimination Cells: 1 for parent, 1 each for subsidiaries
-            const elimCells = elimEnts.map(e => {
-                const val = (r.entity_eliminations && r.entity_eliminations[e] != null) ? r.entity_eliminations[e] : 0.0;
-                const isNonZero = Math.abs(val) > 0.001;
-                const isParent = (e === parentCode);
-                const roleText = isParent ? "Parent" : "Subsidiary";
-                return `
-                    <td class="num-cell py-2 px-3 text-xs font-mono border-r border-amber-100 ${isNonZero ? 'text-amber-900 font-bold bg-amber-50/60' : 'text-slate-300 font-normal'} formula-interactive"
-                        onmouseenter="showFormula(event, '=IC Elimination Allocation for ${escapeHtml(e)} on account ${escapeHtml(r.account_code)}', 'Step 4 Elimination: ${escapeHtml(e)} (${roleText})')"
-                        onmouseleave="hideFormula()">
-                        ${formatNum(val)}
-                    </td>
-                `;
-            }).join("");
-
-            const totElim = (r.eliminations != null) ? r.eliminations : 0.0;
-            const hasTotElim = Math.abs(totElim) > 0.001;
-            const hasAdj = Math.abs(r.adjustments || 0.0) > 0.001;
-
-            return `
-                <tr class="hover:bg-slate-50/80 border-b border-gray-100 transition">
-                    <td class="col-account-code font-mono font-bold text-xs py-2 px-3 text-kpmg-navy bg-white" style="position: sticky; left: 0px; width: 120px; min-width: 120px; max-width: 120px;">
-                        ${escapeHtml(r.account_code)}
-                    </td>
-                    <td class="col-account-desc py-2 px-3 text-xs text-gray-800 truncate bg-white" style="position: sticky; left: 120px; width: 260px; min-width: 260px; max-width: 260px;" title="${escapeHtml(r.account_description)}">
-                        ${escapeHtml(r.account_description)}
-                    </td>
-                    ${entCells}
-                    <td class="num-cell py-2 px-3 text-xs font-mono font-bold bg-blue-50/30 text-kpmg-navy border-l border-r border-slate-200 formula-interactive"
-                        onmouseenter="showFormula(event, '=SUM(${standaloneEnts.join(", ")})', 'Total Standalone Entities Rollup')"
-                        onmouseleave="hideFormula()">
-                        ${formatNum(r.total_entities)}
-                    </td>
-                    ${elimCells}
-                    <td class="num-cell py-2 px-3 text-xs font-mono font-bold border-l border-r border-amber-300 ${hasTotElim ? 'text-amber-950 bg-amber-100/50' : 'text-slate-300'} formula-interactive"
-                        onmouseenter="showFormula(event, '=${elimEnts.map(e => e + " Elim").join(" + ")}', 'Total Intercompany Eliminations (Sum of 1 Parent + ${subCodes.length} Sub Eliminations)')"
-                        onmouseleave="hideFormula()">
-                        ${formatNum(totElim)}
-                    </td>
-                    <td class="num-cell py-2 px-3 text-xs font-mono font-bold text-kpmg-blue bg-blue-50/20 formula-interactive"
-                        onmouseenter="showFormula(event, '=Total_Entities + Total_Eliminations${hasAdj ? ' + Adjustments' : ''}', 'Consolidated Final Balance')"
-                        onmouseleave="hideFormula()">
-                        ${formatNum(r.consolidated_total)}
+        rowsHtml = displayRows.length === 0
+            ? `
+                <tr>
+                    <td colspan="5" class="p-8 text-center text-slate-400 text-xs">
+                        No Level 0 accounts match query for ${escapeHtml(selEnt)}.
+                        <button onclick="clearStep6Search()" class="ml-2 font-bold text-kpmg-blue hover:underline cursor-pointer">Clear Search</button>
                     </td>
                 </tr>
-            `;
-        }).join("");
+            `
+            : displayRows.map(r => {
+                const valEnt = (r.entity_balances && r.entity_balances[selEnt] != null) ? r.entity_balances[selEnt] : 0.0;
+                const valElim = (r.entity_eliminations && r.entity_eliminations[selEnt] != null) ? r.entity_eliminations[selEnt] : 0.0;
+                const valNet = valEnt + valElim;
+                const isNonZeroEnt = Math.abs(valEnt) > 0.001;
+                const isNonZeroElim = Math.abs(valElim) > 0.001;
 
-    // Standalone entity footer cells
-    const entFooters = standaloneEnts.map(e => `
-        <td class="num-cell py-2.5 px-3 font-mono font-bold text-xs text-kpmg-navy border-r border-slate-200">
-            ${formatNum(colTotals.entities[e] || 0.0)}
-        </td>
-    `).join("");
+                return `
+                    <tr class="hover:bg-slate-50/80 border-b border-gray-100 transition">
+                        <td class="col-account-code font-mono font-bold text-xs py-2 px-3 text-kpmg-navy bg-white" style="position: sticky; left: 0px; width: 120px; min-width: 120px; max-width: 120px;">
+                            ${escapeHtml(r.account_code)}
+                        </td>
+                        <td class="col-account-desc py-2 px-3 text-xs text-gray-800 truncate bg-white" style="position: sticky; left: 120px; width: 260px; min-width: 260px; max-width: 260px;" title="${escapeHtml(r.account_description)}">
+                            ${escapeHtml(r.account_description)}
+                        </td>
+                        <td class="num-cell py-2 px-3 text-xs font-mono border-r border-slate-100 ${isNonZeroEnt ? 'text-slate-900 font-semibold' : 'text-slate-300'} formula-interactive"
+                            onmouseenter="showFormula(event, '=Translated_TB!${escapeHtml(selEnt)}', '${escapeHtml(selEnt)} Standalone Balance')"
+                            onmouseleave="hideFormula()">
+                            ${formatNum(valEnt)}
+                        </td>
+                        <td class="num-cell py-2 px-3 text-xs font-mono border-r border-amber-100 ${isNonZeroElim ? 'text-amber-900 font-bold bg-amber-50/60' : 'text-slate-300'} formula-interactive"
+                            onmouseenter="showFormula(event, '=Elimination for ${escapeHtml(selEnt)}', '${escapeHtml(selEnt)} Elimination')"
+                            onmouseleave="hideFormula()">
+                            ${formatNum(valElim)}
+                        </td>
+                        <td class="num-cell py-2 px-3 text-xs font-mono font-bold text-kpmg-blue bg-blue-50/20 formula-interactive"
+                            onmouseenter="showFormula(event, '=${escapeHtml(selEnt)}_Standalone + ${escapeHtml(selEnt)}_Elim', '${escapeHtml(selEnt)} Net Total')"
+                            onmouseleave="hideFormula()">
+                            ${formatNum(valNet)}
+                        </td>
+                    </tr>
+                `;
+            }).join("");
 
-    // Elimination footer cells
-    const elimFooters = elimEnts.map(e => `
-        <td class="num-cell py-2.5 px-3 font-mono font-bold text-xs text-amber-900 border-r border-amber-200/70">
-            ${formatNum(colTotals.eliminations[e] || 0.0)}
-        </td>
-    `).join("");
+        footersHtml = `
+            <tfoot class="sticky bottom-0 z-20 bg-slate-100 border-t-2 border-kpmg-navy shadow-xs font-bold text-xs">
+                <tr>
+                    <td class="col-account-code py-2.5 px-3 font-mono font-bold text-kpmg-navy bg-slate-100" style="position: sticky; left: 0px; width: 120px; min-width: 120px; max-width: 120px;">
+                        TOTAL
+                    </td>
+                    <td class="col-account-desc py-2.5 px-3 font-bold text-kpmg-navy bg-slate-100 truncate" style="position: sticky; left: 120px; width: 260px; min-width: 260px; max-width: 260px;" title="Total Balances for ${escapeHtml(selEnt)}">
+                        Total Balances for ${escapeHtml(selEnt)}
+                    </td>
+                    <td class="num-cell py-2.5 px-3 font-mono font-bold text-kpmg-navy border-r border-slate-200">
+                        ${formatNum(colTotals.entities[selEnt] || 0.0)}
+                    </td>
+                    <td class="num-cell py-2.5 px-3 font-mono font-bold text-amber-900 border-r border-amber-300">
+                        ${formatNum(colTotals.eliminations[selEnt] || 0.0)}
+                    </td>
+                    <td class="num-cell py-2.5 px-3 font-mono font-bold bg-slate-900 text-[#ACEAFF]">
+                        ${formatNum((colTotals.entities[selEnt] || 0.0) + (colTotals.eliminations[selEnt] || 0.0))}
+                    </td>
+                </tr>
+            </tfoot>
+        `;
+    } else {
+        headersHtml = `
+            <tr class="matrix-header-row bg-slate-100 border-b border-slate-200 text-xs font-bold text-kpmg-navy">
+                <th class="col-account-code text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200" style="position: sticky; left: 0px; top: 0px; width: 120px; min-width: 120px; max-width: 120px; z-index: 50;">
+                    Account Code
+                </th>
+                <th class="col-account-desc text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200" style="position: sticky; left: 120px; top: 0px; width: 260px; min-width: 260px; max-width: 260px; z-index: 50;">
+                    Account Description
+                </th>
+                ${entHeaders}
+                <th class="num-cell min-w-[120px] px-3 py-2 bg-blue-50/70 text-kpmg-navy font-bold border-l border-r border-slate-200">
+                    <div>Total Entities</div>
+                    ${getDenominationHeaderSuffix()}
+                </th>
+                ${elimHeaders}
+                <th class="num-cell min-w-[125px] px-3 py-2 bg-amber-100/80 text-amber-950 font-bold border-l border-r border-amber-300">
+                    <div>Total Eliminations</div>
+                    ${getDenominationHeaderSuffix()}
+                </th>
+                <th class="num-cell min-w-[130px] px-3 py-2 bg-slate-900 text-[#ACEAFF] font-bold">
+                    <div>Consolidated Total</div>
+                    ${getDenominationHeaderSuffix()}
+                </th>
+            </tr>
+        `;
+
+        rowsHtml = displayRows.length === 0
+            ? `
+                <tr>
+                    <td colspan="${4 + standaloneEnts.length + elimEnts.length}" class="p-8 text-center text-slate-400 text-xs">
+                        No Level 0 accounts match search "${escapeHtml(step6SearchQuery)}".
+                        <button onclick="clearStep6Search()" class="ml-2 font-bold text-kpmg-blue hover:underline cursor-pointer">Clear Search</button>
+                    </td>
+                </tr>
+            `
+            : displayRows.map(r => {
+                // Standalone Entity Cells
+                const entCells = standaloneEnts.map(e => {
+                    const val = (r.entity_balances && r.entity_balances[e] != null) ? r.entity_balances[e] : 0.0;
+                    const isNonZero = Math.abs(val) > 0.001;
+                    return `
+                        <td class="num-cell py-2 px-3 text-xs font-mono border-r border-slate-100 ${isNonZero ? 'text-slate-900 font-semibold' : 'text-slate-300 font-normal'} formula-interactive"
+                            onmouseenter="showFormula(event, '=SUMIFS(Translated_TB!$G:$G, Translated_TB!$A:$A, \\'${escapeHtml(e)}\\', Translated_TB!$B:$B, \\'${escapeHtml(r.account_code)}\\')', '${escapeHtml(e)} Standalone Translated Balance')"
+                            onmouseleave="hideFormula()">
+                            ${formatNum(val)}
+                        </td>
+                    `;
+                }).join("");
+
+                // Elimination Cells: 1 for parent, 1 each for subsidiaries
+                const elimCells = elimEnts.map(e => {
+                    const val = (r.entity_eliminations && r.entity_eliminations[e] != null) ? r.entity_eliminations[e] : 0.0;
+                    const isNonZero = Math.abs(val) > 0.001;
+                    const isParent = (e === parentCode);
+                    const roleText = isParent ? "Parent" : "Subsidiary";
+                    return `
+                        <td class="num-cell py-2 px-3 text-xs font-mono border-r border-amber-100 ${isNonZero ? 'text-amber-900 font-bold bg-amber-50/60' : 'text-slate-300 font-normal'} formula-interactive"
+                            onmouseenter="showFormula(event, '=IC Elimination Allocation for ${escapeHtml(e)} on account ${escapeHtml(r.account_code)}', 'Step 4 Elimination: ${escapeHtml(e)} (${roleText})')"
+                            onmouseleave="hideFormula()">
+                            ${formatNum(val)}
+                        </td>
+                    `;
+                }).join("");
+
+                const totElim = (r.eliminations != null) ? r.eliminations : 0.0;
+                const hasTotElim = Math.abs(totElim) > 0.001;
+                const hasAdj = Math.abs(r.adjustments || 0.0) > 0.001;
+
+                return `
+                    <tr class="hover:bg-slate-50/80 border-b border-gray-100 transition">
+                        <td class="col-account-code font-mono font-bold text-xs py-2 px-3 text-kpmg-navy bg-white" style="position: sticky; left: 0px; width: 120px; min-width: 120px; max-width: 120px;">
+                            ${escapeHtml(r.account_code)}
+                        </td>
+                        <td class="col-account-desc py-2 px-3 text-xs text-gray-800 truncate bg-white" style="position: sticky; left: 120px; width: 260px; min-width: 260px; max-width: 260px;" title="${escapeHtml(r.account_description)}">
+                            ${escapeHtml(r.account_description)}
+                        </td>
+                        ${entCells}
+                        <td class="num-cell py-2 px-3 text-xs font-mono font-bold bg-blue-50/30 text-kpmg-navy border-l border-r border-slate-200 formula-interactive"
+                            onmouseenter="showFormula(event, '=SUM(${standaloneEnts.join(", ")})', 'Total Standalone Entities Rollup')"
+                            onmouseleave="hideFormula()">
+                            ${formatNum(r.total_entities)}
+                        </td>
+                        ${elimCells}
+                        <td class="num-cell py-2 px-3 text-xs font-mono font-bold border-l border-r border-amber-300 ${hasTotElim ? 'text-amber-950 bg-amber-100/50' : 'text-slate-300'} formula-interactive"
+                            onmouseenter="showFormula(event, '=${elimEnts.map(e => e + " Elim").join(" + ")}', 'Total Intercompany Eliminations (Sum of 1 Parent + ${subCodes.length} Sub Eliminations)')"
+                            onmouseleave="hideFormula()">
+                            ${formatNum(totElim)}
+                        </td>
+                        <td class="num-cell py-2 px-3 text-xs font-mono font-bold text-kpmg-blue bg-blue-50/20 formula-interactive"
+                            onmouseenter="showFormula(event, '=Total_Entities + Total_Eliminations${hasAdj ? ' + Adjustments' : ''}', 'Consolidated Final Balance')"
+                            onmouseleave="hideFormula()">
+                            ${formatNum(r.consolidated_total)}
+                        </td>
+                    </tr>
+                `;
+            }).join("");
+
+        // Standalone entity footer cells
+        const entFooters = standaloneEnts.map(e => `
+            <td class="num-cell py-2.5 px-3 font-mono font-bold text-xs text-kpmg-navy border-r border-slate-200">
+                ${formatNum(colTotals.entities[e] || 0.0)}
+            </td>
+        `).join("");
+
+        // Elimination footer cells
+        const elimFooters = elimEnts.map(e => `
+            <td class="num-cell py-2.5 px-3 font-mono font-bold text-xs text-amber-900 border-r border-amber-200/70">
+                ${formatNum(colTotals.eliminations[e] || 0.0)}
+            </td>
+        `).join("");
+
+        footersHtml = `
+            <tfoot class="sticky bottom-0 z-20 bg-slate-100 border-t-2 border-kpmg-navy shadow-xs font-bold text-xs">
+                <tr>
+                    <td class="col-account-code py-2.5 px-3 font-mono font-bold text-kpmg-navy bg-slate-100" style="position: sticky; left: 0px; width: 120px; min-width: 120px; max-width: 120px;">
+                        TOTAL
+                    </td>
+                    <td class="col-account-desc py-2.5 px-3 font-bold text-kpmg-navy bg-slate-100 truncate" style="position: sticky; left: 120px; width: 260px; min-width: 260px; max-width: 260px;" title="Total Consolidated Balances">
+                        Total Consolidated Balances
+                    </td>
+                    ${entFooters}
+                    <td class="num-cell py-2.5 px-3 font-mono font-bold bg-blue-100/60 text-kpmg-navy border-l border-r border-slate-200">
+                        ${formatNum(colTotals.total_entities)}
+                    </td>
+                    ${elimFooters}
+                    <td class="num-cell py-2.5 px-3 font-mono font-bold bg-amber-200/80 text-amber-950 border-l border-r border-amber-300">
+                        ${formatNum(colTotals.total_eliminations)}
+                    </td>
+                    <td class="num-cell py-2.5 px-3 font-mono font-bold bg-slate-900 text-[#ACEAFF]">
+                        ${formatNum(colTotals.consolidated_total)}
+                    </td>
+                </tr>
+            </tfoot>
+        `;
+    }
 
     el.innerHTML = `
         <div class="space-y-4">
@@ -6499,6 +6691,14 @@ function renderStep6(el) {
                     </p>
                 </div>
                 <div class="flex items-center space-x-2">
+                    <!-- Entity Scope Selector -->
+                    <select id="step6-entity-filter" onchange="onStep6EntityFilterChange(this.value)"
+                        class="h-7 px-2.5 rounded bg-white hover:bg-slate-50 text-kpmg-navy text-[11px] font-semibold border border-slate-300 shadow-2xs transition cursor-pointer focus:outline-none focus:ring-1 focus:ring-kpmg-blue"
+                        title="Filter by Entity or Consolidated Group">
+                        <option value="ALL" ${step6SelectedEntity === 'ALL' ? 'selected' : ''}>Consolidated Group (All Entities)</option>
+                        ${entityOptionsHtml}
+                    </select>
+
                     <!-- Standardized Consolidate Primary Action Button -->
                     <button id="btn-run-pipeline" onclick="triggerRunPipeline()"
                         class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
@@ -6537,7 +6737,8 @@ function renderStep6(el) {
                         ${step6ActiveOnly ? '✓ Active Balances Only' : 'Show All L0 Accounts (' + allRows.length + ')'}
                     </button>
                     <span class="text-slate-500 font-mono text-[11px] px-2 py-1 bg-white rounded border border-slate-200">
-                        Showing <strong>${filteredRows.length}</strong> of <strong>${allRows.length}</strong> accounts
+                        Showing <strong>${displayRows.length}</strong> of <strong>${allRows.length}</strong> accounts
+                        ${isSingleEntityView ? `<span class="ml-1 text-kpmg-blue font-bold">(${escapeHtml(selEnt)})</span>` : ''}
                     </span>
                 </div>
             </div>
@@ -6545,75 +6746,13 @@ function renderStep6(el) {
             <!-- Master Consolidated Table -->
             <div class="overflow-x-auto min-h-[460px] max-h-[calc(100vh-290px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
                 <table class="fin-table min-w-full conso-matrix-table">
-                    <thead>
-                        <!-- Top Multi-Header Row for Grouping -->
-                        <tr class="matrix-header-group border-b border-slate-200 text-[10px] uppercase font-bold tracking-wider">
-                            <th rowspan="2" class="col-account-code text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100" style="position: sticky; left: 0px; top: 0px; width: 120px; min-width: 120px; max-width: 120px; z-index: 50;">
-                                Account Code
-                            </th>
-                            <th rowspan="2" class="col-account-desc text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100" style="position: sticky; left: 120px; top: 0px; width: 260px; min-width: 260px; max-width: 260px; z-index: 50;">
-                                Account Description
-                            </th>
-                            <th colspan="${standaloneEnts.length}" class="text-center px-3 py-1 bg-blue-50/70 text-kpmg-navy border-r border-slate-200">
-                                Standalone Entity Balances (${escapeHtml(ctb.currency || 'INR')})
-                            </th>
-                            <th rowspan="2" class="num-cell min-w-[120px] px-3 py-2 bg-blue-50/70 text-kpmg-navy font-bold border-l border-r border-slate-200">
-                                Total Entities
-                            </th>
-                            <th colspan="${elimEnts.length}" class="text-center px-3 py-1 bg-amber-100/60 text-amber-950 border-r border-amber-300">
-                                Intercompany Eliminations (Linked to Step 4)
-                            </th>
-                            <th rowspan="2" class="num-cell min-w-[125px] px-3 py-2 bg-amber-100/80 text-amber-950 font-bold border-l border-r border-amber-300">
-                                Total Eliminations${getDenominationHeaderSuffix()}
-                            </th>
-                            <th rowspan="2" class="num-cell min-w-[130px] px-3 py-2 bg-slate-900 text-[#ACEAFF] font-bold">
-                                Consolidated Total${getDenominationHeaderSuffix()}
-                            </th>
-                        </tr>
-
-                        <!-- Sub-Header Row: Column Titles -->
-                        <tr class="matrix-header-cols bg-slate-100 border-b border-slate-200 text-xs">
-                            ${entHeaders}
-                            ${elimHeaders}
-                        </tr>
-                    </thead>
-                            ${entHeaders}
-                            <th class="num-cell min-w-[120px] px-3 py-2 bg-blue-50/70 text-kpmg-navy font-bold border-l border-r border-slate-200">
-                                Total Entities${getDenominationHeaderSuffix()}
-                            </th>
-                            ${elimHeaders}
-                            <th class="num-cell min-w-[125px] px-3 py-2 bg-amber-100/80 text-amber-950 font-bold border-l border-r border-amber-300">
-                                Total Eliminations${getDenominationHeaderSuffix()}
-                            </th>
-                            <th class="num-cell min-w-[130px] px-3 py-2 bg-slate-900 text-[#ACEAFF] font-bold">
-                                Consolidated Total${getDenominationHeaderSuffix()}
-                            </th>
-                        </tr>
+                    <thead class="sticky top-0 bg-slate-100 z-10 shadow-xs">
+                        ${headersHtml}
                     </thead>
                     <tbody class="divide-y divide-slate-100">
                         ${rowsHtml}
                     </tbody>
-                    <tfoot class="sticky bottom-0 z-20 bg-slate-100 border-t-2 border-kpmg-navy shadow-xs font-bold text-xs">
-                        <tr>
-                            <td class="col-account-code py-2.5 px-3 font-mono font-bold text-kpmg-navy bg-slate-100" style="position: sticky; left: 0px; width: 120px; min-width: 120px; max-width: 120px;">
-                                TOTAL
-                            </td>
-                            <td class="col-account-desc py-2.5 px-3 font-bold text-kpmg-navy bg-slate-100 truncate" style="position: sticky; left: 120px; width: 260px; min-width: 260px; max-width: 260px;" title="Total Consolidated Balances">
-                                Total Consolidated Balances
-                            </td>
-                            ${entFooters}
-                            <td class="num-cell py-2.5 px-3 font-mono font-bold bg-blue-100/60 text-kpmg-navy border-l border-r border-slate-200">
-                                ${formatNum(colTotals.total_entities)}
-                            </td>
-                            ${elimFooters}
-                            <td class="num-cell py-2.5 px-3 font-mono font-bold bg-amber-200/80 text-amber-950 border-l border-r border-amber-300">
-                                ${formatNum(colTotals.total_eliminations)}
-                            </td>
-                            <td class="num-cell py-2.5 px-3 font-mono font-bold bg-slate-900 text-[#ACEAFF]">
-                                ${formatNum(colTotals.consolidated_total)}
-                            </td>
-                        </tr>
-                    </tfoot>
+                    ${footersHtml}
                 </table>
             </div>
         </div>
@@ -6670,19 +6809,60 @@ async function renderStep7(el) {
     }
 
     const cols = stData.columns || [];
-    const entityCols = cols.slice(2, cols.length - 3);
+    const totalEntitiesIdx = cols.indexOf("Total Entities");
+    const entities = totalEntitiesIdx !== -1 ? cols.slice(2, totalEntitiesIdx) : [];
 
-    const headersHtml = cols.map((c, idx) => {
-        if (idx === 0) return `<th class="min-w-[240px]">Line Item</th>`;
-        if (idx === 1) return `<th class="w-14 text-center">Note</th>`;
-        return `<th class="num-cell min-w-[120px]">${escapeHtml(c)}${getDenominationHeaderSuffix()}</th>`;
+    const isSingleEntityView = Boolean(step7SelectedEntity && step7SelectedEntity !== 'ALL' && entities.includes(step7SelectedEntity));
+    const selEnt = isSingleEntityView ? step7SelectedEntity : null;
+
+    const parentCode = (appStatus && appStatus.perimeter_entities ? appStatus.perimeter_entities.find(e => e.is_parent)?.entity_code : null) || (entities.find(e => /parent|^p$|^c2$/i.test(e)) || entities[0] || '');
+
+    const entityOptionsHtml = entities.map(e => {
+        const isParent = (e === parentCode);
+        const label = `${escapeHtml(e)} (${isParent ? 'Parent' : 'Subsidiary'})`;
+        const isSel = (step7SelectedEntity === e);
+        return `<option value="${escapeHtml(e)}" ${isSel ? 'selected' : ''}>${label}</option>`;
     }).join("");
+
+    let headersHtml = "";
+    if (isSingleEntityView) {
+        headersHtml = `
+            <th class="min-w-[240px] text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200">Line Item</th>
+            <th class="w-14 text-center px-2 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200">Note</th>
+            <th class="num-cell min-w-[140px] px-3 py-2 bg-blue-50/70 text-kpmg-navy font-bold border-r border-slate-200">
+                <div>${escapeHtml(selEnt)} Standalone</div>
+                ${getDenominationHeaderSuffix()}
+            </th>
+            <th class="num-cell min-w-[140px] px-3 py-2 bg-amber-100/70 text-amber-950 font-bold border-r border-amber-300">
+                <div>${escapeHtml(selEnt)} Elim</div>
+                ${getDenominationHeaderSuffix()}
+            </th>
+            <th class="num-cell min-w-[140px] px-3 py-2 bg-slate-900 text-[#ACEAFF] font-bold">
+                <div>${escapeHtml(selEnt)} Net Total</div>
+                ${getDenominationHeaderSuffix()}
+            </th>
+        `;
+    } else {
+        headersHtml = cols.map((c, idx) => {
+            if (idx === 0) return `<th class="min-w-[240px] text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200">Line Item</th>`;
+            if (idx === 1) return `<th class="w-14 text-center px-2 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200">Note</th>`;
+            const isElim = c.includes("Elim");
+            const isConso = c.includes("Consolidated");
+            const bgClass = isConso ? "bg-slate-900 text-[#ACEAFF]" : (isElim ? "bg-amber-100/70 text-amber-950" : "bg-slate-100 text-kpmg-navy");
+            return `
+                <th class="num-cell min-w-[120px] px-3 py-2 ${bgClass} font-bold border-r border-slate-200">
+                    <div>${escapeHtml(c)}</div>
+                    ${getDenominationHeaderSuffix()}
+                </th>
+            `;
+        }).join("");
+    }
 
     const rowsHtml = stData.rows.map(r => {
         if (r.is_header && !r.is_total) {
             return `
                 <tr class="bg-slate-50 border-t border-b border-slate-200">
-                    <td colspan="${cols.length}" class="py-2 pl-3 text-xs font-bold uppercase tracking-wider text-kpmg-navy border-l-4 border-kpmg-blue">
+                    <td colspan="${isSingleEntityView ? 5 : cols.length}" class="py-2 pl-3 text-xs font-bold uppercase tracking-wider text-kpmg-navy border-l-4 border-kpmg-blue">
                         ${escapeHtml(r.title)}
                     </td>
                 </tr>
@@ -6707,19 +6887,55 @@ async function renderStep7(el) {
             </td>
         `;
 
-        const noteCell = `<td class="text-center font-mono text-[11px] text-gray-500">${escapeHtml(r.note || '')}</td>`;
+        const noteCell = `<td class="text-center font-mono text-[11px] text-gray-500 border-r border-slate-100">${escapeHtml(r.note || '')}</td>`;
 
-        const valKeys = [...entityCols, "total_entities", "eliminations", "consolidated_net"];
-        const valCells = valKeys.map(k => {
-            const val = r.values ? r.values[k] : 0.0;
-            const formulaText = r.formula ? r.formula.replace('{col}', k) : `Active consolidation formula for ${r.title}`;
-            return `
-                <td class="num-cell py-2 px-3 text-xs font-mono ${isTotal ? 'font-bold text-kpmg-navy' : 'formula-interactive'}"
-                    ${!isTotal ? `onmouseenter="showFormula(event, '${escapeHtml(formulaText)}', '${escapeHtml(r.title)} [${k}]')" onmouseleave="hideFormula()"` : ''}>
-                    ${formatNum(val)}
+        let valCells = "";
+        if (isSingleEntityView) {
+            const valStandalone = r.values ? (r.values[selEnt] || 0.0) : 0.0;
+            const valElim = r.values ? (r.values[`${selEnt} Elim`] != null ? r.values[`${selEnt} Elim`] : (r.values[`${selEnt}_elim`] || 0.0)) : 0.0;
+            let valNet = 0.0;
+            if (r.values && r.values[`${selEnt}_net`] != null) {
+                valNet = r.values[`${selEnt}_net`];
+            } else {
+                valNet = Math.round((valStandalone + valElim) * 100) / 100;
+            }
+
+            valCells = `
+                <td class="num-cell py-2 px-3 text-xs font-mono border-r border-slate-100 ${isTotal ? 'font-bold text-kpmg-navy' : 'formula-interactive'}"
+                    ${!isTotal ? `onmouseenter="showFormula(event, '=Translated_TB!${escapeHtml(selEnt)}', '${escapeHtml(r.title)} [${escapeHtml(selEnt)}]')"` : ''}>
+                    ${formatNum(valStandalone)}
+                </td>
+                <td class="num-cell py-2 px-3 text-xs font-mono border-r border-amber-100 ${isTotal ? 'font-bold text-amber-950' : 'formula-interactive'}"
+                    ${!isTotal ? `onmouseenter="showFormula(event, '=Elimination for ${escapeHtml(selEnt)}', '${escapeHtml(r.title)} [${escapeHtml(selEnt)} Elim]')"` : ''}>
+                    ${formatNum(valElim)}
+                </td>
+                <td class="num-cell py-2 px-3 text-xs font-mono ${isTotal ? 'font-bold text-kpmg-blue bg-blue-50/20' : 'font-semibold text-kpmg-navy formula-interactive'}"
+                    ${!isTotal ? `onmouseenter="showFormula(event, '=${escapeHtml(selEnt)}_Standalone + ${escapeHtml(selEnt)}_Elim', '${escapeHtml(r.title)} [${escapeHtml(selEnt)} Net]')"` : ''}>
+                    ${formatNum(valNet)}
                 </td>
             `;
-        }).join("");
+        } else {
+            valCells = cols.slice(2).map(c => {
+                let val = 0.0;
+                if (r.values) {
+                    if (c === "Total Entities") val = r.values["total_entities"] || 0.0;
+                    else if (c === "Total Eliminations") val = (r.values["total_eliminations"] != null ? r.values["total_eliminations"] : r.values["eliminations"]) || 0.0;
+                    else if (c === "Consolidated Net") val = r.values["consolidated_net"] || 0.0;
+                    else if (r.values[c] != null) val = r.values[c];
+                    else if (r.values[c.replace(' Elim', '_elim')] != null) val = r.values[c.replace(' Elim', '_elim')];
+                    else if (r.values[c.replace(' Elim', ' Elim')] != null) val = r.values[c.replace(' Elim', ' Elim')];
+                }
+                const isElim = c.includes("Elim");
+                const isConso = c.includes("Consolidated");
+                const cellColorClass = isConso ? 'font-bold text-kpmg-blue bg-blue-50/20' : (isElim && Math.abs(val) > 0.001 ? 'text-amber-900 font-bold bg-amber-50/60' : '');
+                return `
+                    <td class="num-cell py-2 px-3 text-xs font-mono border-r border-slate-100 ${cellColorClass} ${isTotal ? 'font-bold text-kpmg-navy' : 'formula-interactive'}"
+                        ${!isTotal ? `onmouseenter="showFormula(event, 'Consolidation value for ${escapeHtml(c)}', '${escapeHtml(r.title)} [${escapeHtml(c)}]')"` : ''}>
+                        ${formatNum(val)}
+                    </td>
+                `;
+            }).join("");
+        }
 
         return `<tr class="${rowClass}">${titleCell}${noteCell}${valCells}</tr>`;
     }).join("");
@@ -6765,7 +6981,14 @@ async function renderStep7(el) {
                         Statement of Profit and Loss
                     </button>
                 </div>
-                <div class="flex items-center space-x-1.5">
+                <div class="flex items-center space-x-2">
+                    <!-- Entity Scope Selector -->
+                    <select id="step7-entity-filter" onchange="onStep7EntityFilterChange(this.value)"
+                        class="h-7 px-2.5 rounded bg-white hover:bg-slate-50 text-kpmg-navy text-[11px] font-semibold border border-slate-300 shadow-2xs transition cursor-pointer focus:outline-none focus:ring-1 focus:ring-kpmg-blue"
+                        title="Filter by Entity or Consolidated Group">
+                        <option value="ALL" ${step7SelectedEntity === 'ALL' ? 'selected' : ''}>Consolidated Group (All Entities)</option>
+                        ${entityOptionsHtml}
+                    </select>
                     ${excelGhostButtonHtml}
                     ${finishButtonHtml}
                 </div>
@@ -6781,8 +7004,8 @@ async function renderStep7(el) {
             </div>
 
             <div class="flex items-center justify-between text-xs text-kpmg-muted pt-1">
-                <span>Hover over any line item figure to inspect active Excel formula lineage. Dynamic columns with Ind AS 110/103/21 conformance.</span>
-                <span class="font-mono text-slate-500 font-bold">${cols.length} Columns</span>
+                <span>Viewing: <strong>${isSingleEntityView ? selEnt + ' Standalone & Eliminations' : 'Consolidated Group (All Entities)'}</strong>. Dynamic columns with Ind AS 110/103/21 conformance.</span>
+                <span class="font-mono text-slate-500 font-bold">${isSingleEntityView ? '5 Columns' : cols.length + ' Columns'}</span>
             </div>
         </div>
     `;
@@ -8468,7 +8691,20 @@ function getDenominationHeaderSuffix() {
     if (!activeDenomination || activeDenomination === 'units' || activeDenominationFactor === 1.0) {
         return "";
     }
-    return ` (in ${activeDenominationLabel || activeDenomination})`;
+    const cleanLabel = (activeDenominationLabel || activeDenomination).replace(/\s*\([^)]*\)/g, '').trim();
+    return `<div class="text-[10px] text-slate-400 font-normal font-sans tracking-normal mt-0.5 select-none leading-tight">in ${escapeHtml(cleanLabel)}</div>`;
+}
+
+function onStep6EntityFilterChange(val) {
+    step6SelectedEntity = val;
+    const container = document.getElementById("step-content");
+    if (container) renderStep6(container);
+}
+
+function onStep7EntityFilterChange(val) {
+    step7SelectedEntity = val;
+    const container = document.getElementById("step-content");
+    if (container) renderStep7(container);
 }
 
 function escapeHtml(str) {

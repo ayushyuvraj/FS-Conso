@@ -20,63 +20,63 @@ class Denomination(str, Enum):
 DENOMINATION_METADATA: Dict[str, Dict[str, Any]] = {
     Denomination.UNITS.value: {
         "factor": 1.0,
-        "label": "Units / Absolute Currency",
+        "label": "Units",
         "short_label": "Units",
         "symbol": "",
         "order": 0
     },
     Denomination.TENS.value: {
         "factor": 10.0,
-        "label": "Tens (10s)",
+        "label": "Tens",
         "short_label": "Tens",
         "symbol": "Tens",
         "order": 1
     },
     Denomination.HUNDREDS.value: {
         "factor": 100.0,
-        "label": "Hundreds (100s)",
+        "label": "Hundreds",
         "short_label": "Hundreds",
         "symbol": "Hundreds",
         "order": 2
     },
     Denomination.THOUSAND.value: {
         "factor": 1000.0,
-        "label": "Thousands (1,000s)",
+        "label": "Thousands",
         "short_label": "Thousands",
         "symbol": "Thousand",
         "order": 3
     },
     Denomination.TEN_THOUSAND.value: {
         "factor": 10000.0,
-        "label": "Ten Thousands (10,000s)",
+        "label": "Ten Thousands",
         "short_label": "Ten Thousands",
         "symbol": "10k",
         "order": 4
     },
     Denomination.LAKH.value: {
         "factor": 100000.0,
-        "label": "Lakhs (1,00,000s)",
+        "label": "Lakhs",
         "short_label": "Lakhs",
         "symbol": "Lakh",
         "order": 5
     },
     Denomination.MILLION.value: {
         "factor": 1000000.0,
-        "label": "Millions (1,000,000s)",
+        "label": "Millions",
         "short_label": "Millions",
         "symbol": "Mn",
         "order": 6
     },
     Denomination.CRORE.value: {
         "factor": 10000000.0,
-        "label": "Crores (1,00,00,000s)",
+        "label": "Crores",
         "short_label": "Crores",
         "symbol": "Cr",
         "order": 7
     },
     Denomination.TEN_CRORES.value: {
         "factor": 100000000.0,
-        "label": "Ten Crores (10,00,00,000s)",
+        "label": "Ten Crores",
         "short_label": "Ten Crores",
         "symbol": "10 Cr",
         "order": 8

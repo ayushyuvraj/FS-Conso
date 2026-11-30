@@ -49,7 +49,7 @@ def validator_node(state: ConsolidationState) -> ConsolidationState:
 
     state.is_blocked = False
     state.error_message = None
-    state.agent_traces = []
+    state.agent_traces = [t for t in state.agent_traces if t.node_id != "validator"]
     state.current_node = "validator"
     state.current_stage = "Validating Standalone Entity Trial Balances & Prerequisites..."
 
@@ -169,6 +169,46 @@ def mapper_node(state: ConsolidationState) -> ConsolidationState:
     if 2 in state.completed_steps and state.standardized_tbs and state.mapping_decisions and not any(d.needs_review for d in state.mapping_decisions):
         state.is_blocked = False
         state.error_message = ""
+        # Guarantee mapper trace is captured in state.agent_traces
+        if not any(t.node_id == "mapper" for t in state.agent_traces):
+            ai_calls = [
+                {
+                    "local_code": d.local_code,
+                    "description": d.local_description,
+                    "group_code": d.group_code,
+                    "confidence": d.confidence,
+                    "reasoning": d.reasoning
+                }
+                for d in state.mapping_decisions if d.method == "GEMINI_AI"
+            ][:5]
+            exact_count = len([d for d in state.mapping_decisions if d.method in ("HISTORICAL_RULE", "DIRECT_CODE_MATCH", "EXACT_NAME_MATCH", "ACCOUNTING_SYNONYM", "USER_APPROVED_RULE")])
+            ai_count = len([d for d in state.mapping_decisions if d.method == "GEMINI_AI"])
+            tok = state.token_usage or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+            now_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+            state.agent_traces.append(AgentNodeTrace(
+                node_id="mapper",
+                agent_role="COAMappingAgent",
+                status="SUCCESS",
+                start_time=now_ts,
+                end_time=now_ts,
+                execution_time_ms=0.0,
+                input_summary={
+                    "raw_tbs_count": len(state.raw_tbs),
+                    "total_accounts_to_map": len(state.mapping_decisions),
+                    "confidence_threshold": config.ai_confidence_threshold
+                },
+                output_summary={
+                    "standardized_tbs_count": len(state.standardized_tbs),
+                    "exact_rule_matches": exact_count,
+                    "gemini_ai_inferred": ai_count,
+                    "flagged_for_review": 0
+                },
+                decisions_count=len(state.mapping_decisions),
+                token_usage=tok,
+                ai_calls=ai_calls,
+                state_mutations=["standardized_tbs", "mapping_decisions", "current_step", "completed_steps"],
+                details=f"Standardized {len(state.mapping_decisions)} GLs ({exact_count} exact, {ai_count} AI inferred)."
+            ))
         return state
 
     # Step 1 has passed; clear previous Step 2 block state for fresh evaluation
@@ -275,6 +315,7 @@ def mapper_node(state: ConsolidationState) -> ConsolidationState:
         state.hitl_pending_reviews = []
         _log_event(state, "Mapping", "COAMapperAgent", f"Mapped {len(all_decisions)} accounts to Group COA", "PASSED", "100% accounts aligned to standard import format.", "AGENTIC_BRAIN" if ai_count > 0 else "DETERMINISTIC")
 
+    state.agent_traces = [t for t in state.agent_traces if t.node_id != "mapper"]
     state.agent_traces.append(AgentNodeTrace(
         node_id="mapper",
         agent_role="COAMappingAgent",
@@ -358,6 +399,7 @@ def translator_node(state: ConsolidationState) -> ConsolidationState:
 
     _log_event(state, "Translation", "FXAgent", f"Translated {len(trans_tbs)} TBs to {config.reporting_currency}", "PASSED", "Applied Closing, Average, Historical rates; FCTR plugged to balance.", "DETERMINISTIC")
 
+    state.agent_traces = [t for t in state.agent_traces if t.node_id != "translator"]
     state.agent_traces.append(AgentNodeTrace(
         node_id="translator",
         agent_role="IndAS21FXTranslatorAgent",
@@ -424,6 +466,8 @@ def elimination_node(state: ConsolidationState) -> ConsolidationState:
     t1 = time.perf_counter()
     elapsed_ms = round((t1 - t0) * 1000, 2)
     end_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+
+    state.agent_traces = [t for t in state.agent_traces if t.node_id != "elimination"]
 
     if res.exception_count > 0:
         if getattr(state, "proceed_despite_exceptions", False):
@@ -572,6 +616,8 @@ def goodwill_node(state: ConsolidationState) -> ConsolidationState:
     elapsed_ms = round((t1 - t0) * 1000, 2)
     end_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
+    state.agent_traces = [t for t in state.agent_traces if t.node_id != "goodwill"]
+
     if pending_subs:
         state.is_blocked = True
         state.current_step = 5
@@ -666,6 +712,8 @@ def aggregator_node(state: ConsolidationState) -> ConsolidationState:
     t1 = time.perf_counter()
     elapsed_ms = round((t1 - t0) * 1000, 2)
     end_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+
+    state.agent_traces = [t for t in state.agent_traces if t.node_id != "aggregator"]
 
     if abs(conso_tb.total_consolidated) >= 0.05:
         state.is_blocked = True
@@ -776,6 +824,7 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
 
     _log_event(state, "Excel Generation", "FormulaBuilderAgent", "Generated Consolidated_Financial_Statements.xlsx", "PASSED", "100% cell formulas written linking raw TBs -> Translated -> Consolidated -> BS & PL.", "DETERMINISTIC")
 
+    state.agent_traces = [t for t in state.agent_traces if t.node_id != "excel_builder"]
     state.agent_traces.append(AgentNodeTrace(
         node_id="excel_builder",
         agent_role="DeliverableBuilderAgent",

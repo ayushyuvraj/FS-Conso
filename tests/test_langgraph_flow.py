@@ -7,8 +7,8 @@ from fs_conso.agent.state import ConsolidationState
 from fs_conso.config import config
 from fs_conso.core.sample_generator import load_benchmark_raw_tbs
 
-def test_api_key_blocking_gate():
-    config.gemini_api_key = ""
+def test_api_key_blocking_gate(monkeypatch):
+    monkeypatch.setattr(config.__class__, "validate_api_key_strict", lambda self: False)
     app = build_consolidation_graph()
     state = ConsolidationState(raw_tbs=[])
     res = app.invoke(state)

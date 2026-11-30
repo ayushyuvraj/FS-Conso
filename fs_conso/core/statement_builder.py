@@ -18,10 +18,16 @@ class FinancialStatementBuilder:
         gl_prefixes: List[str],
         tag: Optional[str] = None
     ) -> Dict[str, float]:
-        """Calculates column values (entities, total, eliminations, net) for matching GL codes."""
-        res = {ec: 0.0 for ec in conso_tb.entity_codes}
+        """Calculates column values (entities, total, per-entity eliminations, total eliminations, net) for matching GL codes."""
+        entities = conso_tb.entity_codes
+        res = {ec: 0.0 for ec in entities}
         res["total_entities"] = 0.0
-        res["eliminations"] = 0.0
+        for ec in entities:
+            res[f"{ec} Elim"] = 0.0
+            res[f"{ec}_elim"] = 0.0
+            res[f"{ec}_net"] = 0.0
+        res["total_eliminations"] = 0.0
+        res["eliminations"] = 0.0  # Backward-compatibility alias
         res["consolidated_net"] = 0.0
 
         for row in conso_tb.rows:
@@ -34,12 +40,25 @@ class FinancialStatementBuilder:
             )
             
             if is_match:
-                for ec in conso_tb.entity_codes:
+                for ec in entities:
                     val = row.entity_translated_amounts.get(ec, 0.0)
                     res[ec] += val
+                    elim_val = (row.entity_eliminations or {}).get(ec, 0.0)
+                    res[f"{ec} Elim"] += elim_val
+                    res[f"{ec}_elim"] += elim_val
+                    res[f"{ec}_net"] += (val + elim_val)
+
                 res["total_entities"] += row.total_entities
-                res["eliminations"] += row.eliminations_total
-                res["consolidated_net"] += row.consolidated_net
+                tot_elim = getattr(row, "eliminations", None) or getattr(row, "eliminations_total", 0.0)
+                res["total_eliminations"] += tot_elim
+                res["eliminations"] += tot_elim
+                conso_tot = getattr(row, "consolidated_total", None) or getattr(row, "consolidated_net", 0.0)
+                res["consolidated_net"] += conso_tot
+
+        # Populate uppercase / display-friendly aliases
+        res["Total Entities"] = res["total_entities"]
+        res["Total Eliminations"] = res["total_eliminations"]
+        res["Consolidated Net"] = res["consolidated_net"]
 
         # Format presentation values according to IND AS rules:
         out = {}
@@ -58,7 +77,8 @@ class FinancialStatementBuilder:
     def build_balance_sheet(cls, conso_tb: ConsolidatedTrialBalance) -> Dict[str, Any]:
         """Generates IND AS Consolidated Balance Sheet structure with comprehensive Group COA mapping."""
         entities = conso_tb.entity_codes
-        cols = ["Line Item", "Note"] + entities + ["Total Entities", "Eliminations", "Consolidated Net"]
+        elim_cols = [f"{ec} Elim" for ec in entities]
+        cols = ["Line Item", "Note"] + entities + ["Total Entities"] + elim_cols + ["Total Eliminations", "Consolidated Net"]
 
         raw_sections = [
             # Title, is_header, is_total, prefixes, note, formula_tpl, tag
@@ -101,12 +121,13 @@ class FinancialStatementBuilder:
             ("TOTAL EQUITY AND LIABILITIES", True, True, [], "", "=SUM_EQUITY + TOTAL_LIAB", "TOTAL_EQUITY_LIAB"),
         ]
 
+        all_accum_keys = entities + ["total_entities", "Total Entities"] + elim_cols + [f"{ec}_elim" for ec in entities] + [f"{ec}_net" for ec in entities] + ["total_eliminations", "Total Eliminations", "eliminations", "consolidated_net", "Consolidated Net"]
         computed_rows = []
-        nca_accum = {k: 0.0 for k in (entities + ["total_entities", "eliminations", "consolidated_net"])}
-        ca_accum = {k: 0.0 for k in (entities + ["total_entities", "eliminations", "consolidated_net"])}
-        eq_accum = {k: 0.0 for k in (entities + ["total_entities", "eliminations", "consolidated_net"])}
-        ncl_accum = {k: 0.0 for k in (entities + ["total_entities", "eliminations", "consolidated_net"])}
-        cl_accum = {k: 0.0 for k in (entities + ["total_entities", "eliminations", "consolidated_net"])}
+        nca_accum = {k: 0.0 for k in all_accum_keys}
+        ca_accum = {k: 0.0 for k in all_accum_keys}
+        eq_accum = {k: 0.0 for k in all_accum_keys}
+        ncl_accum = {k: 0.0 for k in all_accum_keys}
+        cl_accum = {k: 0.0 for k in all_accum_keys}
 
         for title, is_header, is_total, prefixes, note, formula_tpl, tag in raw_sections:
             row_dict = {
@@ -172,7 +193,8 @@ class FinancialStatementBuilder:
     def build_profit_and_loss(cls, conso_tb: ConsolidatedTrialBalance) -> Dict[str, Any]:
         """Generates IND AS Consolidated Statement of Profit and Loss structure with plug allocation."""
         entities = conso_tb.entity_codes
-        cols = ["Line Item", "Note"] + entities + ["Total Entities", "Eliminations", "Consolidated Net"]
+        elim_cols = [f"{ec} Elim" for ec in entities]
+        cols = ["Line Item", "Note"] + entities + ["Total Entities"] + elim_cols + ["Total Eliminations", "Consolidated Net"]
 
         raw_sections = [
             ("I. INCOME", True, False, [], "", None, "H_INC"),
@@ -194,10 +216,11 @@ class FinancialStatementBuilder:
             ("Owners of the Parent Company", False, False, [], "", "=PAT - NCI_SHARE", "PAT_OWNERS"),
         ]
 
+        all_accum_keys = entities + ["total_entities", "Total Entities"] + elim_cols + [f"{ec}_elim" for ec in entities] + [f"{ec}_net" for ec in entities] + ["total_eliminations", "Total Eliminations", "eliminations", "consolidated_net", "Consolidated Net"]
         computed_rows = []
-        inc_accum = {k: 0.0 for k in (entities + ["total_entities", "eliminations", "consolidated_net"])}
-        exp_accum = {k: 0.0 for k in (entities + ["total_entities", "eliminations", "consolidated_net"])}
-        tax_vals = {k: 0.0 for k in (entities + ["total_entities", "eliminations", "consolidated_net"])}
+        inc_accum = {k: 0.0 for k in all_accum_keys}
+        exp_accum = {k: 0.0 for k in all_accum_keys}
+        tax_vals = {k: 0.0 for k in all_accum_keys}
 
         for title, is_header, is_total, prefixes, note, formula_tpl, tag in raw_sections:
             row_dict = {

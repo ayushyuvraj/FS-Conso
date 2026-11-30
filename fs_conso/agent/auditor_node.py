@@ -154,6 +154,7 @@ def auditor_node(state: ConsolidationState) -> ConsolidationState:
         "details": details
     })
 
+    state.agent_traces = [t for t in state.agent_traces if t.node_id != "auditor"]
     state.agent_traces.append(AgentNodeTrace(
         node_id="auditor",
         agent_role="StrictTeacherAuditorAgent",

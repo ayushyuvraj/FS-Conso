@@ -191,12 +191,6 @@ Return JSON:
             if not data:
                 continue
 
-            # Parent company is the acquirer; Goodwill and Capital Reserve only apply to acquisitions of subsidiaries
-            if data.is_parent:
-                data.goodwill_amount = 0.0
-                data.capital_reserve_amount = 0.0
-                continue
-
             # Calculate sum of all dynamic adjustments for this entity
             adj_sum = sum(
                 float(adj.amounts_by_entity.get(ent_code, 0.0) or 0.0)
@@ -210,21 +204,27 @@ Return JSON:
             )
             data.net_assets_at_acquisition = net_assets
 
-            # Diff = Investment by company - Net Assets at acquisition
-            diff = round(data.investment_amount - net_assets, 2)
-
-            if diff > 0.001:
-                data.goodwill_amount = diff
-                data.capital_reserve_amount = 0.0
-            elif diff < -0.001:
+            if data.is_parent:
+                # Parent company does not acquire itself; goodwill and capital reserve are 0.0
                 data.goodwill_amount = 0.0
-                data.capital_reserve_amount = abs(diff)
+                data.capital_reserve_amount = 0.0
+                data.needs_hitl = False
             else:
-                data.goodwill_amount = 0.0
-                data.capital_reserve_amount = 0.0
+                # Diff = Investment by company - Net Assets at acquisition
+                diff = round(data.investment_amount - net_assets, 2)
 
-            total_goodwill += data.goodwill_amount
-            total_capital_reserve += data.capital_reserve_amount
+                if diff > 0.001:
+                    data.goodwill_amount = diff
+                    data.capital_reserve_amount = 0.0
+                elif diff < -0.001:
+                    data.goodwill_amount = 0.0
+                    data.capital_reserve_amount = abs(diff)
+                else:
+                    data.goodwill_amount = 0.0
+                    data.capital_reserve_amount = 0.0
+
+                total_goodwill += data.goodwill_amount
+                total_capital_reserve += data.capital_reserve_amount
 
         schedule.total_goodwill = round(total_goodwill, 2)
         schedule.total_capital_reserve = round(total_capital_reserve, 2)

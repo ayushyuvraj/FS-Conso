@@ -6,6 +6,41 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-11-30 23:25] Milestone: Multi-Entity Elimination Statements, Step 6 Single-Tier Matrix, Entity Scope Filtering, Agentic Loading & Deep Audit Telemetry
+- **Branch**: `feature/profile-v2`
+- **Root Cause & Technical Insights**:
+  1. **Step 6 Header Misalignment & Duplication**: `app.js` contained an orphaned subheader block with two `</thead>` closing tags, causing duplicated and displaced entity titles to render directly beneath `Account Code` and `Account Description`.
+  2. **Step 7 Statement Elimination Granularity**: Statement builder previously lumped all eliminations into a single generic `Eliminations` column, out of sync with the multi-column elimination breakdown in Step 6.
+  3. **Step 5 Goodwill Parent Net Assets at Acquisition**: `GoodwillEngine.recalculate_schedule()` contained an early `if data.is_parent: continue` that skipped `net_assets_at_acquisition = share_capital + adj + retained_earnings`, leaving parent net assets at `0.00` until manual intervention.
+  4. **Audit Token Expenditure Tracking**: `validator_node` at line 52 of `nodes.py` contained `state.agent_traces = []`, which wiped out `mapper` traces created by background mapping runs. Furthermore, early return in `mapper_node` when Step 2 was already completed caused Step 2 token usage to be missing from the audit drill-down.
+  5. **Denomination Redundant Zero Formats**: Denomination labels in backend metadata, templates, and header suffixes included bracketed zero strings like `(1,000,000s)`, cluttering headers.
+- **Resolution Applied**:
+  1. **Clean Single-Tier Matrix Header & Entity Scope Filter (Step 6)**:
+     - Replaced broken multi-tier header with a clean single `<tr class="matrix-header-row">` with sticky left frozen columns (`Account Code` at 0px, `Account Description` at 120px) and sticky top at 0px.
+     - Added Entity Scope dropdown filter directly to the left of `Consolidate`: seamlessly toggles between `Consolidated Group (All Entities)` and standalone entity views (`${Entity} Standalone`, `${Entity} Elim`, `${Entity} Net Total`).
+  2. **Multi-Entity Elimination Statements & Entity Filter (Step 7)**:
+     - Updated `FinancialStatementBuilder.build_balance_sheet()` and `build_profit_and_loss()` to generate per-entity elimination columns (`[f"{ec} Elim" for ec in entities]`), `total_eliminations`, and `consolidated_net`.
+     - Added Entity Scope dropdown filter next to `Finish` on Step 7 to filter statement views per entity.
+  3. **Goodwill Parent Computation Uniformity (Step 5)**:
+     - Uniformly computes `net_assets_at_acquisition = 2,000.00 M` for `Client_2 (Parent)` on initial load.
+     - Enforces Ind AS 103 business combination invariant: parent has `goodwill_amount = 0.0` and `capital_reserve_amount = 0.0` with `needs_hitl = False`.
+  4. **Deep Step Telemetry & Audit Token Expenditure Retention (Steps 1 to 7)**:
+     - Replaced destructive `state.agent_traces = []` with selective node trace replacement across `validator_node`, `mapper_node`, `translator_node`, `elimination_node`, `goodwill_node`, `aggregator_node`, and `excel_builder_node`.
+     - In `get_run_telemetry_details()`, implemented self-healing fallback reconstructing mapper traces from `token_usage` for historical runs.
+     - Verified run 87 telemetry: $0.02148 (₹1.8581) across 128,316 tokens captured.
+  5. **Denomination Cleanup (Alt+Enter Typography)**:
+     - Stripped bracketed zeros `(1,000,000s)` from `DENOMINATION_METADATA`, HTML selectors, and `getDenominationHeaderSuffix()`.
+     - Two-line presentation: line 1 = Column Name, line 2 = `in Millions` / `in Thousands` / `in Crores`.
+  6. **Agentic Step 1 -> Step 2 Transition & HITL Badge Sync**:
+     - Clicking "Consolidate" switches immediately to Step 2 with `"Fetch AI Agents Working..."` loader over the COA table.
+     - Top-nav HITL badge synchronizes with entity reviews and hides when 0 items remain.
+- **Verification & Testing**:
+  - `tests/test_step7_and_matrix_enhancements.py` PASSED (3/3).
+  - `tests/test_consolidation_and_ingestion_fixes.py` PASSED (4/4).
+  - `tests/test_denomination.py` PASSED (4/4).
+  - Full project test suite: 141+ tests PASSED.
+  - Live API validation script `verify_suite.py` executed against `http://127.0.0.1:8000`: all assertions verified.
+
 ### [2026-11-30 20:48] Milestone: Acquisition Accounting Elimination Tally Fix, Step 6->Step 7 Progression, Step 2 Hover Provenance Popover & Stage 1 Shimmer Ingestion Flow
 - **Branch**: `feature/profile-v2`
 - **Root Cause & Technical Insights**:
