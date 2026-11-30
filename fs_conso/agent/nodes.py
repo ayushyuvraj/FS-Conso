@@ -487,6 +487,8 @@ def elimination_node(state: ConsolidationState) -> ConsolidationState:
                 start_time=start_ts,
                 end_time=end_ts,
                 execution_time_ms=elapsed_ms,
+                token_usage=getattr(engine, "last_token_usage", {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}),
+                ai_calls=getattr(engine, "ai_calls", []),
                 input_summary={
                     "intercompany_pairs_checked": len(raw_pairs),
                     "abs_tolerance": config.ic_absolute_tolerance,
@@ -522,6 +524,8 @@ def elimination_node(state: ConsolidationState) -> ConsolidationState:
                 start_time=start_ts,
                 end_time=end_ts,
                 execution_time_ms=elapsed_ms,
+                token_usage=getattr(engine, "last_token_usage", {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}),
+                ai_calls=getattr(engine, "ai_calls", []),
                 input_summary={
                     "intercompany_pairs_checked": len(raw_pairs),
                     "abs_tolerance": config.ic_absolute_tolerance,
@@ -554,6 +558,8 @@ def elimination_node(state: ConsolidationState) -> ConsolidationState:
             start_time=start_ts,
             end_time=end_ts,
             execution_time_ms=elapsed_ms,
+            token_usage=getattr(engine, "last_token_usage", {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}),
+            ai_calls=getattr(engine, "ai_calls", []),
             input_summary={
                 "intercompany_pairs_checked": len(raw_pairs),
                 "abs_tolerance": config.ic_absolute_tolerance,

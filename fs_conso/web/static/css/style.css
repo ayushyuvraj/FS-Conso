@@ -351,14 +351,24 @@ body.modal-resizing * {
 .fin-table td:first-child {
     position: sticky;
     left: 0;
-    z-index: 12;
+    z-index: 20;
     background-color: #FFFFFF;
 }
 
-.fin-table th:first-child {
-    z-index: 22;
-    background-color: #F8FAFC;
-    box-shadow: inset -1px -1px 0 var(--kpmg-border);
+.fin-table thead th {
+    position: sticky;
+    top: 0px;
+    z-index: 30;
+    background-color: #F8FAFC !important;
+}
+
+.fin-table thead th:first-child {
+    position: sticky !important;
+    top: 0px !important;
+    left: 0px !important;
+    z-index: 55 !important;
+    background-color: #F8FAFC !important;
+    box-shadow: inset -1px -1px 0 var(--kpmg-border) !important;
 }
 
 .fin-table td:first-child {
@@ -366,77 +376,125 @@ body.modal-resizing * {
 }
 
 /* ==========================================================================
-   Consolidation Matrix Pinned Columns & Synchronized Multi-Row Headers (Step 6)
+   Consolidation Matrix & Statement Pinned Columns (Steps 3, 6, 7)
    ========================================================================== */
-.fin-table .col-account-code {
+.fin-table .col-account-code,
+.fin-table .col-pinned-1,
+.fin-table .col-pinned-line-item {
     position: sticky !important;
     left: 0px !important;
     width: 120px !important;
     min-width: 120px !important;
     max-width: 120px !important;
     box-sizing: border-box !important;
-    z-index: 15 !important;
+    z-index: 20 !important;
     background-color: #FFFFFF !important;
     box-shadow: inset -1px 0 0 var(--kpmg-border) !important;
 }
 
-.fin-table .col-account-desc {
+.fin-table .col-pinned-line-item {
+    width: 260px !important;
+    min-width: 260px !important;
+    max-width: 260px !important;
+}
+
+.fin-table .col-account-desc,
+.fin-table .col-pinned-2,
+.fin-table .col-pinned-note {
     position: sticky !important;
     left: 120px !important;
     width: 260px !important;
     min-width: 260px !important;
     max-width: 260px !important;
     box-sizing: border-box !important;
-    z-index: 15 !important;
+    z-index: 20 !important;
     background-color: #FFFFFF !important;
     box-shadow: inset -1px 0 0 var(--kpmg-border), 3px 0 6px -2px rgba(0, 0, 0, 0.08) !important;
 }
 
+.fin-table .col-pinned-note {
+    left: 260px !important;
+    width: 60px !important;
+    min-width: 60px !important;
+    max-width: 60px !important;
+}
+
 /* Hover row preservation for pinned columns in tbody */
+.fin-table tbody tr:hover td:first-child,
+.fin-table tbody tr:hover td.col-pinned-1,
+.fin-table tbody tr:hover td.col-pinned-2,
 .fin-table tbody tr:hover td.col-account-code,
-.fin-table tbody tr:hover td.col-account-desc {
+.fin-table tbody tr:hover td.col-account-desc,
+.fin-table tbody tr:hover td.col-pinned-line-item,
+.fin-table tbody tr:hover td.col-pinned-note {
     background-color: #F8FAFC !important;
 }
 
-/* Step 6 Single-Tier Clean Header Row */
+/* Single-Tier Clean Header Row */
 .fin-table thead tr.matrix-header-row th {
     top: 0px !important;
-    z-index: 25 !important;
+    z-index: 30 !important;
     box-sizing: border-box !important;
     background-color: #F8FAFC !important;
 }
 
-.fin-table thead th.col-account-code {
+.fin-table thead th.col-account-code,
+.fin-table thead th.col-pinned-1,
+.fin-table thead th.col-pinned-line-item {
     top: 0px !important;
     left: 0px !important;
-    z-index: 45 !important;
+    z-index: 55 !important;
     position: sticky !important;
     background-color: #F8FAFC !important;
     box-shadow: inset -1px -1px 0 var(--kpmg-border) !important;
 }
 
-.fin-table thead th.col-account-desc {
+.fin-table thead th.col-account-desc,
+.fin-table thead th.col-pinned-2 {
     top: 0px !important;
     left: 120px !important;
-    z-index: 45 !important;
+    z-index: 55 !important;
     position: sticky !important;
     background-color: #F8FAFC !important;
     box-shadow: inset -1px -1px 0 var(--kpmg-border), 3px 0 6px -2px rgba(0, 0, 0, 0.08) !important;
 }
 
-/* Step 6 Footer Pinned Columns */
+.fin-table thead th.col-pinned-note {
+    top: 0px !important;
+    left: 260px !important;
+    z-index: 55 !important;
+    position: sticky !important;
+    background-color: #F8FAFC !important;
+    box-shadow: inset -1px -1px 0 var(--kpmg-border), 3px 0 6px -2px rgba(0, 0, 0, 0.08) !important;
+}
+
+/* Footer Pinned Columns */
+.fin-table tfoot td:first-child,
+.fin-table tfoot td.col-pinned-1,
 .fin-table tfoot td.col-account-code {
     bottom: 0px !important;
-    z-index: 35 !important;
+    left: 0px !important;
+    z-index: 45 !important;
+    position: sticky !important;
     background-color: #F8FAFC !important;
     box-shadow: inset -1px 1px 0 var(--kpmg-border) !important;
 }
 
+.fin-table tfoot td.col-pinned-2,
 .fin-table tfoot td.col-account-desc {
     bottom: 0px !important;
-    z-index: 35 !important;
+    left: 120px !important;
+    z-index: 45 !important;
+    position: sticky !important;
     background-color: #F8FAFC !important;
     box-shadow: inset -1px 1px 0 var(--kpmg-border), 3px 0 6px -2px rgba(0, 0, 0, 0.08) !important;
+}
+
+/* Step 7 Section Header Anchoring */
+.statement-sticky-header-span {
+    position: sticky !important;
+    left: 12px !important;
+    display: inline-block !important;
 }
 
 .fin-table td {
@@ -531,11 +589,40 @@ body.modal-resizing * {
 }
 
 .formula-popover-glass {
+    pointer-events: none !important;
     background: rgba(0, 29, 72, 0.95) !important;
     backdrop-filter: blur(16px);
     -webkit-backdrop-filter: blur(16px);
     border: 1px solid rgba(0, 145, 218, 0.45) !important;
     box-shadow: 0 12px 32px rgba(0, 29, 72, 0.40) !important;
+}
+
+/* Bespoke Agentic Geometric Animation Styles */
+@keyframes spin-slow {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+}
+
+@keyframes spin-reverse {
+    0% { transform: rotate(360deg); }
+    100% { transform: rotate(0deg); }
+}
+
+@keyframes pulse-subtle {
+    0%, 100% { transform: scale(1); opacity: 0.9; }
+    50% { transform: scale(1.12); opacity: 1; }
+}
+
+.animate-spin-slow {
+    animation: spin-slow 10s linear infinite;
+}
+
+.animate-spin-reverse {
+    animation: spin-reverse 8s linear infinite;
+}
+
+.animate-pulse-subtle {
+    animation: pulse-subtle 2.4s ease-in-out infinite;
 }
 
 /* Frosted Modal / Drawer Overlay */

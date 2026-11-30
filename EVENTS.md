@@ -6,6 +6,55 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-01 01:24] Milestone: Layout Freezing, Semantic Reciprocal Intercompany Pairing, Tooltip Lifecycle & Luxury Audit Telemetry
+- **Branch**: `feature/profile-v2`
+- **Root Cause & Technical Insights**:
+  1. **Sticky Matrix Stacking Context & Displaced First Column Headers**: Sticky positioning (`position: sticky`) on `<thead>` created an isolated stacking context in horizontal overflow containers, breaking child sticky headers (`th.col-pinned-*`). In Step 6 and Step 7, horizontal scrolling caused entity headers to slide over frozen columns.
+  2. **Step 3 Bracketed String Clutter & Header Scroll**: FX Rate Applied column displayed bracketed strings such as `(Identity)` or `(Closing)` next to numeric rates. The first column header scrolled out of alignment on vertical scrolling.
+  3. **Step 4 Intercompany Exceptions & Styling**: "Proceed despite exceptions" checkbox had an unwanted white background border box. Intercompany pairing lacked counterparty extraction from natural language descriptions (e.g. "Trade Receivables IC - Sub A" paired with "Trade Payables IC - Parent C2").
+  4. **Step 7 Formula Provenance Tooltip Hover Persistence**: `#formula-popover` persisted on screen when moving the mouse outside the table or switching tabs/steps because `onmouseleave` handlers were missing on some cells and the popover intercepted pointer events.
+  5. **Step 2 Popover Vertical Drift & HITL Count**: Step 2 popover positioned too far above the clicked/hovered row, and top-nav HITL badge remained on "HITL: 14" even after all items were confirmed across all entity tabs.
+  6. **Audit Telemetry Presentation**: Audit telemetry drawer contained INR conversion text and an obsolete "Teacher Quality Score" card, deviating from executive USD-only institutional requirements.
+- **Resolution Applied**:
+  1. **Universal Sticky Matrix & Frozen Column Engine (Steps 1–7)**:
+     - Established stratified z-index architecture in `style.css`: corner headers (`z-index: 55`), thead th (`z-index: 30`), pinned tbody td (`z-index: 20`), and pinned tfoot td (`z-index: 45`).
+     - Added `.col-pinned-line-item` (`left: 0; width: 260px; min-width: 260px; max-width: 260px`) and `.col-pinned-note` (`left: 260px; width: 60px; min-width: 60px; max-width: 60px`) for Step 7.
+     - Added `.statement-sticky-header-span` (`position: sticky; left: 12px;`) so spanning category headers (`I. ASSETS`, `1. NON-CURRENT ASSETS`) remain visible on horizontal scroll.
+     - Removed `position: sticky` on `<thead>` tags across all steps, anchoring sticky headers cleanly on `<th>`.
+  2. **Step 3 Pure Numeric FX Rates & Aligned Headers**:
+     - Stripped `(${escapeHtml(r.rate_type)})` in `renderStep3TableRows()`, displaying purely the 4-decimal rate (e.g. `1.0000`, `83.1500`).
+     - Aligned all `<th>` sticky headers with `top: 0px`.
+  3. **Step 4 Semantic Intercompany Reciprocal Pairing & Borderless Checkbox**:
+     - Removed border and white box styling on `chk-proceed-despite-exceptions`, keeping a clean, institutional inline label.
+     - In `IntercompanyEliminationEngine`, implemented `infer_counterparty_from_desc()`, regex-based entity extraction, and `_call_gemini_semantic_pairing()` for multi-entity reciprocal matching (Asset vs Liability pairing across entities).
+     - Added telemetry tracking for intercompany pairing LLM calls and tokens, captured via `AgentNodeTrace(node_id="elimination")`.
+  4. **Step 7 Formula Provenance Auto-Dismissal**:
+     - Added `pointer-events: none !important;` to `.formula-popover-glass`.
+     - Attached `onmouseleave="hideFormula()"` across all interactive cells in Step 7.
+     - Added auto-dismissal hooks on `switchStep()`, `switchStatementTab()`, `switchNavSection()`, and a global document mouse tracking boundary check.
+  5. **Step 2 Popover Placement & Dynamic HITL Count**:
+     - Aligned popover adjacent to the `(i)` button's row (`top: Math.round(rect.top - 8)`), with viewport-safe bounds checking.
+     - Preserved AI agent candidate ranking cards for user-approved mappings with `Auditor Confirmed` status badge.
+     - In `refreshHITLCounters()` and `renderHITLBadge()`, dynamically summed pending review counts across active entity tabs, automatically hiding `btn-hitl-trigger` and showing a green tallied indicator when all tabs are resolved.
+  6. **High-End Agentic Geometric AI Loading Graphic**:
+     - Replaced basic CSS spinner with bespoke orbital geometric SVG animation in `showStep2AgenticLoader()`, featuring concentric counter-rotating dash rings, pulsating KPMG Navy/Electric core, and subtle typography.
+  7. **Audit Telemetry Drawer Luxury Refinement**:
+     - Completely removed Teacher Quality Score card.
+     - Stripped all INR (`₹`) conversions, displaying cost strictly in USD (`$`).
+     - Refined telemetry drawer to Obsidian Lacquer styling (`#0B0F17`) with frosted glassmorphism per `impeccable` and `taste` design rules.
+     - Top navbar center title container (`#header-center-title-container`) automatically hides when navigating to Audit.
+- **Verification & Testing**:
+  - `verify_frontend_and_e2e.py`: 12/12 comprehensive checks PASSED.
+  - `pytest tests/test_elimination.py`: 4/4 PASSED.
+  - `pytest tests/test_audit_and_tracing.py`: 11/11 PASSED.
+  - `pytest tests/test_translator.py tests/test_step3_translation_tabs.py`: 4/4 PASSED.
+  - `pytest tests/test_ui_pagination_and_templates.py tests/test_step2_mapping_tabs.py`: 12/12 PASSED.
+  - `pytest tests/test_goodwill_engine.py tests/test_step7_and_matrix_enhancements.py tests/test_step7_multi_elimination.py`: 10/10 PASSED.
+  - `pytest tests/test_consolidation_matrix_l0_and_eliminations.py`: 3/3 PASSED.
+  - `pytest tests/test_formula_integrity.py`: 1/1 PASSED.
+  - JavaScript syntax check (`node -c fs_conso/web/static/js/app.js`): Passed with exit code 0.
+
+
 ### [2026-11-30 23:25] Milestone: Multi-Entity Elimination Statements, Step 6 Single-Tier Matrix, Entity Scope Filtering, Agentic Loading & Deep Audit Telemetry
 - **Branch**: `feature/profile-v2`
 - **Root Cause & Technical Insights**:

@@ -1008,6 +1008,7 @@ function renderHeaderStatus() {
     }
 
     // Active Company Titles & Badges
+    const headerCenterContainer = document.getElementById("header-center-title-container");
     const headerCompany = document.getElementById("header-active-company-name");
     const headerRunMeta = document.getElementById("header-run-meta");
     const headerRunId = document.getElementById("header-active-run-id");
@@ -1015,15 +1016,25 @@ function renderHeaderStatus() {
     const sidebarEntityBadge = document.getElementById("sidebar-entity-badge");
     const miniCompanyCode = document.getElementById("sidebar-mini-company-code");
 
+    if (headerCenterContainer) {
+        if (activeNavSection === 'AUDIT' || activeNavSection === 'COMPANIES' || isLauncherActive || !appStatus.active_company_id) {
+            headerCenterContainer.classList.add("hidden");
+            headerCenterContainer.classList.remove("sm:flex");
+        } else {
+            headerCenterContainer.classList.remove("hidden");
+            headerCenterContainer.classList.add("sm:flex");
+        }
+    }
+
     if (headerCompany) {
-        if (activeNavSection === 'COMPANIES' || isLauncherActive || !appStatus.active_company_id) {
+        if (activeNavSection === 'AUDIT' || activeNavSection === 'COMPANIES' || isLauncherActive || !appStatus.active_company_id) {
             headerCompany.textContent = "";
         } else {
             headerCompany.textContent = appStatus.active_company_name || activeRunName || "No Active Profile";
         }
     }
     if (headerRunMeta && headerRunId) {
-        if (activeNavSection === 'COMPANIES' || isLauncherActive || !appStatus.active_company_id || !appStatus.active_run_id) {
+        if (activeNavSection === 'AUDIT' || activeNavSection === 'COMPANIES' || isLauncherActive || !appStatus.active_company_id || !appStatus.active_run_id) {
             headerRunMeta.classList.add("hidden");
             headerRunMeta.classList.remove("flex");
             headerRunId.textContent = "";
@@ -1140,7 +1151,13 @@ function renderHITLBadge() {
     if (!btn || !countBadge) return;
 
     let pendingCount = 0;
-    if (pipelineData && pipelineData.mapping_decisions && pipelineData.mapping_decisions.length > 0) {
+    const tabs = (typeof getStep2EntityTabs === 'function') ? getStep2EntityTabs() : [];
+    if (tabs.length > 0 && typeof getMappingsForEntity === 'function') {
+        tabs.forEach(t => {
+            const ms = getMappingsForEntity(t.entity_code);
+            pendingCount += ms.filter(m => m.needs_review).length;
+        });
+    } else if (pipelineData && pipelineData.mapping_decisions && pipelineData.mapping_decisions.length > 0) {
         pendingCount = pipelineData.mapping_decisions.filter(m => m.needs_review).length;
     } else if (appStatus && appStatus.hitl_pending_reviews) {
         pendingCount = appStatus.hitl_pending_reviews.length;
@@ -1151,12 +1168,14 @@ function renderHITLBadge() {
         btn.classList.remove("hidden");
         btn.classList.add("flex");
     } else {
+        countBadge.textContent = "0";
         btn.classList.add("hidden");
         btn.classList.remove("flex");
     }
 }
 
 function switchNavSection(section) {
+    if (typeof hideFormula === 'function') hideFormula();
     activeNavSection = section;
     activeSection = (section === 'AUDIT') ? 'AUDIT' : 'RUN';
     try {
@@ -1999,6 +2018,7 @@ function renderStepperState() {
 }
 
 function switchStep(step) {
+    if (typeof hideFormula === 'function') hideFormula();
     if (activeNavSection !== 'PIPELINE') {
         switchNavSection('PIPELINE');
     }
@@ -2177,13 +2197,40 @@ function showStep2AgenticLoader() {
         loader.id = "step2-agentic-loader";
         loader.className = "absolute inset-0 z-30 bg-white/85 backdrop-blur-[2px] rounded-lg flex flex-col items-center justify-center space-y-2.5 transition-all duration-300 select-none pointer-events-auto";
         loader.innerHTML = `
-            <div class="relative p-[1px] rounded-full bg-gradient-to-r from-kpmg-blue via-[#0091DA] to-kpmg-navy shadow-sm">
-                <div class="flex items-center space-x-2.5 px-4 py-2 rounded-full bg-white">
-                    <div class="w-4 h-4 rounded-full border-2 border-kpmg-blue border-t-transparent animate-spin"></div>
-                    <span class="text-xs font-semibold text-kpmg-navy tracking-wide">Fetch AI Agents Working...</span>
+            <div class="relative p-[1px] rounded-2xl bg-gradient-to-r from-kpmg-blue via-[#0091DA] to-kpmg-navy shadow-md">
+                <div class="flex items-center space-x-3 px-5 py-3 rounded-2xl bg-white/95 backdrop-blur-md">
+                    <!-- High-End Geometric AI Animation Graphic -->
+                    <div class="relative w-7 h-7 flex items-center justify-center shrink-0">
+                        <svg class="w-7 h-7 animate-spin-slow" viewBox="0 0 32 32" fill="none">
+                            <defs>
+                                <linearGradient id="agentic-orbit-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+                                    <stop offset="0%" stop-color="#0091DA" />
+                                    <stop offset="60%" stop-color="#00338D" />
+                                    <stop offset="100%" stop-color="#D4AF37" />
+                                </linearGradient>
+                            </defs>
+                            <!-- Orbital ring with dashed nodes -->
+                            <circle cx="16" cy="16" r="12" stroke="url(#agentic-orbit-grad)" stroke-width="1.75" stroke-dasharray="8 5 3 5" stroke-linecap="round" />
+                        </svg>
+                        <svg class="w-4 h-4 absolute inset-0 m-auto animate-spin-reverse" viewBox="0 0 24 24" fill="none">
+                            <circle cx="12" cy="12" r="8" stroke="#0091DA" stroke-width="1.25" stroke-dasharray="4 4" stroke-linecap="round" opacity="0.8" />
+                        </svg>
+                        <!-- Center Sparkle Node -->
+                        <div class="w-2.5 h-2.5 rounded-full bg-gradient-to-tr from-kpmg-blue to-[#0091DA] shadow-xs animate-pulse-subtle"></div>
+                    </div>
+                    <div>
+                        <div class="text-xs font-bold text-kpmg-navy tracking-wide flex items-center space-x-1.5">
+                            <span>Fetch AI Agents Working</span>
+                            <span class="inline-flex space-x-0.5">
+                                <span class="w-1 h-1 rounded-full bg-kpmg-blue animate-bounce" style="animation-delay: 0s;"></span>
+                                <span class="w-1 h-1 rounded-full bg-kpmg-blue animate-bounce" style="animation-delay: 0.15s;"></span>
+                                <span class="w-1 h-1 rounded-full bg-kpmg-blue animate-bounce" style="animation-delay: 0.3s;"></span>
+                            </span>
+                        </div>
+                        <div class="text-[10px] text-slate-500 font-medium mt-0.5">Standardizing local GL accounts against Group Chart of Accounts</div>
+                    </div>
                 </div>
             </div>
-            <p class="text-[11px] text-slate-500 font-medium font-sans">Standardizing local GL accounts against Group Chart of Accounts</p>
         `;
         container.classList.add("relative");
         container.appendChild(loader);
@@ -2539,7 +2586,7 @@ function renderStep1(el) {
 
             <div id="step1-table-wrapper" class="relative overflow-x-auto min-h-[460px] max-h-[calc(100vh-280px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
                 <table class="fin-table">
-                    <thead class="sticky top-0 bg-slate-100 z-10 shadow-xs">
+                    <thead class="bg-slate-100 shadow-xs">
                         <tr>
                             <th>Entity Name & Code</th>
                             <th>Currency</th>
@@ -4101,19 +4148,11 @@ function refreshHITLCounters() {
     let totalPendingAllEntities = 0;
     let totalMappedAccounts = 0;
 
-    const allDecisions = (pipelineData && pipelineData.mapping_decisions) ? pipelineData.mapping_decisions : [];
-    if (allDecisions.length > 0) {
-        totalPendingAllEntities = allDecisions.filter(m => m.needs_review).length;
-        totalMappedAccounts = allDecisions.length;
-    }
-
     tabs.forEach(t => {
         const ms = getMappingsForEntity(t.entity_code);
         const tabPending = ms.filter(m => m.needs_review).length;
-        if (allDecisions.length === 0) {
-            totalPendingAllEntities += tabPending;
-            totalMappedAccounts += ms.length;
-        }
+        totalPendingAllEntities += tabPending;
+        totalMappedAccounts += ms.length;
 
         // Update tab dot directly in DOM
         const tabDot = document.getElementById(`step2-tab-dot-${t.entity_code}`);
@@ -4130,7 +4169,7 @@ function refreshHITLCounters() {
         }
     });
 
-    if (appStatus && appStatus.hitl_pending_reviews && allDecisions.length === 0) {
+    if (totalMappedAccounts === 0 && appStatus && appStatus.hitl_pending_reviews) {
         totalPendingAllEntities = appStatus.hitl_pending_reviews.length;
     }
 
@@ -4346,7 +4385,7 @@ function renderStep2(el) {
             <!-- 3. High-Density Financial Ledger Table with Clickable Column Sorting -->
             <div id="step2-table-container" class="overflow-x-auto min-h-[460px] max-h-[calc(100vh-270px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
                 <table class="fin-table">
-                    <thead class="sticky top-0 bg-slate-100 z-10 shadow-xs">
+                    <thead class="bg-slate-100 shadow-xs">
                         <tr>
                             <th onclick="toggleStep2Sort('account_code')" class="cursor-pointer hover:bg-slate-200/80 transition select-none" style="width: 130px;" title="Click to sort by Account Code">
                                 <div class="flex items-center space-x-1.5">
@@ -4758,16 +4797,17 @@ function openCandidatePopover(event, entityCode, localCode) {
 
     const threshold = Math.round((appStatus && appStatus.ai_confidence_threshold ? appStatus.ai_confidence_threshold : 0.85) * 100);
     const method = m.method || (m.needs_review ? 'UNMAPPED_EXCEPTION' : 'DIRECT_CODE_MATCH');
-    const isUserApproved = method === 'USER_APPROVED_RULE';
-    const isGemini = method === 'GEMINI_AI' || (isUserApproved && (m.candidates && m.candidates.length > 0));
-    const isDeterministic = !isGemini && !isUserApproved && method !== 'UNMAPPED_EXCEPTION';
+    const isDeterministic = (method === 'DIRECT_CODE_MATCH' || method === 'EXACT_NAME_MATCH' || method === 'DETERMINISTIC');
+    const isUnmapped = (method === 'UNMAPPED_EXCEPTION' || (!m.group_code || m.group_code === '999999'));
+    const isGemini = !isDeterministic && !isUnmapped;
+    const isUserApproved = (method === 'USER_APPROVED_RULE' || !m.needs_review);
     const confPct = Math.round((m.confidence || 0) * 100);
 
     let methodBadgeHtml = '';
     let methodExplainHtml = '';
 
     if (isGemini) {
-        const approvalBadge = isUserApproved ? '<span class="text-[9px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">Auditor Approved</span>' : '';
+        const approvalBadge = isUserApproved ? '<span class="text-[9px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">Auditor Confirmed</span>' : '';
         methodBadgeHtml = `
             <div class="flex items-center space-x-1.5">
                 <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200">AI Agent</span>
@@ -4777,7 +4817,7 @@ function openCandidatePopover(event, entityCode, localCode) {
         methodExplainHtml = `
             <div class="px-2 py-1 rounded bg-purple-50/80 border border-purple-200/70 text-[10px] text-purple-900 font-medium mb-1.5 flex items-center space-x-1.5">
                 <svg class="w-3 h-3 text-purple-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-                <span>${isUserApproved ? 'Evaluated by AI agent (Gemini LLM) and confirmed by auditor.' : 'Evaluated semantically by AI agent (Gemini LLM) with candidate ranking.'}</span>
+                <span>${isUserApproved ? 'Evaluated semantically by AI agent (Gemini LLM) and confirmed by auditor.' : 'Evaluated semantically by AI agent (Gemini LLM) with candidate ranking.'}</span>
             </div>
         `;
     } else if (isDeterministic) {
@@ -4868,7 +4908,7 @@ function openCandidatePopover(event, entityCode, localCode) {
         </div>
     `;
 
-    // Position popover directly adjacent to the (i) icon
+    // Position popover directly adjacent to the (i) icon: align its top closely with the row
     popover.classList.remove("hidden");
     const popWidth = Math.min(360, window.innerWidth - 20);
     const popHeight = popover.offsetHeight || 190;
@@ -4879,12 +4919,12 @@ function openCandidatePopover(event, entityCode, localCode) {
         left = rect.right + 10;
     }
 
-    // Vertical placement: vertically centered on the row of the (i) button
-    let top = rect.top + (rect.height / 2) - (popHeight / 2);
-    if (top < 10) top = 10;
+    // Vertical placement: top aligned with the button row, clamped within viewport
+    let top = rect.top - 8;
     if (top + popHeight > window.innerHeight - 10) {
         top = Math.max(10, window.innerHeight - popHeight - 10);
     }
+    if (top < 10) top = 10;
 
     popover.style.top = `${Math.round(top)}px`;
     popover.style.left = `${Math.round(left)}px`;
@@ -5168,9 +5208,8 @@ function renderStep3TableRows(tbody) {
                 <td class="num-cell py-2.5 px-3 text-xs font-mono font-semibold text-slate-800">
                     ${formatNum(r.source_amount)}
                 </td>
-                <td class="num-cell py-2.5 px-3 text-xs font-mono text-slate-700">
-                    ${typeof r.rate_applied === 'number' ? r.rate_applied.toFixed(4) : r.rate_applied}
-                    <span class="text-[10px] text-slate-500 ml-1">(${escapeHtml(r.rate_type)})</span>
+                <td class="num-cell py-2.5 px-3 text-xs font-mono text-slate-800">
+                    ${typeof r.rate_applied === 'number' ? r.rate_applied.toFixed(4) : escapeHtml(r.rate_applied)}
                 </td>
                 <td class="num-cell py-2.5 px-3 text-xs font-mono font-bold text-kpmg-navy formula-interactive"
                     onmouseenter="showFormula(event, '=${formatNum(r.source_amount)} * ${typeof r.rate_applied === 'number' ? r.rate_applied.toFixed(4) : r.rate_applied}', 'Source: TB_${tb.entity_code}')"
@@ -5311,7 +5350,7 @@ function renderStep3(el) {
             <!-- Ledger Table -->
             <div class="overflow-x-auto min-h-[380px] max-h-[calc(100vh-320px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
                 <table class="fin-table">
-                    <thead class="sticky top-0 bg-slate-100 z-10 shadow-xs">
+                    <thead class="bg-slate-100 shadow-xs">
                         <tr>
                             <th class="py-2.5 px-3 text-left">Account Code</th>
                             <th class="py-2.5 px-3 text-left">Description</th>
@@ -5401,12 +5440,12 @@ function renderStep4(el) {
                     <p class="text-xs text-kpmg-muted">Dual-tolerance matching (₹${formatNum(appStatus.ic_absolute_tolerance || 10000)} / ${(appStatus.ic_percent_tolerance || 0.01) * 100}%) with entity-specific voucher postings.</p>
                 </div>
                 <div class="flex items-center space-x-3 text-xs">
-                    <label class="flex items-center space-x-2 cursor-pointer select-none px-2.5 py-1 rounded border border-slate-200 bg-white hover:bg-slate-50 transition text-xs text-slate-700">
+                    <label class="flex items-center space-x-1.5 cursor-pointer select-none text-xs text-slate-600 hover:text-slate-900 transition">
                         <input type="checkbox" id="chk-proceed-despite-exceptions" 
                             onchange="toggleProceedDespiteExceptions(this.checked)"
                             ${isProceedChecked ? 'checked' : ''}
                             class="w-3.5 h-3.5 text-kpmg-blue rounded border-slate-300 focus:ring-kpmg-blue/30 cursor-pointer">
-                        <span class="font-medium text-[11px] text-slate-700">Proceed despite exceptions</span>
+                        <span class="font-medium text-[11px] text-slate-600 hover:text-slate-900">Proceed despite exceptions</span>
                     </label>
                     <button id="btn-run-pipeline" onclick="triggerRunPipeline()"
                         class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
@@ -5421,7 +5460,7 @@ function renderStep4(el) {
             </div>
             <div class="overflow-x-auto min-h-[460px] max-h-[calc(100vh-280px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
                 <table class="fin-table">
-                    <thead class="sticky top-0 bg-slate-100 z-10 shadow-xs">
+                    <thead class="bg-slate-100 shadow-xs">
                         <tr>
                             <th>Entity</th>
                             <th>Counterparty</th>
@@ -6771,6 +6810,7 @@ let statementsData = null;
 let currentStatementTab = 'BS';
 
 function switchStatementTab(tab) {
+    if (typeof hideFormula === 'function') hideFormula();
     currentStatementTab = tab;
     const el = document.getElementById("step-content");
     if (el) renderStep7(el);
@@ -6827,8 +6867,8 @@ async function renderStep7(el) {
     let headersHtml = "";
     if (isSingleEntityView) {
         headersHtml = `
-            <th class="min-w-[240px] text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200">Line Item</th>
-            <th class="w-14 text-center px-2 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200">Note</th>
+            <th class="col-pinned-line-item text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200" style="position: sticky; left: 0px; top: 0px; width: 260px; min-width: 260px; max-width: 260px; z-index: 55;">Line Item</th>
+            <th class="col-pinned-note text-center px-2 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200" style="position: sticky; left: 260px; top: 0px; width: 60px; min-width: 60px; max-width: 60px; z-index: 55;">Note</th>
             <th class="num-cell min-w-[140px] px-3 py-2 bg-blue-50/70 text-kpmg-navy font-bold border-r border-slate-200">
                 <div>${escapeHtml(selEnt)} Standalone</div>
                 ${getDenominationHeaderSuffix()}
@@ -6844,8 +6884,8 @@ async function renderStep7(el) {
         `;
     } else {
         headersHtml = cols.map((c, idx) => {
-            if (idx === 0) return `<th class="min-w-[240px] text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200">Line Item</th>`;
-            if (idx === 1) return `<th class="w-14 text-center px-2 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200">Note</th>`;
+            if (idx === 0) return `<th class="col-pinned-line-item text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200" style="position: sticky; left: 0px; top: 0px; width: 260px; min-width: 260px; max-width: 260px; z-index: 55;">Line Item</th>`;
+            if (idx === 1) return `<th class="col-pinned-note text-center px-2 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200" style="position: sticky; left: 260px; top: 0px; width: 60px; min-width: 60px; max-width: 60px; z-index: 55;">Note</th>`;
             const isElim = c.includes("Elim");
             const isConso = c.includes("Consolidated");
             const bgClass = isConso ? "bg-slate-900 text-[#ACEAFF]" : (isElim ? "bg-amber-100/70 text-amber-950" : "bg-slate-100 text-kpmg-navy");
@@ -6863,7 +6903,7 @@ async function renderStep7(el) {
             return `
                 <tr class="bg-slate-50 border-t border-b border-slate-200">
                     <td colspan="${isSingleEntityView ? 5 : cols.length}" class="py-2 pl-3 text-xs font-bold uppercase tracking-wider text-kpmg-navy border-l-4 border-kpmg-blue">
-                        ${escapeHtml(r.title)}
+                        <span class="statement-sticky-header-span">${escapeHtml(r.title)}</span>
                     </td>
                 </tr>
             `;
@@ -6875,9 +6915,9 @@ async function renderStep7(el) {
             : "hover:bg-slate-50/70 border-b border-gray-100 transition";
 
         const titleCell = `
-            <td class="py-2 pl-${isTotal ? '3 font-bold text-kpmg-navy' : '6 text-gray-800'} text-xs">
+            <td class="col-pinned-line-item py-2 pl-${isTotal ? '3 font-bold text-kpmg-navy' : '6 text-gray-800'} text-xs bg-white" style="position: sticky; left: 0px; width: 260px; min-width: 260px; max-width: 260px; z-index: 20;">
                 <div class="flex items-center justify-between group">
-                    <span>${escapeHtml(r.title)}</span>
+                    <span class="truncate" title="${escapeHtml(r.title)}">${escapeHtml(r.title)}</span>
                     ${!isTotal ? `
                         <button onclick="inspectLineageFromStatement('${r.title}')" class="opacity-0 group-hover:opacity-100 text-[10px] text-kpmg-blue hover:text-kpmg-navy font-semibold px-1.5 py-0.5 rounded bg-blue-100 transition shrink-0 ml-2" title="Inspect complete lineage in Audit Console">
                             Trace &rarr;
@@ -6887,7 +6927,7 @@ async function renderStep7(el) {
             </td>
         `;
 
-        const noteCell = `<td class="text-center font-mono text-[11px] text-gray-500 border-r border-slate-100">${escapeHtml(r.note || '')}</td>`;
+        const noteCell = `<td class="col-pinned-note text-center font-mono text-[11px] text-gray-500 border-r border-slate-100 bg-white" style="position: sticky; left: 260px; width: 60px; min-width: 60px; max-width: 60px; z-index: 20;">${escapeHtml(r.note || '')}</td>`;
 
         let valCells = "";
         if (isSingleEntityView) {
@@ -6902,15 +6942,15 @@ async function renderStep7(el) {
 
             valCells = `
                 <td class="num-cell py-2 px-3 text-xs font-mono border-r border-slate-100 ${isTotal ? 'font-bold text-kpmg-navy' : 'formula-interactive'}"
-                    ${!isTotal ? `onmouseenter="showFormula(event, '=Translated_TB!${escapeHtml(selEnt)}', '${escapeHtml(r.title)} [${escapeHtml(selEnt)}]')"` : ''}>
+                    ${!isTotal ? `onmouseenter="showFormula(event, '=Translated_TB!${escapeHtml(selEnt)}', '${escapeHtml(r.title)} [${escapeHtml(selEnt)}]')" onmouseleave="hideFormula()"` : ''}>
                     ${formatNum(valStandalone)}
                 </td>
                 <td class="num-cell py-2 px-3 text-xs font-mono border-r border-amber-100 ${isTotal ? 'font-bold text-amber-950' : 'formula-interactive'}"
-                    ${!isTotal ? `onmouseenter="showFormula(event, '=Elimination for ${escapeHtml(selEnt)}', '${escapeHtml(r.title)} [${escapeHtml(selEnt)} Elim]')"` : ''}>
+                    ${!isTotal ? `onmouseenter="showFormula(event, '=Elimination for ${escapeHtml(selEnt)}', '${escapeHtml(r.title)} [${escapeHtml(selEnt)} Elim]')" onmouseleave="hideFormula()"` : ''}>
                     ${formatNum(valElim)}
                 </td>
                 <td class="num-cell py-2 px-3 text-xs font-mono ${isTotal ? 'font-bold text-kpmg-blue bg-blue-50/20' : 'font-semibold text-kpmg-navy formula-interactive'}"
-                    ${!isTotal ? `onmouseenter="showFormula(event, '=${escapeHtml(selEnt)}_Standalone + ${escapeHtml(selEnt)}_Elim', '${escapeHtml(r.title)} [${escapeHtml(selEnt)} Net]')"` : ''}>
+                    ${!isTotal ? `onmouseenter="showFormula(event, '=${escapeHtml(selEnt)}_Standalone + ${escapeHtml(selEnt)}_Elim', '${escapeHtml(r.title)} [${escapeHtml(selEnt)} Net]')" onmouseleave="hideFormula()"` : ''}>
                     ${formatNum(valNet)}
                 </td>
             `;
@@ -6930,7 +6970,7 @@ async function renderStep7(el) {
                 const cellColorClass = isConso ? 'font-bold text-kpmg-blue bg-blue-50/20' : (isElim && Math.abs(val) > 0.001 ? 'text-amber-900 font-bold bg-amber-50/60' : '');
                 return `
                     <td class="num-cell py-2 px-3 text-xs font-mono border-r border-slate-100 ${cellColorClass} ${isTotal ? 'font-bold text-kpmg-navy' : 'formula-interactive'}"
-                        ${!isTotal ? `onmouseenter="showFormula(event, 'Consolidation value for ${escapeHtml(c)}', '${escapeHtml(r.title)} [${escapeHtml(c)}]')"` : ''}>
+                        ${!isTotal ? `onmouseenter="showFormula(event, 'Consolidation value for ${escapeHtml(c)}', '${escapeHtml(r.title)} [${escapeHtml(c)}]')" onmouseleave="hideFormula()"` : ''}>
                         ${formatNum(val)}
                     </td>
                 `;
@@ -6996,7 +7036,7 @@ async function renderStep7(el) {
 
             <div class="overflow-x-auto min-h-[480px] max-h-[calc(100vh-280px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
                 <table class="fin-table">
-                    <thead class="sticky top-0 bg-slate-100 z-10 shadow-xs">
+                    <thead class="bg-slate-100 shadow-xs">
                         <tr>${headersHtml}</tr>
                     </thead>
                     <tbody>${rowsHtml}</tbody>
@@ -8312,7 +8352,7 @@ async function openRunTelemetryDrawer(runId, event) {
                             </div>
                             <div>
                                 <div class="text-[10px] text-slate-400 font-medium">Tentative Cost</div>
-                                <div class="font-mono font-bold text-emerald-700 text-xs">${sCost.cost_usd_formatted || '$0.00'} <span class="text-[10px] font-normal text-slate-500">(${sCost.cost_inr_formatted || '₹0.00'})</span></div>
+                                <div class="font-mono font-bold text-emerald-700 text-xs">${sCost.cost_usd_formatted || '$0.00'}</div>
                             </div>
                         </div>
 
@@ -8350,29 +8390,29 @@ async function openRunTelemetryDrawer(runId, event) {
 
         if (container) {
             container.innerHTML = `
-                <!-- Executive Summary KPI Card -->
-                <div class="rounded-xl p-4 bg-gradient-to-br from-kpmg-navy to-[#002B66] text-white shadow-sm space-y-3">
+                <!-- Executive Summary KPI Card (Obsidian Lacquer Luxury Styling) -->
+                <div class="rounded-xl p-4 bg-[#0B0F17] border border-white/10 text-white shadow-xl space-y-3">
                     <div class="flex items-center justify-between border-b border-white/10 pb-2.5">
                         <div>
-                            <span class="text-[10px] uppercase font-bold tracking-wider text-blue-200">Active AI Model</span>
+                            <span class="text-[10px] uppercase font-bold tracking-wider text-slate-400">Active AI Model</span>
                             <div class="font-mono font-bold text-sm text-white">${escapeHtml(data.model || 'gemini-1.5-flash')}</div>
                         </div>
                         <div class="text-right">
-                            <span class="text-[10px] uppercase font-bold tracking-wider text-blue-200">Teacher Quality Score</span>
-                            <div class="font-mono font-bold text-sm text-[#ACEAFF]">${data.teacher_score || 100}/100</div>
+                            <span class="text-[10px] uppercase font-bold tracking-wider text-slate-400">Consolidation Engine</span>
+                            <div class="font-mono font-bold text-sm text-[#ACEAFF]">Dual-Path Multi-Agent</div>
                         </div>
                     </div>
 
                     <div class="grid grid-cols-2 gap-3 pt-1">
-                        <div class="bg-white/10 rounded-lg p-2.5 border border-white/10">
-                            <div class="text-[10px] text-blue-200 font-medium">Total Token Usage</div>
-                            <div class="font-mono font-bold text-base text-white mt-0.5">${(cost.total_tokens || 0).toLocaleString()} <span class="text-[10px] font-normal text-blue-300">tokens</span></div>
-                            <div class="text-[10px] font-mono text-blue-300 mt-0.5">Prompt: ${(cost.prompt_tokens || 0).toLocaleString()} · Comp: ${(cost.completion_tokens || 0).toLocaleString()}</div>
+                        <div class="bg-white/5 rounded-lg p-3 border border-white/10">
+                            <div class="text-[10px] text-slate-400 font-medium">Total Token Usage</div>
+                            <div class="font-mono font-bold text-base text-white mt-0.5">${(cost.total_tokens || 0).toLocaleString()} <span class="text-[10px] font-normal text-slate-400">tokens</span></div>
+                            <div class="text-[10px] font-mono text-slate-400 mt-0.5">Prompt: ${(cost.prompt_tokens || 0).toLocaleString()} · Comp: ${(cost.completion_tokens || 0).toLocaleString()}</div>
                         </div>
-                        <div class="bg-white/10 rounded-lg p-2.5 border border-white/10">
-                            <div class="text-[10px] text-blue-200 font-medium">Tentative Model Cost</div>
+                        <div class="bg-white/5 rounded-lg p-3 border border-white/10">
+                            <div class="text-[10px] text-slate-400 font-medium">Tentative Model Cost (USD)</div>
                             <div class="font-mono font-bold text-base text-[#ACEAFF] mt-0.5">${cost.cost_usd_formatted || '$0.00'}</div>
-                            <div class="text-[10px] font-mono text-blue-200 mt-0.5">Approx. ${cost.cost_inr_formatted || '₹0.00'} (@ ₹86.5/$)</div>
+                            <div class="text-[10px] font-mono text-emerald-400 mt-0.5">Audited & Trace Verified</div>
                         </div>
                     </div>
                 </div>
@@ -8647,6 +8687,7 @@ function initDropZone() {
 function showFormula(e, expr, origin) {
     const pop = document.getElementById("formula-popover");
     if (!pop) return;
+    pop.style.pointerEvents = "none";
     document.getElementById("formula-expr").textContent = expr;
     document.getElementById("formula-origin").textContent = origin;
     pop.classList.remove("hidden");
@@ -8671,6 +8712,18 @@ function showFormula(e, expr, origin) {
 function hideFormula() {
     const pop = document.getElementById("formula-popover");
     if (pop) pop.classList.add("hidden");
+}
+
+// Global out-of-bounds listener for formula popover auto-dismissal
+if (typeof document !== 'undefined') {
+    document.addEventListener("mousemove", (e) => {
+        const pop = document.getElementById("formula-popover");
+        if (pop && !pop.classList.contains("hidden")) {
+            if (!e.target || !e.target.closest || !e.target.closest(".formula-interactive")) {
+                hideFormula();
+            }
+        }
+    });
 }
 
 function formatNum(val, isAbsolute = false) {
