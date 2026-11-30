@@ -31,7 +31,7 @@ This document tracks all autonomous verification runs, edge-case hardening audit
      - Added backend `POST /api/pipeline/finalize` and `POST /api/pipeline/unlock` endpoints and `is_finalized` state tracking.
      - When `Finish` is clicked, all 7 steps are locked, inputs/uploads are frozen, a calm finalized banner appears, and the button transitions to `Finished`.
   6. **Step 7 Ghost Excel Download Button & Status Pill Cleanup**:
-     - Removed the erroneous "Reconciliation needed" badge, standardizing on a clean `IND AS Schedule III Compliant` pill.
+     - Removed the "Reconciliation needed" badge and suppressed any extra compliance pills per explicit user instruction, keeping the Step 7 toolbar strictly minimal and clean.
      - Converted the heavy blue Excel export button into a lightweight ghost icon button (`w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100`) matching Step 1's auxiliary toolbar pattern.
 - **Verification & Hardening**:
   - Full automated test suite: 111 passed, 1 skipped (0 failures).

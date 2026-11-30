@@ -6449,10 +6449,6 @@ async function renderStep7(el) {
     }).join("");
 
     const isFinalized = isRunFinalized();
-    const balancePill = `<span class="inline-flex items-center px-2.5 py-1 rounded bg-blue-50 text-kpmg-blue font-bold text-xs border border-blue-200">
-        <svg class="w-3.5 h-3.5 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
-        IND AS Schedule III Compliant
-    </span>`;
 
     const finishButtonHtml = isFinalized
         ? `<button id="btn-finish-pipeline" onclick="handleUnlockPrompt()"
@@ -6493,8 +6489,7 @@ async function renderStep7(el) {
                         Statement of Profit and Loss
                     </button>
                 </div>
-                <div class="flex items-center space-x-2">
-                    ${balancePill}
+                <div class="flex items-center space-x-1.5">
                     ${excelGhostButtonHtml}
                     ${finishButtonHtml}
                 </div>
