@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -390,11 +390,12 @@ async def reset_baseline():
         )
     async with pipeline_lock:
         session.initialize_baseline()
+    raw_tbs = session.state.raw_tbs if session.state else []
     return {
         "success": True,
         "message": "Reset to benchmark multi-entity conglomerate fixture.",
-        "entity_count": len(session.state.raw_tbs),
-        "entities": [tb.entity_code for tb in session.state.raw_tbs]
+        "entity_count": len(raw_tbs),
+        "entities": [tb.entity_code for tb in raw_tbs]
     }
 
 # --- Multi-Company Profile Endpoints ---
@@ -1696,8 +1697,11 @@ async def upload_trial_balance(
     }
 
 # 6. Fault-Tolerant Pipeline Invocation
+class PipelineRunRequest(BaseModel):
+    proceed_despite_exceptions: Optional[bool] = None
+
 @app.post("/api/run-pipeline")
-async def run_pipeline():
+async def run_pipeline(payload: Optional[PipelineRunRequest] = None):
     """Executes the full multi-agent LangGraph consolidation pipeline with fault recovery."""
     if not config.validate_api_key_strict():
         raise HTTPException(
@@ -1717,6 +1721,8 @@ async def run_pipeline():
             session.initialize_company(session.active_company_id, load_samples=False)
 
         session.state.company_id = session.active_company_id
+        if payload and payload.proceed_despite_exceptions is not None:
+            session.state.proceed_despite_exceptions = payload.proceed_despite_exceptions
         prof = company_manager.get_company(session.active_company_id)
         if prof and not session.state.period:
             session.state.period = prof.current_period or config.current_period
@@ -1787,6 +1793,43 @@ async def run_pipeline():
         "audit_trail_count": len(session.state.audit_trail),
         "output_file": session.state.output_excel_path
     }
+
+@app.post("/api/pipeline/remap")
+async def remap_trial_balances():
+    """Forces re-execution of the COA Mapping Agent on active trial balances, updating decisions and state."""
+    async with pipeline_lock:
+        if not session.state or not session.state.raw_tbs:
+            raise HTTPException(status_code=400, detail="No ingested trial balances available to map.")
+        from fs_conso.agent.nodes import mapper_node
+        session.state.ai_mapping_error = None
+        session.state = mapper_node(session.state)
+        if session.active_company_id and session.active_run_id:
+            run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
+        return {
+            "success": True,
+            "mapping_decisions_count": len(session.state.mapping_decisions),
+            "ai_mapping_error": session.state.ai_mapping_error,
+            "is_blocked": session.state.is_blocked,
+            "error_message": session.state.error_message
+        }
+
+@app.post("/api/pipeline/eliminations/override")
+async def toggle_eliminations_override(req: Dict[str, Any] = Body(...)):
+    """Toggles the 'proceed despite exceptions' flag on the active run state."""
+    async with pipeline_lock:
+        if not session.state:
+            if session.active_company_id:
+                session.initialize_company(session.active_company_id)
+            else:
+                companies = company_manager.list_companies()
+                cid = companies[0]["company_id"] if companies else "c2"
+                session.initialize_company(cid)
+        flag = bool(req.get("proceed_despite_exceptions", False))
+        if session.state:
+            session.state.proceed_despite_exceptions = flag
+            if session.active_company_id and session.active_run_id:
+                run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
+        return {"success": True, "proceed_despite_exceptions": flag}
 
 @app.post("/api/pipeline/finalize")
 async def finalize_pipeline():
@@ -1959,6 +2002,8 @@ async def get_pipeline_data():
         "halted_node": st.halted_node,
         "halted_stage": st.halted_stage,
         "remediation_items": st.remediation_items,
+        "proceed_despite_exceptions": getattr(st, "proceed_despite_exceptions", False),
+        "ai_mapping_error": getattr(st, "ai_mapping_error", None),
         "perimeter_entities": perimeter_entities,
         "level_0_choices": level_0_choices,
         "raw_tbs": [
@@ -1993,7 +2038,7 @@ async def get_pipeline_data():
             }
             for tb in st.translated_tbs
         ],
-        "eliminations": st.elimination_result.dict() if st.elimination_result else None,
+        "eliminations": st.elimination_result.model_dump() if (st.elimination_result and hasattr(st.elimination_result, "model_dump")) else (st.elimination_result.dict() if st.elimination_result else None),
         "goodwill_schedule": st.goodwill_schedule.model_dump() if (getattr(st, "goodwill_schedule", None) and hasattr(st.goodwill_schedule, "model_dump")) else (st.goodwill_schedule.dict() if getattr(st, "goodwill_schedule", None) else None),
         "consolidated_tb": {
             "period": st.consolidated_tb.period,

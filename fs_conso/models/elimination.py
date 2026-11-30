@@ -32,25 +32,27 @@ class EliminationPair(BaseModel):
     entity_amount: float
     counterparty_amount: float
     currency: str = "INR"
-    
-    @property
-    def net_variance(self) -> float:
-        """Net difference between the reciprocal balances."""
-        return round(self.entity_amount + self.counterparty_amount, 2)
+    net_variance: float = 0.0
+    variance_percentage: float = 0.0
+    status: EliminationStatus = EliminationStatus.MATCHED
 
-    @property
-    def variance_percentage(self) -> float:
-        base = max(abs(self.entity_amount), abs(self.counterparty_amount))
-        if base == 0.0:
-            return 0.0
-        return round(abs(self.net_variance) / base, 4)
+    def model_post_init(self, __context) -> None:
+        if self.net_variance == 0.0 and (self.entity_amount != 0.0 or self.counterparty_amount != 0.0):
+            self.net_variance = round(self.entity_amount + self.counterparty_amount, 2)
+            base = max(abs(self.entity_amount), abs(self.counterparty_amount))
+            self.variance_percentage = round(abs(self.net_variance) / base, 4) if base != 0.0 else 0.0
 
     def evaluate_status(self, abs_tolerance: float, pct_tolerance: float) -> EliminationStatus:
+        self.net_variance = round(self.entity_amount + self.counterparty_amount, 2)
+        base = max(abs(self.entity_amount), abs(self.counterparty_amount))
+        self.variance_percentage = round(abs(self.net_variance) / base, 4) if base != 0.0 else 0.0
         if abs(self.net_variance) < 0.01:
-            return EliminationStatus.MATCHED
-        if abs(self.net_variance) <= abs_tolerance or self.variance_percentage <= pct_tolerance:
-            return EliminationStatus.TOLERANCE_WARNING
-        return EliminationStatus.EXCEPTION
+            self.status = EliminationStatus.MATCHED
+        elif abs(self.net_variance) <= abs_tolerance or self.variance_percentage <= pct_tolerance:
+            self.status = EliminationStatus.TOLERANCE_WARNING
+        else:
+            self.status = EliminationStatus.EXCEPTION
+        return self.status
 
 
 class EliminationVoucher(BaseModel):

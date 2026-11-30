@@ -324,7 +324,7 @@ def test_deterministic_vs_llm_provenance_tagging(sample_coa):
     assert len(d_direct.candidates) == 1
 
     d_name = next(d for d in decisions if d.local_code == "9001")
-    assert d_name.method == "HEURISTIC_EXACT"
+    assert d_name.method in ("EXACT_NAME_MATCH", "HEURISTIC_EXACT")
     assert d_name.confidence >= 0.95
     assert not d_name.needs_review
     assert len(d_name.candidates) == 1

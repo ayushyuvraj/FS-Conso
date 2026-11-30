@@ -190,13 +190,14 @@ def mapper_node(state: ConsolidationState) -> ConsolidationState:
 
     state.standardized_tbs = std_tbs
     state.mapping_decisions = all_decisions
+    state.ai_mapping_error = mapper.last_ai_error
 
     unmapped = [d for d in all_decisions if d.needs_review]
     t1 = time.perf_counter()
     elapsed_ms = round((t1 - t0) * 1000, 2)
     end_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
-    exact_count = len([d for d in all_decisions if d.method in ("HISTORICAL_RULE", "DIRECT_CODE_MATCH", "HEURISTIC_EXACT", "ACCOUNTING_SYNONYM", "USER_APPROVED_RULE")])
+    exact_count = len([d for d in all_decisions if d.method in ("HISTORICAL_RULE", "DIRECT_CODE_MATCH", "EXACT_NAME_MATCH", "ACCOUNTING_SYNONYM", "USER_APPROVED_RULE")])
     ai_count = len([d for d in all_decisions if d.method == "GEMINI_AI"])
     ai_samples = [
         {
@@ -222,10 +223,16 @@ def mapper_node(state: ConsolidationState) -> ConsolidationState:
         state.completed_steps = [s for s in state.completed_steps if s < 2]
         state.halted_node = "mapper"
         state.halted_stage = "Chart of Accounts Standardization"
-        state.error_message = f"Mapping Incomplete: {len(unmapped)} account(s) require human review before consolidation can proceed."
-        state.remediation_items = [
-            f"{len(unmapped)} accounts fell below AI confidence threshold ({config.ai_confidence_threshold:.0%}) or are ambiguous. Review mapped suggestions in the HITL Workbench or adjust the threshold slider in Settings."
-        ]
+        if mapper.last_ai_error:
+            state.error_message = f"AI Mapping Error: {mapper.last_ai_error}"
+            state.remediation_items = [
+                "Verify your Google Gemini API key in Settings, then click 'Refresh Mapping' to retry AI inference."
+            ]
+        else:
+            state.error_message = f"Mapping Incomplete: {len(unmapped)} account(s) require human review before consolidation can proceed."
+            state.remediation_items = [
+                f"{len(unmapped)} accounts fell below AI confidence threshold ({config.ai_confidence_threshold:.0%}) or are ambiguous. Review mapped suggestions in the HITL Workbench or adjust the threshold slider in Settings."
+            ]
         state.hitl_pending_reviews = [
             {
                 "entity_code": d.entity_code,
@@ -400,38 +407,74 @@ def elimination_node(state: ConsolidationState) -> ConsolidationState:
     end_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
     if res.exception_count > 0:
-        state.is_blocked = True
-        state.current_step = 4
-        state.completed_steps = [s for s in state.completed_steps if s < 4]
-        state.halted_node = "elimination"
-        state.halted_stage = "Intercompany Eliminations"
-        state.error_message = f"Intercompany Reconciliation Incomplete: {res.exception_count} variance exception(s) exceed tolerance threshold."
-        state.remediation_items = [
-            f"{res.exception_count} intercompany pair(s) exceeded tolerance limit. Review and resolve variances in Step 4 Eliminations or adjust tolerances in Settings."
-        ]
-        _log_event(state, "Elimination", "EliminationArbiter", f"Intercompany exceptions flagged ({res.exception_count})", "REVIEW_REQUIRED", state.error_message, "HUMAN_IN_THE_LOOP")
-        state.agent_traces.append(AgentNodeTrace(
-            node_id="elimination",
-            agent_role="IntercompanyMatchingAgent",
-            status="WARNING",
-            start_time=start_ts,
-            end_time=end_ts,
-            execution_time_ms=elapsed_ms,
-            input_summary={
-                "intercompany_pairs_checked": len(raw_pairs),
-                "abs_tolerance": config.ic_absolute_tolerance,
-                "pct_tolerance": config.ic_percent_tolerance
-            },
-            output_summary={
-                "matched_pairs": res.matched_count,
-                "within_tolerance_warnings": res.tolerance_warning_count,
-                "exceptions_flagged": res.exception_count,
-                "elimination_vouchers_created": len(res.vouchers)
-            },
-            decisions_count=len(res.pairs),
-            state_mutations=["elimination_result", "current_step", "completed_steps"],
-            details=f"Dual-tolerance elimination flagged {res.exception_count} exception(s) requiring human review."
-        ))
+        if getattr(state, "proceed_despite_exceptions", False):
+            # Auditor explicitly checked "Proceed despite exceptions"
+            state.is_blocked = False
+            state.current_step = max(state.current_step, 5)
+            if 4 not in state.completed_steps:
+                state.completed_steps.append(4)
+            state.halted_node = None
+            state.error_message = None
+            state.remediation_items = []
+            _log_event(state, "Elimination", "EliminationArbiter", f"Auditor Overrode {res.exception_count} Exceptions", "PASSED_WITH_OVERRIDE", f"Proceed despite exceptions authorized by auditor. Vouchers created for matched portions ({len(res.vouchers)} vouchers).", "AUDITOR_OVERRIDE")
+            state.agent_traces.append(AgentNodeTrace(
+                node_id="elimination",
+                agent_role="IntercompanyMatchingAgent",
+                status="SUCCESS",
+                start_time=start_ts,
+                end_time=end_ts,
+                execution_time_ms=elapsed_ms,
+                input_summary={
+                    "intercompany_pairs_checked": len(raw_pairs),
+                    "abs_tolerance": config.ic_absolute_tolerance,
+                    "pct_tolerance": config.ic_percent_tolerance,
+                    "proceed_despite_exceptions": True
+                },
+                output_summary={
+                    "matched_pairs": res.matched_count,
+                    "within_tolerance_warnings": res.tolerance_warning_count,
+                    "exceptions_flagged": res.exception_count,
+                    "elimination_vouchers_created": len(res.vouchers),
+                    "auditor_override": True
+                },
+                decisions_count=len(res.pairs),
+                state_mutations=["elimination_result", "current_step", "completed_steps"],
+                details=f"Dual-tolerance elimination flagged {res.exception_count} exception(s) overridden by auditor ('Proceed despite exceptions')."
+            ))
+        else:
+            state.is_blocked = True
+            state.current_step = 4
+            state.completed_steps = [s for s in state.completed_steps if s < 4]
+            state.halted_node = "elimination"
+            state.halted_stage = "Intercompany Eliminations"
+            state.error_message = f"Intercompany Reconciliation Incomplete: {res.exception_count} variance exception(s) exceed tolerance threshold. Check 'Proceed despite exceptions' to override."
+            state.remediation_items = [
+                f"{res.exception_count} intercompany pair(s) exceeded tolerance limit. Review variances in Step 4 Eliminations, or check 'Proceed despite exceptions' to override."
+            ]
+            _log_event(state, "Elimination", "EliminationArbiter", f"Intercompany exceptions flagged ({res.exception_count})", "REVIEW_REQUIRED", state.error_message, "HUMAN_IN_THE_LOOP")
+            state.agent_traces.append(AgentNodeTrace(
+                node_id="elimination",
+                agent_role="IntercompanyMatchingAgent",
+                status="WARNING",
+                start_time=start_ts,
+                end_time=end_ts,
+                execution_time_ms=elapsed_ms,
+                input_summary={
+                    "intercompany_pairs_checked": len(raw_pairs),
+                    "abs_tolerance": config.ic_absolute_tolerance,
+                    "pct_tolerance": config.ic_percent_tolerance,
+                    "proceed_despite_exceptions": False
+                },
+                output_summary={
+                    "matched_pairs": res.matched_count,
+                    "within_tolerance_warnings": res.tolerance_warning_count,
+                    "exceptions_flagged": res.exception_count,
+                    "elimination_vouchers_created": len(res.vouchers)
+                },
+                decisions_count=len(res.pairs),
+                state_mutations=["elimination_result", "current_step", "completed_steps"],
+                details=f"Dual-tolerance elimination flagged {res.exception_count} exception(s) requiring human review."
+            ))
     else:
         state.is_blocked = False
         state.current_step = max(state.current_step, 5)

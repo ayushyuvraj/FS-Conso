@@ -4005,6 +4005,35 @@ function refreshHITLCounters() {
     }
 }
 
+async function triggerRemapPipeline() {
+    const btn = document.getElementById("btn-refresh-mapping");
+    const icon = document.getElementById("icon-refresh-mapping");
+    if (btn) btn.disabled = true;
+    if (icon) icon.classList.add("animate-spin");
+    showToast("Re-mapping Accounts", "Executing AI mapping agent on trial balances...", "info");
+    try {
+        const res = await fetch("/api/pipeline/remap", { method: "POST" });
+        const data = await res.json();
+        if (!res.ok || data.success === false) {
+            showToast("Mapping Error", data.detail || data.error_message || "Re-mapping failed", "error");
+        } else {
+            if (data.ai_mapping_error) {
+                showToast("AI Mapping Error", `AI offline: ${data.ai_mapping_error}. Exceptions assigned for review.`, "warning");
+            } else {
+                showToast("Mapping Complete", `Standardized ${data.mapping_decisions_count} accounts.`, "success");
+            }
+        }
+        await fetchStatus();
+        await loadPipelineData();
+        renderStep2(document.getElementById("main-content"));
+    } catch (err) {
+        showToast("Network Error", "Failed to connect to server: " + err, "error");
+    } finally {
+        if (btn) btn.disabled = false;
+        if (icon) icon.classList.remove("animate-spin");
+    }
+}
+
 function onStep2ConsolidateClick() {
     const tabs = getStep2EntityTabs();
     let totalPending = 0;
@@ -4082,6 +4111,16 @@ function renderStep2(el) {
                     <p class="text-xs text-kpmg-muted">Standardizes parent and subsidiary trial balances to Group COA format with dynamic Level 0 mapping.</p>
                 </div>
                 <div class="flex items-center space-x-2">
+                    <!-- Refresh Mapping Ghost Button -->
+                    <button id="btn-refresh-mapping" onclick="triggerRemapPipeline()"
+                        class="h-7 px-2.5 rounded bg-transparent hover:bg-slate-100 text-slate-600 hover:text-kpmg-navy border border-slate-200 text-[11px] font-medium transition flex items-center space-x-1.5 btn-tactile cursor-pointer"
+                        title="Re-run AI mapping on active trial balances">
+                        <svg id="icon-refresh-mapping" class="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                        </svg>
+                        <span>Refresh Mapping</span>
+                    </button>
+
                     <!-- Search Input -->
                     <div class="relative w-48 sm:w-60">
                         <svg class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -4105,6 +4144,25 @@ function renderStep2(el) {
                     </button>
                 </div>
             </div>
+
+            ${(pipelineData && pipelineData.ai_mapping_error) ? `
+            <!-- AI Offline / Configuration Warning Banner -->
+            <div class="flex items-start justify-between p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800 shadow-2xs">
+                <div class="flex items-start space-x-2.5">
+                    <svg class="w-4 h-4 text-red-600 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                    </svg>
+                    <div>
+                        <div class="font-bold text-red-900">AI Mapping Engine Issue:</div>
+                        <div class="text-red-800 mt-0.5">${escapeHtml(pipelineData.ai_mapping_error)}</div>
+                        <div class="mt-1 text-slate-600">Please verify your Gemini API key in <a href="javascript:void(0)" onclick="toggleSettingsDrawer(true)" class="text-kpmg-blue underline font-semibold hover:text-kpmg-navy">Settings</a> or check network connectivity, then click <strong>Refresh Mapping</strong> to retry.</div>
+                    </div>
+                </div>
+                <button onclick="triggerRemapPipeline()" class="shrink-0 ml-3 px-2.5 py-1 bg-white hover:bg-red-50 text-red-700 border border-red-300 rounded font-semibold text-[11px] transition cursor-pointer shadow-2xs">
+                    Retry Mapping
+                </button>
+            </div>
+            ` : ''}
 
             <!-- 2. Dynamic Entity Tabs Bar & Approve All Action -->
             <div class="flex items-center justify-between border-b border-slate-200 pb-2.5 gap-2">
@@ -5097,6 +5155,28 @@ function renderStep3(el) {
     if (tbody) renderStep3TableRows(tbody);
 }
 
+async function toggleProceedDespiteExceptions(checked) {
+    if (!pipelineData) pipelineData = {};
+    pipelineData.proceed_despite_exceptions = checked;
+    try {
+        const res = await fetch("/api/pipeline/eliminations/override", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ proceed_despite_exceptions: checked })
+        });
+        const data = await res.json();
+        if (data.success) {
+            showToast(
+                checked ? "Override Authorized" : "Override Cleared",
+                checked ? "Proceed despite exceptions enabled: consolidation will advance through Step 5." : "Exceptions will halt consolidation at Step 4.",
+                checked ? "warning" : "info"
+            );
+        }
+    } catch (e) {
+        console.error("Failed to toggle eliminations override:", e);
+    }
+}
+
 // STEP 4: ELIMINATIONS
 function renderStep4(el) {
     const elim = pipelineData.eliminations;
@@ -5105,23 +5185,31 @@ function renderStep4(el) {
         return;
     }
 
-    let rowsHtml = elim.pairs.map(p => `
+    let rowsHtml = elim.pairs.map(p => {
+        const netVar = (p.net_variance !== undefined && p.net_variance !== null) ? Number(p.net_variance) : ((Number(p.entity_amount) || 0) + (Number(p.counterparty_amount) || 0));
+        const status = p.status || (Math.abs(netVar) < 0.01 ? 'MATCHED' : 'EXCEPTION');
+        const statusBadgeClass = status === 'MATCHED' 
+            ? 'bg-emerald-100 text-emerald-800' 
+            : (status === 'TOLERANCE_WARNING' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-800');
+        const netVarClass = Math.abs(netVar) < 0.01 ? 'text-emerald-600' : (status === 'TOLERANCE_WARNING' ? 'text-amber-600' : 'text-red-600');
+        return `
         <tr class="hover:bg-slate-50/70 border-b border-gray-100 transition">
             <td class="font-bold text-kpmg-navy py-2 px-3 text-xs">${escapeHtml(p.entity_code)}</td>
             <td class="font-bold text-kpmg-blue py-2 px-3 text-xs">${escapeHtml(p.counterparty_code)}</td>
             <td class="font-mono text-xs py-2 px-3 text-gray-600">${escapeHtml(p.account_code)}</td>
             <td class="num-cell py-2 px-3 text-xs font-mono">${formatNum(p.entity_amount)}</td>
             <td class="num-cell py-2 px-3 text-xs font-mono">${formatNum(p.counterparty_amount)}</td>
-            <td class="num-cell py-2 px-3 text-xs font-mono font-bold ${Math.abs(p.net_variance) < 0.01 ? 'text-emerald-600' : 'text-amber-600'}">${formatNum(p.net_variance)}</td>
+            <td class="num-cell py-2 px-3 text-xs font-mono font-bold ${netVarClass}">${formatNum(netVar)}</td>
             <td class="text-center py-2 px-3 text-xs">
-                <span class="px-2.5 py-0.5 rounded text-[11px] font-semibold ${p.status === 'MATCHED' ? 'bg-emerald-100 text-emerald-800' :
-            p.status === 'TOLERANCE_WARNING' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-800'
-        }">
-                    ${p.status}
+                <span class="px-2.5 py-0.5 rounded text-[11px] font-semibold ${statusBadgeClass}">
+                    ${escapeHtml(status)}
                 </span>
             </td>
         </tr>
-    `).join("");
+    `;
+    }).join("");
+
+    const isProceedChecked = !!(pipelineData && pipelineData.proceed_despite_exceptions);
 
     el.innerHTML = `
         <div class="space-y-4">
@@ -5130,10 +5218,14 @@ function renderStep4(el) {
                     <h3 class="font-bold text-base text-kpmg-navy">Intercompany Elimination Matrix</h3>
                     <p class="text-xs text-kpmg-muted">Dual-tolerance matching (₹${formatNum(appStatus.ic_absolute_tolerance || 10000)} / ${(appStatus.ic_percent_tolerance || 0.01) * 100}%) with entity-specific voucher postings.</p>
                 </div>
-                <div class="flex items-center space-x-2 text-xs">
-                    <span class="px-2 py-1 rounded bg-emerald-50 text-emerald-700 font-mono font-bold">Matched: ${elim.matched_count}</span>
-                    <span class="px-2 py-1 rounded bg-amber-50 text-amber-700 font-mono font-bold">Warnings: ${elim.tolerance_warning_count}</span>
-                    <span class="px-2 py-1 rounded bg-red-50 text-red-700 font-mono font-bold">Exceptions: ${elim.exception_count}</span>
+                <div class="flex items-center space-x-3 text-xs">
+                    <label class="flex items-center space-x-2 cursor-pointer select-none px-2.5 py-1 rounded border border-slate-200 bg-white hover:bg-slate-50 transition text-xs text-slate-700">
+                        <input type="checkbox" id="chk-proceed-despite-exceptions" 
+                            onchange="toggleProceedDespiteExceptions(this.checked)"
+                            ${isProceedChecked ? 'checked' : ''}
+                            class="w-3.5 h-3.5 text-kpmg-blue rounded border-slate-300 focus:ring-kpmg-blue/30 cursor-pointer">
+                        <span class="font-medium text-[11px] text-slate-700">Proceed despite exceptions</span>
+                    </label>
                     <button id="btn-run-pipeline" onclick="triggerRunPipeline()"
                         class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
                         title="Consolidate">
@@ -7922,7 +8014,13 @@ async function triggerRunPipeline() {
     }, 400);
 
     try {
-        const res = await fetch("/api/run-pipeline", { method: "POST" });
+        const res = await fetch("/api/run-pipeline", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                proceed_despite_exceptions: !!(pipelineData && pipelineData.proceed_despite_exceptions)
+            })
+        });
         const data = await res.json();
 
         if (!res.ok || data.success === false) {
@@ -7932,6 +8030,8 @@ async function triggerRunPipeline() {
                 toggleSettingsDrawer(true);
             } else if (data.halted_node === "mapper" || errDetail.toLowerCase().includes("mapping") || errDetail.toLowerCase().includes("review")) {
                 showToast("Mapping Review Required", "Accounts standardized: human review is required in Step 2 before consolidation can proceed.", "warning");
+            } else if (data.halted_node === "elimination" || errDetail.toLowerCase().includes("intercompany") || errDetail.toLowerCase().includes("variance exception")) {
+                showToast("Intercompany Exceptions Flagged", "Variance exceptions exceed tolerance. Check 'Proceed despite exceptions' if authorized to proceed.", "warning");
             } else {
                 showToast("Execution Halted", errDetail, "error");
             }

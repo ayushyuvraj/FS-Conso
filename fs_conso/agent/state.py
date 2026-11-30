@@ -55,6 +55,8 @@ class ConsolidationState(BaseModel):
     completed_steps: List[int] = Field(default_factory=list)
     is_blocked: bool = False
     is_finalized: bool = False
+    proceed_despite_exceptions: bool = False
+    ai_mapping_error: Optional[str] = None
     error_message: Optional[str] = None
     current_stage: Optional[str] = None
     current_node: Optional[str] = None

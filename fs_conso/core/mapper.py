@@ -55,6 +55,8 @@ ACCOUNTING_SYNONYMS = [
     (re.compile(r"lease\s*liabilit(y|ies).*current|lease\s*liabilit(y|ies)", re.IGNORECASE), "L320201", 0.98, "Matched Lease Liabilities - Current standard Group COA."),
     # Statutory & Employee Dues
     (re.compile(r"\bpf\s*payable\b|provident\s*fund\s*payable|statutory\s*dues(\s*payable)?", re.IGNORECASE), "L320601", 0.98, "Matched Statutory Dues Payable standard Group COA."),
+    (re.compile(r"gst\s*payable|tds\s*payable|vat\s*payable|service\s*tax\s*payable", re.IGNORECASE), "L320601", 0.98, "Matched Statutory Dues / Tax Payable (Liability)."),
+    (re.compile(r"gst\s*receivable|tds\s*receivable|input\s*tax\s*credit|gst\s*credit|vat\s*receivable", re.IGNORECASE), "A120702", 0.98, "Matched Balances with Government Authorities - Current (Tax Asset)."),
     (re.compile(r"gratuity(\s*provision)?.*non.*current|gratuity\s*provision", re.IGNORECASE), "L310401", 0.98, "Matched Provision for Gratuity - Non-Current standard Group COA."),
     (re.compile(r"gratuity(\s*provision)?.*current", re.IGNORECASE), "L320501", 0.98, "Matched Provision for Gratuity - Current standard Group COA."),
     # Borrowings & Loans
@@ -92,6 +94,7 @@ class COAMappingEngine:
         self.historical_mappings = historical_mappings or {}
         self._gemini_client = None
         self.last_token_usage: Dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        self.last_ai_error: Optional[str] = None
 
     def _get_gemini_client(self, client=None):
         if client is not None:
@@ -152,115 +155,46 @@ class COAMappingEngine:
                 return "EXPENSE"
         return None
 
-    def _fallback_semantic_ranking(
-        self,
-        unmapped_rows: List[Tuple[str, str, str]]
-    ) -> Dict[str, Dict[str, Any]]:
-        """Intelligent semantic candidate ranker: evaluates leaf Level 0 Group COA candidates using accounting terminology & heuristics.
-        Returns top 1-3 candidate options with confidence scores and accounting rationales.
-        """
-        results: Dict[str, Dict[str, Any]] = {}
-        for ent, code, desc in unmapped_rows:
-            desc_norm = re.sub(r"[^a-zA-Z0-9\s]", " ", desc.lower()).strip()
-            desc_tokens = set(desc_norm.split())
-            detected_nature = self._detect_accounting_nature(desc_norm)
-
-            candidates_scored = []
-            for item in self.coa.get_level_0_items():
-                item_cat = (item.account_type.value if hasattr(item.account_type, 'value') else str(item.account_type)).upper()
-                # Nature gating: prevent cross-classification (e.g. Liability matching an Asset deposit)
-                if detected_nature == "LIABILITY" and item_cat not in ("LIABILITY", "EQUITY"):
-                    continue
-                if detected_nature == "ASSET" and item_cat != "ASSET":
-                    continue
-                if detected_nature == "EQUITY" and item_cat not in ("EQUITY", "LIABILITY"):
-                    continue
-                if detected_nature == "INCOME" and item_cat != "INCOME":
-                    continue
-                if detected_nature == "EXPENSE" and item_cat != "EXPENSE":
-                    continue
-
-                name_norm = re.sub(r"[^a-zA-Z0-9\s]", " ", item.account_name.lower()).strip()
-                name_tokens = set(name_norm.split())
-                l0_norm = re.sub(r"[^a-zA-Z0-9\s]", " ", (item.level_0_account or "").lower()).strip()
-                l0_tokens = set(l0_norm.split())
-
-                score = 0.0
-                shared_name = desc_tokens.intersection(name_tokens)
-                shared_l0 = desc_tokens.intersection(l0_tokens)
-                if shared_name:
-                    score += len(shared_name) * 0.35
-                if shared_l0:
-                    score += len(shared_l0) * 0.25
-                if desc_norm in name_norm or name_norm in desc_norm:
-                    score += 0.40
-
-                # Accounting nature keyword reinforcement
-                for kw in ["receivable", "payable", "cash", "bank", "deposit", "inventory", "tax", "loan", "borrowing", "revenue", "sales", "expense", "asset", "liability", "equity"]:
-                    if kw in desc_norm and (kw in name_norm or kw in l0_norm):
-                        score += 0.20
-
-                if score > 0.15:
-                    candidates_scored.append((score, item))
-
-            candidates_scored.sort(key=lambda x: x[0], reverse=True)
-            top_candidates = []
-            seen_codes = set()
-            for rank_idx, (raw_score, item) in enumerate(candidates_scored):
-                if item.account_code not in seen_codes:
-                    seen_codes.add(item.account_code)
-                    if rank_idx == 0:
-                        conf = min(0.96, round(0.60 + min(raw_score, 1.0) * 0.35, 2))
-                    elif rank_idx == 1:
-                        conf = round(top_candidates[0]["confidence"] * 0.72, 2)
-                    else:
-                        conf = round(top_candidates[0]["confidence"] * 0.50, 2)
-
-                    top_candidates.append({
-                        "group_account_code": item.account_code,
-                        "group_account_name": item.account_name,
-                        "level_0_account": item.level_0_account or item.account_name,
-                        "confidence": conf,
-                        "reasoning": f"Inferred via semantic fallback mechanism ({int(conf*100)}% match)."
-                    })
-                    if len(top_candidates) >= 3:
-                        break
-
-            if top_candidates:
-                top = top_candidates[0]
-                results[code] = {
-                    "group_code": top["group_account_code"],
-                    "confidence": top["confidence"],
-                    "reasoning": top["reasoning"],
-                    "candidates": top_candidates,
-                    "method": "HEURISTIC_FALLBACK"
-                }
-            else:
-                results[code] = {
-                    "group_code": "999999",
-                    "confidence": 0.0,
-                    "reasoning": "No candidate match found; flagged for user resolution.",
-                    "candidates": [],
-                    "method": "UNMAPPED_EXCEPTION"
-                }
-        return results
-
     def _call_gemini_mapping_batch(
         self,
         unmapped_rows: List[Tuple[str, str, str]],  # (entity_code, local_code, local_desc)
-        client=None
+        client=None,
+        gemini_client=None
     ) -> Dict[str, Dict[str, Any]]:
         """Batches unmapped accounts into a Gemini LLM-as-a-Judge prompt returning top 1-3 candidates with confidence scores."""
         results: Dict[str, Dict[str, Any]] = {}
         if not unmapped_rows:
             return results
 
-        if not config.validate_api_key_strict():
-            return self._fallback_semantic_ranking(unmapped_rows)
+        active_client = client or gemini_client
+        if active_client is None and not config.validate_api_key_strict():
+            err = "Active Gemini API key is missing or invalid. Please check your Gemini API key in Settings."
+            self.last_ai_error = err
+            logger.warning(err)
+            for ent, code, desc in unmapped_rows:
+                results[code] = {
+                    "group_code": "999999",
+                    "confidence": 0.0,
+                    "reasoning": f"AI Mapping Offline: {err} Click 'Refresh Mapping' to retry after updating key.",
+                    "candidates": [],
+                    "method": "UNMAPPED_EXCEPTION"
+                }
+            return results
 
-        ai_client = self._get_gemini_client(client)
+        ai_client = self._get_gemini_client(active_client)
         if ai_client is None:
-            return self._fallback_semantic_ranking(unmapped_rows)
+            err = "Unable to initialize Google GenAI Client. Verify your Gemini API key in Settings."
+            self.last_ai_error = err
+            logger.warning(err)
+            for ent, code, desc in unmapped_rows:
+                results[code] = {
+                    "group_code": "999999",
+                    "confidence": 0.0,
+                    "reasoning": f"AI Mapping Offline: {err} Click 'Refresh Mapping' to retry.",
+                    "candidates": [],
+                    "method": "UNMAPPED_EXCEPTION"
+                }
+            return results
 
         coa_reference = self._format_complete_coa_candidates()
 
@@ -328,9 +262,11 @@ Your role is to act as an expert accounting judge to standardize subsidiary and 
                 if text.startswith("json"):
                     text = text[4:].strip()
             items = json.loads(text)
+            if isinstance(items, dict):
+                items = items.get("mappings") or items.get("accounts") or [items]
             for item in items:
-                l_code = str(item.get("local_code", "")).strip()
-                matches = item.get("top_matches", [])
+                l_code = str(item.get("local_code") or item.get("local_account_code") or item.get("account_code") or "").strip()
+                matches = item.get("top_matches") or item.get("candidates") or item.get("matches") or []
                 if not matches and item.get("group_account_code"):
                     matches = [{
                         "group_account_code": item.get("group_account_code"),
@@ -361,14 +297,29 @@ Your role is to act as an expert accounting judge to standardize subsidiary and 
                             "method": "GEMINI_AI"
                         }
         except Exception as exc:
-            logger.warning(f"Gemini LLM mapping batch call failed, using intelligent semantic fallback: {exc}")
-            fallback_res = self._fallback_semantic_ranking(unmapped_rows)
-            results.update(fallback_res)
+            err = f"Gemini LLM mapping batch call failed ({exc}). Please check your API key in Settings."
+            self.last_ai_error = err
+            logger.warning(err)
+            for ent, code, desc in unmapped_rows:
+                if code not in results:
+                    results[code] = {
+                        "group_code": "999999",
+                        "confidence": 0.0,
+                        "reasoning": f"AI Mapping Offline: {exc}. Verify your Gemini API key in Settings and click 'Refresh Mapping' to retry.",
+                        "candidates": [],
+                        "method": "UNMAPPED_EXCEPTION"
+                    }
 
-        # Fallback fill for any unparsed rows
-        missing = [row for row in unmapped_rows if row[1] not in results]
-        if missing:
-            results.update(self._fallback_semantic_ranking(missing))
+        # Any unparsed rows marked as unmapped exceptions
+        for ent, code, desc in unmapped_rows:
+            if code not in results:
+                results[code] = {
+                    "group_code": "999999",
+                    "confidence": 0.0,
+                    "reasoning": "Unmapped account. Gemini LLM found no Level 0 candidate. Auditor review required.",
+                    "candidates": [],
+                    "method": "UNMAPPED_EXCEPTION"
+                }
 
         return results
 
@@ -441,10 +392,10 @@ Your role is to act as an expert accounting judge to standardize subsidiary and 
                     pending_rows.append((idx, local_code, local_desc, signed_amount, target_item, "DIRECT_CODE_MATCH", 1.0, "Local GL code directly matches Group COA code."))
                     continue
 
-            # 3. Exact or fuzzy description match in COA (Level 0 only)
+            # 2. Exact or fuzzy description match in COA (Level 0 only)
             found = self.coa.find_by_name(local_desc)
             if found and found.is_level_0:
-                pending_rows.append((idx, local_code, local_desc, signed_amount, found, "HEURISTIC_EXACT", 0.95, f"Account description matched '{found.account_name}'."))
+                pending_rows.append((idx, local_code, local_desc, signed_amount, found, "EXACT_NAME_MATCH", 1.0, f"Account description matched '{found.account_name}'."))
                 continue
 
             # 4. Standard accounting synonym heuristics (Level 0 only)
@@ -536,7 +487,7 @@ Your role is to act as an expert accounting judge to standardize subsidiary and 
 
                 # Check threshold and ambiguity rules
                 threshold = config.ai_confidence_threshold
-                if method in ("GEMINI_AI", "HEURISTIC_FALLBACK") and candidates:
+                if method == "GEMINI_AI" and candidates:
                     # Ambiguity rule: only trigger if candidate 1 and candidate 2 are closely tied
                     high_conf_candidates = [c for c in candidates if float(c.get("confidence", 0.0)) >= threshold]
                     if len(high_conf_candidates) >= 2:
@@ -558,10 +509,10 @@ Your role is to act as an expert accounting judge to standardize subsidiary and 
                         reasoning = f"Confidence ({int(confidence*100)}%) is below required threshold ({int(threshold*100)}%)."
                     else:
                         needs_rev = False
-                elif method in ("DIRECT_CODE_MATCH", "HISTORICAL_RULE", "USER_APPROVED_RULE", "ACCOUNTING_SYNONYM"):
+                elif method in ("DIRECT_CODE_MATCH", "EXACT_NAME_MATCH", "HISTORICAL_RULE", "USER_APPROVED_RULE", "ACCOUNTING_SYNONYM"):
                     needs_rev = False
                 else:
-                    needs_rev = confidence < threshold
+                    needs_rev = True
 
                 # Cache successful decision (strictly Level 0 leaf accounts)
                 if target_item and target_item.is_level_0:

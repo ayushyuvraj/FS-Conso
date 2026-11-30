@@ -6,6 +6,35 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-11-30 15:45] Milestone: Strict Two-Path COA Mapping, Step 2 Ghost Refresh & Error Banner, Step 4 Intercompany Serialization & Exception Checkpoint Gating
+- **Branch**: `feature/profile-v2`
+- **Root Cause & Technical Insights**:
+  1. **Run 61 Mapping Bypass & False Precision**: The prior fuzzy heuristic fallback (`_fallback_semantic_ranking`) assigned artificial confidence scores $\ge 0.88$ using token-overlap heuristics and discounted secondary candidates ($0.72 \times c1$). Consequently, all unmapped lines evaluated as non-ambiguous ($c1 - c2 > 0.08$) and above the 85% review threshold, setting `needs_review = False` across all 142 accounts. This completely bypassed human review in Step 2 and allowed unreviewed lines to slip directly into downstream consolidation.
+  2. **Intercompany Serialization Defect (Step 4)**: `EliminationPair` defined `net_variance` and `status` as Python properties/methods rather than explicit Pydantic model fields. In Pydantic v2's default `model_dump()`, un-annotated properties are omitted, causing `p.net_variance` and `p.status` to arrive as `undefined` in frontend JavaScript, producing literal `"undefined"` red badges and `0.00` net variance in the UI.
+  3. **Strict Checkpoint Gating**: When variance exceptions occurred in Step 4, clicking Consolidate was blocked by orchestrator checks, but the UI provided no mechanism for auditor override and lacked clear visual status on the exceptions.
+- **Resolution Applied**:
+  1. **Strict Two-Path Mapping Architecture (Deterministic vs Gemini AI)**:
+     - Completely removed `_fallback_semantic_ranking` and token-overlap guessing.
+     - **Path 1 (Deterministic Match)**: Exact code matches, exact normalized name matches, and standard canonical accounting synonyms (e.g. GST/TDS receivable $\rightarrow$ `A120702`, GST/TDS payable $\rightarrow$ `L320601`) that exist in the active company's Group COA.
+     - **Path 2 (Gemini AI Agent)**: All remaining accounts are batched and routed directly to the Gemini LLM with the active company's Level 0 Group COA accounts in context.
+     - If the Gemini LLM is offline, unconfigured, or errors out, the mapper records `last_ai_error` and safely assigns `UNMAPPED_EXCEPTION` (`999999`, confidence 0.0, `needs_review = True`), guaranteeing that unmapped accounts halt in Step 2 for auditor review rather than bypassing.
+  2. **Step 2 Frontend Enhancements**:
+     - Added institutional ghost action button `#btn-refresh-mapping` with refresh icon placed directly to the left of the search box and Consolidate button.
+     - Added high-visibility warning banner between Header and Entity tabs when `ai_mapping_error` is set, linking to Settings to configure the Gemini API key and offering a 1-click retry.
+     - Added `@app.post("/api/pipeline/remap")` backend endpoint to re-execute COA standardization on active trial balances.
+  3. **Step 4 Intercompany Eliminations & Checkpoint Gating**:
+     - Added `net_variance: float = 0.0`, `variance_percentage: float = 0.0`, and `status: EliminationStatus = EliminationStatus.MATCHED` as explicit Pydantic fields on `EliminationPair`, with auto-calculation in `model_post_init` and `evaluate_status`.
+     - Removed the three header labels (`Matched: ...`, `Warnings: ...`, `Exceptions: ...`) from the Step 4 header toolbar.
+     - Inserted `<input type="checkbox" id="chk-proceed-despite-exceptions"> Proceed despite exceptions` (unchecked by default).
+     - Added `@app.post("/api/pipeline/eliminations/override")` backend endpoint.
+     - Checkpoint Gating Invariant: In `elimination_node`, if `res.exception_count > 0` and `proceed_despite_exceptions` is False, the pipeline halts at Step 4 with `is_blocked = True` and prompts the auditor. If True, it completes Step 4 with `PASSED_WITH_OVERRIDE` and advances through Step 5 (Goodwill), Step 6 (Consolidated Matrix), and Step 7 (Statements).
+- **Verification & Testing**:
+  - Full automated test suite: **129 passed, 1 skipped, 0 failed** across all 25 test suites in 16.41s.
+  - Unit tests updated in `tests/test_step2_llm_mapping.py` verifying multi-candidate parsing, ambiguity gating, offline LLM exception routing, and remap endpoint (11 passed).
+  - Unit tests updated in `tests/test_elimination.py` verifying `EliminationPair` serialization, blocking on exceptions, auditor override progression, and override API endpoint (4 passed).
+  - Frontend JavaScript validated with zero syntax errors via `node -c fs_conso/web/static/js/app.js`.
+  - Backend server verified active and responding cleanly on `http://127.0.0.1:8000/api/status`.
+
 ### [2026-11-30 14:30] Milestone: Generalized Multi-Step Pipeline, Universal Run-to-Blocker Consolidation, Step 7 Terminal Delivery & Audit Deep Telemetry Drawer
 - **Branch**: `feature/profile-v2`
 - **Root Cause & Technical Insights**:

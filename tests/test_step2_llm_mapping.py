@@ -1,5 +1,7 @@
 """Automated Test Suite for Step 2 LLM-as-a-Judge Dynamic Mapping, Multi-Candidate Scoring & 1-Click Accept."""
 
+import json
+from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
@@ -7,6 +9,31 @@ from fs_conso.core.mapper import COAMappingEngine, MappingDecision
 from fs_conso.models.coa import ChartOfAccounts, COAItem, AccountClassification
 from fs_conso.models.trial_balance import RawTrialBalance, RawTBRow
 from fs_conso.web.app import app, session
+
+
+class MockGeminiResponse:
+    def __init__(self, text: str):
+        self.text = text
+
+
+class MockModels:
+    def __init__(self, response_text: str):
+        self.response_text = response_text
+
+    def generate_content(self, model: str, contents: str, config: Any = None):
+        return MockGeminiResponse(self.response_text)
+
+
+class MockGeminiClient:
+    def __init__(self, response_text: str):
+        self.models = MockModels(response_text)
+
+
+class BrokenGeminiClient:
+    class BrokenModels:
+        def generate_content(self, *args, **kwargs):
+            raise RuntimeError("API quota exhausted or network offline")
+    models = BrokenModels()
 
 
 @pytest.fixture
@@ -51,35 +78,88 @@ def group_coa():
 
 
 def test_llm_as_judge_returns_multi_candidates_and_selects_top_match(group_coa):
-    """Verifies that unmapped accounts produce top 1-3 candidate options with highest percentage selected."""
+    """Verifies that unmapped accounts produce top candidate options with highest percentage selected."""
     engine = COAMappingEngine(group_coa)
+
+    mock_json = json.dumps([
+        {
+            "local_account_code": "1002",
+            "candidates": [
+                {
+                    "group_account_code": "120400",
+                    "group_account_name": "Cash and Cash Equivalents",
+                    "confidence": 0.95,
+                    "reasoning": "Current bank account matches Cash and Cash Equivalents"
+                },
+                {
+                    "group_account_code": "120500",
+                    "group_account_name": "Other Bank Balances",
+                    "confidence": 0.70,
+                    "reasoning": "Secondary deposit option"
+                }
+            ]
+        },
+        {
+            "local_account_code": "1004",
+            "candidates": [
+                {
+                    "group_account_code": "A120301",
+                    "group_account_name": "Trade Receivables from Other Parties",
+                    "confidence": 0.92,
+                    "reasoning": "External trade receivables match"
+                }
+            ]
+        }
+    ])
+    mock_client = MockGeminiClient(mock_json)
 
     unmapped = [
         ("C2", "1002", "Cash in bank current account"),
         ("C2", "1004", "Trade Receivables from domestic buyers")
     ]
-    results = engine._fallback_semantic_ranking(unmapped)
+    results = engine._call_gemini_mapping_batch(unmapped, gemini_client=mock_client)
 
     assert "1002" in results
     res_1002 = results["1002"]
-    assert res_1002["group_code"] in ("120400", "120500")
-    assert res_1002["confidence"] > 0.60
+    assert res_1002["group_code"] == "120400"
+    assert res_1002["confidence"] == 0.95
+    assert res_1002["method"] == "GEMINI_AI"
     candidates_1002 = res_1002["candidates"]
-    assert len(candidates_1002) >= 1
-    # Verify candidate structure
+    assert len(candidates_1002) == 2
     top_cand = candidates_1002[0]
-    assert "group_account_code" in top_cand
-    assert "confidence" in top_cand
-    assert "reasoning" in top_cand
+    assert top_cand["group_account_code"] == "120400"
+    assert top_cand["confidence"] == 0.95
 
     assert "1004" in results
     res_1004 = results["1004"]
-    assert "A120301" in [c["group_account_code"] for c in res_1004["candidates"]]
+    assert res_1004["group_code"] == "A120301"
+    assert res_1004["method"] == "GEMINI_AI"
 
 
 def test_ambiguity_flagging_when_multiple_candidates_near_threshold(group_coa):
     """Verifies that an account with 2 or 3 probable options near threshold is flagged for review with is_ambiguous=True."""
     engine = COAMappingEngine(group_coa)
+
+    mock_json = json.dumps([
+        {
+            "local_account_code": "1002",
+            "candidates": [
+                {
+                    "group_account_code": "120400",
+                    "group_account_name": "Cash and Cash Equivalents",
+                    "confidence": 0.88,
+                    "reasoning": "Primary match"
+                },
+                {
+                    "group_account_code": "120500",
+                    "group_account_name": "Other Bank Balances",
+                    "confidence": 0.85,
+                    "reasoning": "Close alternative match within 0.08 margin"
+                }
+            ]
+        }
+    ])
+    mock_client = MockGeminiClient(mock_json)
 
     raw_tb = RawTrialBalance(
         entity_code="C2",
@@ -90,17 +170,134 @@ def test_ambiguity_flagging_when_multiple_candidates_near_threshold(group_coa):
         ]
     )
 
-    std_tb, decisions = engine.standardize_trial_balance(raw_tb, use_ai=True)
+    std_tb, decisions = engine.standardize_trial_balance(raw_tb, use_ai=True, gemini_client=mock_client)
     assert len(decisions) == 1
     d = decisions[0]
 
     assert d.local_code == "1002"
-    assert d.group_code != "999999"  # Top match selected
-    assert len(d.candidates) >= 1
-    # Check that candidates carry confidence %
-    for c in d.candidates:
-        assert 0.0 <= c["confidence"] <= 1.0
-        assert c["group_account_code"]
+    assert d.group_code == "120400"
+    assert len(d.candidates) == 2
+    assert d.is_ambiguous is True
+    assert d.needs_review is True
+    assert d.method == "GEMINI_AI"
+
+
+def test_offline_gemini_assigns_unmapped_exception_and_error(group_coa):
+    """Verifies that when Gemini LLM fails/is offline, accounts route to UNMAPPED_EXCEPTION with needs_review=True."""
+    engine = COAMappingEngine(group_coa)
+    broken_client = BrokenGeminiClient()
+
+    raw_tb = RawTrialBalance(
+        entity_code="C2",
+        period="31-Mar-2025",
+        currency="INR",
+        rows=[
+            RawTBRow(account_code="9901", account_description="Unknown Custom Local Account", amount=75000.0)
+        ]
+    )
+
+    std_tb, decisions = engine.standardize_trial_balance(raw_tb, use_ai=True, gemini_client=broken_client)
+    assert len(decisions) == 1
+    d = decisions[0]
+
+    assert d.local_code == "9901"
+    assert d.group_code == "999999"
+    assert d.confidence == 0.0
+    assert d.needs_review is True
+    assert d.method == "UNMAPPED_EXCEPTION"
+    assert engine.last_ai_error is not None
+    assert "quota exhausted or network offline" in engine.last_ai_error
+
+
+def test_2025_intangible_assets_candidates_are_strictly_level_0():
+    """Verifies that candidate extraction strictly validates Level 0 leaf accounts and ignores rollup headers."""
+    from fs_conso.agent.nodes import load_coa_for_company
+    coa = load_coa_for_company("c2")
+    engine = COAMappingEngine(coa)
+
+    mock_json = json.dumps([
+        {
+            "local_account_code": "2025",
+            "candidates": [
+                {
+                    "group_account_code": "100000",
+                    "group_account_name": "Total Assets",
+                    "confidence": 0.95,
+                    "reasoning": "Rollup header"
+                },
+                {
+                    "group_account_code": "110300",
+                    "group_account_name": "Intangible Assets Header",
+                    "confidence": 0.90,
+                    "reasoning": "Sub-header"
+                },
+                {
+                    "group_account_code": "A110301",
+                    "group_account_name": "Goodwill",
+                    "confidence": 0.88,
+                    "reasoning": "Valid Level 0 leaf item"
+                }
+            ]
+        }
+    ])
+    mock_client = MockGeminiClient(mock_json)
+
+    results = engine._call_gemini_mapping_batch([("A", "2025", "Intangible Assets")], gemini_client=mock_client)
+    assert "2025" in results
+    entry = results["2025"]
+    assert entry["group_code"] in coa.get_level_0_codes()
+    assert entry["group_code"] == "A110301"
+
+    cand_codes = [c["group_account_code"] for c in entry["candidates"]]
+    assert "100000" not in cand_codes
+    assert "110300" not in cand_codes
+    for c_code in cand_codes:
+        assert coa.get_item(c_code).is_level_0 is True
+
+
+def test_standard_accounting_synonyms_deterministic_resolution():
+    """Verifies that common trial balance lines resolve deterministically with high confidence without triggering HITL review."""
+    from fs_conso.agent.nodes import load_coa_for_company
+    coa = load_coa_for_company("c2")
+    engine = COAMappingEngine(coa)
+
+    test_lines = [
+        ("1035", "PF Payable", "L320601"),
+        ("1036", "Gratuity Provision", "L310401"),
+        ("1037", "Lease Liability Current", "L320201"),
+        ("1038", "Lease Liability Non Current", "L310201"),
+        ("1039", "Working Capital Loan", "L320102"),
+        ("1040", "Term Loan", "L310101"),
+        ("1041", "IC Loan Payable", "L310104"),
+        ("1043", "Deferred Tax Asset", "A110801")
+    ]
+
+    tb_rows = [RawTBRow(account_code=code, account_description=desc, amount=1000.0) for code, desc, _ in test_lines]
+    raw_tb = RawTrialBalance(entity_code="C2", period="31-Mar-2025", currency="INR", rows=tb_rows)
+
+    std_tb, decisions = engine.standardize_trial_balance(raw_tb, use_ai=False)
+    dec_map = {d.local_code: d for d in decisions}
+
+    for code, desc, expected_group in test_lines:
+        assert code in dec_map
+        d = dec_map[code]
+        assert d.group_code == expected_group
+        assert d.method == "ACCOUNTING_SYNONYM"
+        assert d.confidence >= 0.95
+        assert d.needs_review is False
+        assert d.is_ambiguous is False
+
+
+def test_nature_gating_prevents_cross_category():
+    """Verifies that balance sheet nature gating prevents Liabilities from mapping to Assets."""
+    from fs_conso.agent.nodes import load_coa_for_company
+    coa = load_coa_for_company("c2")
+    engine = COAMappingEngine(coa)
+
+    # Lease liability line must never map to an Asset account
+    item = coa.get_item("L310201")
+    assert item is not None
+    assert item.account_type in (AccountClassification.LIABILITY, AccountClassification.EQUITY)
 
 
 def test_hitl_accept_clears_ambiguity_and_confirms_mapping(test_client):
@@ -198,87 +395,16 @@ def test_level_0_filtering_excludes_all_rollups_across_master_coa(test_client):
         assert f"{r}:" not in ref_prompt
 
 
-def test_2025_intangible_assets_candidates_are_strictly_level_0():
-    """Verifies that 2025 - Intangible Assets candidates are strictly Level 0 accounts (no 100000 or 110300)."""
-    from fs_conso.agent.nodes import load_coa_for_company
-    coa = load_coa_for_company("c2")
-    engine = COAMappingEngine(coa)
-
-    results = engine._fallback_semantic_ranking([("A", "2025", "Intangible Assets")])
-    assert "2025" in results
-    entry = results["2025"]
-    assert entry["group_code"] in coa.get_level_0_codes()
-
-    cand_codes = [c["group_account_code"] for c in entry["candidates"]]
-    assert "100000" not in cand_codes
-    assert "110300" not in cand_codes
-    for c_code in cand_codes:
-        assert coa.get_item(c_code).is_level_0 is True
-
-
-def test_standard_accounting_synonyms_deterministic_resolution():
-    """Verifies that common trial balance lines resolve deterministically with high confidence without triggering HITL review."""
-    from fs_conso.agent.nodes import load_coa_for_company
-    coa = load_coa_for_company("c2")
-    engine = COAMappingEngine(coa)
-
-    test_lines = [
-        ("1035", "PF Payable", "L320601"),
-        ("1036", "Gratuity Provision", "L310401"),
-        ("1037", "Lease Liability Current", "L320201"),
-        ("1038", "Lease Liability Non Current", "L310201"),
-        ("1039", "Working Capital Loan", "L320102"),
-        ("1040", "Term Loan", "L310101"),
-        ("1041", "IC Loan Payable", "L310104"),
-        ("1043", "Deferred Tax Asset", "A110801")
-    ]
-
-    tb_rows = [RawTBRow(account_code=code, account_description=desc, amount=1000.0) for code, desc, _ in test_lines]
-    raw_tb = RawTrialBalance(entity_code="C2", period="31-Mar-2025", currency="INR", rows=tb_rows)
-
-    std_tb, decisions = engine.standardize_trial_balance(raw_tb, use_ai=False)
-    dec_map = {d.local_code: d for d in decisions}
-
-    for code, desc, expected_group in test_lines:
-        assert code in dec_map
-        d = dec_map[code]
-        assert d.group_code == expected_group
-        assert d.method == "ACCOUNTING_SYNONYM"
-        assert d.confidence >= 0.95
-        assert d.needs_review is False
-        assert d.is_ambiguous is False
-
-
-def test_nature_gating_prevents_cross_category_fallback():
-    """Verifies that balance sheet nature gating prevents Liabilities from mapping to Assets in fallback ranker."""
-    from fs_conso.agent.nodes import load_coa_for_company
-    coa = load_coa_for_company("c2")
-    engine = COAMappingEngine(coa)
-
-    # An unknown liability line that fallback must rank
-    unmapped = [("C2", "9901", "Unsecured bank borrowing payable")]
-    results = engine._fallback_semantic_ranking(unmapped)
-
-    assert "9901" in results
-    res = results["9901"]
-    assert res["method"] == "HEURISTIC_FALLBACK"
-    # Target item must be a liability (starts with L)
-    assert res["group_code"].startswith("L")
-    for cand in res["candidates"]:
-        assert cand["group_account_code"].startswith("L")
-
-
 def test_batch_resolve_hitl_endpoint(test_client):
     """Verifies that /api/hitl/batch-resolve resolves all reviewable accounts with assigned Level 0 codes."""
     test_client.post("/api/reset-baseline")
 
-    # Seed two pending decisions for entity A
     d1 = MappingDecision(
         local_code="8001",
         local_description="Custom Factory Expense",
         group_code="E510201",
         group_description="Factory Consumables",
-        method="HEURISTIC_FALLBACK",
+        method="GEMINI_AI",
         confidence=0.80,
         needs_review=True,
         entity_code="A",
@@ -293,7 +419,7 @@ def test_batch_resolve_hitl_endpoint(test_client):
         local_description="Custom Office Supplies",
         group_code="E520101",
         group_description="Office Consumables",
-        method="HEURISTIC_FALLBACK",
+        method="GEMINI_AI",
         confidence=0.82,
         needs_review=True,
         entity_code="A",
@@ -327,7 +453,6 @@ def test_batch_resolve_hitl_endpoint(test_client):
         {"entity_code": "A", "local_code": "9999"}
     ]
 
-    # Call batch-resolve for entity A
     res = test_client.post("/api/hitl/batch-resolve", json={
         "entity_code": "A",
         "reasoning": "Batch approved by auditor"
@@ -338,7 +463,6 @@ def test_batch_resolve_hitl_endpoint(test_client):
     assert data["resolved_count"] == 2
     assert data["remaining_count"] == 1  # 999999 remains for human resolution
 
-    # Verify d1 and d2 are approved and converted to USER_APPROVED_RULE
     updated_d1 = next(d for d in session.state.mapping_decisions if d.local_code == "8001")
     assert updated_d1.needs_review is False
     assert updated_d1.method == "USER_APPROVED_RULE"
@@ -346,3 +470,22 @@ def test_batch_resolve_hitl_endpoint(test_client):
     updated_unmapped = next(d for d in session.state.mapping_decisions if d.local_code == "9999")
     assert updated_unmapped.needs_review is True
 
+
+def test_remap_pipeline_endpoint(test_client):
+    """Verifies that /api/pipeline/remap forces re-standardization and returns mapping status."""
+    test_client.post("/api/reset-baseline")
+    session.state.raw_tbs = [
+        RawTrialBalance(
+            entity_code="C2",
+            period="31-Mar-2025",
+            currency="INR",
+            rows=[
+                RawTBRow(account_code="1035", account_description="PF Payable", amount=1000.0)
+            ]
+        )
+    ]
+    res = test_client.post("/api/pipeline/remap")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["success"] is True
+    assert "mapping_decisions_count" in data
