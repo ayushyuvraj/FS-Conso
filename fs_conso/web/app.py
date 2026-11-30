@@ -367,10 +367,13 @@ class SettingsUpdate(BaseModel):
 @app.post("/api/settings")
 async def update_settings(update: SettingsUpdate):
     if update.gemini_api_key is not None:
-        try:
-            config.set_api_key_secure(update.gemini_api_key)
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
+        raw_val = update.gemini_api_key.strip().strip("'\"").strip()
+        # Only overwrite if non-empty or if user explicitly wants to unset an unconfigured key
+        if raw_val or not config.validate_api_key_strict():
+            try:
+                config.set_api_key_secure(raw_val)
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e))
 
     if update.ai_confidence_threshold is not None:
         config.ai_confidence_threshold = update.ai_confidence_threshold
@@ -1377,6 +1380,13 @@ async def run_coa_mapping():
         if not session.state or not session.state.raw_tbs:
             raise HTTPException(status_code=400, detail="No ingested trial balances available to map.")
         from fs_conso.agent.nodes import mapper_node
+        from fs_conso.core.mapper import COAMappingEngine
+        from fs_conso.config import config
+        config.reload_environment()
+        COAMappingEngine.clear_cache()
+        session.state.is_blocked = False
+        session.state.error_message = ""
+        session.state.ai_mapping_error = None
         session.state = mapper_node(session.state)
         if session.active_company_id and session.active_run_id and session.state:
             run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
@@ -1848,6 +1858,12 @@ async def remap_trial_balances():
         if not session.state or not session.state.raw_tbs:
             raise HTTPException(status_code=400, detail="No ingested trial balances available to map.")
         from fs_conso.agent.nodes import mapper_node
+        from fs_conso.core.mapper import COAMappingEngine
+        from fs_conso.config import config
+        config.reload_environment()
+        COAMappingEngine.clear_cache()
+        session.state.is_blocked = False
+        session.state.error_message = ""
         session.state.ai_mapping_error = None
         session.state = mapper_node(session.state)
         if session.active_company_id and session.active_run_id:

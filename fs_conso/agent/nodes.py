@@ -162,8 +162,13 @@ def validator_node(state: ConsolidationState) -> ConsolidationState:
 
 def mapper_node(state: ConsolidationState) -> ConsolidationState:
     """COA Mapper Agent: Standardizes local GL codes to Group COA format using dynamic threshold and learning memory."""
-    if state.is_blocked:
+    if state.is_blocked and 1 not in state.completed_steps:
         return state
+
+    # Step 1 has passed; clear previous Step 2 block state for fresh evaluation
+    state.is_blocked = False
+    state.error_message = ""
+    state.ai_mapping_error = None
 
     state.current_node = "mapper"
     state.current_stage = "Standardizing Accounts with Chart of Accounts & AI..."

@@ -4075,7 +4075,12 @@ async function triggerRemapPipeline() {
         }
         await fetchStatus();
         await loadPipelineData();
-        renderStep2(document.getElementById("main-content"));
+        renderActiveStepContent();
+        renderHITLBadge();
+        const hitlDrawer = document.getElementById("hitl-drawer");
+        if (hitlDrawer && !hitlDrawer.classList.contains("hidden")) {
+            loadHITLPending();
+        }
     } catch (err) {
         showToast("Network Error", "Failed to connect to server: " + err, "error");
     } finally {
@@ -7060,38 +7065,75 @@ async function loadHITLPending() {
             return;
         }
 
-        listEl.innerHTML = pendingHITLItems.map((item, idx) => `
-            <div class="p-4 rounded-lg border border-amber-200 bg-amber-50/50 space-y-3">
-                <div class="flex items-center justify-between">
-                    <span class="font-bold text-kpmg-navy text-xs">${escapeHtml(item.entity_code || 'General')} &bull; <code class="font-mono text-kpmg-blue">${escapeHtml(item.local_code || '')}</code></span>
-                    <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-100 text-amber-800">${((item.confidence || 0) * 100).toFixed(0)}% Confidence</span>
+        listEl.innerHTML = pendingHITLItems.map((item, idx) => {
+            const rawCode = item.suggested_group_code || item.group_code || '';
+            const isUnmappedException = !rawCode || rawCode === '999999' || item.method === 'UNMAPPED_EXCEPTION' || (item.confidence === 0 && (!rawCode || rawCode === '999999'));
+            
+            const suggestionBlock = isUnmappedException
+                ? `
+                <div class="p-2.5 rounded bg-rose-50 border border-rose-200 space-y-1">
+                    <span class="text-[10px] text-rose-700 font-bold uppercase">Status: Unmapped Exception (No AI Match)</span>
+                    <div class="text-xs text-rose-800">
+                        ${escapeHtml(item.reasoning || "Account fell below threshold or AI was offline during ingestion. Click 'Retry AI Mapping' or assign a Level 0 code.")}
+                    </div>
                 </div>
-                <div class="text-[11px] text-gray-700 font-medium">
-                    ${escapeHtml(item.local_description || item.reasoning || '')}
-                </div>
+                `
+                : `
                 <div class="p-2.5 rounded bg-white border border-gray-200 space-y-1">
                     <span class="text-[10px] text-gray-500 font-bold uppercase">Gemini Agent Suggestion:</span>
                     <div class="flex items-baseline space-x-2">
-                        <strong class="font-mono text-xs text-kpmg-blue">${escapeHtml(item.suggested_group_code || item.group_code || 'N/A')}</strong>
+                        <strong class="font-mono text-xs text-kpmg-blue">${escapeHtml(rawCode)}</strong>
                         <span class="text-xs text-gray-600">${escapeHtml(item.suggested_group_desc || item.group_description || '')}</span>
                     </div>
                 </div>
+                `;
+
+            const actionButtons = isUnmappedException
+                ? `
                 <div class="flex items-center space-x-2 pt-1">
-                    <button onclick="approveHITLItem('${item.entity_code}', '${item.local_code}', '${item.suggested_group_code || item.group_code}')" class="flex-1 h-8 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs transition">
+                    <button onclick="promptOverrideHITL('${item.entity_code}', '${item.local_code}')" class="flex-1 h-8 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white font-semibold text-xs transition">
+                        Assign Target Code
+                    </button>
+                    <button onclick="triggerRemapPipeline()" class="px-3 h-8 rounded bg-white border border-kpmg-border text-kpmg-navy text-xs font-medium hover:bg-gray-100 transition" title="Retry AI inference with active Gemini key">
+                        Retry AI
+                    </button>
+                </div>
+                `
+                : `
+                <div class="flex items-center space-x-2 pt-1">
+                    <button onclick="approveHITLItem('${item.entity_code}', '${item.local_code}', '${rawCode}')" class="flex-1 h-8 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs transition">
                         Approve Suggestion
                     </button>
                     <button onclick="promptOverrideHITL('${item.entity_code}', '${item.local_code}')" class="px-3 h-8 rounded bg-white border border-kpmg-border text-kpmg-navy text-xs font-medium hover:bg-gray-100 transition">
                         Override Code
                     </button>
                 </div>
+                `;
+
+            return `
+            <div class="p-4 rounded-lg border ${isUnmappedException ? 'border-rose-200 bg-rose-50/30' : 'border-amber-200 bg-amber-50/50'} space-y-3">
+                <div class="flex items-center justify-between">
+                    <span class="font-bold text-kpmg-navy text-xs">${escapeHtml(item.entity_code || 'General')} &bull; <code class="font-mono text-kpmg-blue">${escapeHtml(item.local_code || '')}</code></span>
+                    <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold ${isUnmappedException ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'}">${((item.confidence || 0) * 100).toFixed(0)}% Confidence</span>
+                </div>
+                <div class="text-[11px] text-gray-700 font-medium">
+                    ${escapeHtml(item.local_description || '')}
+                </div>
+                ${suggestionBlock}
+                ${actionButtons}
             </div>
-        `).join("");
+            `;
+        }).join("");
     } catch (err) {
         listEl.innerHTML = `<div class="p-4 text-center text-rose-600 text-xs">Failed to load HITL reviews: ${err}</div>`;
     }
 }
 
 async function approveHITLItem(entityCode, localCode, groupCode) {
+    if (!groupCode || groupCode === '999999') {
+        showToast("Invalid Group Code", "Cannot approve placeholder 999999. Please select a valid Level 0 account code.", "warning");
+        return;
+    }
     try {
         const res = await fetch("/api/hitl/resolve", {
             method: "POST",

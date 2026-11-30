@@ -6,6 +6,37 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-11-30 17:50] Milestone: Gemini Key Quote Sanitization, Dual Persistence, Step 2 Refresh Mapping & HITL Drawer Remediation
+- **Branch**: `feature/profile-v2`
+- **Root Cause & Technical Insights**:
+  1. **Quoted API Key Format Failure**: Saving `GEMINI_API_KEY` with surrounding quotes (`'AIzaSy...'`) in `.env` caused regex validation failure (`HTTP 400 Invalid Google Gemini API Key format`), leaving the server process with an unauthenticated Gemini client.
+  2. **Dummy Code Attribution in UI**: When the LLM was unreachable due to the key format error, the engine assigned fallback error code `999999` with `UNMAPPED_EXCEPTION`. The HITL Workbench template unconditionally rendered `item.suggested_group_code || item.group_code` as `Gemini Agent Suggestion: 999999`, creating the false impression that Gemini itself had produced a dummy code `999999`.
+  3. **Stale Block State in `mapper_node`**: When re-running mapping via `POST /api/pipeline/remap`, `mapper_node` checked `if state.is_blocked: return state` without evaluating whether Step 1 had already completed, causing the node to exit immediately with the previous run's cached error message rather than calling the newly-configured Gemini client.
+- **Resolution Applied**:
+  1. **Permanent Credential Hygiene & Dual-Layer Persistence (`fs_conso/config.py`)**:
+     - Implemented `_clean_key_string(val)` to strip quotes (`'` and `"`), whitespace, and newlines from all inputs before regex validation or storage.
+     - Dual-persisted keys to both workspace `.env` and global user home directory `~/.env`.
+     - Added `reload_environment()` to ensure hot-reload of keys.
+  2. **COA Mapper Agent Resilience (`fs_conso/core/mapper.py` & `fs_conso/agent/nodes.py`)**:
+     - Updated `_get_gemini_client` to detect key updates dynamically and re-instantiate `genai.Client`.
+     - In `mapper_node`, relaxed early-exit to `if state.is_blocked and 1 not in state.completed_steps: return state`, clearing `is_blocked = False`, `error_message = ""`, and `ai_mapping_error = None` when Step 1 has passed so Step 2 can execute cleanly.
+     - In `POST /api/pipeline/remap` and `POST /api/pipeline/run-mapping`, cleared decision caches and unblocked state before re-running.
+  3. **HITL Drawer Remediation (`fs_conso/web/static/js/app.js`)**:
+     - Prohibited rendering `999999` or `UNMAPPED_EXCEPTION` as an AI suggestion.
+     - Replaced misleading approval buttons with "Assign Target Code" and "Retry AI" for unmapped exceptions.
+     - Guarded `approveHITLItem` against approving dummy code `999999`.
+  4. **Enterprise Rules Codification (`AGENTS.md`, `.agent/AGENTS.md`, `.agents/AGENTS.md`)**:
+     - Codified Rule 8.5 ("Absolute Prohibition of Dummy Error Codes as AI Suggestions").
+     - Codified Rule 8.6 ("Permanent Credential Hygiene & Dual-Layer Persistence").
+- **Verification & Testing**:
+  - Live Gemini API inference verified: All 340 trial balance accounts across C2, Sub A, Sub B, and Sub C mapped to real Level 0 Group COA accounts.
+  - Accounts with $\ge 85\%$ confidence and unambiguous matches (`1030 Other Payables`, `1032 Salary Payable`, `1042 Interest Payable`, `1048 Domestic Revenue`, etc.) mapped cleanly to Level 0 codes (`L320604`, `L320402`, `L320403`, `I410103`) with 95%–100% confidence.
+  - Only 13 accounts flagged for auditor review due to ambiguity or borderline confidence; all 13 have real Level 0 candidates.
+  - Full automated tests: **22 passed, 0 failed** (`test_parser_and_security.py`, `test_denomination.py`, `test_step2_llm_mapping.py`).
+  - Checkpoint gating verified: `POST /api/run-pipeline` executed seamlessly from Step 1 through Step 4, halted at Step 4 for exceptions, advanced to Step 5 with `proceed_despite_exceptions = True`.
+
+---
+
 ### [2026-11-30 15:45] Milestone: Strict Two-Path COA Mapping, Step 2 Ghost Refresh & Error Banner, Step 4 Intercompany Serialization & Exception Checkpoint Gating
 - **Branch**: `feature/profile-v2`
 - **Root Cause & Technical Insights**:

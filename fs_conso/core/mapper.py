@@ -99,13 +99,22 @@ class COAMappingEngine:
     def _get_gemini_client(self, client=None):
         if client is not None:
             return client
-        if self._gemini_client is not None:
+        clean_key = config.gemini_api_key or os.getenv("GEMINI_API_KEY", "")
+        if not clean_key:
+            config.reload_environment()
+            clean_key = config.gemini_api_key or os.getenv("GEMINI_API_KEY", "")
+        clean_key = clean_key.strip("'\" \t\r\n") if clean_key else ""
+        if self._gemini_client is not None and getattr(self, "_cached_api_key", None) == clean_key and clean_key:
             return self._gemini_client
+        if not clean_key:
+            return None
         try:
             from google import genai
-            self._gemini_client = genai.Client(api_key=config.gemini_api_key)
+            self._gemini_client = genai.Client(api_key=clean_key)
+            self._cached_api_key = clean_key
             return self._gemini_client
-        except Exception:
+        except Exception as exc:
+            logger.warning(f"Failed to create Google GenAI client: {exc}")
             return None
 
     def _format_complete_coa_candidates(self) -> str:

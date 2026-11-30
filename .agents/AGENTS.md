@@ -80,6 +80,14 @@ Once a UX interaction, styling choice, button layout, or component behavior is e
    - Eliminate redundant narrative boilerplate text; present clear, high-density candidate cards (`Opt 1`, Account Code, Title, Confidence %).
 4. **Batch Approval Capability**:
    - Provide an "Approve All" action for accounts that have proposed Level 0 candidates, allowing auditors to rapidly accept unambiguous suggestions while preserving true exceptions (`999999`) for manual review.
+5. **Absolute Prohibition of Dummy Error Codes as AI Suggestions**:
+   - Under no circumstances may an unmapped exception code (such as `999999` or `UNMAPPED_EXCEPTION`) be labeled or rendered as an "AI Agent Suggestion" or "Gemini Suggestion" in any UI view, drawer, table, or ledger.
+   - If an account failed to map due to AI connectivity or key absence, it must be explicitly labeled as `Unmapped Exception (AI Offline / Review Required)`.
+   - The UI must NEVER offer an "Approve Suggestion" action for `999999`; it must only offer "Assign Target Code" or "Retry AI".
+6. **Permanent Credential Hygiene & Dual-Layer Persistence**:
+   - All API key inputs, `.env` parsers, and regex validators MUST defensively strip leading and trailing quotes (`'` and `"`) in addition to whitespace.
+   - Never overwrite or wipe an existing valid API key with blank or whitespace payloads.
+   - Synchronize validated keys across both project-level `.env` and user home `~/.env` to preserve credentials across Git branch changes, stashes, and clean resets.
 
 ---
 

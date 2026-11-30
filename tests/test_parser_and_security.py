@@ -123,19 +123,24 @@ def test_config_api_key_masking_and_repr():
 
 
 def test_config_api_key_env_persistence(tmp_path, monkeypatch):
-    """Verifies that set_api_key_secure safely writes to .env and unsets when cleared."""
+    """Verifies that set_api_key_secure safely writes to .env, strips quotes, and unsets when cleared."""
     import dotenv
     test_env = tmp_path / ".env"
+    test_home_env = tmp_path / "home" / ".env"
     monkeypatch.setattr("fs_conso.config.ENV_PATH", test_env)
+    monkeypatch.setattr("fs_conso.config.HOME_ENV_PATH", test_home_env)
 
     cfg = AppConfig(gemini_api_key="")
     test_key = "AIzaSy" + "K" * 30
-    cfg.set_api_key_secure(test_key, persist_to_env=True)
+    # Test setting key wrapped with single quotes
+    cfg.set_api_key_secure(f"'{test_key}'", persist_to_env=True)
 
     assert test_env.exists()
     content = test_env.read_text(encoding="utf-8")
     assert test_key in content
-    assert dotenv.get_key(str(test_env), "GEMINI_API_KEY") == test_key
+    assert f"'{test_key}'" not in content  # Quotes stripped on disk
+    assert cfg.gemini_api_key == test_key
+    assert cfg.validate_api_key_strict() is True
 
     # Clearing the key should unset it
     cfg.set_api_key_secure("", persist_to_env=True)
