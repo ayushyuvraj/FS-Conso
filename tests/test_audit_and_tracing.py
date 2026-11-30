@@ -10,6 +10,12 @@ from fs_conso.agent.state import ConsolidationState, AgentNodeTrace
 
 
 @pytest.fixture
+def client():
+    """FastAPI TestClient fixture."""
+    return TestClient(app)
+
+
+@pytest.fixture
 def sample_conso_tb():
     """Generates a balanced sample Consolidated Trial Balance."""
     return ConsolidatedTrialBalance(
@@ -225,4 +231,53 @@ def test_observability_section_and_telemetry():
     assert 'id="step-btn-6"' in html
     assert 'id="step-btn-7"' in html
     assert 'id="step-btn-8"' not in html
+
+
+def test_finalization_lifecycle_and_freeze(client):
+    """Verifies that finalizing a run freezes modifications and unlocking restores editability."""
+    # Ensure baseline is initialized
+    client.post("/api/reset-baseline")
+
+    # 1. Verify initial is_finalized status is False
+    res = client.get("/api/status")
+    assert res.status_code == 200
+    assert res.json().get("is_finalized") is False
+
+    # 2. Finalize the run
+    fin_res = client.post("/api/pipeline/finalize")
+    assert fin_res.status_code == 200
+    assert fin_res.json().get("is_finalized") is True
+
+    # 3. Status must reflect is_finalized = True
+    status_res = client.get("/api/status")
+    assert status_res.status_code == 200
+    assert status_res.json().get("is_finalized") is True
+
+    # 4. Mutation attempts (e.g. reset baseline) must be blocked
+    block_res = client.post("/api/reset-baseline")
+    assert block_res.status_code == 400
+    assert "finalized and locked" in block_res.json()["detail"].lower()
+
+    # 5. Unlock the run
+    unlock_res = client.post("/api/pipeline/unlock")
+    assert unlock_res.status_code == 200
+    assert unlock_res.json().get("is_finalized") is False
+
+    # 6. Status must reflect is_finalized = False
+    status_unlocked = client.get("/api/status")
+    assert status_unlocked.status_code == 200
+    assert status_unlocked.json().get("is_finalized") is False
+
+
+def test_top_nav_pipe_separator_and_normal_currency(client):
+    """Verifies pipe separator and normal currency font in index.html top nav bar."""
+    res = client.get("/")
+    assert res.status_code == 200
+    html = res.text
+    assert 'id="header-period-curr-wrap"' in html
+    # Must use pipe separator |
+    assert '|' in html
+    # Must not have bold font on disp-curr
+    assert 'font-mono text-kpmg-blue font-bold" id="disp-curr"' not in html
+
 

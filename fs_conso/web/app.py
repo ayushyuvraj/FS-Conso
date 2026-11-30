@@ -196,6 +196,7 @@ async def get_status():
             "current_step": 1,
             "completed_steps": [],
             "is_blocked": False,
+            "is_finalized": session.state.is_finalized if session.state else False,
             "error_message": None,
             "teacher_score": 0.0,
             "total_agent_traces": 0,
@@ -279,6 +280,7 @@ async def get_status():
         "current_step": session.state.current_step if session.state else 1,
         "completed_steps": session.state.completed_steps if session.state else [],
         "is_blocked": session.state.is_blocked if session.state else False,
+        "is_finalized": session.state.is_finalized if session.state else False,
         "error_message": sanitize_error_message(session.state.error_message) if session.state and session.state.error_message else None,
         "teacher_score": session.state.teacher_score if session.state else 0.0,
         "total_agent_traces": len(session.state.agent_traces) if session.state else 0,
@@ -380,6 +382,11 @@ async def reset_portal_state():
 @app.post("/api/reset-baseline")
 async def reset_baseline():
     """Resets session state to the benchmark multi-entity model."""
+    if session.state and session.state.is_finalized:
+        raise HTTPException(
+            status_code=400,
+            detail="Consolidation run is finalized and locked. Please unlock the run to reset."
+        )
     async with pipeline_lock:
         session.initialize_baseline()
     return {
@@ -1477,6 +1484,11 @@ async def run_pipeline():
         )
 
     async with pipeline_lock:
+        if session.state and session.state.is_finalized:
+            raise HTTPException(
+                status_code=400,
+                detail="Consolidation run is finalized and locked. Please unlock the run if you need to re-execute."
+            )
         if not session.active_company_id:
             raise HTTPException(status_code=400, detail="No active Company Profile found. Please create a Company Profile first.")
         if not session.state:
@@ -1552,6 +1564,52 @@ async def run_pipeline():
         "remediation_items": session.state.remediation_items,
         "audit_trail_count": len(session.state.audit_trail),
         "output_file": session.state.output_excel_path
+    }
+
+@app.post("/api/pipeline/finalize")
+async def finalize_pipeline():
+    """Finalizes and locks the consolidation run, freezing all steps against further modifications."""
+    if not session.state:
+        raise HTTPException(status_code=400, detail="No active consolidation run to finalize.")
+    
+    async with pipeline_lock:
+        session.state.is_finalized = True
+        if 7 not in session.state.completed_steps:
+            session.state.completed_steps.append(7)
+        session.state.audit_trail.append({
+            "timestamp": datetime.now().isoformat(),
+            "action": "FINALIZE_RUN",
+            "details": "Consolidation run was officially finalized and locked by the user. All 7 steps frozen."
+        })
+        if session.active_company_id and session.active_run_id:
+            run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
+    
+    return {
+        "success": True,
+        "is_finalized": True,
+        "message": "Consolidation run has been finalized and locked. Editing is now frozen across all steps."
+    }
+
+@app.post("/api/pipeline/unlock")
+async def unlock_pipeline():
+    """Unlocks a finalized consolidation run for audit adjustments."""
+    if not session.state:
+        raise HTTPException(status_code=400, detail="No active consolidation run to unlock.")
+    
+    async with pipeline_lock:
+        session.state.is_finalized = False
+        session.state.audit_trail.append({
+            "timestamp": datetime.now().isoformat(),
+            "action": "UNLOCK_RUN",
+            "details": "Consolidation run was unlocked for editing by the user."
+        })
+        if session.active_company_id and session.active_run_id:
+            run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
+    
+    return {
+        "success": True,
+        "is_finalized": False,
+        "message": "Consolidation run has been unlocked for editing."
     }
 
 @app.get("/api/pipeline-data")

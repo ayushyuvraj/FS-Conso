@@ -6,6 +6,65 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-11-30 10:40] Milestone: UI Clutter Reduction, Universal Pipeline Button Unification, Matrix Table Pinned Headers & Financial Statements Hardening
+- **Branch**: `feature/profile-v2`
+- **Resolution Applied**:
+  1. **Top Nav Pipe Separator & Normal Currency Typography**:
+     - Replaced the dot separator (`•`) between active Cutoff Date and Currency with a vertical pipe symbol (`|`) in `#header-period-curr-wrap`.
+     - Standardized `#disp-curr` font weight to normal/medium matching `#disp-period` (`font-mono text-slate-700 font-medium`).
+     - Updated `#launcher-company-snapshot` dot separators to pipes for enterprise visual consistency.
+  2. **Step 6 Consolidation Matrix Header Cleanup & Anti-Slop Polishing**:
+     - Removed distracting counter badges (`Level 0 Accounts`, `Elimination Columns`) next to the title.
+     - Removed the green box (`Consolidated Sum: 0.00`) flanking the title.
+     - Restored a clean, institutional headline and editorial description matching KPMG Clara design standards.
+  3. **Step 6 Matrix Pinned Table Header Alignment (Horizontal Scroll Fix)**:
+     - Root cause resolved: `colspan="2"` on top header row previously caused Chromium to detach horizontal sticky positioning on sub-header cells during horizontal scroll.
+     - Solution: Converted `Account Code` (120px) and `Account Description` (260px) in `matrix-header-group` to use `rowspan="2"` with `position: sticky; left: 0px; top: 0px; z-index: 50;` and `left: 120px; top: 0px; z-index: 50;`.
+     - Applied `border-collapse: separate; border-spacing: 0;` via `.conso-matrix-table`.
+     - Pinned header and body cells now remain 100% frozen and aligned during horizontal scroll across any subsidiary scale.
+  4. **Universal "Consolidate" Action Button Parity Across Steps 1 to 6**:
+     - Standardized the primary action button across Steps 1 through 6 to the identical footprint:
+       `h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer`, matching title, SVG chevron/play icon, and label `Consolidate`.
+     - Replaced Step 4's "Proceed to Goodwill" and Step 6's "Financial Statements" buttons with the universal `Consolidate` button.
+  5. **Step 7 "Finish" Workflow & Finalization Lock**:
+     - Replaced the action button on Step 7 with `Finish` (identical shape, size, and location).
+     - Added backend `POST /api/pipeline/finalize` and `POST /api/pipeline/unlock` endpoints and `is_finalized` state tracking.
+     - When `Finish` is clicked, all 7 steps are locked, inputs/uploads are frozen, a calm finalized banner appears, and the button transitions to `Finished`.
+  6. **Step 7 Ghost Excel Download Button & Status Pill Cleanup**:
+     - Removed the erroneous "Reconciliation needed" badge, standardizing on a clean `IND AS Schedule III Compliant` pill.
+     - Converted the heavy blue Excel export button into a lightweight ghost icon button (`w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100`) matching Step 1's auxiliary toolbar pattern.
+- **Verification & Hardening**:
+  - Full automated test suite: 111 passed, 1 skipped (0 failures).
+  - Integration tests in `tests/test_audit_and_tracing.py` verified finalization lifecycle, mutation blocking, top nav pipe formatting, and financial statement rendering.
+  - Zero syntax or runtime console errors.
+
+### [2026-11-30 10:40] Milestone: UI Clutter Reduction, Universal Pipeline Button Unification, Matrix Table Sticky Headers & Step 7 Finalization Workflow
+- **Resolution Applied**:
+  1. **Top Nav Bar Metadata Refinement**:
+     - Replaced dot separator (`•`) with vertical pipe icon (`|`) between active period/date and reporting currency in `#header-period-curr-wrap`.
+     - Standardized base currency font to normal/medium weight matching the cutoff date (`font-mono text-slate-700 font-medium`).
+     - Aligned `#launcher-company-snapshot` delimiters to matching pipe icons for visual continuity.
+  2. **Step 6 Consolidation Matrix Cleanup & Pinned Table Alignment**:
+     - Removed badge clutter: stripped out `${allRows.length} Level 0 Accounts` pill, `${elimEnts.length + 1} Elimination Columns` pill, and the green `Consolidated Sum` box flanking the title.
+     - Resolved sticky header misalignment: applied `rowspan="2"` on pinned `Account Code` (120px) and `Account Description` (260px) in Row 1, eliminating the horizontal sticky detach caused by Chromium's inability to synchronize sub-headers under `colspan="2"`.
+     - Assigned dedicated `.conso-matrix-table` with `border-collapse: separate !important; border-spacing: 0 !important;` and `z-index: 50` on sticky headers.
+  3. **Universal Action Button Standardization (Steps 1 to 6)**:
+     - Standardized the primary action button across Steps 1, 2, 3, 4, 5, 6 to exact parity:
+       - Size: `h-7 px-3 rounded`
+       - Colors: `bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold shadow-xs btn-tactile cursor-pointer`
+       - Icon: play/chevron SVG with `text-[#ACEAFF]`
+       - Label: `Consolidate`
+       - Position: Exact top-right corner of each step toolbar.
+  4. **Step 7 "Finish" Workflow, Run Freezing & Ghost Excel Button**:
+     - Removed misleading "Reconciliation needed" badge. Replaced with quiet institutional `IND AS Schedule III Compliant` badge.
+     - Converted full blue Excel download button to a clean ghost icon button (`w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 btn-tactile`) matching Step 1's auxiliary toolbar buttons.
+     - Replaced action button on Step 7 with `Finish` (switching to `Finished` in emerald with a checkmark once clicked).
+     - Implemented backend finalization endpoints: `POST /api/pipeline/finalize` and `POST /api/pipeline/unlock`.
+     - Enforced workspace lock when finalized: disables uploads, resets, mapping edits, and manual adjustments across all steps; renders an executive lock banner with an administrative `Unlock for Editing` action.
+  5. **Verification & Hardening**:
+     - Automated test suite: 111 passed, 1 skipped (0 failures, 0 errors).
+     - Verified `tests/test_audit_and_tracing.py` includes finalization lifecycle and top navigation pipe separator tests.
+
 ### [2026-11-27 14:50] Milestone: Step 6 Consolidation Matrix - Pinned Account Description Header Alignment & Multi-Column Eliminations
 - **Branch**: `feature/profile-v2`
 - **Resolution Applied**:

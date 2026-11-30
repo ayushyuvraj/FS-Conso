@@ -54,6 +54,7 @@ class ConsolidationState(BaseModel):
     current_step: int = 1  # 1: Ingestion, 2: Mapping, 3: Translation, 4: Eliminations, 5: Goodwill, 6: Consolidation, 7: Statements
     completed_steps: List[int] = Field(default_factory=list)
     is_blocked: bool = False
+    is_finalized: bool = False
     error_message: Optional[str] = None
     current_stage: Optional[str] = None
     current_node: Optional[str] = None

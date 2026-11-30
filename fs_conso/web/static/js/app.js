@@ -1879,12 +1879,22 @@ function renderStepperState() {
     const maxUnlocked = Math.max(1, (appStatus.current_step || 1));
     const mappings = (pipelineData && pipelineData.mapping_decisions) ? pipelineData.mapping_decisions : [];
     const hasPendingStep2Reviews = mappings.some(m => m.needs_review);
+    const isFinalized = isRunFinalized();
 
     for (let s = 1; s <= 7; s++) {
         const btn = document.getElementById(`step-btn-${s}`);
         if (!btn) continue;
 
         btn.classList.remove("active", "completed", "locked", "review-needed", "cursor-not-allowed", "cursor-pointer");
+
+        if (isFinalized) {
+            if (s === activeStep) {
+                btn.classList.add("active", "cursor-pointer");
+            } else {
+                btn.classList.add("completed", "cursor-pointer");
+            }
+            continue;
+        }
 
         if (s === activeStep) {
             btn.classList.add("active", "cursor-pointer");
@@ -1903,6 +1913,12 @@ function renderStepperState() {
 function switchStep(step) {
     if (activeNavSection !== 'PIPELINE') {
         switchNavSection('PIPELINE');
+    }
+    if (isRunFinalized()) {
+        activeStep = Math.min(7, Math.max(1, step));
+        renderStepperState();
+        renderActiveStepContent();
+        return;
     }
     const completed = appStatus.completed_steps || [];
     const rawTbs = (pipelineData && pipelineData.raw_tbs) ? pipelineData.raw_tbs : [];
@@ -1993,6 +2009,24 @@ function renderActiveStepContent() {
     else if (activeStep === 5) renderStep5(container);
     else if (activeStep === 6) renderStep6(container);
     else if (activeStep === 7) renderStep7(container);
+
+    if (isRunFinalized()) {
+        const banner = document.createElement("div");
+        banner.className = "mb-3 px-3.5 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-center justify-between shadow-2xs font-sans";
+        banner.innerHTML = `
+            <div class="flex items-center space-x-2">
+                <svg class="w-4 h-4 text-emerald-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+                </svg>
+                <span class="font-semibold text-emerald-900">Consolidation Run Finalized & Locked</span>
+                <span class="text-emerald-700 hidden sm:inline">— All 7 steps are frozen. Editing is disabled.</span>
+            </div>
+            <button onclick="handleUnlockPrompt()" class="text-[11px] font-semibold text-emerald-800 hover:text-emerald-950 underline cursor-pointer ml-3 shrink-0">
+                Unlock for Editing
+            </button>
+        `;
+        container.insertBefore(banner, container.firstChild);
+    }
 }
 
 // ============================================================================
@@ -4936,21 +4970,21 @@ function renderStep3(el) {
                     <h3 class="font-bold text-base text-kpmg-navy">Foreign Currency Translation</h3>
                     <p class="text-xs text-kpmg-muted">Multi-currency financial standardization using Closing rates for Assets & Liabilities, Average rates for P&L, and Historical rates for Equity, with automated FCTR reserve balancing.</p>
                 </div>
-                <div class="flex items-center space-x-3">
+                <div class="flex items-center space-x-2">
                     <div class="relative w-64">
                         <input type="text"
                             id="step3-search-input"
                             oninput="handleStep3AccountSearch(this.value)"
                             placeholder="Search accounts or categories..."
                             value="${escapeHtml(step3AccountSearchQuery)}"
-                            class="w-full h-8 pl-8 pr-3 text-xs bg-slate-50 border border-kpmg-border rounded-md focus:bg-white focus:outline-none focus:ring-1 focus:ring-kpmg-blue" />
-                        <svg class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            class="w-full h-7 pl-8 pr-3 text-xs bg-slate-50 border border-kpmg-border rounded focus:bg-white focus:outline-none focus:ring-1 focus:ring-kpmg-blue" />
+                        <svg class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                         </svg>
                     </div>
-                    <button onclick="triggerRunPipeline()"
-                        class="h-8 px-4 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
-                        title="Proceed to Step 4 Eliminations">
+                    <button id="btn-run-pipeline" onclick="triggerRunPipeline()"
+                        class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
+                        title="Consolidate">
                         <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -5079,14 +5113,14 @@ function renderStep4(el) {
                     <span class="px-2 py-1 rounded bg-emerald-50 text-emerald-700 font-mono font-bold">Matched: ${elim.matched_count}</span>
                     <span class="px-2 py-1 rounded bg-amber-50 text-amber-700 font-mono font-bold">Warnings: ${elim.tolerance_warning_count}</span>
                     <span class="px-2 py-1 rounded bg-red-50 text-red-700 font-mono font-bold">Exceptions: ${elim.exception_count}</span>
-                    <button onclick="switchStep(5)"
+                    <button id="btn-run-pipeline" onclick="triggerRunPipeline()"
                         class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
-                        title="Proceed to Goodwill">
+                        title="Consolidate">
                         <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                         </svg>
-                        <span>Proceed to Goodwill</span>
+                        <span>Consolidate</span>
                     </button>
                 </div>
             </div>
@@ -5745,6 +5779,10 @@ function recalcGoodwillClientSide() {
 }
 
 async function saveGoodwillScheduleManual(silent = false) {
+    if (isRunFinalized()) {
+        if (!silent) showToast("Run Finalized", "Cannot modify Goodwill schedule: consolidation run is finalized and locked.", "warning");
+        return false;
+    }
     if (!goodwillScheduleData || !goodwillScheduleData.schedule) return false;
     const sched = goodwillScheduleData.schedule;
     const saveBtn = document.getElementById("btn-goodwill-save");
@@ -6179,34 +6217,21 @@ function renderStep6(el) {
             <!-- Header Section -->
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-kpmg-border pb-3">
                 <div>
-                    <div class="flex items-center space-x-2">
-                        <h3 class="font-bold text-base text-kpmg-navy">Consolidated Trial Balance Matrix</h3>
-                        <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-blue-100 text-kpmg-blue border border-blue-200">
-                            ${allRows.length} Level 0 Accounts
-                        </span>
-                        <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-100 text-amber-900 border border-amber-200">
-                            ${elimEnts.length + 1} Elimination Columns (1 Parent + ${subCodes.length} Subs + 1 Total)
-                        </span>
-                    </div>
+                    <h3 class="font-bold text-base text-kpmg-navy">Consolidated Trial Balance Matrix</h3>
                     <p class="text-xs text-kpmg-muted mt-0.5">
                         Complete Level 0 Chart of Accounts matrix with parent & subsidiary standalone balances, individual intercompany eliminations linked to Step 4, and audited consolidated totals.
                     </p>
                 </div>
                 <div class="flex items-center space-x-2">
-                    <!-- Status Balanced Badge -->
-                    <div class="text-xs font-mono px-3 py-1 rounded bg-emerald-50 text-emerald-800 font-bold border border-emerald-200 shadow-2xs flex items-center space-x-1.5" title="Strictly balanced to 0.00">
-                        <svg class="w-3.5 h-3.5 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" /></svg>
-                        <span>Consolidated Sum: ${formatNum(colTotals.consolidated_total)} (0.00)</span>
-                    </div>
-
-                    <!-- Proceed to Step 7 Button -->
-                    <button onclick="switchStep(7)"
-                        class="h-7 px-3.5 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
-                        title="Proceed to Financial Statements">
+                    <!-- Standardized Consolidate Primary Action Button -->
+                    <button id="btn-run-pipeline" onclick="triggerRunPipeline()"
+                        class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
+                        title="Consolidate">
                         <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3" />
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                         </svg>
-                        <span>Financial Statements</span>
+                        <span>Consolidate</span>
                     </button>
                 </div>
             </div>
@@ -6243,38 +6268,39 @@ function renderStep6(el) {
 
             <!-- Master Consolidated Table -->
             <div class="overflow-x-auto min-h-[460px] max-h-[calc(100vh-290px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
-                <table class="fin-table min-w-full">
+                <table class="fin-table min-w-full conso-matrix-table">
                     <thead>
                         <!-- Top Multi-Header Row for Grouping -->
                         <tr class="matrix-header-group border-b border-slate-200 text-[10px] uppercase font-bold tracking-wider">
-                            <th colspan="2" class="col-coa-group text-left px-3 py-1 bg-slate-100 text-slate-600" style="position: sticky; left: 0px; top: 0px; width: 380px; min-width: 380px; max-width: 380px;">
-                                Chart of Accounts (Level 0)
+                            <th rowspan="2" class="col-account-code text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100" style="position: sticky; left: 0px; top: 0px; width: 120px; min-width: 120px; max-width: 120px; z-index: 50;">
+                                Account Code
+                            </th>
+                            <th rowspan="2" class="col-account-desc text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100" style="position: sticky; left: 120px; top: 0px; width: 260px; min-width: 260px; max-width: 260px; z-index: 50;">
+                                Account Description
                             </th>
                             <th colspan="${standaloneEnts.length}" class="text-center px-3 py-1 bg-blue-50/70 text-kpmg-navy border-r border-slate-200">
                                 Standalone Entity Balances (${escapeHtml(ctb.currency || 'INR')})
                             </th>
-                            <th class="text-center px-3 py-1 bg-blue-100/70 text-kpmg-navy border-r border-slate-200">
-                                Rollup
+                            <th rowspan="2" class="num-cell min-w-[120px] px-3 py-2 bg-blue-50/70 text-kpmg-navy font-bold border-l border-r border-slate-200">
+                                Total Entities
                             </th>
                             <th colspan="${elimEnts.length}" class="text-center px-3 py-1 bg-amber-100/60 text-amber-950 border-r border-amber-300">
                                 Intercompany Eliminations (Linked to Step 4)
                             </th>
-                            <th class="text-center px-3 py-1 bg-amber-200/70 text-amber-950 border-r border-slate-200">
-                                Total Elim
+                            <th rowspan="2" class="num-cell min-w-[125px] px-3 py-2 bg-amber-100/80 text-amber-950 font-bold border-l border-r border-amber-300">
+                                Total Eliminations
                             </th>
-                            <th class="text-center px-3 py-1 bg-slate-900 text-[#ACEAFF]">
-                                Group Total
+                            <th rowspan="2" class="num-cell min-w-[130px] px-3 py-2 bg-slate-900 text-[#ACEAFF] font-bold">
+                                Consolidated Total
                             </th>
                         </tr>
 
                         <!-- Sub-Header Row: Column Titles -->
                         <tr class="matrix-header-cols bg-slate-100 border-b border-slate-200 text-xs">
-                            <th class="col-account-code text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100" style="position: sticky; left: 0px; top: 28px; width: 120px; min-width: 120px; max-width: 120px;">
-                                Account Code
-                            </th>
-                            <th class="col-account-desc text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100" style="position: sticky; left: 120px; top: 28px; width: 260px; min-width: 260px; max-width: 260px;">
-                                Account Description
-                            </th>
+                            ${entHeaders}
+                            ${elimHeaders}
+                        </tr>
+                    </thead>
                             ${entHeaders}
                             <th class="num-cell min-w-[120px] px-3 py-2 bg-blue-50/70 text-kpmg-navy font-bold border-l border-r border-slate-200">
                                 Total Entities
@@ -6422,20 +6448,39 @@ async function renderStep7(el) {
         return `<tr class="${rowClass}">${titleCell}${noteCell}${valCells}</tr>`;
     }).join("");
 
-    const balancePill = isBS
-        ? (stData.is_balanced
-            ? `<span class="inline-flex items-center px-2.5 py-1 rounded bg-emerald-50 text-emerald-800 font-bold text-xs border border-emerald-200">
-                <svg class="w-3.5 h-3.5 mr-1 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
-                Balance Sheet Balanced (Total Assets = Total Equity & Liabilities)
-               </span>`
-            : `<span class="inline-flex items-center px-2.5 py-1 rounded bg-amber-50 text-amber-800 font-bold text-xs border border-amber-200">
-                <svg class="w-3.5 h-3.5 mr-1 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>
-                Reconciliation Needed
-               </span>`)
-        : `<span class="inline-flex items-center px-2.5 py-1 rounded bg-blue-50 text-kpmg-blue font-bold text-xs border border-blue-200">
-            <svg class="w-3.5 h-3.5 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
-            IND AS Schedule III Compliant
-           </span>`;
+    const isFinalized = isRunFinalized();
+    const balancePill = `<span class="inline-flex items-center px-2.5 py-1 rounded bg-blue-50 text-kpmg-blue font-bold text-xs border border-blue-200">
+        <svg class="w-3.5 h-3.5 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+        IND AS Schedule III Compliant
+    </span>`;
+
+    const finishButtonHtml = isFinalized
+        ? `<button id="btn-finish-pipeline" onclick="handleUnlockPrompt()"
+               class="h-7 px-3 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
+               title="Consolidation Finalized & Locked (Click to Unlock for Editing)">
+               <svg class="w-3.5 h-3.5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
+               </svg>
+               <span>Finished</span>
+           </button>`
+        : `<button id="btn-finish-pipeline" onclick="handleFinishPipeline()"
+               class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
+               title="Finalize and Lock Consolidation">
+               <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
+               </svg>
+               <span>Finish</span>
+           </button>`;
+
+    const excelGhostButtonHtml = `
+        <a href="/api/export-excel"
+            class="w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none"
+            title="Download 100% Formula Excel Deliverable">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+            </svg>
+        </a>
+    `;
 
     el.innerHTML = `
         <div class="space-y-4">
@@ -6450,19 +6495,8 @@ async function renderStep7(el) {
                 </div>
                 <div class="flex items-center space-x-2">
                     ${balancePill}
-                    <a href="/api/export-excel" class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs">
-                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg>
-                        <span>Download 100% Formula Excel</span>
-                    </a>
-                    <button onclick="triggerRunPipeline()"
-                        class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
-                        title="Consolidate">
-                        <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                        </svg>
-                        <span>Consolidate</span>
-                    </button>
+                    ${excelGhostButtonHtml}
+                    ${finishButtonHtml}
                 </div>
             </div>
 
@@ -6481,6 +6515,52 @@ async function renderStep7(el) {
             </div>
         </div>
     `;
+}
+
+function isRunFinalized() {
+    return Boolean(appStatus && appStatus.is_finalized);
+}
+
+async function handleFinishPipeline() {
+    try {
+        showToast("Finalizing", "Locking consolidation run...", "info");
+        const res = await fetch("/api/pipeline/finalize", { method: "POST" });
+        const data = await res.json();
+        if (res.ok && data.success) {
+            showToast("Run Finalized", "All consolidation steps are now locked. Editing is frozen.", "success");
+            await fetchStatus();
+            await loadPipelineData();
+            const el = document.getElementById("step-content");
+            if (el) renderStep7(el);
+            renderStepperState();
+        } else {
+            showToast("Finalize Failed", data.detail || "Unable to finalize run.", "error");
+        }
+    } catch (err) {
+        showToast("Error", "Finalize failed: " + err, "error");
+    }
+}
+
+async function handleUnlockPrompt() {
+    if (!confirm("This consolidation run is currently finalized and locked. Do you want to unlock it to make adjustments?")) {
+        return;
+    }
+    try {
+        const res = await fetch("/api/pipeline/unlock", { method: "POST" });
+        const data = await res.json();
+        if (res.ok && data.success) {
+            showToast("Run Unlocked", "Consolidation run is now open for editing.", "info");
+            await fetchStatus();
+            await loadPipelineData();
+            const el = document.getElementById("step-content");
+            if (el) renderStep7(el);
+            renderStepperState();
+        } else {
+            showToast("Unlock Failed", data.detail || "Unable to unlock run.", "error");
+        }
+    } catch (err) {
+        showToast("Error", "Unlock failed: " + err, "error");
+    }
 }
 
 function inspectLineageFromStatement(title) {
@@ -6527,6 +6607,10 @@ function updateBatchUploadPeriodDisplay() {
 }
 
 function openBatchUploadModal() {
+    if (isRunFinalized()) {
+        showToast("Run Finalized", "Cannot upload files: consolidation run is finalized and locked.", "warning");
+        return;
+    }
     const modal = document.getElementById("modal-batch-upload");
     if (modal) {
         modal.classList.remove("hidden");
@@ -7468,6 +7552,10 @@ function renderObservabilityConsole() {
 
 // PIPELINE EXECUTION TRIGGER
 async function triggerRunPipeline() {
+    if (isRunFinalized()) {
+        showToast("Run Finalized", "Consolidation run is finalized and locked. Click 'Finished' on Step 7 to unlock if adjustments are needed.", "warning");
+        return;
+    }
     // Gate Check 1: If files have not been uploaded at all
     const rawTbs = (pipelineData && pipelineData.raw_tbs) ? pipelineData.raw_tbs : [];
     const uploadedEntities = (appStatus && appStatus.uploaded_entities) ? appStatus.uploaded_entities : [];
@@ -7549,6 +7637,10 @@ async function triggerRunPipeline() {
 
 // RESET BASELINE
 async function triggerResetBaseline() {
+    if (isRunFinalized()) {
+        showToast("Run Finalized", "Cannot reset baseline: consolidation run is finalized and locked.", "warning");
+        return;
+    }
     if (!confirm("Reset consolidation workspace state back to baseline?")) return;
     try {
         const res = await fetch("/api/reset-baseline", { method: "POST" });
