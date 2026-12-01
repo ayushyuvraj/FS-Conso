@@ -828,6 +828,89 @@ body.modal-resizing * {
     font-variant-numeric: tabular-nums;
 }
 
+/* PowerPoint-Morph Step Transitions (Emil Kowalski Apple-Tier Spring Physics) */
+@keyframes step-morph-in-forward {
+    from {
+        opacity: 0.25;
+        transform: translate3d(8px, 0, 0);
+    }
+    to {
+        opacity: 1;
+        transform: none;
+    }
+}
+
+@keyframes step-morph-in-backward {
+    from {
+        opacity: 0.25;
+        transform: translate3d(-8px, 0, 0);
+    }
+    to {
+        opacity: 1;
+        transform: none;
+    }
+}
+
+.step-morph-forward {
+    animation: step-morph-in-forward 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.step-morph-backward {
+    animation: step-morph-in-backward 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .step-morph-forward,
+    .step-morph-backward {
+        animation: none !important;
+    }
+}
+
+/* Unified 2-Line Entity Tab Component (Shared Across Steps 2 & 3) */
+.entity-tab-btn {
+    border-radius: 0.5rem;
+    padding: 0.375rem 0.75rem;
+    min-width: 112px;
+    text-align: left;
+    transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+    cursor: pointer;
+    user-select: none;
+    display: inline-flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 1px;
+    flex-shrink: 0;
+}
+.entity-tab-btn:active {
+    transform: scale(0.98);
+}
+.entity-tab-btn.is-active {
+    background-color: var(--kpmg-blue);
+    color: #FFFFFF;
+    box-shadow: 0 2px 6px rgba(0, 51, 141, 0.22), 0 0 0 2px rgba(0, 51, 141, 0.14);
+}
+.entity-tab-btn:not(.is-active) {
+    background-color: #F1F5F9;
+    color: #334155;
+}
+.entity-tab-btn:not(.is-active):hover {
+    background-color: #E2E8F0;
+    color: #0F172A;
+}
+.entity-tab-subline {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    line-height: 1.2;
+    letter-spacing: -0.01em;
+    opacity: 0.85;
+    white-space: nowrap;
+}
+.entity-tab-btn.is-active .entity-tab-subline {
+    color: #DBEAFE;
+    opacity: 0.95;
+}
+
+
 
 
 

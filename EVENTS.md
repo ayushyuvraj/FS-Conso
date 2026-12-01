@@ -6,6 +6,23 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-01 23:05] Milestone: Step 7 "Finish" Read-Only Lock & Cross-Step UI/UX Morph Unification
+- **Branch**: `feature/profile-v2`
+- **Step 7 Finish Read-Only Lock (`is_finalized = True`)**:
+  1. **Backend Mutating Endpoint Guard (`fs_conso/web/app.py`)**: Extracted shared `_assert_run_not_finalized()` helper returning HTTP `400` when locked across all mutating endpoints (`/api/reset-baseline`, `/api/runs/denomination`, `/api/upload-batch`, `/api/pipeline/single-entity-upload`, `/api/pipeline/confirm-ingestion`, `/api/pipeline/run-mapping`, `/api/confirm-ingestion-mappings`, `/api/hitl/resolve`, `/api/hitl/batch-resolve`, `/api/upload-tb`, `/api/run-pipeline`, `/api/pipeline/remap`, `/api/pipeline/eliminations/override`, `/api/pipeline/eliminations/resolve-hitl`, `/api/pipeline/goodwill/update`, `/api/pipeline/goodwill/add-adjustment`, `/api/pipeline/goodwill/delete-adjustment`, `/api/pipeline/goodwill/confirm`), while keeping read-only endpoints, exports, run switching, and `/api/pipeline/unlock` accessible.
+  2. **Sidebar & Top Nav Lock (`index.html`, `app.js`)**: Added `#btn-sidebar-consolidate` and `#btn-sidebar-batch-ingest` IDs with Tailwind disabled classes synced dynamically in `renderHeaderStatus()` alongside `#top-nav-denomination-select`.
+  3. **Steps 1–7 & Step 1 Review Modal Enforcement (`app.js`)**: Disabled mutating buttons, dropdowns, checkboxes, and inputs across Steps 1–6 and inside `#modal-perimeter-approval` (and blocked candidate clicks inside Step 2 provenance popover) when `isRunFinalized()` is true, while preserving read-only views, step/entity/statement/Step 4 tabs, search/scope filters, info/formula popovers, Excel/`IC Exception Report` downloads, and Step 7 `Unlock as New Version`.
+- **Cross-Step UI/UX Unification, Strip Removal & Morph Transitions**:
+  1. **Step 2 Icon-Only Refresh Button**: Converted `#btn-refresh-mapping` to a borderless `w-8 h-8` icon-only ghost button (removing visible `"Refresh Mapping"` text and outer box).
+  2. **Steps 2 & 3 Look-and-Feel Sync**: Added shared `_renderUnifiedEntityTabsHtml()` and `.entity-tab-btn` / `.entity-tab-subline` CSS tokens rendering identical 2-line tabs (`Entity Name` on line 1; `Parent | <BASE>` or `Sub | <SRC> → <BASE>` on line 2) across both steps, and shortened Step 3's subtitle to 1 line matching Step 2.
+  3. **Step 3 Mid-Page Strip Removal**: Removed the standalone `Currency Routing`, `FCTR Reserve`, and `Net Translated` mid-page strips, displaying only dynamic `Closing / Average / Historical` rates cleanly on the right side of the Step 3 Entity Tab bar.
+  4. **Step 6 Header Sync**: Removed the standalone mid-page search/L0/count strip (`Show All L0 Accounts`, `Active Balances Only`, `Showing X of Y accounts`), shortened the subtitle to 1 line, and positioned `#step6-account-search` in the top header directly left of `#step6-entity-filter` and `Consolidate`.
+  5. **PowerPoint-Morph Step Transitions (`style.css`, `app.js`)**: Added `.step-morph-forward` / `.step-morph-backward` (`0.22s cubic-bezier(0.16, 1, 0.3, 1)` crossfade + `8px` settle resetting `transform: none` and honoring `prefers-reduced-motion`) triggered only on actual step switches (`switchStep`).
+- **Verification & Live Chrome E2E**:
+  - `node -c fs_conso/web/static/js/app.js`: Passed (exit code 0).
+  - `python -m pytest tests/test_finalize_lock.py tests/test_ingestion_gate.py tests/test_ui_pagination_and_templates.py tests/test_elimination.py tests/test_step1_ingestion_hardening.py tests/test_step4_ic_flag_eliminations.py -v`: **23 passed** in 28.92s.
+  - Verified live in Chrome (`http://127.0.0.1:8000` with `c2_run_95_20250331`): inspected Steps 1–7, verified unified Step 2/3 2-line tabs, dynamic Step 3 FX rate strip, Step 6 header search alignment, Step 7 `Finish` locking across Sidebar + Modal + Steps 1–6, and `Unlock as New Version` restoring editable controls with zero JS console errors.
+
 ### [2026-12-01 21:05] Milestone: Step 1 Ingestion Hardening, TB Intercompany Flag/Counterparty Columns & Step 4 Grouped IC Eliminations + Exception Report
 - **Branch**: `feature/profile-v2`
 - **Scope & Strict Isolation**: Modified **only Step 1 and Step 4** UI/UX and business logic (with invisible metadata pass-through of `ic_flag`, `ic_counterparty`, and `ic_counterparty_code` on `StandardizedRow` and `TranslatedRow`). Steps 2, 3, 5, 6, and 7 UI/UX and core behavior remain completely unchanged.

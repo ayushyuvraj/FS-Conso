@@ -429,14 +429,18 @@ async def reset_portal_state():
         session.reset()
     return {"success": True, "message": "Portal state has been reset to clean baseline."}
 
+def _assert_run_not_finalized() -> None:
+    """Blocks mutations when the active consolidation run is finalized and locked."""
+    if session.state and getattr(session.state, "is_finalized", False):
+        raise HTTPException(
+            status_code=400,
+            detail="Consolidation run is finalized and locked. Click 'Unlock as New Version' on Step 7 to create an editable revision."
+        )
+
 @app.post("/api/reset-baseline")
 async def reset_baseline():
     """Resets session state to the benchmark multi-entity model."""
-    if session.state and session.state.is_finalized:
-        raise HTTPException(
-            status_code=400,
-            detail="Consolidation run is finalized and locked. Please unlock the run to reset."
-        )
+    _assert_run_not_finalized()
     async with pipeline_lock:
         session.initialize_baseline()
     raw_tbs = session.state.raw_tbs if session.state else []
@@ -571,6 +575,7 @@ async def create_new_run(req: CreateRunRequest):
 @app.post("/api/runs/denomination")
 async def switch_run_denomination(payload: Dict[str, Any] = Body(...)):
     """Switches the presentation denomination of the active run and session state."""
+    _assert_run_not_finalized()
     denom_key = payload.get("denomination", "units")
     norm_denom = normalize_denomination(denom_key)
     denom_factor = get_denomination_factor(norm_denom)
@@ -1125,6 +1130,7 @@ async def upload_batch(
     use_ai: bool = Form(True)
 ):
     """Accepts a batch of arbitrary Excel/CSV files and classifies them for perimeter approval."""
+    _assert_run_not_finalized()
     prof = company_manager.get_company(session.active_company_id) if session.active_company_id else None
     if prof is None:
         raise HTTPException(status_code=400, detail="No active Company Profile found. Please create or select a Company Profile first.")
@@ -1229,6 +1235,7 @@ async def single_entity_upload(
     use_ai: bool = Form(True)
 ):
     """Uploads and classifies a specific file designated for an individual entity or FX rates."""
+    _assert_run_not_finalized()
     prof = company_manager.get_company(session.active_company_id) if session.active_company_id else None
     if prof is None:
         raise HTTPException(status_code=400, detail="No active Company Profile found.")
@@ -1311,6 +1318,7 @@ class ConfirmIngestionPayload(BaseModel):
 @app.post("/api/pipeline/confirm-ingestion")
 async def confirm_ingestion(payload: ConfirmIngestionPayload):
     """Final human approval of Step 1 Ingestion: parses and commits TBs & FX rates, locks Step 1."""
+    _assert_run_not_finalized()
     prof = company_manager.get_company(session.active_company_id) if session.active_company_id else None
     if prof is None:
         raise HTTPException(status_code=400, detail="No active Company Profile found.")
@@ -1473,6 +1481,7 @@ async def confirm_ingestion(payload: ConfirmIngestionPayload):
 @app.post("/api/pipeline/run-mapping")
 async def run_coa_mapping():
     """Runs the COA mapping engine on all ingested trial balances."""
+    _assert_run_not_finalized()
     async with pipeline_lock:
         if not session.state or not session.state.raw_tbs:
             raise HTTPException(status_code=400, detail="No ingested trial balances available to map.")
@@ -1509,6 +1518,7 @@ class ConfirmMappingsPayload(BaseModel):
 
 @app.post("/api/confirm-ingestion-mappings")
 async def confirm_ingestion_mappings(payload: ConfirmMappingsPayload):
+    _assert_run_not_finalized()
     prof = company_manager.get_company(session.active_company_id) if session.active_company_id else None
     if prof is None:
         raise HTTPException(status_code=400, detail="No active Company Profile found.")
@@ -1584,6 +1594,7 @@ async def get_hitl_pending():
 @app.post("/api/hitl/resolve")
 async def resolve_hitl_item(req: HITLResolveRequest):
     """Applies human review decision and commits it into Learning Memory."""
+    _assert_run_not_finalized()
     prof = company_manager.get_company(session.active_company_id)
     resolved_item = prof.group_coa.get_item(req.group_code) if (prof and prof.group_coa) else None
     if resolved_item and not resolved_item.is_level_0:
@@ -1658,6 +1669,7 @@ async def resolve_hitl_item(req: HITLResolveRequest):
 @app.post("/api/hitl/batch-resolve")
 async def batch_resolve_hitl(req: HITLBatchResolveRequest):
     """Batch approves all candidate-assigned mappings for an entity or all entities."""
+    _assert_run_not_finalized()
     prof = company_manager.get_company(session.active_company_id)
     resolved_count = 0
 
@@ -1777,6 +1789,7 @@ async def upload_trial_balance(
     currency: Optional[str] = Form("INR")
 ):
     """Secure file upload with path traversal defense, magic byte checks, and stream size capping."""
+    _assert_run_not_finalized()
     raw_filename = file.filename or "unknown.xlsx"
 
     # Streaming Chunk Inspection (Max 25MB)
@@ -1866,6 +1879,7 @@ class PipelineRunRequest(BaseModel):
 @app.post("/api/run-pipeline")
 async def run_pipeline(payload: Optional[PipelineRunRequest] = None):
     """Executes the full multi-agent LangGraph consolidation pipeline with fault recovery."""
+    _assert_run_not_finalized()
     if not config.validate_api_key_strict():
         raise HTTPException(
             status_code=403,
@@ -1873,11 +1887,7 @@ async def run_pipeline(payload: Optional[PipelineRunRequest] = None):
         )
 
     async with pipeline_lock:
-        if session.state and session.state.is_finalized:
-            raise HTTPException(
-                status_code=400,
-                detail="Consolidation run is finalized and locked. Please unlock the run if you need to re-execute."
-            )
+        _assert_run_not_finalized()
         if not session.active_company_id:
             raise HTTPException(status_code=400, detail="No active Company Profile found. Please create a Company Profile first.")
         if not session.state:
@@ -1960,6 +1970,7 @@ async def run_pipeline(payload: Optional[PipelineRunRequest] = None):
 @app.post("/api/pipeline/remap")
 async def remap_trial_balances():
     """Forces re-execution of the COA Mapping Agent on active trial balances, updating decisions and state."""
+    _assert_run_not_finalized()
     async with pipeline_lock:
         if not session.state or not session.state.raw_tbs:
             raise HTTPException(status_code=400, detail="No ingested trial balances available to map.")
@@ -1985,6 +1996,7 @@ async def remap_trial_balances():
 @app.post("/api/pipeline/eliminations/override")
 async def toggle_eliminations_override(req: Dict[str, Any] = Body(...)):
     """Toggles the 'proceed despite exceptions' flag on the active run state."""
+    _assert_run_not_finalized()
     async with pipeline_lock:
         if not session.state:
             if session.active_company_id:
@@ -2013,8 +2025,7 @@ async def resolve_ic_elimination_hitl(req: ICEliminationHITLRequest):
         raise HTTPException(status_code=400, detail="No active consolidation session found.")
 
     async with pipeline_lock:
-        if getattr(session.state, "is_finalized", False):
-            raise HTTPException(status_code=400, detail="Run is finalized and locked. Unlock to create a revision before editing.")
+        _assert_run_not_finalized()
         if not hasattr(session.state, "ic_hitl_overrides") or session.state.ic_hitl_overrides is None:
             session.state.ic_hitl_overrides = {}
         session.state.ic_hitl_overrides[req.row_id] = req.counterparty_row_id
@@ -2399,6 +2410,7 @@ async def get_goodwill_schedule():
 @app.post("/api/pipeline/goodwill/update")
 async def update_goodwill_schedule(payload: GoodwillUpdatePayload):
     """Updates manual inputs, adjustments, selected Level 0 codes, and recalculates Goodwill."""
+    _assert_run_not_finalized()
     if not session.state:
         raise HTTPException(status_code=400, detail="No active consolidation session.")
 
@@ -2473,6 +2485,7 @@ async def update_goodwill_schedule(payload: GoodwillUpdatePayload):
 @app.post("/api/pipeline/goodwill/add-adjustment")
 async def add_goodwill_adjustment(payload: GoodwillAddAdjustmentPayload):
     """Adds a new dynamic adjustment row (capped at 100 rows)."""
+    _assert_run_not_finalized()
     if not session.state or not session.state.goodwill_schedule:
         raise HTTPException(status_code=400, detail="Goodwill schedule not initialized.")
 
@@ -2501,6 +2514,7 @@ async def add_goodwill_adjustment(payload: GoodwillAddAdjustmentPayload):
 @app.post("/api/pipeline/goodwill/delete-adjustment")
 async def delete_goodwill_adjustment(payload: GoodwillDeleteAdjustmentPayload):
     """Removes a dynamic adjustment row by ID."""
+    _assert_run_not_finalized()
     if not session.state or not session.state.goodwill_schedule:
         raise HTTPException(status_code=400, detail="Goodwill schedule not initialized.")
 
@@ -2519,6 +2533,7 @@ async def delete_goodwill_adjustment(payload: GoodwillDeleteAdjustmentPayload):
 @app.post("/api/pipeline/goodwill/confirm")
 async def confirm_goodwill_schedule():
     """Confirms Step 5 Goodwill calculations, advances to Step 6, and feeds into Consolidated TB."""
+    _assert_run_not_finalized()
     if not session.state:
         raise HTTPException(status_code=400, detail="No active consolidation session.")
 

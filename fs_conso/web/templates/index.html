@@ -192,16 +192,16 @@
             <div class="sidebar-expanded-only pt-4 px-2 pb-2">
                 <div class="text-[10px] font-bold text-slate-400 tracking-wider uppercase mb-2">Workflow Actions</div>
                 <div class="space-y-1.5">
-                    <button onclick="triggerRunPipeline()"
-                        class="w-full h-8 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white font-semibold text-xs transition shadow-xs flex items-center justify-center space-x-1.5 btn-tactile">
+                    <button id="btn-sidebar-consolidate" onclick="triggerRunPipeline()"
+                        class="w-full h-8 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white font-semibold text-xs transition shadow-xs flex items-center justify-center space-x-1.5 btn-tactile disabled:opacity-40 disabled:cursor-not-allowed">
                         <svg class="w-3.5 h-3.5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                                 d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
                         </svg>
                         <span>Consolidate</span>
                     </button>
-                    <button onclick="openBatchUploadModal()"
-                        class="w-full h-8 px-3 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-kpmg-navy border border-slate-200 text-xs font-medium transition flex items-center justify-center space-x-1.5 btn-tactile">
+                    <button id="btn-sidebar-batch-ingest" onclick="openBatchUploadModal()"
+                        class="w-full h-8 px-3 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-kpmg-navy border border-slate-200 text-xs font-medium transition flex items-center justify-center space-x-1.5 btn-tactile disabled:opacity-40 disabled:cursor-not-allowed">
                         <svg class="w-3.5 h-3.5 text-kpmg-blue" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                                 d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />

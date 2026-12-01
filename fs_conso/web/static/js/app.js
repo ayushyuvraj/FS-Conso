@@ -1097,6 +1097,25 @@ function renderHeaderStatus() {
     };
 
     updateObsEl(badgeObs);
+
+    const finalized = isRunFinalized();
+    const sidebarConsolidate = document.getElementById("btn-sidebar-consolidate");
+    const sidebarBatchIngest = document.getElementById("btn-sidebar-batch-ingest");
+    [sidebarConsolidate, sidebarBatchIngest].forEach(btn => {
+        if (!btn) return;
+        btn.disabled = finalized;
+        if (finalized) {
+            btn.title = "Run is finalized and locked. Click 'Unlock as New Version' on Step 7 to edit.";
+        } else if (btn === sidebarConsolidate) {
+            btn.title = "Consolidate";
+        } else {
+            btn.title = "Batch Ingest Files";
+        }
+    });
+    if (topDenomSelect) {
+        topDenomSelect.disabled = finalized;
+        topDenomSelect.title = finalized ? "Run is finalized and locked" : "Presentation Scale / Denomination";
+    }
 }
 
 async function onTopNavDenominationChange(val) {
@@ -2017,15 +2036,29 @@ function renderStepperState() {
     }
 }
 
+let lastMorphStep = null;
+
+function _applyStepMorphAnimation(container, fromStep, toStep) {
+    if (!container || fromStep == null || fromStep === toStep) return;
+    container.classList.remove("step-morph-forward", "step-morph-backward");
+    void container.offsetWidth;
+    const animClass = toStep > fromStep ? "step-morph-forward" : "step-morph-backward";
+    container.classList.add(animClass);
+    container.addEventListener("animationend", () => {
+        container.classList.remove("step-morph-forward", "step-morph-backward");
+    }, { once: true });
+}
+
 function switchStep(step) {
     if (typeof hideFormula === 'function') hideFormula();
     if (activeNavSection !== 'PIPELINE') {
         switchNavSection('PIPELINE');
     }
+    const prevStep = lastMorphStep != null ? lastMorphStep : activeStep;
     if (isRunFinalized()) {
         activeStep = Math.min(getTotalPipelineSteps(), Math.max(1, step));
         renderStepperState();
-        renderActiveStepContent();
+        renderActiveStepContent(prevStep !== activeStep ? prevStep : null);
         return;
     }
     const completed = appStatus.completed_steps || [];
@@ -2101,12 +2134,13 @@ function switchStep(step) {
         }
     }
 
-    activeStep = Math.min(7, Math.max(1, step));
+    const targetStep = Math.min(getTotalPipelineSteps(), Math.max(1, step));
+    activeStep = targetStep;
     renderStepperState();
-    renderActiveStepContent();
+    renderActiveStepContent(prevStep !== targetStep ? prevStep : null);
 }
 
-function renderActiveStepContent() {
+function renderActiveStepContent(morphFromStep = null) {
     const container = document.getElementById("step-content");
     if (!container) return;
 
@@ -2117,6 +2151,11 @@ function renderActiveStepContent() {
     else if (activeStep === 5) renderStep5(container);
     else if (activeStep === 6) renderStep6(container);
     else if (activeStep === 7) renderStep7(container);
+
+    if (morphFromStep != null && morphFromStep !== activeStep) {
+        _applyStepMorphAnimation(container, morphFromStep, activeStep);
+    }
+    lastMorphStep = activeStep;
 }
 
 // ============================================================================
@@ -2159,6 +2198,10 @@ async function refreshCurrentStep() {
 let uploadTriggeredFromConsolidate = false;
 
 function onDirectUploadClick() {
+    if (isRunFinalized()) {
+        showToast("Run Finalized", "Consolidation run is finalized and locked.", "warning");
+        return;
+    }
     uploadTriggeredFromConsolidate = false;
     openBatchUploadModal();
 }
@@ -2541,8 +2584,9 @@ function renderStep1(el) {
         `;
     }
 
+    const isFinalized = isRunFinalized();
     el.innerHTML = `
-        <div class="space-y-4">
+        <div class="space-y-3 w-full">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-kpmg-border pb-3">
                 <div>
                     <h3 class="font-bold text-base text-kpmg-navy">Ingested Entity Submissions</h3>
@@ -2550,9 +2594,9 @@ function renderStep1(el) {
                 </div>
                 <div class="flex items-center space-x-1.5">
                     <!-- 1. Ghost Upload Icon Button -->
-                    <button onclick="onDirectUploadClick()"
-                        class="w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none"
-                        title="Upload Trial Balance Files">
+                    <button onclick="onDirectUploadClick()" ${isFinalized ? 'disabled' : ''}
+                        class="w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none disabled:opacity-40 disabled:cursor-not-allowed"
+                        title="${isFinalized ? 'Run is finalized and locked' : 'Upload Trial Balance Files'}">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
                         </svg>
@@ -2568,18 +2612,18 @@ function renderStep1(el) {
                     </button>
 
                     <!-- 3. Ghost Reset / Delete Icon Button -->
-                    <button onclick="triggerResetBaseline()"
-                        class="w-8 h-8 rounded text-slate-500 hover:text-rose-600 hover:bg-rose-50 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none"
-                        title="Reset Baseline / Clear Ingestion">
+                    <button onclick="triggerResetBaseline()" ${isFinalized ? 'disabled' : ''}
+                        class="w-8 h-8 rounded text-slate-500 hover:text-rose-600 hover:bg-rose-50 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none disabled:opacity-40 disabled:cursor-not-allowed"
+                        title="${isFinalized ? 'Run is finalized and locked' : 'Reset Baseline / Clear Ingestion'}">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                         </svg>
                     </button>
 
                     <!-- 4. Consolidate Primary Action Button -->
-                    <button id="btn-run-pipeline" onclick="onStep1ConsolidateClick()"
-                        class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
-                        title="Consolidate">
+                    <button id="btn-run-pipeline" onclick="onStep1ConsolidateClick()" ${isFinalized ? 'disabled' : ''}
+                        class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        title="${isFinalized ? 'Run is finalized and locked' : 'Consolidate'}">
                         <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -2703,11 +2747,13 @@ function switchApprovalTab(tabName) {
 }
 
 function triggerRowFileUpload(entityCode) {
+    if (isRunFinalized()) return;
     const input = document.getElementById(`row-file-input-${entityCode}`);
     if (input) input.click();
 }
 
 async function handleRowFileUpload(event, entityCode) {
+    if (isRunFinalized()) return;
     const input = event.target;
     if (!input || !input.files || input.files.length === 0) return;
     if (input.files.length !== 1) {
@@ -3634,6 +3680,23 @@ function renderPerimeterApprovalModalContent(state) {
 
     validateApprovalFields(false);
 
+    const finalized = isRunFinalized();
+    if (finalized) {
+        container.querySelectorAll('select, input[type="file"], button[onclick*="triggerRowFileUpload"]').forEach(ctrl => {
+            ctrl.disabled = true;
+            ctrl.classList.add('opacity-60', 'cursor-not-allowed');
+        });
+    }
+    const btnConfirmModal = document.getElementById('btn-confirm-perimeter-modal');
+    if (btnConfirmModal) {
+        btnConfirmModal.disabled = finalized;
+        btnConfirmModal.classList.toggle('opacity-40', finalized);
+        btnConfirmModal.classList.toggle('cursor-not-allowed', finalized);
+        if (finalized) {
+            btnConfirmModal.title = 'Run is finalized and locked (read-only preview)';
+        }
+    }
+
     // Update footer status
     if (footerStatus) {
         const fxStatusText = isFxMapped ? 'FX Rates Verified' : 'FX Rates Missing';
@@ -3717,6 +3780,7 @@ function toggleSamplePreview(id) {
 }
 
 async function confirmPerimeterApprovalModal() {
+    if (isRunFinalized()) return;
     if (!step1ApprovalState) return;
 
     const btn = document.getElementById('btn-confirm-perimeter-modal');
@@ -4249,7 +4313,7 @@ function refreshHITLCounters() {
     const consBtn = document.getElementById("btn-consolidate-step2");
     if (consBtn) {
         const canConsolidate = totalPendingAllEntities === 0 && totalMappedAccounts > 0;
-        consBtn.disabled = !canConsolidate;
+        consBtn.disabled = isRunFinalized() || !canConsolidate;
     }
 
     // Synchronize Stepper state
@@ -4259,6 +4323,7 @@ function refreshHITLCounters() {
 }
 
 async function triggerRemapPipeline() {
+    if (isRunFinalized()) return;
     const btn = document.getElementById("btn-refresh-mapping");
     const icon = document.getElementById("icon-refresh-mapping");
     if (btn) btn.disabled = true;
@@ -4287,7 +4352,7 @@ async function triggerRemapPipeline() {
     } catch (err) {
         showToast("Network Error", "Failed to connect to server: " + err, "error");
     } finally {
-        if (btn) btn.disabled = false;
+        if (btn) btn.disabled = isRunFinalized();
         if (icon) icon.classList.remove("animate-spin");
     }
 }
@@ -4305,6 +4370,44 @@ function onStep2ConsolidateClick() {
     }
     // Proceed to Step 3 and execute consolidation
     triggerRunPipeline();
+}
+
+function _renderUnifiedEntityTabsHtml(tabs, activeCode, options = {}) {
+    const repCurr = ((options.reportingCurrency || (appStatus && appStatus.reporting_currency) || 'INR')).toUpperCase();
+    const activeUpper = String(activeCode || '').trim().toUpperCase();
+    const clickHandler = options.clickHandler || 'switchStep2EntityTab';
+    const showStatusDots = Boolean(options.showStatusDots);
+
+    return tabs.map(t => {
+        const isActive = String(t.entity_code || '').trim().toUpperCase() === activeUpper;
+        const srcCurr = ((t.currency && t.currency !== '—') ? t.currency : repCurr).toUpperCase();
+        const isDiffCurr = srcCurr !== repCurr;
+        const subCaption = t.is_parent
+            ? (isDiffCurr ? `Parent | ${srcCurr} → ${repCurr}` : `Parent | ${repCurr}`)
+            : (isDiffCurr ? `Sub | ${srcCurr} → ${repCurr}` : `Sub | ${srcCurr}`);
+
+        let dotHtml = '';
+        if (showStatusDots && typeof options.getPendingCount === 'function') {
+            const pendingCount = options.getPendingCount(t.entity_code);
+            const mappedCount = typeof options.getMappedCount === 'function' ? options.getMappedCount(t.entity_code) : 0;
+            const dotCls = pendingCount > 0
+                ? 'w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0'
+                : (mappedCount > 0 ? 'w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0' : 'hidden');
+            const dotTitle = pendingCount > 0 ? `${pendingCount} review(s) pending` : 'All accounts mapped';
+            dotHtml = `<span id="step2-tab-dot-${escapeHtml(t.entity_code)}" class="${dotCls}" title="${dotTitle}"></span>`;
+        }
+
+        return `
+            <button type="button" onclick="${clickHandler}('${escapeHtml(t.entity_code)}')"
+                class="entity-tab-btn ${isActive ? 'is-active' : ''}">
+                <div class="flex items-center justify-between gap-2 w-full">
+                    <span class="text-xs font-bold leading-tight truncate">${escapeHtml(t.entity_name || t.entity_code)}</span>
+                    ${dotHtml}
+                </div>
+                <span class="entity-tab-subline">${escapeHtml(subCaption)}</span>
+            </button>
+        `;
+    }).join("");
 }
 
 function renderStep2(el) {
@@ -4335,30 +4438,17 @@ function renderStep2(el) {
         totalMappedAccounts += ms.length;
         totalPendingAllEntities += ms.filter(m => m.needs_review).length;
     });
-    const canConsolidate = totalPendingAllEntities === 0 && totalMappedAccounts > 0;
+    const isFinalized = isRunFinalized();
+    const canConsolidate = !isFinalized && totalPendingAllEntities === 0 && totalMappedAccounts > 0;
 
-    // Entity tabs HTML with persistent unique IDs for live dot updates
-    const tabsHtml = tabs.map(t => {
-        const isActive = t.entity_code === activeStep2Entity;
-        const entMappings = getMappingsForEntity(t.entity_code);
-        const pendingInTab = entMappings.filter(m => m.needs_review).length;
-        const roleLabel = t.is_parent ? 'Parent' : 'Subsidiary';
-
-        return `
-            <button onclick="switchStep2EntityTab('${escapeHtml(t.entity_code)}')"
-                class="px-4 py-2 rounded-lg text-xs font-semibold flex items-center space-x-2 transition cursor-pointer select-none shrink-0 ${isActive
-                ? 'bg-kpmg-blue text-white shadow-xs ring-2 ring-kpmg-blue/20'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200/80 hover:text-kpmg-navy'
-            }">
-                <span>${escapeHtml(t.entity_name || t.entity_code)}</span>
-                <span class="text-[10px] font-mono opacity-80">(${roleLabel})</span>
-                <span id="step2-tab-dot-${escapeHtml(t.entity_code)}" class="${pendingInTab > 0
-                ? 'w-2 h-2 rounded-full bg-amber-400 animate-pulse ml-1'
-                : (entMappings.length > 0 ? 'w-1.5 h-1.5 rounded-full bg-emerald-400 ml-1' : 'hidden')
-            }" title="${pendingInTab > 0 ? `${pendingInTab} review(s) pending` : 'All accounts mapped'}"></span>
-            </button>
-        `;
-    }).join("");
+    // Unified 2-Line Entity Tabs Bar (Identical across Steps 2 & 3)
+    const tabsHtml = _renderUnifiedEntityTabsHtml(tabs, activeStep2Entity, {
+        reportingCurrency: (appStatus && appStatus.reporting_currency) || 'INR',
+        showStatusDots: true,
+        getPendingCount: (code) => getMappingsForEntity(code).filter(m => m.needs_review).length,
+        getMappedCount: (code) => getMappingsForEntity(code).length,
+        clickHandler: 'switchStep2EntityTab'
+    });
 
     el.innerHTML = `
         <div class="space-y-3 w-full">
@@ -4369,18 +4459,18 @@ function renderStep2(el) {
                     <p class="text-xs text-kpmg-muted">Standardizes parent and subsidiary trial balances to Group COA format with dynamic Level 0 mapping.</p>
                 </div>
                 <div class="flex items-center space-x-2">
-                    <!-- Refresh Mapping Ghost Button -->
-                    <button id="btn-refresh-mapping" onclick="triggerRemapPipeline()"
-                        class="h-7 px-2.5 rounded bg-transparent hover:bg-slate-100 text-slate-600 hover:text-kpmg-navy border border-slate-200 text-[11px] font-medium transition flex items-center space-x-1.5 btn-tactile cursor-pointer"
-                        title="Re-run AI mapping on active trial balances">
-                        <svg id="icon-refresh-mapping" class="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <!-- Refresh Mapping Icon-Only Ghost Button -->
+                    <button id="btn-refresh-mapping" onclick="triggerRemapPipeline()" ${isFinalized ? 'disabled' : ''}
+                        class="w-8 h-8 rounded text-slate-500 hover:text-kpmg-navy hover:bg-slate-100 transition flex items-center justify-center btn-tactile cursor-pointer select-none disabled:opacity-40 disabled:cursor-not-allowed"
+                        title="${isFinalized ? 'Run is finalized and locked' : 'Re-run AI mapping on active trial balances'}"
+                        aria-label="Refresh Mapping">
+                        <svg id="icon-refresh-mapping" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
                         </svg>
-                        <span>Refresh Mapping</span>
                     </button>
 
                     <!-- Search Input -->
-                    <div class="relative w-48 sm:w-60">
+                    <div class="relative w-48 sm:w-64">
                         <svg class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                         </svg>
@@ -4393,7 +4483,7 @@ function renderStep2(el) {
                     <!-- Consolidate Primary Action Button -->
                     <button id="btn-consolidate-step2" onclick="onStep2ConsolidateClick()"
                         class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                        title="Consolidate" ${canConsolidate ? '' : 'disabled'}>
+                        title="${isFinalized ? 'Run is finalized and locked' : 'Consolidate'}" ${canConsolidate ? '' : 'disabled'}>
                         <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -4413,24 +4503,24 @@ function renderStep2(el) {
                     <div>
                         <div class="font-bold text-red-900">AI Mapping Engine Issue:</div>
                         <div class="text-red-800 mt-0.5">${escapeHtml(pipelineData.ai_mapping_error)}</div>
-                        <div class="mt-1 text-slate-600">Please verify your Gemini API key in <a href="javascript:void(0)" onclick="toggleSettingsDrawer(true)" class="text-kpmg-blue underline font-semibold hover:text-kpmg-navy">Settings</a> or check network connectivity, then click <strong>Refresh Mapping</strong> to retry.</div>
+                        <div class="mt-1 text-slate-600">Please verify your Gemini API key in <a href="javascript:void(0)" onclick="toggleSettingsDrawer(true)" class="text-kpmg-blue underline font-semibold hover:text-kpmg-navy">Settings</a> or check network connectivity, then click refresh to retry.</div>
                     </div>
                 </div>
-                <button onclick="triggerRemapPipeline()" class="shrink-0 ml-3 px-2.5 py-1 bg-white hover:bg-red-50 text-red-700 border border-red-300 rounded font-semibold text-[11px] transition cursor-pointer shadow-2xs">
+                <button onclick="triggerRemapPipeline()" ${isFinalized ? 'disabled' : ''} class="shrink-0 ml-3 px-2.5 py-1 bg-white hover:bg-red-50 text-red-700 border border-red-300 rounded font-semibold text-[11px] transition cursor-pointer shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed">
                     Retry Mapping
                 </button>
             </div>
             ` : ''}
 
             <!-- 2. Dynamic Entity Tabs Bar & Approve All Action -->
-            <div class="flex items-center justify-between border-b border-slate-200 pb-2.5 gap-2">
+            <div class="flex items-center justify-between border-b border-slate-200 pb-2.5 gap-3">
                 <div class="flex items-center space-x-2 overflow-x-auto select-none">
                     ${tabsHtml}
                 </div>
                 <div class="flex items-center space-x-2 shrink-0 pl-2">
-                    <button id="btn-approve-all-entity" onclick="approveAllMappedAccountsForActiveEntity()"
-                        class="h-7 px-2.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-[11px] font-semibold flex items-center space-x-1.5 transition btn-tactile cursor-pointer shadow-2xs select-none"
-                        title="Approve all proposed mappings with assigned Level 0 accounts for this entity">
+                    <button id="btn-approve-all-entity" onclick="approveAllMappedAccountsForActiveEntity()" ${isFinalized ? 'disabled' : ''}
+                        class="h-7 px-2.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-[11px] font-semibold flex items-center space-x-1.5 transition btn-tactile cursor-pointer shadow-2xs select-none disabled:opacity-40 disabled:cursor-not-allowed"
+                        title="${isFinalized ? 'Run is finalized and locked' : 'Approve all proposed mappings with assigned Level 0 accounts for this entity'}">
                         <svg class="w-3.5 h-3.5 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
                         </svg>
@@ -4584,12 +4674,12 @@ function renderStep2TableRows(tbody) {
 
                 <!-- 5. Level 0 Mapping Searchable Dropdown Button -->
                 <td class="py-2 px-3 text-xs">
-                    <button type="button"
+                    <button type="button" ${isRunFinalized() ? 'disabled' : ''}
                         onclick="openL0Dropdown(event, '${escapeHtml(entCode)}', '${escapeHtml(m.local_code)}')"
                         class="step2-l0-btn w-full h-8 px-2.5 py-1 text-left text-xs font-medium rounded border ${isYellow
                 ? 'border-amber-400 bg-amber-50 hover:bg-amber-100/90 text-amber-950 focus:ring-2 focus:ring-amber-400'
                 : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-800 focus:ring-2 focus:ring-kpmg-blue'
-            } flex items-center justify-between transition cursor-pointer shadow-2xs">
+            } flex items-center justify-between transition cursor-pointer shadow-2xs disabled:opacity-60 disabled:cursor-not-allowed">
                         <span class="step2-l0-label truncate font-mono font-semibold">${escapeHtml(currentL0Display)}</span>
                         <svg class="w-3.5 h-3.5 text-slate-400 shrink-0 ml-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
@@ -4624,10 +4714,10 @@ function renderStep2TableRows(tbody) {
                                     <span>Review Required</span>
                                 </span>
                                 ${m.group_code && m.group_code !== '999999'
-                    ? `<button type="button"
+                    ? `<button type="button" ${isRunFinalized() ? 'disabled' : ''}
                                           onclick="acceptTopCandidate('${escapeHtml(entCode)}', '${escapeHtml(m.local_code)}')"
-                                          class="h-6 px-2 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold inline-flex items-center space-x-1 transition shadow-xs cursor-pointer btn-tactile"
-                                          title="Accept default top match (${escapeHtml(m.group_code)})">
+                                          class="h-6 px-2 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold inline-flex items-center space-x-1 transition shadow-xs cursor-pointer btn-tactile disabled:opacity-40 disabled:cursor-not-allowed"
+                                          title="${isRunFinalized() ? 'Run is finalized and locked' : `Accept default top match (${escapeHtml(m.group_code)})`}">
                                           <svg class="w-3 h-3 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/></svg>
                                           <span>Accept</span>
                                        </button>`
@@ -4654,6 +4744,7 @@ function renderStep2TableRows(tbody) {
 // -------------------------------------------------------------
 
 async function approveAllMappedAccountsForActiveEntity() {
+    if (isRunFinalized()) return;
     const ent = activeStep2Entity;
     if (!ent) return;
 
@@ -4793,6 +4884,7 @@ async function approveMappingItem(entityCode, localCode, groupCode, l0Name, reas
 }
 
 async function acceptTopCandidate(entityCode, localCode) {
+    if (isRunFinalized()) return;
     const mappings = getMappingsForEntity(entityCode);
     const m = mappings.find(item => String(item.local_code).trim() === String(localCode).trim());
     if (!m || !m.group_code || m.group_code === '999999') {
@@ -4916,12 +5008,13 @@ function openCandidatePopover(event, entityCode, localCode) {
             const cPct = Math.round((c.confidence || 0) * 100);
             const isSelected = String(c.group_account_code) === String(m.group_code);
             const confBadgeColor = cPct >= threshold ? 'bg-emerald-100 text-emerald-800 border-emerald-200' : 'bg-amber-100 text-amber-800 border-amber-200';
+            const roFinalized = isRunFinalized();
 
             return `
-                <div onclick="approveMappingItem('${escapeHtml(entityCode)}', '${escapeHtml(localCode)}', '${escapeHtml(c.group_account_code)}', '${escapeHtml(c.level_0_account || c.group_account_name)}', 'Auditor selected candidate option ${i + 1}'); document.getElementById('step2-candidate-popover').classList.add('hidden');"
-                    class="py-1 px-2 rounded border transition cursor-pointer select-none flex items-center justify-between gap-1.5 ${isSelected
+                <div ${roFinalized ? '' : `onclick="approveMappingItem('${escapeHtml(entityCode)}', '${escapeHtml(localCode)}', '${escapeHtml(c.group_account_code)}', '${escapeHtml(c.level_0_account || c.group_account_name)}', 'Auditor selected candidate option ${i + 1}'); document.getElementById('step2-candidate-popover').classList.add('hidden');"`}
+                    class="py-1 px-2 rounded border transition select-none flex items-center justify-between gap-1.5 ${roFinalized ? 'cursor-default' : 'cursor-pointer'} ${isSelected
                     ? 'bg-blue-50/80 border-kpmg-blue/50 shadow-2xs'
-                    : 'bg-white border-slate-200 hover:bg-slate-50 hover:border-slate-300'
+                    : (roFinalized ? 'bg-white border-slate-200' : 'bg-white border-slate-200 hover:bg-slate-50 hover:border-slate-300')
                 }">
                     <div class="flex items-center space-x-1.5 truncate min-w-0">
                         <span class="text-[9px] font-bold uppercase tracking-wider text-slate-400 shrink-0">Opt ${i + 1}</span>
@@ -4959,7 +5052,7 @@ function openCandidatePopover(event, entityCode, localCode) {
                 ${optionsHtml}
             </div>
             <div class="flex items-center justify-between text-[9px] text-slate-400 mt-1.5 pt-1 border-t border-slate-100">
-                <span>Click any candidate to select</span>
+                <span>${isRunFinalized() ? 'Read-only finalized view' : 'Click any candidate to select'}</span>
                 <span class="font-mono">Threshold: ${threshold}%</span>
             </div>
         </div>
@@ -4990,6 +5083,7 @@ function openCandidatePopover(event, entityCode, localCode) {
 // Global Level 0 Floating Dropdown Popover
 function openL0Dropdown(event, entityCode, localCode) {
     event.stopPropagation();
+    if (isRunFinalized()) return;
     const btn = event.currentTarget;
     const rect = btn.getBoundingClientRect();
 
@@ -5290,55 +5384,49 @@ function renderStep3(el) {
     const repCurr = (tb && tb.reporting_currency) || (appStatus && appStatus.reporting_currency) || 'INR';
     const srcCurr = (tb && (tb.source_currency || tb.currency)) || (tabs.find(t => t.entity_code.toUpperCase() === activeCode) || {}).currency || 'INR';
     const isIdentity = srcCurr.toUpperCase() === repCurr.toUpperCase();
+    const isFinalized = isRunFinalized();
 
-    // Render Entity Tabs
-    const tabsHtml = tabs.map(t => {
-        const isSel = (t.entity_code.toUpperCase() === activeCode);
-        const tabLabel = t.is_parent ? `${escapeHtml(t.entity_name)} (Parent)` : `${escapeHtml(t.entity_name)} (Subsidiary)`;
-        const curLabel = t.currency || 'INR';
+    // Unified 2-Line Entity Tabs Bar (Identical across Steps 2 & 3)
+    const tabsHtml = _renderUnifiedEntityTabsHtml(tabs, activeStep3Entity || activeCode, {
+        reportingCurrency: repCurr,
+        showStatusDots: false,
+        clickHandler: 'switchStep3EntityTab'
+    });
 
-        return `
-            <button type="button"
-                onclick="switchStep3EntityTab('${escapeHtml(t.entity_code)}')"
-                class="px-4 py-2 text-xs font-semibold rounded-t-lg transition flex items-center space-x-2 border-b-2 cursor-pointer ${isSel
-                ? 'bg-kpmg-blue text-white border-kpmg-blue shadow-xs'
-                : 'bg-white hover:bg-slate-50 text-slate-600 border-transparent hover:text-slate-900'
-            }">
-                <span>${tabLabel}</span>
-                <span class="px-1.5 py-0.5 rounded text-[10px] font-mono ${isSel ? 'bg-white/20 text-white font-bold' : 'bg-slate-100 text-slate-600 border border-slate-200'
-            }">${escapeHtml(curLabel)}</span>
-            </button>
-        `;
-    }).join("");
-
-    // KPI and Rate Flow Summary for active entity
-    const fctrAmt = (tb && tb.has_fctr && typeof tb.fctr_amount === 'number') ? tb.fctr_amount : 0.0;
-    const hasFctrPlug = Boolean(tb && tb.has_fctr && Math.abs(fctrAmt) > 0.001);
-    const netTranslated = (tb && typeof tb.total_translated === 'number') ? tb.total_translated : 0.0;
+    // Dynamic Closing / Average / Historical rates for the selected entity tab
+    const closingRate = isIdentity
+        ? '1.0000'
+        : ((tb && tb.rows && (tb.rows.find(r => r.rate_type === 'Closing') || {}).rate_applied) || '—');
+    const averageRate = isIdentity
+        ? '1.0000'
+        : ((tb && tb.rows && (tb.rows.find(r => r.rate_type === 'Average') || {}).rate_applied) || '—');
+    const historicalRate = isIdentity
+        ? '1.0000'
+        : ((tb && tb.rows && (tb.rows.find(r => r.rate_type === 'Historical') || {}).rate_applied) || '—');
 
     el.innerHTML = `
-        <div class="space-y-4">
-            <!-- Header Section -->
+        <div class="space-y-3 w-full">
+            <!-- 1. Header Section -->
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-kpmg-border pb-3">
                 <div>
                     <h3 class="font-bold text-base text-kpmg-navy">Foreign Currency Translation</h3>
-                    <p class="text-xs text-kpmg-muted">Multi-currency financial standardization using Closing rates for Assets & Liabilities, Average rates for P&L, and Historical rates for Equity, with automated FCTR reserve balancing.</p>
+                    <p class="text-xs text-kpmg-muted">Translates multi-currency entity balances into Parent base currency using Closing, Average, and Historical FX rates.</p>
                 </div>
                 <div class="flex items-center space-x-2">
-                    <div class="relative w-64">
+                    <div class="relative w-48 sm:w-64">
                         <input type="text"
                             id="step3-search-input"
                             oninput="handleStep3AccountSearch(this.value)"
                             placeholder="Search accounts or categories..."
                             value="${escapeHtml(step3AccountSearchQuery)}"
-                            class="w-full h-7 pl-8 pr-3 text-xs bg-slate-50 border border-kpmg-border rounded focus:bg-white focus:outline-none focus:ring-1 focus:ring-kpmg-blue" />
-                        <svg class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            class="w-full h-7 pl-8 pr-2.5 text-xs bg-slate-100 border border-slate-200 rounded placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-kpmg-blue transition font-mono" />
+                        <svg class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                         </svg>
                     </div>
-                    <button id="btn-run-pipeline" onclick="triggerRunPipeline()"
-                        class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
-                        title="Consolidate">
+                    <button id="btn-run-pipeline" onclick="triggerRunPipeline()" ${isFinalized ? 'disabled' : ''}
+                        class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        title="${isFinalized ? 'Run is finalized and locked' : 'Consolidate'}">
                         <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -5348,64 +5436,22 @@ function renderStep3(el) {
                 </div>
             </div>
 
-            <!-- Dynamic Entity Tabs Bar -->
-            <div class="border-b border-kpmg-border flex items-center space-x-1 overflow-x-auto">
-                ${tabsHtml}
-            </div>
-
-            <!-- Active Entity Translation Strip & Metadata -->
-            <div class="bg-slate-50 border border-kpmg-border rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
-                <div class="flex items-center space-x-3">
-                    <span class="text-xs font-bold text-kpmg-navy flex items-center space-x-1.5">
-                        <span>Currency Routing:</span>
-                    </span>
-                    ${isIdentity
-            ? `<span class="px-2.5 py-1 rounded bg-slate-200/80 text-slate-800 font-mono text-xs font-bold border border-slate-300">
-                               ${escapeHtml(srcCurr)} &mdash; Identity (1.0000)
-                           </span>`
-            : `<span class="px-2.5 py-1 rounded bg-blue-100 text-kpmg-navy font-mono text-xs font-bold border border-blue-300 flex items-center space-x-1">
-                               <span>${escapeHtml(srcCurr)}</span>
-                               <span>&rarr;</span>
-                               <span>${escapeHtml(repCurr)}</span>
-                           </span>`
-        }
-                    ${!isIdentity && tb && tb.rows && tb.rows.length > 0 ? `
-                        <div class="hidden md:flex items-center space-x-2 text-[11px] text-slate-600 font-mono bg-white px-2.5 py-1 rounded border border-slate-200 shadow-2xs">
-                            <span title="Assets & Liabilities converted at Closing Rate">Closing: <strong class="text-slate-800">${(tb.rows.find(r => r.rate_type === 'Closing') || {}).rate_applied || '—'}</strong></span>
-                            <span class="text-slate-300">|</span>
-                            <span title="Income & Expenses converted at Average Rate">Average: <strong class="text-slate-800">${(tb.rows.find(r => r.rate_type === 'Average') || {}).rate_applied || '—'}</strong></span>
-                            <span class="text-slate-300">|</span>
-                            <span title="Equity converted at Historical Rate">Historical: <strong class="text-slate-800">${(tb.rows.find(r => r.rate_type === 'Historical') || {}).rate_applied || '—'}</strong></span>
-                        </div>
-                    ` : ''}
+            <!-- 2. Unified Entity Tabs Bar & Dynamic FX Rates -->
+            <div class="flex items-center justify-between border-b border-slate-200 pb-2.5 gap-3">
+                <div class="flex items-center space-x-2 overflow-x-auto select-none">
+                    ${tabsHtml}
                 </div>
-
-                <div class="flex items-center space-x-3">
-                    <!-- FCTR Plug Badge -->
-                    ${hasFctrPlug
-            ? `<div class="inline-flex items-center space-x-1.5 px-3 py-1 rounded-md bg-amber-100 text-amber-900 border border-amber-300 text-xs font-semibold shadow-2xs" title="Foreign Currency Translation Reserve Plug automatically balancing the ledger">
-                               <svg class="w-3.5 h-3.5 text-amber-700" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                               </svg>
-                               <span>FCTR Reserve:</span>
-                               <span class="font-mono font-bold">${formatNum(fctrAmt)}</span>
-                           </div>`
-            : `<div class="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-md bg-slate-100 text-slate-600 border border-slate-200 text-xs font-medium">
-                               <span>FCTR:</span>
-                               <span class="font-mono">None (Identity)</span>
-                           </div>`
-        }
-
-                    <!-- Net Translated Balance -->
-                    <div class="inline-flex items-center space-x-1.5 px-3 py-1 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-300 text-xs font-bold shadow-2xs">
-                        <span>Net Translated:</span>
-                        <span class="font-mono">${formatNum(netTranslated)} (${Math.abs(netTranslated) < 0.01 ? '0.00' : 'Diff'})</span>
-                    </div>
+                <div class="hidden md:flex items-center space-x-2 text-[11px] font-mono text-slate-600 bg-slate-50 px-2.5 py-1 rounded border border-slate-200 shrink-0">
+                    <span title="Assets &amp; Liabilities converted at Closing Rate">Closing: <strong class="text-kpmg-navy">${escapeHtml(String(closingRate))}</strong></span>
+                    <span class="text-slate-300">|</span>
+                    <span title="Income &amp; Expenses converted at Average Rate">Average: <strong class="text-kpmg-navy">${escapeHtml(String(averageRate))}</strong></span>
+                    <span class="text-slate-300">|</span>
+                    <span title="Equity converted at Historical Rate">Historical: <strong class="text-kpmg-navy">${escapeHtml(String(historicalRate))}</strong></span>
                 </div>
             </div>
 
-            <!-- Ledger Table -->
-            <div class="overflow-x-auto min-h-[380px] max-h-[calc(100vh-320px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
+            <!-- 3. Ledger Table -->
+            <div class="overflow-x-auto min-h-[460px] max-h-[calc(100vh-270px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
                 <table class="fin-table">
                     <thead class="bg-slate-100 shadow-xs">
                         <tr>
@@ -5434,6 +5480,7 @@ function renderStep3(el) {
 }
 
 async function toggleProceedDespiteExceptions(checked) {
+    if (isRunFinalized()) return;
     if (!pipelineData) pipelineData = {};
     pipelineData.proceed_despite_exceptions = checked;
     try {
@@ -5469,6 +5516,7 @@ function downloadIcExceptionReport() {
 }
 
 async function selectStep4HitlCounterparty(rowId, counterpartyRowId) {
+    if (isRunFinalized()) return;
     if (!counterpartyRowId) return;
     try {
         const res = await fetch('/api/pipeline/eliminations/resolve-hitl', {
@@ -5543,8 +5591,8 @@ function renderStep4(el) {
                     <td class="py-2 px-2.5 text-xs font-semibold text-kpmg-blue">${escapeHtml(p.counterparty_code)}</td>
                     <td class="py-2 px-2.5 text-xs text-amber-700 font-semibold">HITL</td>
                     <td colspan="4" class="py-1.5 px-2.5 text-xs">
-                        <select onchange="selectStep4HitlCounterparty('${escapeHtml(p.row_id)}', this.value)"
-                            class="w-full h-7 px-2 rounded border border-amber-300 bg-amber-50/70 text-xs font-medium text-slate-800 focus:ring-1 focus:ring-kpmg-blue cursor-pointer">
+                        <select onchange="selectStep4HitlCounterparty('${escapeHtml(p.row_id)}', this.value)" ${isRunFinalized() ? 'disabled' : ''}
+                            class="w-full h-7 px-2 rounded border border-amber-300 bg-amber-50/70 text-xs font-medium text-slate-800 focus:ring-1 focus:ring-kpmg-blue cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed">
                             <option value="">-- Select Counter-Entry in ${escapeHtml(p.counterparty_code)} --</option>
                             ${opts}
                             <option value="__UNMATCHED__">No Counter-Entry (Mark as Exception)</option>
@@ -5662,8 +5710,9 @@ function renderStep4(el) {
         `;
     }).join('');
 
+    const isFinalized = isRunFinalized();
     el.innerHTML = `
-        <div class="space-y-4">
+        <div class="space-y-3 w-full">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-kpmg-border pb-3">
                 <div>
                     <h3 class="font-bold text-base text-kpmg-navy">Intercompany Elimination (Translated Numbers — ${escapeHtml(repCurr)})</h3>
@@ -5680,12 +5729,13 @@ function renderStep4(el) {
                             Exception Matrix
                         </button>
                     </div>
-                    <label class="flex items-center space-x-1.5 cursor-pointer select-none text-xs text-slate-600 hover:text-slate-900 transition">
+                    <label class="flex items-center space-x-1.5 select-none text-xs ${isFinalized ? 'opacity-50 cursor-not-allowed text-slate-400' : 'cursor-pointer text-slate-600 hover:text-slate-900'} transition">
                         <input type="checkbox" id="chk-proceed-despite-exceptions" 
                             onchange="toggleProceedDespiteExceptions(this.checked)"
                             ${isProceedChecked ? 'checked' : ''}
-                            class="w-3.5 h-3.5 text-kpmg-blue rounded border-slate-300 focus:ring-kpmg-blue/30 cursor-pointer">
-                        <span class="font-medium text-[11px] text-slate-600 hover:text-slate-900">Proceed despite exceptions</span>
+                            ${isFinalized ? 'disabled' : ''}
+                            class="w-3.5 h-3.5 text-kpmg-blue rounded border-slate-300 focus:ring-kpmg-blue/30 cursor-pointer disabled:cursor-not-allowed">
+                        <span class="font-medium text-[11px]">Proceed despite exceptions</span>
                     </label>
                     <button type="button" id="btn-download-ic-exception-report" onclick="downloadIcExceptionReport()"
                         class="h-7 px-3 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 hover:text-kpmg-blue hover:border-kpmg-blue text-[11px] font-semibold transition flex items-center space-x-1.5 btn-tactile cursor-pointer"
@@ -5695,9 +5745,9 @@ function renderStep4(el) {
                         </svg>
                         <span>IC Exception Report</span>
                     </button>
-                    <button id="btn-run-pipeline" onclick="triggerRunPipeline()"
-                        class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
-                        title="Consolidate">
+                    <button id="btn-run-pipeline" onclick="triggerRunPipeline()" ${isFinalized ? 'disabled' : ''}
+                        class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        title="${isFinalized ? 'Run is finalized and locked' : 'Consolidate'}">
                         <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -5827,6 +5877,7 @@ async function renderStep5(el) {
         `;
     }).join("");
 
+    const isFinalized = isRunFinalized();
     // ROW 1: Share capital
     let shareCapCells = entities.map(ent => {
         const d = dataByEnt[ent] || {};
@@ -5838,10 +5889,10 @@ async function renderStep5(el) {
                 <div class="num-cell font-mono font-bold text-xs text-slate-900 pb-1 text-right" id="goodwill-sc-val-${escapeHtml(ent)}">
                     ${formatNum(d.share_capital_amount)}
                 </div>
-                <button type="button"
+                <button type="button" ${isFinalized ? 'disabled' : ''}
                     onclick="openGoodwillL0Dropdown(event, '${escapeHtml(ent)}')"
-                    class="w-full max-w-[130px] ml-auto h-6 px-2 text-left text-[11px] font-mono rounded border ${l0Code ? 'border-slate-200 bg-white hover:bg-slate-50 text-kpmg-blue font-semibold' : 'border-amber-300 bg-amber-50 text-amber-900 font-semibold'} flex items-center justify-between transition cursor-pointer shadow-2xs"
-                    title="${escapeHtml(l0Code ? `${l0Code} - ${l0Name}` : 'Select Group Level 0 Code')}">
+                    class="w-full max-w-[130px] ml-auto h-6 px-2 text-left text-[11px] font-mono rounded border ${l0Code ? 'border-slate-200 bg-white hover:bg-slate-50 text-kpmg-blue font-semibold' : 'border-amber-300 bg-amber-50 text-amber-900 font-semibold'} flex items-center justify-between transition cursor-pointer shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
+                    title="${escapeHtml(isFinalized ? 'Run is finalized and locked' : (l0Code ? `${l0Code} - ${l0Name}` : 'Select Group Level 0 Code'))}">
                     <span class="truncate font-mono">${escapeHtml(l0Code || 'Select Code')}</span>
                     <svg class="w-3 h-3 text-slate-400 shrink-0 ml-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" /></svg>
                 </button>
@@ -5855,10 +5906,10 @@ async function renderStep5(el) {
             const val = (adj.amounts_by_entity && adj.amounts_by_entity[ent] != null) ? adj.amounts_by_entity[ent] : 0.0;
             return `
                 <td class="py-1.5 px-2 text-xs align-middle border-r border-slate-100 min-w-[160px]">
-                    <input type="number" step="any"
+                    <input type="number" step="any" ${isFinalized ? 'disabled' : ''}
                         value="${val}"
                         oninput="onGoodwillAdjustmentAmountInput('${escapeHtml(adj.id)}', '${escapeHtml(ent)}', this.value)"
-                        class="num-cell h-7 px-2 text-xs font-mono font-semibold text-slate-800 bg-slate-50 border border-slate-200 rounded focus:bg-white focus:outline-none focus:ring-1 focus:ring-kpmg-blue w-full text-right" />
+                        class="num-cell h-7 px-2 text-xs font-mono font-semibold text-slate-800 bg-slate-50 border border-slate-200 rounded focus:bg-white focus:outline-none focus:ring-1 focus:ring-kpmg-blue w-full text-right disabled:opacity-60 disabled:cursor-not-allowed" />
                 </td>
             `;
         }).join("");
@@ -5868,16 +5919,16 @@ async function renderStep5(el) {
                 <td class="py-2 px-3 text-xs align-middle w-[220px] min-w-[220px] max-w-[220px] sticky left-0 z-10 bg-white shadow-[inset_-1px_0_0_var(--kpmg-border)] border-r border-slate-100">
                     <div class="flex items-center space-x-1.5">
                         ${idx === 0 ? `
-                            <button type="button" onclick="addGoodwillAdjustmentRow()"
-                                class="w-5 h-5 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-bold inline-flex items-center justify-center transition shadow-2xs btn-tactile cursor-pointer shrink-0"
-                                title="Add another adjustment row">
+                            <button type="button" onclick="addGoodwillAdjustmentRow()" ${isFinalized ? 'disabled' : ''}
+                                class="w-5 h-5 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-bold inline-flex items-center justify-center transition shadow-2xs btn-tactile cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+                                title="${isFinalized ? 'Run is finalized and locked' : 'Add another adjustment row'}">
                                 +
                             </button>
                             <span class="font-bold text-xs text-slate-900">Adjustments</span>
                         ` : `
-                            <button type="button" onclick="deleteGoodwillAdjustmentRow('${escapeHtml(adj.id)}')"
-                                class="w-4 h-4 rounded bg-red-50 hover:bg-red-100 text-red-600 text-xs font-bold inline-flex items-center justify-center transition shadow-2xs cursor-pointer shrink-0 ml-0.5"
-                                title="Remove adjustment row">
+                            <button type="button" onclick="deleteGoodwillAdjustmentRow('${escapeHtml(adj.id)}')" ${isFinalized ? 'disabled' : ''}
+                                class="w-4 h-4 rounded bg-red-50 hover:bg-red-100 text-red-600 text-xs font-bold inline-flex items-center justify-center transition shadow-2xs cursor-pointer shrink-0 ml-0.5 disabled:opacity-40 disabled:cursor-not-allowed"
+                                title="${isFinalized ? 'Run is finalized and locked' : 'Remove adjustment row'}">
                                 ×
                             </button>
                             <span class="text-xs text-slate-700 font-medium">Adjustment ${idx + 1}</span>
@@ -5886,11 +5937,11 @@ async function renderStep5(el) {
                 </td>
                 ${adjCells}
                 <td class="py-1.5 px-2 text-xs align-middle min-w-[180px]">
-                    <input type="text"
+                    <input type="text" ${isFinalized ? 'disabled' : ''}
                         value="${escapeHtml(adj.remarks || '')}"
                         oninput="onGoodwillAdjustmentRemarksChange('${escapeHtml(adj.id)}', this.value)"
                         placeholder="Remarks..."
-                        class="h-7 px-2 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded focus:bg-white focus:outline-none focus:ring-1 focus:ring-kpmg-blue w-full" />
+                        class="h-7 px-2 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded focus:bg-white focus:outline-none focus:ring-1 focus:ring-kpmg-blue w-full disabled:opacity-60 disabled:cursor-not-allowed" />
                 </td>
             </tr>
         `;
@@ -5902,10 +5953,10 @@ async function renderStep5(el) {
         const val = d.retained_earnings_amount != null ? d.retained_earnings_amount : 0.0;
         return `
             <td class="py-1.5 px-2 text-xs align-middle border-r border-slate-100 min-w-[160px]">
-                <input type="number" step="any"
+                <input type="number" step="any" ${isFinalized ? 'disabled' : ''}
                     value="${val}"
                     oninput="onGoodwillRetainedEarningsInput('${escapeHtml(ent)}', this.value)"
-                    class="num-cell h-7 px-2 text-xs font-mono font-semibold text-slate-800 bg-slate-50 border border-slate-200 rounded focus:bg-white focus:outline-none focus:ring-1 focus:ring-kpmg-blue w-full text-right" />
+                    class="num-cell h-7 px-2 text-xs font-mono font-semibold text-slate-800 bg-slate-50 border border-slate-200 rounded focus:bg-white focus:outline-none focus:ring-1 focus:ring-kpmg-blue w-full text-right disabled:opacity-60 disabled:cursor-not-allowed" />
             </td>
         `;
     }).join("");
@@ -5944,16 +5995,16 @@ async function renderStep5(el) {
         return `
             <td class="py-2 px-2 text-xs align-top border-r border-slate-100 min-w-[160px] ${hitlActive ? 'bg-amber-50/40' : ''}">
                 <div class="space-y-1">
-                    <input type="number" step="any"
+                    <input type="number" step="any" ${isFinalized ? 'disabled' : ''}
                         value="${invAmt}"
                         oninput="onGoodwillInvestmentInput('${escapeHtml(ent)}', this.value)"
-                        class="num-cell h-7 px-2 text-xs font-mono font-semibold text-slate-800 bg-slate-50 border ${hitlActive ? 'border-amber-400 bg-amber-50/90 text-amber-950 focus:ring-amber-400' : 'border-slate-200 focus:ring-kpmg-blue'} rounded focus:bg-white focus:outline-none focus:ring-1 w-full text-right"
-                        title="${hitlActive ? 'Low confidence / unmapped: please verify or adjust amount' : 'Investment by Parent'}" />
+                        class="num-cell h-7 px-2 text-xs font-mono font-semibold text-slate-800 bg-slate-50 border ${hitlActive ? 'border-amber-400 bg-amber-50/90 text-amber-950 focus:ring-amber-400' : 'border-slate-200 focus:ring-kpmg-blue'} rounded focus:bg-white focus:outline-none focus:ring-1 w-full text-right disabled:opacity-60 disabled:cursor-not-allowed"
+                        title="${isFinalized ? 'Run is finalized and locked' : (hitlActive ? 'Low confidence / unmapped: please verify or adjust amount' : 'Investment by Parent')}" />
 
-                    <button type="button"
+                    <button type="button" ${isFinalized ? 'disabled' : ''}
                         onclick="openGoodwillInvestDropdown(event, '${escapeHtml(ent)}')"
-                        class="w-full max-w-[130px] ml-auto h-6 px-2 text-left text-[11px] font-mono rounded border ${d.investment_account_code ? 'border-slate-200 bg-white hover:bg-slate-50 text-kpmg-blue font-semibold' : 'border-amber-300 bg-amber-50 text-amber-900 font-semibold'} flex items-center justify-between transition cursor-pointer shadow-2xs"
-                        title="${escapeHtml(d.investment_account_code ? `${d.investment_account_code} - ${d.investment_account_name || ''}` : 'Select Parent TB Account')}">
+                        class="w-full max-w-[130px] ml-auto h-6 px-2 text-left text-[11px] font-mono rounded border ${d.investment_account_code ? 'border-slate-200 bg-white hover:bg-slate-50 text-kpmg-blue font-semibold' : 'border-amber-300 bg-amber-50 text-amber-900 font-semibold'} flex items-center justify-between transition cursor-pointer shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
+                        title="${escapeHtml(isFinalized ? 'Run is finalized and locked' : (d.investment_account_code ? `${d.investment_account_code} - ${d.investment_account_name || ''}` : 'Select Parent TB Account'))}">
                         <span class="truncate font-mono">${escapeHtml(d.investment_account_code || 'Select Code')}</span>
                         <svg class="w-3 h-3 text-slate-400 shrink-0 ml-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" /></svg>
                     </button>
@@ -5995,7 +6046,7 @@ async function renderStep5(el) {
     }).join("");
 
     el.innerHTML = `
-        <div class="space-y-4">
+        <div class="space-y-3 w-full">
             <!-- 1. Header Section -->
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-kpmg-border pb-3">
                 <div>
@@ -6004,9 +6055,9 @@ async function renderStep5(el) {
                 </div>
                 <div class="flex items-center space-x-1.5">
                     <!-- 1. Save Action Button (Floppy disk icon ghost button, matching Ingestion toolbar) -->
-                    <button id="btn-goodwill-save" onclick="saveGoodwillScheduleManual()"
-                        class="w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none"
-                        title="Save Changes">
+                    <button id="btn-goodwill-save" onclick="saveGoodwillScheduleManual()" ${isFinalized ? 'disabled' : ''}
+                        class="w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none disabled:opacity-40 disabled:cursor-not-allowed"
+                        title="${isFinalized ? 'Run is finalized and locked' : 'Save Changes'}">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
                             <path stroke-linecap="round" stroke-linejoin="round" d="M19 21H5a2 2 0 01-2-2V5a2 2 0 012-2h11l5 5v11a2 2 0 01-2 2z" />
                             <polyline stroke-linecap="round" stroke-linejoin="round" points="17 21 17 13 7 13 7 21" />
@@ -6015,9 +6066,9 @@ async function renderStep5(el) {
                     </button>
 
                     <!-- 2. Consolidate Primary Action Button (identical to Ingestion tab) -->
-                    <button id="btn-run-pipeline" onclick="confirmGoodwillSchedule()"
-                        class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
-                        title="Consolidate">
+                    <button id="btn-run-pipeline" onclick="confirmGoodwillSchedule()" ${isFinalized ? 'disabled' : ''}
+                        class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        title="${isFinalized ? 'Run is finalized and locked' : 'Consolidate'}">
                         <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -6104,6 +6155,7 @@ async function renderStep5(el) {
 // Global Level 0 Floating Dropdown Popover for Step 5 Goodwill
 function openGoodwillL0Dropdown(event, entityCode) {
     event.stopPropagation();
+    if (isRunFinalized()) return;
     const btn = event.currentTarget;
     const rect = btn.getBoundingClientRect();
 
@@ -6214,6 +6266,7 @@ let currentGoodwillInvestTarget = null;
 
 function openGoodwillInvestDropdown(event, entityCode) {
     event.stopPropagation();
+    if (isRunFinalized()) return;
     const btn = event.currentTarget;
     const rect = btn.getBoundingClientRect();
 
@@ -6484,6 +6537,7 @@ function onGoodwillAdjustmentRemarksChange(adjId, value) {
 }
 
 async function addGoodwillAdjustmentRow() {
+    if (isRunFinalized()) return;
     await saveGoodwillScheduleManual(true);
     try {
         const res = await fetch("/api/pipeline/goodwill/add-adjustment", {
@@ -6503,6 +6557,7 @@ async function addGoodwillAdjustmentRow() {
 }
 
 async function deleteGoodwillAdjustmentRow(adjId) {
+    if (isRunFinalized()) return;
     await saveGoodwillScheduleManual(true);
     try {
         const res = await fetch("/api/pipeline/goodwill/delete-adjustment", {
@@ -6568,6 +6623,7 @@ function onGoodwillInvestmentRemarksChange(entityCode, value) {
 }
 
 async function confirmGoodwillSchedule() {
+    if (isRunFinalized()) return;
     const btn = document.getElementById("btn-run-pipeline");
     if (btn) btn.disabled = true;
 
@@ -6590,7 +6646,7 @@ async function confirmGoodwillSchedule() {
     } catch (e) {
         showToast("Error", "Failed to confirm Goodwill schedule: " + e, "error");
     } finally {
-        if (btn) btn.disabled = false;
+        if (btn) btn.disabled = isRunFinalized();
     }
 }
 
@@ -6629,6 +6685,7 @@ function toggleStep6ActiveOnly() {
 }
 
 function renderStep6(el) {
+    const isFinalized = isRunFinalized();
     const ctb = pipelineData.consolidated_tb;
     if (!ctb || !ctb.rows) {
         el.innerHTML = `
@@ -6638,7 +6695,7 @@ function renderStep6(el) {
                 </svg>
                 <h4 class="font-bold text-sm text-kpmg-navy mb-1">Consolidated Trial Balance Matrix Unavailable</h4>
                 <p class="text-xs text-kpmg-muted max-w-md mx-auto mb-4">Run the consolidation pipeline to view the consolidated matrix with individual entity eliminations.</p>
-                <button onclick="triggerRunPipeline()" class="h-8 px-4 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold transition shadow-xs inline-flex items-center space-x-1.5 cursor-pointer">
+                <button onclick="triggerRunPipeline()" ${isFinalized ? 'disabled' : ''} class="h-8 px-4 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold transition shadow-xs inline-flex items-center space-x-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
                     <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"></path></svg>
                     <span>Consolidate</span>
                 </button>
@@ -6737,14 +6794,7 @@ function renderStep6(el) {
     const isSingleEntityView = Boolean(step6SelectedEntity && step6SelectedEntity !== 'ALL' && standaloneEnts.includes(step6SelectedEntity));
     const selEnt = isSingleEntityView ? step6SelectedEntity : null;
 
-    let displayRows = filteredRows;
-    if (isSingleEntityView && step6ActiveOnly) {
-        displayRows = filteredRows.filter(r => {
-            const bal = (r.entity_balances && r.entity_balances[selEnt]) || 0;
-            const elim = (r.entity_eliminations && r.entity_eliminations[selEnt]) || 0;
-            return Math.abs(bal) > 0.001 || Math.abs(elim) > 0.001;
-        });
-    }
+    const displayRows = filteredRows;
 
     const entityOptionsHtml = standaloneEnts.map(e => {
         const isParent = (e === parentCode);
@@ -6982,16 +7032,30 @@ function renderStep6(el) {
     }
 
     el.innerHTML = `
-        <div class="space-y-4">
+        <div class="space-y-3 w-full">
             <!-- Header Section -->
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-kpmg-border pb-3">
                 <div>
                     <h3 class="font-bold text-base text-kpmg-navy">Consolidated Trial Balance Matrix</h3>
-                    <p class="text-xs text-kpmg-muted mt-0.5">
-                        Complete Level 0 Chart of Accounts matrix with parent & subsidiary standalone balances, individual intercompany eliminations linked to Step 4, and audited consolidated totals.
-                    </p>
+                    <p class="text-xs text-kpmg-muted">Consolidated Level 0 trial balance matrix with parent &amp; subsidiary balances and linked Step 4 eliminations.</p>
                 </div>
                 <div class="flex items-center space-x-2">
+                    <!-- Search Bar (Positioned identically to Step 2 & Step 3, left of Consolidate Group) -->
+                    <div class="relative w-48 sm:w-64">
+                        <input type="text"
+                            id="step6-account-search"
+                            value="${escapeHtml(step6SearchQuery)}"
+                            oninput="onStep6Search(this.value)"
+                            placeholder="Search L0 accounts..."
+                            class="w-full h-7 pl-8 pr-6 text-xs bg-slate-100 border border-slate-200 rounded placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-kpmg-blue transition font-mono">
+                        <svg class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                        </svg>
+                        ${step6SearchQuery ? `
+                            <button type="button" onclick="clearStep6Search()" class="absolute right-2 top-1.5 text-slate-400 hover:text-slate-600 text-xs font-bold cursor-pointer">&times;</button>
+                        ` : ''}
+                    </div>
+
                     <!-- Entity Scope Selector -->
                     <select id="step6-entity-filter" onchange="onStep6EntityFilterChange(this.value)"
                         class="h-7 px-2.5 rounded bg-white hover:bg-slate-50 text-kpmg-navy text-[11px] font-semibold border border-slate-300 shadow-2xs transition cursor-pointer focus:outline-none focus:ring-1 focus:ring-kpmg-blue"
@@ -7001,9 +7065,9 @@ function renderStep6(el) {
                     </select>
 
                     <!-- Standardized Consolidate Primary Action Button -->
-                    <button id="btn-run-pipeline" onclick="triggerRunPipeline()"
-                        class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
-                        title="Consolidate">
+                    <button id="btn-run-pipeline" onclick="triggerRunPipeline()" ${isFinalized ? 'disabled' : ''}
+                        class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        title="${isFinalized ? 'Run is finalized and locked' : 'Consolidate'}">
                         <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -7013,39 +7077,8 @@ function renderStep6(el) {
                 </div>
             </div>
 
-            <!-- Toolbar: Search Bar, Active Only Toggle, Count Badges -->
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/80 p-2.5 rounded-lg border border-slate-200 shadow-2xs">
-                <div class="flex items-center space-x-2 flex-1 max-w-md">
-                    <div class="relative w-full">
-                        <input type="text"
-                            id="step6-account-search"
-                            value="${escapeHtml(step6SearchQuery)}"
-                            oninput="onStep6Search(this.value)"
-                            placeholder="Search Level 0 accounts by code or description..."
-                            class="w-full h-8 pl-8 pr-7 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-1 focus:ring-kpmg-blue font-mono">
-                        <svg class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-                        </svg>
-                        ${step6SearchQuery ? `
-                            <button onclick="clearStep6Search()" class="absolute right-2 top-2 text-slate-400 hover:text-slate-600 text-xs font-bold cursor-pointer">×</button>
-                        ` : ''}
-                    </div>
-                </div>
-
-                <div class="flex items-center space-x-2 text-xs">
-                    <button onclick="toggleStep6ActiveOnly()"
-                        class="h-8 px-3 rounded text-xs font-semibold transition cursor-pointer select-none border ${step6ActiveOnly ? 'bg-kpmg-blue text-white border-kpmg-blue shadow-2xs' : 'bg-white text-slate-700 hover:bg-slate-100 border-slate-200'}">
-                        ${step6ActiveOnly ? '✓ Active Balances Only' : 'Show All L0 Accounts (' + allRows.length + ')'}
-                    </button>
-                    <span class="text-slate-500 font-mono text-[11px] px-2 py-1 bg-white rounded border border-slate-200">
-                        Showing <strong>${displayRows.length}</strong> of <strong>${allRows.length}</strong> accounts
-                        ${isSingleEntityView ? `<span class="ml-1 text-kpmg-blue font-bold">(${escapeHtml(selEnt)})</span>` : ''}
-                    </span>
-                </div>
-            </div>
-
             <!-- Master Consolidated Table -->
-            <div class="overflow-x-auto min-h-[460px] max-h-[calc(100vh-290px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
+            <div class="overflow-x-auto min-h-[460px] max-h-[calc(100vh-270px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
                 <table class="fin-table min-w-full conso-matrix-table">
                     <thead class="sticky top-0 bg-slate-100 z-10 shadow-xs">
                         ${headersHtml}
@@ -7273,7 +7306,7 @@ async function renderStep7(el) {
     `;
 
     el.innerHTML = `
-        <div class="space-y-4">
+        <div class="space-y-3 w-full">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-kpmg-border pb-3">
                 <div class="flex items-center space-x-2">
                     <button onclick="switchStatementTab('BS')" class="px-3.5 py-1.5 rounded text-xs font-semibold transition ${isBS ? 'bg-kpmg-blue text-white shadow-xs' : 'bg-white hover:bg-gray-100 text-kpmg-navy border border-kpmg-border'}">
