@@ -910,6 +910,287 @@ body.modal-resizing * {
     opacity: 0.95;
 }
 
+/* ============================================================================
+   Step 7 Note Disclosures & Apple L7/L8 Inbuilt Excel Grid Design System
+   ============================================================================ */
+
+.note-pill-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-width: 34px;
+    height: 24px;
+    padding: 0 7px;
+    border-radius: 6px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    border: 1px solid transparent;
+    transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    user-select: none;
+}
+.note-pill-btn:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 2px 6px rgba(0, 29, 72, 0.08);
+}
+.note-pill-btn:active {
+    transform: scale(0.96);
+}
+.note-pill-btn.is-unconfigured {
+    color: #475569;
+    background-color: #F8FAFC;
+    border-color: #E2E8F0;
+}
+.note-pill-btn.is-unconfigured:hover {
+    color: var(--kpmg-blue);
+    background-color: #EFF6FF;
+    border-color: #BFDBFE;
+}
+.note-pill-btn.is-template {
+    color: var(--kpmg-blue);
+    background-color: #EFF6FF;
+    border-color: #93C5FD;
+}
+.note-pill-btn.is-filled {
+    color: #0F766E;
+    background-color: #F0FDFA;
+    border-color: #5EEAD4;
+}
+.note-status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 9999px;
+    flex-shrink: 0;
+}
+.note-pill-btn.is-unconfigured .note-status-dot { background-color: #CBD5E1; }
+.note-pill-btn.is-template .note-status-dot { background-color: #0091DA; }
+.note-pill-btn.is-filled .note-status-dot { background-color: #0D9488; }
+
+.note-workspace-card {
+    animation: note-modal-spring 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
+    box-shadow: 0 32px 64px -16px rgba(0, 29, 72, 0.30), 0 0 0 1px rgba(255, 255, 255, 0.18);
+}
+@keyframes note-modal-spring {
+    from { opacity: 0; transform: scale(0.985) translateY(8px); }
+    to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+.excel-formula-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    background: linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 100%);
+    border-bottom: 1px solid #E2E8F0;
+}
+.excel-cell-badge {
+    min-width: 56px;
+    height: 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--kpmg-navy);
+    background: #F1F5F9;
+    border: 1px solid #CBD5E1;
+    border-radius: 6px;
+    padding: 0 8px;
+}
+.excel-fx-badge {
+    font-family: 'Georgia', serif;
+    font-style: italic;
+    font-weight: 700;
+    font-size: 13px;
+    color: var(--kpmg-blue);
+    user-select: none;
+    padding: 0 4px;
+}
+
+.excel-grid-scroll {
+    overflow: auto;
+    background: #FFFFFF;
+    flex: 1;
+    min-height: 0;
+}
+.excel-grid-table {
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 12px;
+    width: max-content;
+    min-width: 100%;
+    font-variant-numeric: tabular-nums;
+}
+.excel-grid-table th.excel-corner-th {
+    position: sticky;
+    top: 0;
+    left: 0;
+    z-index: 30;
+    width: 42px;
+    min-width: 42px;
+    background: #F1F5F9;
+    border-right: 1px solid #CBD5E1;
+    border-bottom: 1px solid #CBD5E1;
+}
+.excel-grid-table th.excel-col-th {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    height: 26px;
+    background: #F8FAFC;
+    color: #64748B;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    text-align: center;
+    border-right: 1px solid #E2E8F0;
+    border-bottom: 1px solid #CBD5E1;
+    user-select: none;
+    padding: 0 8px;
+}
+.excel-grid-table th.excel-col-th.is-selected-axis {
+    background: #DBEAFE;
+    color: var(--kpmg-navy);
+}
+.excel-grid-table td.excel-row-th {
+    position: sticky;
+    left: 0;
+    z-index: 15;
+    width: 42px;
+    min-width: 42px;
+    background: #F8FAFC;
+    color: #64748B;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    text-align: center;
+    border-right: 1px solid #CBD5E1;
+    border-bottom: 1px solid #E2E8F0;
+    user-select: none;
+}
+.excel-grid-table td.excel-row-th.is-selected-axis {
+    background: #DBEAFE;
+    color: var(--kpmg-navy);
+    font-weight: 700;
+}
+.excel-grid-cell {
+    border-right: 1px solid #E2E8F0;
+    border-bottom: 1px solid #E2E8F0;
+    padding: 0;
+    height: 30px;
+    position: relative;
+    background: #FFFFFF;
+    transition: background-color 0.1s ease;
+}
+.excel-grid-cell.is-header-cell {
+    background: #F1F5F9;
+    color: var(--kpmg-navy);
+    font-weight: 700;
+}
+.excel-grid-cell.is-total-cell {
+    background: #EFF6FF;
+    color: var(--kpmg-navy);
+    font-weight: 700;
+    border-top: 1px solid #93C5FD;
+    border-bottom: 2px double var(--kpmg-navy);
+}
+.excel-grid-cell.is-selected-cell {
+    box-shadow: inset 0 0 0 2px var(--kpmg-blue);
+    z-index: 10;
+}
+.excel-grid-cell.is-target-total-cell {
+    box-shadow: inset 0 0 0 2px #0D9488;
+}
+.excel-cell-inner {
+    width: 100%;
+    height: 100%;
+    min-height: 29px;
+    padding: 4px 9px;
+    display: flex;
+    align-items: center;
+    outline: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.excel-cell-inner.align-right {
+    justify-content: flex-end;
+    text-align: right;
+    font-family: var(--font-mono);
+}
+.excel-cell-inner.align-center {
+    justify-content: center;
+    text-align: center;
+}
+.excel-cell-input {
+    width: 100%;
+    height: 100%;
+    min-height: 29px;
+    padding: 4px 8px;
+    border: none;
+    outline: none;
+    background: #FFFFFF;
+    font-size: 12px;
+    color: #0F172A;
+    font-family: var(--font-mono);
+}
+.excel-formula-chip {
+    font-size: 9px;
+    font-family: var(--font-mono);
+    font-weight: 700;
+    color: var(--kpmg-electric);
+    margin-right: 4px;
+    opacity: 0.85;
+}
+
+/* Note Workspace Segmented Tab Buttons (High-Contrast Apple Craft) */
+.note-ws-tab {
+    height: 32px;
+    padding: 0 12px;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    user-select: none;
+    background-color: #FFFFFF;
+    color: var(--kpmg-navy);
+    border: 1px solid #E2E8F0;
+    transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.note-ws-tab:hover:not(.is-active) {
+    background-color: #F1F5F9;
+    border-color: #CBD5E1;
+}
+.note-ws-tab:active {
+    transform: scale(0.97);
+}
+.note-ws-tab.is-active {
+    background-color: var(--kpmg-blue);
+    border-color: var(--kpmg-blue);
+    color: #FFFFFF;
+    box-shadow: 0 2px 8px rgba(0, 51, 141, 0.22);
+}
+.note-ws-tab.is-active:hover {
+    background-color: var(--kpmg-navy);
+    border-color: var(--kpmg-navy);
+    color: #FFFFFF;
+}
+.note-ws-tab.is-active svg {
+    color: #ACEAFF !important;
+}
+
+/* Prevent off-screen slide-over drawers from bleeding shadow onto viewport right edge */
+[id$="-drawer"].translate-x-full {
+    box-shadow: none !important;
+}
+
+
 
 
 

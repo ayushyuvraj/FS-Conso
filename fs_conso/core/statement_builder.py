@@ -5,11 +5,76 @@ Computes multi-entity comparative matrices with 100% active formula references.
 """
 
 from typing import Any, Dict, List, Optional, Set
+import re
 from fs_conso.core.aggregator import ConsolidatedTrialBalance
+
+
+def build_disclosure_nomenclature(
+    company_code: str,
+    section_path: List[str],
+    line_item_title: str,
+) -> str:
+    """Builds canonical hierarchical disclosure nomenclature:
+    e.g. 'C2_Balance Sheet_Assets_Non-Current Assets_Property, plant and equipment'.
+    """
+    clean_code = str(company_code or "COMPANY").strip()
+    parts: List[str] = [clean_code]
+    for seg in (section_path or []):
+        s = re.sub(r"^\s*(?:[IVX]+|\d+)\.\s*", "", str(seg).strip())
+        if s:
+            parts.append(s)
+    clean_title = re.sub(r"^\s*(?:[IVX]+|\d+)\.\s*", "", str(line_item_title or "").strip())
+    if clean_title and (not parts or parts[-1].lower() != clean_title.lower()):
+        parts.append(clean_title)
+    return "_".join(parts)
 
 
 class FinancialStatementBuilder:
     """Builds interactive, multi-entity comparative Balance Sheet & P&L matrices."""
+
+    # Canonical Step 7 Note Hierarchy Metadata (BS Notes 1..22, P&L Notes 23..30)
+    NOTE_HIERARCHY_SECTIONS: List[Dict[str, Any]] = [
+        {"statement_type": "BS", "note_number": "1", "line_item_tag": "PPE", "line_item_title": "Property, plant and equipment", "section_path": ["Balance Sheet", "Assets", "Non-Current Assets"]},
+        {"statement_type": "BS", "note_number": "2", "line_item_tag": "ROU", "line_item_title": "Right-of-use assets", "section_path": ["Balance Sheet", "Assets", "Non-Current Assets"]},
+        {"statement_type": "BS", "note_number": "3", "line_item_tag": "INTANGIBLE", "line_item_title": "Intangible assets & Goodwill", "section_path": ["Balance Sheet", "Assets", "Non-Current Assets"]},
+        {"statement_type": "BS", "note_number": "4", "line_item_tag": "INVESTMENTS", "line_item_title": "Financial assets - Investments", "section_path": ["Balance Sheet", "Assets", "Non-Current Assets"]},
+        {"statement_type": "BS", "note_number": "5", "line_item_tag": "OTHER_NCA", "line_item_title": "Other non-current assets", "section_path": ["Balance Sheet", "Assets", "Non-Current Assets"]},
+        {"statement_type": "BS", "note_number": "6", "line_item_tag": "INVENTORIES", "line_item_title": "Inventories", "section_path": ["Balance Sheet", "Assets", "Current Assets"]},
+        {"statement_type": "BS", "note_number": "7", "line_item_tag": "RECEIVABLES", "line_item_title": "Trade receivables", "section_path": ["Balance Sheet", "Assets", "Current Assets"]},
+        {"statement_type": "BS", "note_number": "8", "line_item_tag": "CASH", "line_item_title": "Cash and cash equivalents", "section_path": ["Balance Sheet", "Assets", "Current Assets"]},
+        {"statement_type": "BS", "note_number": "9", "line_item_tag": "OTHER_CA", "line_item_title": "Other current financial assets", "section_path": ["Balance Sheet", "Assets", "Current Assets"]},
+        {"statement_type": "BS", "note_number": "10", "line_item_tag": "OTHER_CURRENT", "line_item_title": "Other current assets", "section_path": ["Balance Sheet", "Assets", "Current Assets"]},
+        {"statement_type": "BS", "note_number": "11", "line_item_tag": "EQUITY_CAPITAL", "line_item_title": "Equity share capital", "section_path": ["Balance Sheet", "Equity and Liabilities", "Equity"]},
+        {"statement_type": "BS", "note_number": "12", "line_item_tag": "OTHER_EQUITY", "line_item_title": "Other equity & reserves", "section_path": ["Balance Sheet", "Equity and Liabilities", "Equity"]},
+        {"statement_type": "BS", "note_number": "13", "line_item_tag": "FCTR", "line_item_title": "Foreign currency translation reserve (FCTR)", "section_path": ["Balance Sheet", "Equity and Liabilities", "Equity"]},
+        {"statement_type": "BS", "note_number": "14", "line_item_tag": "NCI", "line_item_title": "Non-controlling interests (NCI)", "section_path": ["Balance Sheet", "Equity and Liabilities", "Equity"]},
+        {"statement_type": "BS", "note_number": "15", "line_item_tag": "NC_BORROWINGS", "line_item_title": "Borrowings", "section_path": ["Balance Sheet", "Equity and Liabilities", "Non-Current Liabilities"]},
+        {"statement_type": "BS", "note_number": "16", "line_item_tag": "NC_LEASE", "line_item_title": "Lease liabilities", "section_path": ["Balance Sheet", "Equity and Liabilities", "Non-Current Liabilities"]},
+        {"statement_type": "BS", "note_number": "17", "line_item_tag": "NC_PROVISIONS", "line_item_title": "Provisions & other liabilities", "section_path": ["Balance Sheet", "Equity and Liabilities", "Non-Current Liabilities"]},
+        {"statement_type": "BS", "note_number": "18", "line_item_tag": "C_BORROWINGS", "line_item_title": "Borrowings", "section_path": ["Balance Sheet", "Equity and Liabilities", "Current Liabilities"]},
+        {"statement_type": "BS", "note_number": "19", "line_item_tag": "PAYABLES", "line_item_title": "Trade payables", "section_path": ["Balance Sheet", "Equity and Liabilities", "Current Liabilities"]},
+        {"statement_type": "BS", "note_number": "20", "line_item_tag": "C_LEASE", "line_item_title": "Lease liabilities", "section_path": ["Balance Sheet", "Equity and Liabilities", "Current Liabilities"]},
+        {"statement_type": "BS", "note_number": "21", "line_item_tag": "C_OTHER_FL", "line_item_title": "Other financial liabilities", "section_path": ["Balance Sheet", "Equity and Liabilities", "Current Liabilities"]},
+        {"statement_type": "BS", "note_number": "22", "line_item_tag": "C_OTHER_LIAB", "line_item_title": "Other current liabilities & provisions", "section_path": ["Balance Sheet", "Equity and Liabilities", "Current Liabilities"]},
+        {"statement_type": "PL", "note_number": "23", "line_item_tag": "REV_OPS", "line_item_title": "Revenue from operations", "section_path": ["Statement of Profit and Loss", "Income"]},
+        {"statement_type": "PL", "note_number": "24", "line_item_tag": "OTHER_INC", "line_item_title": "Other income", "section_path": ["Statement of Profit and Loss", "Income"]},
+        {"statement_type": "PL", "note_number": "25", "line_item_tag": "OP_EXP", "line_item_title": "Cost of materials & operating supplies", "section_path": ["Statement of Profit and Loss", "Expenses"]},
+        {"statement_type": "PL", "note_number": "26", "line_item_tag": "EMP_EXP", "line_item_title": "Employee benefits expense", "section_path": ["Statement of Profit and Loss", "Expenses"]},
+        {"statement_type": "PL", "note_number": "27", "line_item_tag": "FIN_EXP", "line_item_title": "Finance costs", "section_path": ["Statement of Profit and Loss", "Expenses"]},
+        {"statement_type": "PL", "note_number": "28", "line_item_tag": "DEP_EXP", "line_item_title": "Depreciation and amortization expense", "section_path": ["Statement of Profit and Loss", "Expenses"]},
+        {"statement_type": "PL", "note_number": "29", "line_item_tag": "OTH_EXP", "line_item_title": "Other operating expenses", "section_path": ["Statement of Profit and Loss", "Expenses"]},
+        {"statement_type": "PL", "note_number": "30", "line_item_tag": "TAX_EXP", "line_item_title": "Tax Expense", "section_path": ["Statement of Profit and Loss"]},
+    ]
+
+    @classmethod
+    def get_note_catalog(cls) -> List[Dict[str, Any]]:
+        """Returns the full list of Step 7 Note line items with hierarchical paths."""
+        return [dict(item) for item in cls.NOTE_HIERARCHY_SECTIONS]
+
+    @classmethod
+    def get_note_catalog_map(cls) -> Dict[str, Dict[str, Any]]:
+        """Returns a lookup map keyed by line_item_tag."""
+        return {item["line_item_tag"]: dict(item) for item in cls.NOTE_HIERARCHY_SECTIONS}
 
     @classmethod
     def _sum_matching_accounts(
@@ -129,7 +194,9 @@ class FinancialStatementBuilder:
         ncl_accum = {k: 0.0 for k in all_accum_keys}
         cl_accum = {k: 0.0 for k in all_accum_keys}
 
+        note_map = cls.get_note_catalog_map()
         for title, is_header, is_total, prefixes, note, formula_tpl, tag in raw_sections:
+            note_meta = note_map.get(tag)
             row_dict = {
                 "title": title,
                 "is_header": is_header,
@@ -137,6 +204,8 @@ class FinancialStatementBuilder:
                 "note": note,
                 "formula": formula_tpl,
                 "tag": tag,
+                "statement_type": "BS",
+                "section_path": note_meta["section_path"] if note_meta else ["Balance Sheet"],
                 "values": {}
             }
 
@@ -222,7 +291,9 @@ class FinancialStatementBuilder:
         exp_accum = {k: 0.0 for k in all_accum_keys}
         tax_vals = {k: 0.0 for k in all_accum_keys}
 
+        note_map = cls.get_note_catalog_map()
         for title, is_header, is_total, prefixes, note, formula_tpl, tag in raw_sections:
+            note_meta = note_map.get(tag)
             row_dict = {
                 "title": title,
                 "is_header": is_header,
@@ -230,6 +301,8 @@ class FinancialStatementBuilder:
                 "note": note,
                 "formula": formula_tpl,
                 "tag": tag,
+                "statement_type": "PL",
+                "section_path": note_meta["section_path"] if note_meta else ["Statement of Profit and Loss"],
                 "values": {}
             }
 

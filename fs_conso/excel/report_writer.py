@@ -6,8 +6,9 @@ Guarantees:
 - Matches the official IND AS financial statement templates from Conso.xlsx.
 """
 
+import re
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
@@ -67,11 +68,15 @@ class ExcelReportWriter:
         translated_tbs: List[TranslatedTrialBalance],
         elimination_result: EliminationResult,
         consolidated_tb: ConsolidatedTrialBalance,
-        audit_log: Optional[List[Dict]] = None
+        audit_log: Optional[List[Dict]] = None,
+        note_disclosures: Optional[List[Dict[str, Any]]] = None,
     ) -> Path:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         wb = openpyxl.Workbook()
         wb.remove(wb.active)  # Remove default blank sheet
+
+        # Prepare Note Disclosure sheet tab titles before writing BS & P&L so hyperlinks resolve cleanly
+        note_sheet_map = self._assign_note_sheet_names(note_disclosures or [])
 
         # 1. Master Data Sheets
         self._write_entity_structure_sheet(wb)
@@ -91,12 +96,16 @@ class ExcelReportWriter:
         self._write_consolidated_tb_sheet(wb, consolidated_tb)
 
         # 6. Balance Sheet (100% Formulas: =SUMIF / coordinates into Consolidated_TB)
-        self._write_balance_sheet(wb, consolidated_tb)
+        self._write_balance_sheet(wb, consolidated_tb, note_sheet_map=note_sheet_map)
 
         # 7. Profit & Loss Statement (100% Formulas into Consolidated_TB)
-        self._write_profit_and_loss(wb, consolidated_tb)
+        self._write_profit_and_loss(wb, consolidated_tb, note_sheet_map=note_sheet_map)
 
-        # 8. Audit & Traceability Sheet
+        # 8. Attached IND AS Note Disclosure Tabs
+        if note_disclosures:
+            self._write_note_disclosure_sheets(wb, note_disclosures, note_sheet_map)
+
+        # 9. Audit & Traceability Sheet
         self._write_audit_sheet(wb, audit_log or [])
 
         wb.save(output_path)
@@ -489,7 +498,61 @@ class ExcelReportWriter:
 
         self._auto_fit_columns(ws)
 
-    def _write_balance_sheet(self, wb: openpyxl.Workbook, consolidated_tb: ConsolidatedTrialBalance) -> None:
+    BS_NOTE_NUMBERS: Dict[str, str] = {
+        "PPE": "1", "ROU": "2", "INTANGIBLE": "3", "GOODWILL": "3", "INVESTMENTS": "4", "OTHER_NCA": "5",
+        "INVENTORIES": "6", "RECEIVABLES": "7", "CASH": "8", "OTHER_CA": "9", "OTHER_CURRENT": "10",
+        "EQUITY_CAPITAL": "11", "OTHER_EQUITY": "12", "FCTR": "13", "NCI": "14",
+        "NC_BORROWINGS": "15", "NC_LEASE": "16", "NC_PROVISIONS": "17",
+        "C_BORROWINGS": "18", "PAYABLES": "19", "C_LEASE": "20", "C_OTHER_FL": "21", "C_OTHER_LIAB": "22",
+    }
+    PL_NOTE_ALIASES: Dict[str, tuple] = {
+        "OPERATING_REV": ("23", "REV_OPS"),
+        "OTHER_INCOME": ("24", "OTHER_INC"),
+        "EMPLOYEE_EXP": ("26", "EMP_EXP"),
+        "FINANCE_COSTS": ("27", "FIN_EXP"),
+        "DEPRECIATION": ("28", "DEP_EXP"),
+        "OTHER_EXPENSES": ("29", "OTH_EXP"),
+        "TAX_EXPENSE": ("30", "TAX_EXP"),
+    }
+
+    @staticmethod
+    def _assign_note_sheet_names(note_disclosures: List[Dict[str, Any]]) -> Dict[str, str]:
+        """Assigns unique, Excel-safe <=31 char worksheet tab names keyed by line_item_tag."""
+        mapping: Dict[str, str] = {}
+        used: set = set()
+        for item in note_disclosures:
+            tag = str(item.get("line_item_tag") or "").strip()
+            if not tag:
+                continue
+            note_num = str(item.get("note_number") or "").strip()
+            clean_tag = re.sub(r"[^A-Za-z0-9_]+", "_", tag).strip("_")
+            base = f"Note_{note_num}_{clean_tag}" if note_num else f"Note_{clean_tag}"
+            candidate = base[:31]
+            idx = 2
+            while candidate in used:
+                suffix = f"_{idx}"
+                candidate = f"{base[:31 - len(suffix)]}{suffix}"
+                idx += 1
+            used.add(candidate)
+            mapping[tag] = candidate
+        return mapping
+
+    @staticmethod
+    def _shift_formula_rows(formula_str: str, row_delta: int) -> str:
+        """Shifts A1 cell references in a formula by row_delta rows."""
+        if row_delta == 0 or not isinstance(formula_str, str):
+            return formula_str
+        def _repl(m: re.Match) -> str:
+            c_dollar, col_l, r_dollar, row_num = m.group(1), m.group(2), m.group(3), int(m.group(4))
+            return f"{c_dollar}{col_l}{r_dollar}{max(1, row_num + row_delta)}"
+        return re.sub(r"(\$?)([A-Za-z]{1,3})(\$?)(\d{1,5})", _repl, formula_str)
+
+    def _write_balance_sheet(
+        self,
+        wb: openpyxl.Workbook,
+        consolidated_tb: ConsolidatedTrialBalance,
+        note_sheet_map: Optional[Dict[str, str]] = None,
+    ) -> None:
         ws = wb.create_sheet(title="Balance_Sheet")
         ws.views.sheetView[0].showGridLines = True
 
@@ -582,10 +645,25 @@ class ExcelReportWriter:
         ]
 
         curr_row = 4
+        note_map = note_sheet_map or {}
         for title, is_header_or_tot, tag in sections:
             ws.cell(row=curr_row, column=1, value=title).font = self.font_bold if is_header_or_tot else self.font_regular
             if is_header_or_tot:
                 ws.cell(row=curr_row, column=1).fill = self.fill_subtle
+
+            # Populate Note reference column (Col 2) with optional internal hyperlink to Note sheet
+            note_num = self.BS_NOTE_NUMBERS.get(tag or "", "")
+            if note_num:
+                note_cell = ws.cell(row=curr_row, column=2, value=int(note_num) if note_num.isdigit() else note_num)
+                note_cell.alignment = Alignment(horizontal="center", vertical="center")
+                target_sheet = note_map.get(tag or "")
+                if not target_sheet and tag == "GOODWILL":
+                    target_sheet = note_map.get("INTANGIBLE")
+                if target_sheet:
+                    note_cell.hyperlink = f"#'{target_sheet}'!A1"
+                    note_cell.font = Font(name="Calibri", size=11, bold=True, color=self.kpmg_blue, underline="single")
+                else:
+                    note_cell.font = self.font_regular
 
             if tag:
                 # 1. Fill Entity and Elimination columns
@@ -669,7 +747,12 @@ class ExcelReportWriter:
 
         self._auto_fit_columns(ws)
 
-    def _write_profit_and_loss(self, wb: openpyxl.Workbook, consolidated_tb: ConsolidatedTrialBalance) -> None:
+    def _write_profit_and_loss(
+        self,
+        wb: openpyxl.Workbook,
+        consolidated_tb: ConsolidatedTrialBalance,
+        note_sheet_map: Optional[Dict[str, str]] = None,
+    ) -> None:
         ws = wb.create_sheet(title="Profit_and_Loss")
         ws.views.sheetView[0].showGridLines = True
 
@@ -737,10 +820,22 @@ class ExcelReportWriter:
         ]
 
         curr_row = 4
+        note_map = note_sheet_map or {}
         for title, tag, is_tot in pl_rows:
             ws.cell(row=curr_row, column=1, value=title).font = self.font_bold if is_tot else self.font_regular
             if is_tot:
                 ws.cell(row=curr_row, column=1).fill = self.fill_subtle
+
+            if tag and tag in self.PL_NOTE_ALIASES:
+                note_num, canonical_tag = self.PL_NOTE_ALIASES[tag]
+                note_cell = ws.cell(row=curr_row, column=2, value=int(note_num) if note_num.isdigit() else note_num)
+                note_cell.alignment = Alignment(horizontal="center", vertical="center")
+                target_sheet = note_map.get(canonical_tag) or note_map.get(tag)
+                if target_sheet:
+                    note_cell.hyperlink = f"#'{target_sheet}'!A1"
+                    note_cell.font = Font(name="Calibri", size=11, bold=True, color=self.kpmg_blue, underline="single")
+                else:
+                    note_cell.font = self.font_regular
 
             if tag:
                 # 1. Fill Entity and Elimination columns
@@ -848,6 +943,113 @@ class ExcelReportWriter:
             curr_row += 1
 
         self._auto_fit_columns(ws)
+
+    def _populate_note_worksheet(
+        self,
+        ws: openpyxl.worksheet.worksheet.Worksheet,
+        disclosure: Dict[str, Any],
+        row_offset: int = 0,
+    ) -> None:
+        """Populates an openpyxl worksheet with a Note disclosure grid, merges, styles, and live formulas."""
+        ws.views.sheetView[0].showGridLines = True
+        rows = disclosure.get("rows") or []
+        merges = disclosure.get("merges") or []
+        max_cols = max((len(r) for r in rows), default=1)
+        nomenclature = str(disclosure.get("nomenclature") or disclosure.get("line_item_title") or "Note Disclosure")
+
+        if row_offset >= 2:
+            last_col_letter = get_column_letter(max(1, max_cols))
+            ws.merge_cells(f"A1:{last_col_letter}1")
+            ws["A1"] = escape_csv_formula_injection(nomenclature)
+            ws["A1"].font = self.font_title
+            ws["A1"].fill = self.fill_navy
+            ws["A1"].alignment = Alignment(horizontal="left", vertical="center")
+            ws.row_dimensions[1].height = 28
+
+        for r_idx, row in enumerate(rows):
+            excel_r = r_idx + 1 + row_offset
+            for c_idx, cell_dict in enumerate(row):
+                excel_c = c_idx + 1
+                if hasattr(cell_dict, "model_dump"):
+                    cell_dict = cell_dict.model_dump()
+                val = cell_dict.get("value")
+                dtype = cell_dict.get("data_type", "blank")
+                is_hdr = bool(cell_dict.get("is_header", False))
+                is_tot = bool(cell_dict.get("is_total", False))
+                is_bold = bool(cell_dict.get("bold", is_hdr or is_tot))
+                align = cell_dict.get("align", "left")
+                num_fmt = cell_dict.get("number_format") or "#,##0.00"
+
+                cell = ws.cell(row=excel_r, column=excel_c)
+                if dtype == "formula" and isinstance(val, str) and val.strip().startswith("="):
+                    cell.value = self._shift_formula_rows(val.strip(), row_offset)
+                    cell.number_format = num_fmt
+                    cell.font = self.font_bold if is_tot else self.font_formula
+                    cell.alignment = Alignment(horizontal="right", vertical="center")
+                elif dtype == "number" and val not in (None, ""):
+                    try:
+                        cell.value = float(val)
+                    except (TypeError, ValueError):
+                        cell.value = escape_csv_formula_injection(str(val))
+                    cell.number_format = num_fmt
+                    cell.font = self.font_bold if is_bold else self.font_regular
+                    cell.alignment = Alignment(horizontal="right" if align == "left" else align, vertical="center")
+                elif val not in (None, ""):
+                    cell.value = escape_csv_formula_injection(str(val))
+                    cell.font = self.font_header if is_hdr else (self.font_bold if is_bold else self.font_regular)
+                    cell.alignment = Alignment(horizontal=align if align in ("left", "center", "right") else ("center" if is_hdr else "left"), vertical="center", wrap_text=is_hdr)
+
+                if is_hdr:
+                    cell.fill = self.fill_blue
+                    cell.font = self.font_header
+                elif is_tot:
+                    cell.fill = self.fill_subtle
+                    cell.border = self.double_bottom_border
+                else:
+                    cell.border = self.thin_border
+
+        for m in merges:
+            if hasattr(m, "model_dump"):
+                m = m.model_dump()
+            try:
+                sr = int(m["start_row"]) + 1 + row_offset
+                sc = int(m["start_col"]) + 1
+                er = int(m["end_row"]) + 1 + row_offset
+                ec = int(m["end_col"]) + 1
+                if (er > sr or ec > sc) and sr >= 1 and sc >= 1:
+                    ws.merge_cells(start_row=sr, start_column=sc, end_row=er, end_column=ec)
+            except Exception:
+                continue
+
+        self._auto_fit_columns(ws)
+
+    def _write_note_disclosure_sheets(
+        self,
+        wb: openpyxl.Workbook,
+        note_disclosures: List[Dict[str, Any]],
+        note_sheet_map: Dict[str, str],
+    ) -> None:
+        """Writes each attached IND AS Note disclosure as its own formatted worksheet tab."""
+        for disc in note_disclosures:
+            tag = str(disc.get("line_item_tag") or "").strip()
+            sheet_title = note_sheet_map.get(tag)
+            if not sheet_title:
+                continue
+            ws = wb.create_sheet(title=sheet_title)
+            self._populate_note_worksheet(ws, disc, row_offset=2)
+
+    def write_single_note_workbook(self, output_path: Path, disclosure: Dict[str, Any]) -> Path:
+        """Exports a single Note disclosure to a standalone .xlsx file preserving exact grid coordinates & formulas."""
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        note_num = str(disclosure.get("note_number") or "").strip()
+        title_base = f"Note_{note_num}" if note_num else "Note_Disclosure"
+        ws.title = title_base[:31]
+        self._populate_note_worksheet(ws, disclosure, row_offset=0)
+        wb.save(output_path)
+        wb.close()
+        return output_path
 
     def _auto_fit_columns(self, ws: openpyxl.worksheet.worksheet.Worksheet) -> None:
         for col in ws.columns:

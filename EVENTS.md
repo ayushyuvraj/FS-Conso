@@ -6,6 +6,29 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-02 00:08] Milestone: Step 7 IND AS Note Disclosures, Hybrid Ingestion & Reusable Company Report Formats
+- **Branch**: `feature/profile-v2`
+- **Architecture & Domain Models (`fs_conso/models/disclosure.py`, `fs_conso/core/statement_builder.py`, `fs_conso/core/disclosure_manager.py`, `fs_conso/agent/state.py`)**:
+  1. **Split Format vs. Run Lifecycle**: Company Profiles store reusable Note disclosure templates (`inputs/workspaces/<company_id>/disclosures/<TAG>.json` with headers, merged cells, widths, and formulas, stripped of run-specific numeric inputs), while `ConsolidationState.note_disclosures` persists each run's filled numbers and formula overrides. Future runs for a company automatically inherit attached Company Profile formats.
+  2. **Canonical Hierarchical Nomenclature**: `build_disclosure_nomenclature()` generates unambiguous identifiers such as `C2_Balance Sheet_Assets_Non-Current Assets_Property, plant and equipment` (disambiguating duplicate titles like Non-Current vs. Current `Borrowings` across BS Notes `1..22` and P&L Notes `23..30`).
+  3. **Cross-Company Format Reuse**: `DisclosureManager.copy_disclosure()` clones templates (and optionally values) across companies under the target company's canonical nomenclature.
+- **Hybrid Ingestion & Safe Formula Engine (`fs_conso/core/note_ingestor.py`)**:
+  1. **Deterministic First, Multimodal AI Escalation**:
+     - `.xlsx` / `.xlsm` / `.xls` / `.csv`: Deterministic parsing via `openpyxl` / `csv.Sniffer` / `pandas`, preserving merged cell ranges, Excel formulas, number formats, styles, and multi-sheet selection.
+     - `.pdf`: Attempts deterministic table extraction via `pdfplumber` for clean digital PDFs and routes scanned, low-text, or complex multi-header PDFs to Gemini Multimodal (`gemini-2.5-flash`).
+     - `.png` / `.jpg` / `.jpeg` / `.webp`: Validated via `Pillow` and reconstructed via Gemini Multimodal Vision (`GEMINI_AI`), logging token usage to `AgentNodeTrace`.
+  2. **Format-Only Mode & Security**: Supports `"keep_numbers"` vs `"format_only"` (clears numeric body cells while retaining headers, year labels, particulars, and formulas). Includes sandboxed AST/shunting-yard formula evaluation (`SUM`, `AVERAGE`, `MIN`, `MAX`, `ABS`, `ROUND`, arithmetic, circular-ref guard, zero `eval()`) and neutralizes dangerous formulas (`CMD`, `EXEC`, `HYPERLINK`, `WEBSERVICE`, `IMPORTXML`).
+- **Excel Export & FastAPI Endpoints (`fs_conso/excel/report_writer.py`, `fs_conso/agent/nodes.py`, `fs_conso/web/app.py`)**:
+  1. **Consolidated Workbook Note Tabs & Hyperlinks**: `ExcelReportWriter` populates Column 2 (`Note`) on `Balance_Sheet` & `Profit_and_Loss` with clickable internal hyperlinks (`#'Note_1_PPE'!A1`), writes each attached Note as a dedicated formatted worksheet tab with row-shifted formulas, and preserves `StrictTeacherAuditor` 25/25 formula integrity.
+  2. **Standalone Note Export & APIs**: Added `/api/step7/notes`, `/api/step7/notes/{tag}`, `/ingest`, `/save`, `/copy-from-company`, `/export-xlsx`, `/api/disclosures/catalog`, and `/api/companies/{company_id}/disclosures*` endpoints with path-traversal containment and finalized-run `403` locks.
+- **Luxury UI & Company Profile Integration (`index.html`, `style.css`, `app.js`)**:
+  1. **Step 7 Interactive Note Pills & Workspace**: Added status-aware Note pills (`UNCONFIGURED`, `TEMPLATE_ATTACHED`, `FILLED`), Apple-tier frosted Note Disclosure Workspace modal, Ingest / Copy From Company / Inbuilt Excel Spreadsheet View with `fx` formula bar, merged header rendering, live client-side formula recalculation, and Live BS/P&L Reconciliation Pill.
+  2. **Company Profile Report Formats**: Added subtle 3rd ghost action icon (`Report Formats & Note Disclosures`) + expanded tray summary link opening `#company-disclosures-drawer`.
+- **Verification & Live Chrome E2E**:
+  - `pytest tests/test_step7_note_disclosures.py -v`: **8 passed**; targeted 51-test Step 7/audit/company/security regression: **51 passed**; remaining 40-test Step 2–4/registry/validator suite: **40 passed**.
+  - `node --check fs_conso/web/static/js/app.js`: Passed (exit code 0).
+  - Live Chrome E2E verification caught & resolved 3 polish issues (active `.note-ws-tab` hover contrast, active tab icon cyan tint, and off-screen drawer shadow suppression), verified Excel ingestion, merged headers, live formula recalculation (`B3` -> `F5`), saving, cross-company catalog, and Company Profile Report Formats drawer with zero app JS console errors.
+
 ### [2026-12-01 23:05] Milestone: Step 7 "Finish" Read-Only Lock & Cross-Step UI/UX Morph Unification
 - **Branch**: `feature/profile-v2`
 - **Step 7 Finish Read-Only Lock (`is_finalized = True`)**:

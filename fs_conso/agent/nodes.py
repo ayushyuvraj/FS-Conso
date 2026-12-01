@@ -864,6 +864,18 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
     fx_table = load_fx_rates_for_company(state.company_id, state.period)
     writer = ExcelReportWriter(coa, hierarchy, fx_table)
 
+    # Merge Company Profile reusable Note templates with run-level filled Note data
+    from fs_conso.core.disclosure_manager import disclosure_manager
+    merged_disclosures = []
+    seen_tags = set()
+    for tag, run_disc in (state.note_disclosures or {}).items():
+        if isinstance(run_disc, dict) and run_disc.get("rows"):
+            merged_disclosures.append(run_disc)
+            seen_tags.add(tag)
+    for tpl in disclosure_manager.list_company_disclosures(state.company_id):
+        if tpl.line_item_tag not in seen_tags and tpl.rows:
+            merged_disclosures.append(tpl.model_dump(mode="json"))
+
     out_file = config.outputs_dir / "Consolidated_Financial_Statements.xlsx"
     writer.write_workbook(
         output_path=out_file,
@@ -871,7 +883,8 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
         translated_tbs=state.translated_tbs,
         elimination_result=state.elimination_result,
         consolidated_tb=state.consolidated_tb,
-        audit_log=state.audit_trail
+        audit_log=state.audit_trail,
+        note_disclosures=merged_disclosures,
     )
 
     state.output_excel_path = str(out_file)

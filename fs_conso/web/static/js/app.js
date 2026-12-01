@@ -1886,9 +1886,17 @@ function renderCompanyTableBody() {
                     ${formatDateTime(comp.updated_at || comp.created_at)}
                 </td>
 
-                <!-- 1-Click Icon Actions (Pencil & Trash Icons - Ghost Style) -->
+                <!-- 1-Click Icon Actions (Report Formats, Pencil & Trash Icons - Ghost Style) -->
                 <td class="px-3 py-2 text-right whitespace-nowrap" onclick="event.stopPropagation()">
                     <div class="inline-flex items-center space-x-1">
+                        <button onclick="openCompanyDisclosuresDrawer('${escapeHtml(comp.company_id)}')"
+                            class="relative w-7 h-7 rounded text-slate-400 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile"
+                            title="Report Formats & Note Disclosures (${comp.disclosure_count || 0} saved)">
+                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                            </svg>
+                            ${(comp.disclosure_count || 0) > 0 ? `<span class="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-kpmg-blue text-white font-mono text-[9px] font-bold flex items-center justify-center leading-none">${comp.disclosure_count}</span>` : ''}
+                        </button>
                         <button onclick="openEditProfileModal('${escapeHtml(comp.company_id)}')"
                             class="w-7 h-7 rounded text-slate-400 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile"
                             title="Edit Profile & Base COA">
@@ -1919,6 +1927,10 @@ function renderCompanyTableBody() {
                                 <span>Functional Base: <strong class="font-mono text-kpmg-blue">${escapeHtml(comp.reporting_currency)}</strong></span>
                                 <span class="text-slate-300">•</span>
                                 <span>COA File: <strong class="font-mono text-slate-700">${escapeHtml(coaFile)}</strong> (${coaAccounts} accounts${comp.coa_uploaded_at ? ` • ${escapeHtml(comp.coa_uploaded_at)}` : ''})</span>
+                                <span class="text-slate-300">•</span>
+                                <button type="button" onclick="event.stopPropagation(); openCompanyDisclosuresDrawer('${escapeHtml(comp.company_id)}')" class="text-kpmg-blue hover:text-kpmg-navy font-semibold hover:underline cursor-pointer">
+                                    Report Formats: <strong class="font-mono">${comp.disclosure_count || 0}</strong> saved &rarr;
+                                </button>
                             </div>
                             <div class="text-[11px] text-slate-500 font-mono flex items-center space-x-3">
                                 <span>Created: <strong class="text-slate-700">${formatDateTime(comp.created_at)}</strong></span>
@@ -7103,6 +7115,7 @@ function toggleEntityCollapse() {
 // ============================================================================
 let statementsData = null;
 let currentStatementTab = 'BS';
+let step7NotesStatusMap = {};
 
 function switchStatementTab(tab) {
     if (typeof hideFormula === 'function') hideFormula();
@@ -7111,14 +7124,35 @@ function switchStatementTab(tab) {
     if (el) renderStep7(el);
 }
 
+async function refreshStep7NotesStatusMap() {
+    try {
+        const res = await fetch("/api/step7/notes");
+        const data = await res.json();
+        if (data && data.success && Array.isArray(data.notes)) {
+            const nextMap = {};
+            data.notes.forEach(n => {
+                nextMap[n.line_item_tag] = n;
+            });
+            step7NotesStatusMap = nextMap;
+        }
+    } catch (err) {
+        console.warn("Could not load Step 7 note status map:", err);
+    }
+}
+
 async function renderStep7(el) {
     if (!statementsData) {
         try {
-            const res = await fetch("/api/financial-statements");
+            const [res] = await Promise.all([
+                fetch("/api/financial-statements"),
+                refreshStep7NotesStatusMap()
+            ]);
             statementsData = await res.json();
         } catch (err) {
             console.error("Failed to load statements:", err);
         }
+    } else {
+        await refreshStep7NotesStatusMap();
     }
 
     if (!statementsData || !statementsData.success) {
@@ -7222,7 +7256,27 @@ async function renderStep7(el) {
             </td>
         `;
 
-        const noteCell = `<td class="col-pinned-note text-center font-mono text-[11px] text-gray-500 border-r border-slate-100 bg-white" style="position: sticky; left: 260px; width: 60px; min-width: 60px; max-width: 60px; z-index: 20;">${escapeHtml(r.note || '')}</td>`;
+        let noteCellInner = '';
+        if (r.note && r.tag) {
+            const nMeta = step7NotesStatusMap[r.tag];
+            const nStatus = nMeta ? nMeta.status : 'UNCONFIGURED';
+            const pillClass = nStatus === 'FILLED' ? 'is-filled' : (nStatus === 'TEMPLATE_ATTACHED' ? 'is-template' : 'is-unconfigured');
+            const tooltip = nMeta
+                ? `${nMeta.nomenclature} (${nStatus === 'FILLED' ? 'Values Filled' : (nStatus === 'TEMPLATE_ATTACHED' ? 'Company Format Attached' : 'Click to Ingest or Copy Format')})`
+                : `Click to attach Note ${r.note} disclosure`;
+            noteCellInner = `
+                <button type="button"
+                    onclick="openNoteWorkspace('${escapeHtml(r.tag)}', '${escapeHtml(r.note)}', '${escapeHtml(r.title)}')"
+                    class="note-pill-btn ${pillClass}"
+                    title="${escapeHtml(tooltip)}">
+                    <span class="note-status-dot"></span>
+                    <span>${escapeHtml(r.note)}</span>
+                </button>
+            `;
+        } else {
+            noteCellInner = escapeHtml(r.note || '');
+        }
+        const noteCell = `<td class="col-pinned-note text-center font-mono text-[11px] text-gray-500 border-r border-slate-100 bg-white" style="position: sticky; left: 260px; width: 60px; min-width: 60px; max-width: 60px; z-index: 20;">${noteCellInner}</td>`;
 
         let valCells = "";
         if (isSingleEntityView) {
@@ -8905,10 +8959,12 @@ function closeAllDrawers() {
     const sDrawer = document.getElementById("settings-drawer");
     const hDrawer = document.getElementById("hitl-drawer");
     const tDrawer = document.getElementById("telemetry-drawer");
+    const dDrawer = document.getElementById("company-disclosures-drawer");
     const backdrop = document.getElementById("drawer-backdrop");
     if (sDrawer) sDrawer.classList.add("translate-x-full");
     if (hDrawer) hDrawer.classList.add("translate-x-full");
     if (tDrawer) tDrawer.classList.add("translate-x-full");
+    if (dDrawer) dDrawer.classList.add("translate-x-full");
     if (backdrop) backdrop.classList.add("hidden");
 }
 
@@ -9252,3 +9308,1284 @@ function initDialogAndDrawerResizers() {
         });
     });
 }
+
+// ============================================================================
+// STEP 7 NOTE DISCLOSURES, INBUILT EXCEL GRID & COMPANY REPORT FORMATS
+// ============================================================================
+
+let noteWsState = {
+    contextMode: "RUN", // "RUN" | "COMPANY_TEMPLATE"
+    companyId: null,
+    companyCode: "",
+    lineItemTag: "",
+    noteNumber: "",
+    lineItemTitle: "",
+    nomenclature: "",
+    rows: [],
+    merges: [],
+    colWidths: [],
+    totalCellRef: null,
+    statementValue: null,
+    sourceType: "MANUAL",
+    sourceFilename: null,
+    extractionMethod: "MANUAL",
+    copiedFrom: null,
+    isFinalized: false,
+    selectedCell: { r: 0, c: 0 },
+    editingCell: null,
+    dirty: false,
+    activePanel: "GRID", // "INGEST" | "COPY" | "GRID"
+    pendingFile: null,
+    availableSheets: [],
+    selectedSheet: null,
+    copyCatalog: [],
+    noteCatalog: []
+};
+
+let activeDisclosuresDrawerCompanyId = null;
+
+function _colIdxToLetter(idx) {
+    let n = idx + 1;
+    let str = "";
+    while (n > 0) {
+        const rem = (n - 1) % 26;
+        str = String.fromCharCode(65 + rem) + str;
+        n = Math.floor((n - 1) / 26);
+    }
+    return str;
+}
+
+function _letterToColIdx(letters) {
+    let col = 0;
+    const up = String(letters || "").toUpperCase();
+    for (let i = 0; i < up.length; i++) {
+        col = col * 26 + (up.charCodeAt(i) - 64);
+    }
+    return col - 1;
+}
+
+function _parseA1Ref(ref) {
+    const m = String(ref || "").trim().match(/^\$?([A-Za-z]{1,3})\$?(\d{1,5})$/);
+    if (!m) return null;
+    const c = _letterToColIdx(m[1]);
+    const r = parseInt(m[2], 10) - 1;
+    if (r < 0 || c < 0) return null;
+    return { r, c };
+}
+
+function _toA1Ref(r, c) {
+    return `${_colIdxToLetter(c)}${r + 1}`;
+}
+
+function _parseClientNumeric(raw) {
+    if (raw === null || raw === undefined || typeof raw === "boolean") return null;
+    if (typeof raw === "number") return isNaN(raw) ? null : raw;
+    let s = String(raw).trim();
+    if (!s || ["-", "—", "–", "nil", "NIL", "N/A", "n/a"].includes(s)) return null;
+    if (s.startsWith("=")) return null;
+    let neg = false;
+    if (s.startsWith("(") && s.endsWith(")")) {
+        neg = true;
+        s = s.slice(1, -1).trim();
+    }
+    s = s.replace(/[₹$€£¥,\s]/g, "");
+    if (s.endsWith("-")) {
+        neg = true;
+        s = s.slice(0, -1).trim();
+    }
+    if (!/^[+-]?\d+(\.\d+)?$/.test(s)) return null;
+    const v = parseFloat(s);
+    if (isNaN(v)) return null;
+    return neg ? -v : v;
+}
+
+function evaluateClientGridFormulas(rows) {
+    const numRows = rows.length;
+    if (!numRows) return rows;
+    const numCols = Math.max(...rows.map(r => r.length), 1);
+    rows.forEach(r => {
+        while (r.length < numCols) {
+            r.push({ value: null, computed_value: null, data_type: "blank", is_header: false, is_total: false, bold: false, align: "left" });
+        }
+    });
+
+    const cache = new Map();
+    const visiting = new Set();
+
+    function getVal(r, c) {
+        if (r < 0 || c < 0 || r >= numRows || c >= numCols) return 0;
+        const key = `${r}:${c}`;
+        if (cache.has(key)) return cache.get(key) ?? 0;
+        if (visiting.has(key)) return 0;
+        const cell = rows[r][c];
+        if (cell.data_type === "number" || typeof cell.value === "number") {
+            const num = _parseClientNumeric(cell.value) ?? 0;
+            cell.computed_value = Math.round(num * 100) / 100;
+            cache.set(key, num);
+            return num;
+        }
+        if (typeof cell.value === "string" && cell.value.trim().startsWith("=")) {
+            visiting.add(key);
+            const val = evalFormula(cell.value.trim());
+            visiting.delete(key);
+            cell.computed_value = val !== null ? Math.round(val * 100) / 100 : null;
+            cache.set(key, val);
+            return val ?? 0;
+        }
+        const n = _parseClientNumeric(cell.value);
+        if (n !== null) {
+            cache.set(key, n);
+            return n;
+        }
+        cache.set(key, 0);
+        return 0;
+    }
+
+    function expandRange(a1, a2) {
+        const p1 = _parseA1Ref(a1);
+        const p2 = _parseA1Ref(a2);
+        if (!p1 || !p2) return [];
+        const r1 = Math.min(p1.r, p2.r), r2 = Math.max(p1.r, p2.r);
+        const c1 = Math.min(p1.c, p2.c), c2 = Math.max(p1.c, p2.c);
+        const vals = [];
+        for (let rr = r1; rr <= r2; rr++) {
+            for (let cc = c1; cc <= c2; cc++) {
+                if (rr >= numRows || cc >= numCols) continue;
+                const cell = rows[rr][cc];
+                if (cell.data_type === "number" || cell.data_type === "formula" || _parseClientNumeric(cell.value) !== null) {
+                    vals.push(getVal(rr, cc));
+                }
+            }
+        }
+        return vals;
+    }
+
+    function evalSafeArithmetic(exprStr) {
+        const resolved = String(exprStr).replace(/\$?[A-Za-z]{1,3}\$?\d{1,5}/g, m => {
+            const p = _parseA1Ref(m);
+            return p ? String(getVal(p.r, p.c)) : m;
+        });
+        if (!/^[0-9eE.+\-*/()\s]+$/.test(resolved)) return null;
+        try {
+            // Tokenized shunting-yard parser (no eval)
+            const tokens = resolved.match(/(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[+\-*/()])/g);
+            if (!tokens) return null;
+            const output = [];
+            const ops = [];
+            const prec = { "+": 1, "-": 1, "*": 2, "/": 2, "u-": 3 };
+            let prevType = "op";
+            for (const tok of tokens) {
+                if (/^\d/.test(tok)) {
+                    output.push(parseFloat(tok));
+                    prevType = "num";
+                } else if (tok === "(") {
+                    ops.push(tok);
+                    prevType = "op";
+                } else if (tok === ")") {
+                    while (ops.length && ops[ops.length - 1] !== "(") output.push(ops.pop());
+                    ops.pop();
+                    prevType = "num";
+                } else {
+                    let op = tok;
+                    if (op === "-" && prevType === "op") op = "u-";
+                    else if (op === "+" && prevType === "op") continue;
+                    while (ops.length && ops[ops.length - 1] !== "(" && prec[ops[ops.length - 1]] >= prec[op]) {
+                        output.push(ops.pop());
+                    }
+                    ops.push(op);
+                    prevType = "op";
+                }
+            }
+            while (ops.length) output.push(ops.pop());
+            const stack = [];
+            for (const item of output) {
+                if (typeof item === "number") stack.push(item);
+                else if (item === "u-") stack.push(-(stack.pop() || 0));
+                else {
+                    const b = stack.pop() ?? 0;
+                    const a = stack.pop() ?? 0;
+                    if (item === "+") stack.push(a + b);
+                    else if (item === "-") stack.push(a - b);
+                    else if (item === "*") stack.push(a * b);
+                    else if (item === "/") stack.push(Math.abs(b) > 1e-12 ? a / b : 0);
+                }
+            }
+            return stack.length === 1 && isFinite(stack[0]) ? stack[0] : null;
+        } catch {
+            return null;
+        }
+    }
+
+    function evalFormula(f) {
+        let expr = f.slice(1).trim();
+        const fnRe = /\b(SUM|AVERAGE|AVG|MIN|MAX|ABS|ROUND|COUNT|COUNTA)\(([^()]*)\)/i;
+        for (let iter = 0; iter < 30; iter++) {
+            const m = fnRe.exec(expr);
+            if (!m) break;
+            const fn = m[1].toUpperCase();
+            const vals = [];
+            m[2].split(",").forEach(part => {
+                const a = part.trim();
+                if (!a) return;
+                if (a.includes(":")) {
+                    const [s1, s2] = a.split(":", 2);
+                    vals.push(...expandRange(s1, s2));
+                } else {
+                    const p = _parseA1Ref(a);
+                    if (p) vals.push(getVal(p.r, p.c));
+                    else {
+                        const sub = evalSafeArithmetic(a);
+                        if (sub !== null) vals.push(sub);
+                    }
+                }
+            });
+            let res = 0;
+            if (fn === "SUM") res = vals.reduce((a, b) => a + b, 0);
+            else if (fn === "AVERAGE" || fn === "AVG") res = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
+            else if (fn === "MIN") res = vals.length ? Math.min(...vals) : 0;
+            else if (fn === "MAX") res = vals.length ? Math.max(...vals) : 0;
+            else if (fn === "COUNT" || fn === "COUNTA") res = vals.length;
+            else if (fn === "ABS") res = vals.length ? Math.abs(vals[0]) : 0;
+            else if (fn === "ROUND") res = vals.length >= 2 ? Number(vals[0].toFixed(Math.max(0, Math.round(vals[1])))) : (vals.length ? Number(vals[0].toFixed(2)) : 0);
+            expr = expr.slice(0, m.index) + `(${res})` + expr.slice(m.index + m[0].length);
+        }
+        return evalSafeArithmetic(expr);
+    }
+
+    for (let r = 0; r < numRows; r++) {
+        for (let c = 0; c < numCols; c++) {
+            const cell = rows[r][c];
+            if (typeof cell.value === "string" && cell.value.trim().startsWith("=")) {
+                cell.data_type = "formula";
+                const v = getVal(r, c);
+                cell.computed_value = Math.round(v * 100) / 100;
+            } else if (cell.data_type === "number") {
+                const n = _parseClientNumeric(cell.value);
+                cell.computed_value = n !== null ? Math.round(n * 100) / 100 : null;
+            }
+        }
+    }
+    return rows;
+}
+
+async function openNoteWorkspace(lineItemTag, noteNumber, lineItemTitle, options = {}) {
+    const modal = document.getElementById("modal-note-workspace");
+    if (!modal) return;
+
+    const contextMode = options.contextMode || "RUN";
+    const companyId = options.companyId || null;
+
+    noteWsState.contextMode = contextMode;
+    noteWsState.companyId = companyId;
+    noteWsState.lineItemTag = lineItemTag;
+    noteWsState.noteNumber = noteNumber || "";
+    noteWsState.lineItemTitle = lineItemTitle || "";
+    noteWsState.pendingFile = null;
+    noteWsState.availableSheets = [];
+    noteWsState.selectedSheet = null;
+    noteWsState.editingCell = null;
+    noteWsState.dirty = false;
+    noteWsState.selectedCell = { r: 0, c: 0 };
+
+    const statusEl = document.getElementById("note-ingest-status");
+    if (statusEl) { statusEl.classList.add("hidden"); statusEl.innerHTML = ""; }
+    const sheetRow = document.getElementById("note-ingest-sheet-row");
+    if (sheetRow) sheetRow.classList.add("hidden");
+    const fileLabel = document.getElementById("note-ingest-file-label");
+    if (fileLabel) fileLabel.textContent = "Drop Excel, CSV, PDF, or Image here, or click to browse";
+    const fileInput = document.getElementById("note-ingest-file-input");
+    if (fileInput) fileInput.value = "";
+
+    modal.classList.remove("hidden");
+
+    try {
+        if (contextMode === "COMPANY_TEMPLATE" && companyId) {
+            const res = await fetch(`/api/companies/${encodeURIComponent(companyId)}/disclosures/${encodeURIComponent(lineItemTag)}`);
+            if (res.ok) {
+                const data = await res.json();
+                const d = data.disclosure;
+                _hydrateNoteWorkspaceState({
+                    ...d,
+                    statement_value: null,
+                    is_finalized: false,
+                    has_company_template: true
+                });
+            } else {
+                const listRes = await fetch(`/api/companies/${encodeURIComponent(companyId)}/disclosures`);
+                const listData = await listRes.json();
+                const meta = (listData.note_catalog || []).find(n => n.line_item_tag === lineItemTag) || {};
+                const code = listData.company_code || companyId.toUpperCase();
+                _hydrateNoteWorkspaceState({
+                    company_id: companyId,
+                    company_code: code,
+                    line_item_tag: lineItemTag,
+                    note_number: noteNumber || meta.note_number || "",
+                    line_item_title: lineItemTitle || meta.line_item_title || lineItemTag,
+                    nomenclature: `${code}_${(meta.section_path || []).join("_")}_${meta.line_item_title || lineItemTitle}`,
+                    rows: [],
+                    merges: [],
+                    col_widths: [],
+                    is_finalized: false
+                });
+            }
+        } else {
+            const res = await fetch(`/api/step7/notes/${encodeURIComponent(lineItemTag)}`);
+            const data = await res.json();
+            _hydrateNoteWorkspaceState(data);
+        }
+    } catch (err) {
+        console.error("Failed to open Note workspace:", err);
+    }
+}
+
+function _hydrateNoteWorkspaceState(data) {
+    noteWsState.companyId = data.company_id || noteWsState.companyId;
+    noteWsState.companyCode = data.company_code || "";
+    noteWsState.lineItemTag = data.line_item_tag || noteWsState.lineItemTag;
+    noteWsState.noteNumber = data.note_number || noteWsState.noteNumber;
+    noteWsState.lineItemTitle = data.line_item_title || noteWsState.lineItemTitle;
+    noteWsState.nomenclature = data.nomenclature || "";
+    noteWsState.rows = Array.isArray(data.rows) ? data.rows : [];
+    noteWsState.merges = Array.isArray(data.merges) ? data.merges : [];
+    noteWsState.colWidths = Array.isArray(data.col_widths) ? data.col_widths : [];
+    noteWsState.totalCellRef = data.total_cell_ref || null;
+    noteWsState.statementValue = (data.statement_value !== undefined) ? data.statement_value : null;
+    noteWsState.sourceType = data.source_type || "MANUAL";
+    noteWsState.sourceFilename = data.source_filename || null;
+    noteWsState.extractionMethod = data.extraction_method || "MANUAL";
+    noteWsState.copiedFrom = data.copied_from || null;
+    noteWsState.isFinalized = Boolean(data.is_finalized) && noteWsState.contextMode === "RUN";
+
+    if (noteWsState.rows.length > 0) {
+        evaluateClientGridFormulas(noteWsState.rows);
+    }
+
+    document.getElementById("note-ws-badge").textContent = noteWsState.noteNumber ? `Note ${noteWsState.noteNumber}` : "Note";
+    document.getElementById("note-ws-title").textContent = noteWsState.lineItemTitle || noteWsState.lineItemTag;
+    document.getElementById("note-ws-nomenclature").textContent = noteWsState.nomenclature || "—";
+    document.getElementById("note-ws-company-lbl").textContent = noteWsState.companyCode || "Company Profile";
+
+    const methodPill = document.getElementById("note-ws-method-pill");
+    if (noteWsState.rows.length > 0) {
+        const engineLbl = noteWsState.extractionMethod === "GEMINI_AI" ? "Gemini Multimodal" : (noteWsState.extractionMethod === "DETERMINISTIC" ? "Deterministic" : "Manual Grid");
+        methodPill.textContent = `${noteWsState.sourceType} • ${engineLbl}`;
+        methodPill.classList.remove("hidden");
+    } else {
+        methodPill.classList.add("hidden");
+    }
+
+    const chkSaveTpl = document.getElementById("chk-note-save-template");
+    if (chkSaveTpl) {
+        chkSaveTpl.checked = true;
+        chkSaveTpl.disabled = (noteWsState.contextMode === "COMPANY_TEMPLATE");
+    }
+
+    const saveBtn = document.getElementById("btn-save-note-workspace");
+    const saveLbl = document.getElementById("btn-save-note-label");
+    if (saveBtn && saveLbl) {
+        if (noteWsState.isFinalized) {
+            saveBtn.disabled = true;
+            saveBtn.classList.add("opacity-50", "cursor-not-allowed");
+            saveLbl.textContent = "Run Finalized (Locked)";
+        } else {
+            saveBtn.disabled = false;
+            saveBtn.classList.remove("opacity-50", "cursor-not-allowed");
+            saveLbl.textContent = noteWsState.contextMode === "COMPANY_TEMPLATE" ? "Save Format Template" : "Save Note & Format";
+        }
+    }
+
+    _updateNoteReconciliationBanner();
+    _updateDirtyIndicator(false);
+
+    if (noteWsState.rows.length === 0 && !noteWsState.isFinalized) {
+        switchNoteWorkspacePanel("INGEST");
+    } else {
+        switchNoteWorkspacePanel("GRID");
+        renderNoteExcelGrid();
+    }
+}
+
+function closeNoteWorkspace() {
+    const modal = document.getElementById("modal-note-workspace");
+    if (modal) modal.classList.add("hidden");
+    noteWsState.editingCell = null;
+}
+
+function copyNoteNomenclature() {
+    if (!noteWsState.nomenclature) return;
+    if (navigator.clipboard) {
+        navigator.clipboard.writeText(noteWsState.nomenclature).catch(() => {});
+    }
+    showToast("Copied", `Copied nomenclature: ${noteWsState.nomenclature}`, "info");
+}
+
+function switchNoteWorkspacePanel(panel) {
+    noteWsState.activePanel = panel;
+    const pIngest = document.getElementById("note-panel-ingest");
+    const pCopy = document.getElementById("note-panel-copy");
+    const pGrid = document.getElementById("note-panel-grid");
+    const gridTools = document.getElementById("note-grid-toolbar-controls");
+
+    [pIngest, pCopy, pGrid].forEach(el => { if (el) el.classList.add("hidden"); });
+
+    const btnIngest = document.getElementById("btn-note-panel-ingest");
+    const btnCopy = document.getElementById("btn-note-panel-copy");
+    const btnGrid = document.getElementById("btn-note-panel-grid");
+    [btnIngest, btnCopy, btnGrid].forEach(b => {
+        if (!b) return;
+        b.classList.remove("is-active");
+    });
+
+    if (panel === "INGEST") {
+        pIngest.classList.remove("hidden");
+        if (btnIngest) btnIngest.classList.add("is-active");
+        if (gridTools) gridTools.classList.add("hidden");
+        initNoteIngestDropzone();
+    } else if (panel === "COPY") {
+        pCopy.classList.remove("hidden");
+        if (btnCopy) btnCopy.classList.add("is-active");
+        if (gridTools) gridTools.classList.add("hidden");
+        loadCrossCompanyCopyCatalog();
+    } else {
+        pGrid.classList.remove("hidden");
+        if (btnGrid) btnGrid.classList.add("is-active");
+        if (gridTools) gridTools.classList.remove("hidden");
+        renderNoteExcelGrid();
+    }
+}
+
+function initNoteIngestDropzone() {
+    const dropZone = document.getElementById("note-ingest-dropzone");
+    if (!dropZone || dropZone.dataset.initialized) return;
+    dropZone.dataset.initialized = "true";
+    ["dragenter", "dragover"].forEach(ev => {
+        dropZone.addEventListener(ev, e => {
+            e.preventDefault();
+            e.stopPropagation();
+            dropZone.classList.add("dragover");
+        });
+    });
+    ["dragleave", "drop"].forEach(ev => {
+        dropZone.addEventListener(ev, e => {
+            e.preventDefault();
+            e.stopPropagation();
+            dropZone.classList.remove("dragover");
+        });
+    });
+    dropZone.addEventListener("drop", e => {
+        const files = e.dataTransfer && e.dataTransfer.files;
+        if (files && files.length > 0) {
+            noteWsState.pendingFile = files[0];
+            noteWsState.selectedSheet = null;
+            const lbl = document.getElementById("note-ingest-file-label");
+            if (lbl) lbl.textContent = `${files[0].name} (${Math.max(1, Math.round(files[0].size / 1024))} KB)`;
+            const sheetRow = document.getElementById("note-ingest-sheet-row");
+            if (sheetRow) sheetRow.classList.add("hidden");
+        }
+    });
+}
+
+function handleNoteIngestFileSelected(input) {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    noteWsState.pendingFile = file;
+    noteWsState.selectedSheet = null;
+    const lbl = document.getElementById("note-ingest-file-label");
+    if (lbl) lbl.textContent = `${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`;
+    const sheetRow = document.getElementById("note-ingest-sheet-row");
+    if (sheetRow) sheetRow.classList.add("hidden");
+}
+
+async function reingestSelectedNoteSheet(sheetName) {
+    noteWsState.selectedSheet = sheetName;
+    await submitNoteIngest();
+}
+
+async function submitNoteIngest() {
+    if (!noteWsState.pendingFile) {
+        const statusEl = document.getElementById("note-ingest-status");
+        if (statusEl) {
+            statusEl.className = "p-3 rounded-lg text-xs bg-amber-50 border border-amber-200 text-amber-800";
+            statusEl.textContent = "Please choose an Excel (.xlsx, .xls), CSV, PDF, or Image file first.";
+            statusEl.classList.remove("hidden");
+        }
+        return;
+    }
+
+    const btn = document.getElementById("btn-run-note-ingest");
+    const statusEl = document.getElementById("note-ingest-status");
+    const modeEl = document.querySelector('input[name="note-ingest-mode"]:checked');
+    const mode = modeEl ? modeEl.value : "keep_numbers";
+
+    if (btn) { btn.disabled = true; btn.textContent = "Extracting Table..."; }
+    if (statusEl) {
+        statusEl.className = "p-3 rounded-lg text-xs bg-blue-50 border border-blue-200 text-kpmg-navy";
+        statusEl.textContent = "Routing document through Deterministic / Gemini Multimodal extraction engine...";
+        statusEl.classList.remove("hidden");
+    }
+
+    try {
+        const fd = new FormData();
+        fd.append("file", noteWsState.pendingFile);
+        fd.append("mode", noteWsState.contextMode === "COMPANY_TEMPLATE" ? "format_only" : mode);
+        if (noteWsState.selectedSheet) fd.append("sheet_name", noteWsState.selectedSheet);
+
+        const endpoint = noteWsState.contextMode === "COMPANY_TEMPLATE"
+            ? `/api/companies/${encodeURIComponent(noteWsState.companyId)}/disclosures/${encodeURIComponent(noteWsState.lineItemTag)}/ingest`
+            : `/api/step7/notes/${encodeURIComponent(noteWsState.lineItemTag)}/ingest`;
+
+        const res = await fetch(endpoint, { method: "POST", body: fd });
+        const data = await res.json();
+
+        if (!res.ok) {
+            throw new Error(data.detail || "Extraction failed.");
+        }
+
+        if (noteWsState.contextMode === "COMPANY_TEMPLATE") {
+            const d = data.disclosure;
+            _hydrateNoteWorkspaceState({ ...d, statement_value: null, is_finalized: false });
+        } else {
+            _hydrateNoteWorkspaceState(data);
+        }
+
+        if (Array.isArray(data.available_sheets) && data.available_sheets.length > 1) {
+            const sheetRow = document.getElementById("note-ingest-sheet-row");
+            const sheetSel = document.getElementById("note-ingest-sheet-select");
+            if (sheetRow && sheetSel) {
+                sheetSel.innerHTML = data.available_sheets.map(sn =>
+                    `<option value="${escapeHtml(sn)}" ${sn === data.selected_sheet ? "selected" : ""}>${escapeHtml(sn)}</option>`
+                ).join("");
+                sheetRow.classList.remove("hidden");
+            }
+        }
+
+        if (statusEl) {
+            statusEl.className = "p-3 rounded-lg text-xs bg-emerald-50 border border-emerald-200 text-emerald-900";
+            statusEl.textContent = data.reasoning || "Schedule extracted and saved.";
+            statusEl.classList.remove("hidden");
+        }
+
+        await refreshStep7NotesStatusMap();
+        if (activeStep === 7) {
+            const sc = document.getElementById("step-content");
+            if (sc) renderStep7(sc);
+        }
+        if (typeof fetchCompanies === "function") fetchCompanies();
+    } catch (err) {
+        if (statusEl) {
+            statusEl.className = "p-3 rounded-lg text-xs bg-rose-50 border border-rose-200 text-rose-800";
+            statusEl.textContent = err.message || String(err);
+            statusEl.classList.remove("hidden");
+        }
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "Ingest & Build Table"; }
+    }
+}
+
+function createBlankNoteGrid() {
+    if (noteWsState.isFinalized) return;
+    const rows = [];
+    for (let r = 0; r < 10; r++) {
+        const row = [];
+        for (let c = 0; c < 6; c++) {
+            const isHdr = r === 0;
+            const isTot = r === 9;
+            let val = null;
+            let dtype = "blank";
+            let align = c === 0 ? "left" : "right";
+            if (isHdr) {
+                val = c === 0 ? "Particulars" : `Column ${c}`;
+                dtype = "text";
+                align = c === 0 ? "left" : "center";
+            } else if (isTot && c === 0) {
+                val = "Total";
+                dtype = "text";
+            } else if (isTot && c > 0) {
+                const colL = _colIdxToLetter(c);
+                val = `=SUM(${colL}2:${colL}9)`;
+                dtype = "formula";
+            }
+            row.push({
+                value: val,
+                computed_value: null,
+                data_type: dtype,
+                number_format: "#,##0.00",
+                is_header: isHdr,
+                is_total: isTot,
+                bold: isHdr || isTot,
+                align
+            });
+        }
+        rows.push(row);
+    }
+    noteWsState.rows = evaluateClientGridFormulas(rows);
+    noteWsState.merges = [];
+    noteWsState.colWidths = [220, 130, 130, 130, 130, 130];
+    noteWsState.totalCellRef = "F10";
+    noteWsState.sourceType = "MANUAL";
+    noteWsState.extractionMethod = "MANUAL";
+    _updateNoteReconciliationBanner();
+    _updateDirtyIndicator(true);
+    switchNoteWorkspacePanel("GRID");
+}
+
+async function loadCrossCompanyCopyCatalog() {
+    const listEl = document.getElementById("note-copy-catalog-list");
+    if (!listEl) return;
+    listEl.innerHTML = `<div class="p-6 text-center text-xs text-slate-400">Loading saved formats across companies...</div>`;
+    try {
+        const res = await fetch("/api/disclosures/catalog");
+        const data = await res.json();
+        noteWsState.copyCatalog = data.disclosures || [];
+        renderNoteCopyCatalog();
+    } catch (err) {
+        listEl.innerHTML = `<div class="p-4 text-xs text-rose-600">Failed to load catalog: ${escapeHtml(String(err))}</div>`;
+    }
+}
+
+function renderNoteCopyCatalog() {
+    const listEl = document.getElementById("note-copy-catalog-list");
+    if (!listEl) return;
+    const q = (document.getElementById("note-copy-search")?.value || "").trim().toLowerCase();
+    const filtered = (noteWsState.copyCatalog || []).filter(item => {
+        if (!q) return true;
+        return (
+            (item.nomenclature || "").toLowerCase().includes(q) ||
+            (item.company_name || "").toLowerCase().includes(q) ||
+            (item.company_code || "").toLowerCase().includes(q) ||
+            (item.line_item_title || "").toLowerCase().includes(q)
+        );
+    });
+
+    if (filtered.length === 0) {
+        listEl.innerHTML = `
+            <div class="p-8 text-center rounded-xl border border-dashed border-slate-200 bg-slate-50/70 text-xs text-slate-500">
+                No saved Note formats match your filter yet. Ingest an Excel, PDF, or Image for any company first to build your reusable library.
+            </div>
+        `;
+        return;
+    }
+
+    listEl.innerHTML = filtered.map(item => `
+        <div class="p-3.5 rounded-xl border border-slate-200 bg-white hover:border-kpmg-electric/60 hover:bg-blue-50/20 transition flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="min-w-0 space-y-1">
+                <div class="flex items-center space-x-2">
+                    <span class="px-2 py-0.5 rounded bg-kpmg-navy text-white font-mono text-[10px] font-bold">${escapeHtml(item.company_code)}</span>
+                    <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[10px]">Note ${escapeHtml(item.note_number)}</span>
+                    <span class="font-bold text-xs text-kpmg-navy truncate">${escapeHtml(item.line_item_title)}</span>
+                </div>
+                <div class="text-[11px] font-mono text-slate-500 truncate" title="${escapeHtml(item.nomenclature)}">${escapeHtml(item.nomenclature)}</div>
+                <div class="text-[10px] text-slate-400">
+                    ${item.row_count} rows &times; ${item.col_count} cols &bull; Source: ${escapeHtml(item.source_type)} (${escapeHtml(item.extraction_method)})
+                </div>
+            </div>
+            <button type="button" onclick="copyDisclosureFromCompany('${escapeHtml(item.company_id)}', '${escapeHtml(item.line_item_tag)}')"
+                class="h-8 px-3.5 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold transition btn-tactile shrink-0 cursor-pointer">
+                Copy Format Here
+            </button>
+        </div>
+    `).join("");
+}
+
+async function copyDisclosureFromCompany(sourceCompanyId, sourceTag) {
+    if (noteWsState.isFinalized) return;
+    const includeValues = Boolean(document.getElementById("chk-copy-include-values")?.checked);
+    try {
+        const res = await fetch("/api/step7/notes/copy-from-company", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                source_company_id: sourceCompanyId,
+                source_tag: sourceTag,
+                target_tag: noteWsState.lineItemTag,
+                include_values: includeValues
+            })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Copy failed");
+        _hydrateNoteWorkspaceState(data);
+        await refreshStep7NotesStatusMap();
+        if (activeStep === 7) {
+            const sc = document.getElementById("step-content");
+            if (sc) renderStep7(sc);
+        }
+        if (typeof fetchCompanies === "function") fetchCompanies();
+        showToast("Format Cloned", `Imported format into ${data.nomenclature}`, "success");
+    } catch (err) {
+        alert("Failed to copy format: " + (err.message || err));
+    }
+}
+
+function _buildMergeLookup(merges) {
+    const spans = new Map();
+    const covered = new Set();
+    (merges || []).forEach(m => {
+        const sr = Number(m.start_row), sc = Number(m.start_col);
+        const er = Number(m.end_row), ec = Number(m.end_col);
+        spans.set(`${sr}:${sc}`, { rowspan: er - sr + 1, colspan: ec - sc + 1 });
+        for (let r = sr; r <= er; r++) {
+            for (let c = sc; c <= ec; c++) {
+                if (r !== sr || c !== sc) covered.add(`${r}:${c}`);
+            }
+        }
+    });
+    return { spans, covered };
+}
+
+function _formatExcelCellDisplay(cell) {
+    if (!cell) return "";
+    if (cell.data_type === "formula" || (typeof cell.value === "string" && cell.value.trim().startsWith("="))) {
+        if (cell.computed_value !== null && cell.computed_value !== undefined && !isNaN(cell.computed_value)) {
+            return Number(cell.computed_value).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        }
+        return cell.value || "";
+    }
+    if (cell.data_type === "number" && cell.value !== null && cell.value !== undefined && cell.value !== "") {
+        const n = Number(cell.value);
+        if (!isNaN(n)) {
+            return n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        }
+    }
+    return cell.value !== null && cell.value !== undefined ? String(cell.value) : "";
+}
+
+function renderNoteExcelGrid() {
+    const container = document.getElementById("excel-grid-container");
+    if (!container) return;
+
+    const rows = noteWsState.rows || [];
+    if (rows.length === 0) {
+        container.innerHTML = `
+            <div class="p-12 text-center space-y-3">
+                <div class="w-12 h-12 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center mx-auto text-slate-400">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" d="M3 10h18M3 14h18m-9-4v8m-7 0h14a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                    </svg>
+                </div>
+                <h4 class="text-sm font-bold text-kpmg-navy">No Disclosure Format Attached Yet</h4>
+                <p class="text-xs text-slate-500 max-w-md mx-auto">Ingest an Excel, CSV, PDF, or Image schedule, copy a saved format from another company, or create a blank grid.</p>
+                <div class="flex items-center justify-center gap-2 pt-2">
+                    <button type="button" onclick="switchNoteWorkspacePanel('INGEST')" class="h-8 px-4 rounded-lg bg-kpmg-blue text-white text-xs font-semibold cursor-pointer btn-tactile">Ingest File</button>
+                    <button type="button" onclick="switchNoteWorkspacePanel('COPY')" class="h-8 px-4 rounded-lg bg-white border border-slate-300 text-kpmg-navy text-xs font-semibold cursor-pointer btn-tactile">Copy From Company</button>
+                    <button type="button" onclick="createBlankNoteGrid()" class="h-8 px-4 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer btn-tactile">Blank Grid</button>
+                </div>
+            </div>
+        `;
+        _syncFormulaBar();
+        return;
+    }
+
+    const numCols = Math.max(...rows.map(r => r.length), 1);
+    const { spans, covered } = _buildMergeLookup(noteWsState.merges);
+    const sel = noteWsState.selectedCell || { r: 0, c: 0 };
+    const totalRefParsed = _parseA1Ref(noteWsState.totalCellRef);
+
+    let headHtml = `<tr><th class="excel-corner-th"></th>`;
+    for (let c = 0; c < numCols; c++) {
+        const w = (noteWsState.colWidths && noteWsState.colWidths[c]) || (c === 0 ? 220 : 130);
+        const isSelCol = sel.c === c;
+        headHtml += `<th class="excel-col-th ${isSelCol ? "is-selected-axis" : ""}" style="min-width:${w}px; width:${w}px;">${_colIdxToLetter(c)}</th>`;
+    }
+    headHtml += `</tr>`;
+
+    let bodyHtml = "";
+    for (let r = 0; r < rows.length; r++) {
+        const isSelRow = sel.r === r;
+        bodyHtml += `<tr><td class="excel-row-th ${isSelRow ? "is-selected-axis" : ""}">${r + 1}</td>`;
+        for (let c = 0; c < numCols; c++) {
+            const key = `${r}:${c}`;
+            if (covered.has(key)) continue;
+
+            const cell = rows[r][c] || { value: null, data_type: "blank" };
+            const span = spans.get(key);
+            const spanAttrs = span ? `${span.rowspan > 1 ? `rowspan="${span.rowspan}"` : ""} ${span.colspan > 1 ? `colspan="${span.colspan}"` : ""}` : "";
+
+            const isSel = sel.r === r && sel.c === c;
+            const isEditing = noteWsState.editingCell && noteWsState.editingCell.r === r && noteWsState.editingCell.c === c;
+            const isTotalTarget = totalRefParsed && totalRefParsed.r === r && totalRefParsed.c === c;
+
+            const cls = [
+                "excel-grid-cell",
+                cell.is_header ? "is-header-cell" : "",
+                cell.is_total ? "is-total-cell" : "",
+                isSel ? "is-selected-cell" : "",
+                isTotalTarget ? "is-target-total-cell" : ""
+            ].filter(Boolean).join(" ");
+
+            const alignCls = cell.align === "right" || cell.data_type === "number" || cell.data_type === "formula"
+                ? "align-right"
+                : (cell.align === "center" ? "align-center" : "");
+
+            let inner = "";
+            if (isEditing && !noteWsState.isFinalized) {
+                const rawEdit = cell.value !== null && cell.value !== undefined ? String(cell.value) : "";
+                inner = `<input id="excel-inline-editor" type="text" value="${escapeHtml(rawEdit)}"
+                    class="excel-cell-input"
+                    onkeydown="handleInlineCellKeydown(event, ${r}, ${c})"
+                    onblur="commitInlineCellEdit(${r}, ${c}, this.value)">`;
+            } else {
+                const disp = _formatExcelCellDisplay(cell);
+                const fxTag = cell.data_type === "formula" ? `<span class="excel-formula-chip" title="${escapeHtml(String(cell.value || ""))}">fx</span>` : "";
+                inner = `<div class="excel-cell-inner ${alignCls} ${cell.bold ? "font-bold" : ""}">${fxTag}<span>${escapeHtml(disp)}</span></div>`;
+            }
+
+            bodyHtml += `<td class="${cls}" ${spanAttrs}
+                onclick="selectExcelCell(${r}, ${c})"
+                ondblclick="startInlineCellEdit(${r}, ${c})">${inner}</td>`;
+        }
+        bodyHtml += `</tr>`;
+    }
+
+    container.innerHTML = `<table class="excel-grid-table"><thead>${headHtml}</thead><tbody>${bodyHtml}</tbody></table>`;
+    _syncFormulaBar();
+
+    if (noteWsState.editingCell) {
+        const inp = document.getElementById("excel-inline-editor");
+        if (inp) {
+            inp.focus();
+            inp.select();
+        }
+    }
+}
+
+function _syncFormulaBar() {
+    const refBadge = document.getElementById("excel-selected-ref");
+    const fInput = document.getElementById("excel-formula-input");
+    const evalPrev = document.getElementById("excel-formula-eval-preview");
+    if (!refBadge || !fInput) return;
+    const sel = noteWsState.selectedCell || { r: 0, c: 0 };
+    refBadge.textContent = _toA1Ref(sel.r, sel.c);
+    const cell = noteWsState.rows[sel.r] && noteWsState.rows[sel.r][sel.c];
+    if (!cell) {
+        fInput.value = "";
+        fInput.disabled = true;
+        if (evalPrev) evalPrev.textContent = "";
+        return;
+    }
+    fInput.disabled = noteWsState.isFinalized;
+    fInput.value = cell.value !== null && cell.value !== undefined ? String(cell.value) : "";
+    if (evalPrev) {
+        if (cell.data_type === "formula" && cell.computed_value !== null && cell.computed_value !== undefined) {
+            evalPrev.textContent = `= ${Number(cell.computed_value).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        } else {
+            evalPrev.textContent = "";
+        }
+    }
+}
+
+function selectExcelCell(r, c) {
+    if (noteWsState.editingCell && (noteWsState.editingCell.r !== r || noteWsState.editingCell.c !== c)) {
+        const inp = document.getElementById("excel-inline-editor");
+        if (inp) {
+            _applyCellValueUpdate(noteWsState.editingCell.r, noteWsState.editingCell.c, inp.value);
+        }
+        noteWsState.editingCell = null;
+    }
+    noteWsState.selectedCell = { r, c };
+    renderNoteExcelGrid();
+}
+
+function startInlineCellEdit(r, c) {
+    if (noteWsState.isFinalized) return;
+    noteWsState.selectedCell = { r, c };
+    noteWsState.editingCell = { r, c };
+    renderNoteExcelGrid();
+}
+
+function _applyCellValueUpdate(r, c, rawVal) {
+    const row = noteWsState.rows[r];
+    if (!row || !row[c]) return;
+    const cell = row[c];
+    const trimmed = String(rawVal ?? "").trim();
+    if (trimmed === "") {
+        cell.value = null;
+        cell.computed_value = null;
+        cell.data_type = "blank";
+    } else if (trimmed.startsWith("=")) {
+        cell.value = trimmed;
+        cell.data_type = "formula";
+        cell.align = "right";
+    } else {
+        const num = !cell.is_header && !/^(19|20)\d{2}$/.test(trimmed) ? _parseClientNumeric(trimmed) : null;
+        if (num !== null) {
+            cell.value = num;
+            cell.computed_value = num;
+            cell.data_type = "number";
+            cell.align = "right";
+        } else {
+            cell.value = trimmed;
+            cell.computed_value = null;
+            cell.data_type = "text";
+        }
+    }
+    evaluateClientGridFormulas(noteWsState.rows);
+    _updateNoteReconciliationBanner();
+    _updateDirtyIndicator(true);
+}
+
+function commitInlineCellEdit(r, c, val) {
+    if (!noteWsState.editingCell) return;
+    noteWsState.editingCell = null;
+    _applyCellValueUpdate(r, c, val);
+    renderNoteExcelGrid();
+}
+
+function handleInlineCellKeydown(evt, r, c) {
+    if (evt.key === "Enter") {
+        evt.preventDefault();
+        noteWsState.editingCell = null;
+        _applyCellValueUpdate(r, c, evt.target.value);
+        const nextR = Math.min(noteWsState.rows.length - 1, r + 1);
+        noteWsState.selectedCell = { r: nextR, c };
+        renderNoteExcelGrid();
+    } else if (evt.key === "Tab") {
+        evt.preventDefault();
+        noteWsState.editingCell = null;
+        _applyCellValueUpdate(r, c, evt.target.value);
+        const maxC = (noteWsState.rows[0] || []).length - 1;
+        const nextC = Math.min(maxC, c + 1);
+        noteWsState.selectedCell = { r, c: nextC };
+        renderNoteExcelGrid();
+    } else if (evt.key === "Escape") {
+        evt.preventDefault();
+        noteWsState.editingCell = null;
+        renderNoteExcelGrid();
+    }
+}
+
+function handleFormulaBarInput(val) {
+    if (noteWsState.isFinalized) return;
+    const sel = noteWsState.selectedCell;
+    if (!sel || !noteWsState.rows[sel.r]) return;
+    _applyCellValueUpdate(sel.r, sel.c, val);
+}
+
+function handleFormulaBarKeydown(evt) {
+    if (evt.key === "Enter") {
+        evt.preventDefault();
+        renderNoteExcelGrid();
+    }
+}
+
+function noteGridAddRow() {
+    if (noteWsState.isFinalized) return;
+    if (noteWsState.rows.length === 0) { createBlankNoteGrid(); return; }
+    const numCols = noteWsState.rows[0].length;
+    const newRow = [];
+    for (let c = 0; c < numCols; c++) {
+        newRow.push({ value: null, computed_value: null, data_type: "blank", number_format: "#,##0.00", is_header: false, is_total: false, bold: false, align: c === 0 ? "left" : "right" });
+    }
+    noteWsState.rows.push(newRow);
+    _updateDirtyIndicator(true);
+    renderNoteExcelGrid();
+}
+
+function noteGridAddCol() {
+    if (noteWsState.isFinalized) return;
+    if (noteWsState.rows.length === 0) { createBlankNoteGrid(); return; }
+    noteWsState.rows.forEach((r, idx) => {
+        r.push({
+            value: idx === 0 ? `Column ${r.length}` : null,
+            computed_value: null,
+            data_type: idx === 0 ? "text" : "blank",
+            number_format: "#,##0.00",
+            is_header: idx === 0,
+            is_total: false,
+            bold: idx === 0,
+            align: idx === 0 ? "center" : "right"
+        });
+    });
+    noteWsState.colWidths.push(130);
+    _updateDirtyIndicator(true);
+    renderNoteExcelGrid();
+}
+
+function noteGridDeleteSelectedRow() {
+    if (noteWsState.isFinalized || noteWsState.rows.length <= 1) return;
+    const r = noteWsState.selectedCell ? noteWsState.selectedCell.r : noteWsState.rows.length - 1;
+    noteWsState.rows.splice(r, 1);
+    noteWsState.merges = (noteWsState.merges || []).filter(m => m.end_row < r || m.start_row > r);
+    if (noteWsState.selectedCell.r >= noteWsState.rows.length) {
+        noteWsState.selectedCell.r = noteWsState.rows.length - 1;
+    }
+    evaluateClientGridFormulas(noteWsState.rows);
+    _updateNoteReconciliationBanner();
+    _updateDirtyIndicator(true);
+    renderNoteExcelGrid();
+}
+
+function noteGridToggleSelectedStyle(kind) {
+    if (noteWsState.isFinalized || !noteWsState.rows.length) return;
+    const r = noteWsState.selectedCell ? noteWsState.selectedCell.r : 0;
+    const row = noteWsState.rows[r];
+    if (!row) return;
+    if (kind === "header") {
+        const next = !row[0].is_header;
+        row.forEach(c => { c.is_header = next; c.bold = next || c.is_total; });
+    } else if (kind === "total") {
+        const next = !row[0].is_total;
+        row.forEach(c => { c.is_total = next; c.bold = next || c.is_header; });
+    }
+    _updateDirtyIndicator(true);
+    renderNoteExcelGrid();
+}
+
+function noteGridSetReconcileCell() {
+    if (!noteWsState.rows.length) return;
+    const sel = noteWsState.selectedCell || { r: 0, c: 0 };
+    noteWsState.totalCellRef = _toA1Ref(sel.r, sel.c);
+    _updateNoteReconciliationBanner();
+    _updateDirtyIndicator(true);
+    renderNoteExcelGrid();
+}
+
+function _updateNoteReconciliationBanner() {
+    const pill = document.getElementById("note-ws-reconcile-pill");
+    const stmtEl = document.getElementById("note-ws-stmt-val");
+    const noteEl = document.getElementById("note-ws-note-val");
+    const refLbl = document.getElementById("note-ws-total-ref-lbl");
+    const diffBadge = document.getElementById("note-ws-diff-badge");
+    if (!pill) return;
+
+    if (noteWsState.statementValue === null || noteWsState.statementValue === undefined) {
+        pill.classList.add("hidden");
+        return;
+    }
+    pill.classList.remove("hidden");
+
+    const denomFactor = (typeof activeDenominationFactor !== "undefined" && activeDenominationFactor) ? activeDenominationFactor : 1.0;
+    const stmtDisplay = noteWsState.statementValue / denomFactor;
+    if (stmtEl) stmtEl.textContent = formatNum(noteWsState.statementValue);
+    if (refLbl) refLbl.textContent = noteWsState.totalCellRef ? `(${noteWsState.totalCellRef})` : "";
+
+    const p = _parseA1Ref(noteWsState.totalCellRef);
+    let noteVal = null;
+    if (p && noteWsState.rows[p.r] && noteWsState.rows[p.r][p.c]) {
+        const c = noteWsState.rows[p.r][p.c];
+        noteVal = (c.computed_value !== null && c.computed_value !== undefined) ? Number(c.computed_value) : _parseClientNumeric(c.value);
+    }
+
+    if (noteVal === null || isNaN(noteVal)) {
+        if (noteEl) noteEl.textContent = "—";
+        if (diffBadge) {
+            diffBadge.className = "px-2 py-0.5 rounded-md font-mono font-bold text-[10px] bg-white/15 text-blue-100";
+            diffBadge.textContent = "Select Total Cell";
+        }
+        return;
+    }
+
+    if (noteEl) noteEl.textContent = noteVal.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const diffDisplay = Math.abs(noteVal - stmtDisplay);
+    const diffRaw = Math.abs(noteVal - noteWsState.statementValue);
+    const bestDiff = Math.min(diffDisplay, diffRaw);
+
+    if (bestDiff < 0.05) {
+        if (diffBadge) {
+            diffBadge.className = "px-2 py-0.5 rounded-md font-mono font-bold text-[10px] bg-emerald-500/25 text-emerald-200 border border-emerald-400/40";
+            diffBadge.textContent = "Reconciled";
+        }
+    } else {
+        if (diffBadge) {
+            diffBadge.className = "px-2 py-0.5 rounded-md font-mono font-bold text-[10px] bg-amber-500/25 text-amber-200 border border-amber-400/40";
+            diffBadge.textContent = `Diff: ${bestDiff.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        }
+    }
+}
+
+function _updateDirtyIndicator(isDirty) {
+    noteWsState.dirty = isDirty;
+    const b = document.getElementById("note-ws-dirty-badge");
+    if (b) {
+        if (isDirty) b.classList.remove("hidden");
+        else b.classList.add("hidden");
+    }
+}
+
+async function saveNoteWorkspace() {
+    if (noteWsState.isFinalized) return;
+    if (noteWsState.editingCell) {
+        const inp = document.getElementById("excel-inline-editor");
+        if (inp) _applyCellValueUpdate(noteWsState.editingCell.r, noteWsState.editingCell.c, inp.value);
+        noteWsState.editingCell = null;
+    }
+
+    const btn = document.getElementById("btn-save-note-workspace");
+    if (btn) btn.disabled = true;
+
+    try {
+        const saveTemplate = Boolean(document.getElementById("chk-note-save-template")?.checked);
+        const endpoint = noteWsState.contextMode === "COMPANY_TEMPLATE"
+            ? `/api/companies/${encodeURIComponent(noteWsState.companyId)}/disclosures/${encodeURIComponent(noteWsState.lineItemTag)}/save`
+            : `/api/step7/notes/${encodeURIComponent(noteWsState.lineItemTag)}/save`;
+
+        const res = await fetch(endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                rows: noteWsState.rows,
+                merges: noteWsState.merges,
+                col_widths: noteWsState.colWidths,
+                total_cell_ref: noteWsState.totalCellRef,
+                save_to_company_template: saveTemplate,
+                source_type: noteWsState.sourceType,
+                source_filename: noteWsState.sourceFilename,
+                extraction_method: noteWsState.extractionMethod
+            })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Save failed.");
+
+        if (noteWsState.contextMode === "COMPANY_TEMPLATE") {
+            _hydrateNoteWorkspaceState({ ...data.disclosure, statement_value: null, is_finalized: false });
+            if (activeDisclosuresDrawerCompanyId) openCompanyDisclosuresDrawer(activeDisclosuresDrawerCompanyId);
+        } else {
+            _hydrateNoteWorkspaceState(data);
+            await refreshStep7NotesStatusMap();
+            if (activeStep === 7) {
+                const sc = document.getElementById("step-content");
+                if (sc) renderStep7(sc);
+            }
+        }
+        if (typeof fetchCompanies === "function") fetchCompanies();
+        showToast("Saved", `Saved ${noteWsState.nomenclature}`, "success");
+    } catch (err) {
+        alert("Failed to save Note disclosure: " + (err.message || err));
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+function exportCurrentNoteXlsx() {
+    if (!noteWsState.rows || noteWsState.rows.length === 0) return;
+    const cidParam = noteWsState.companyId ? `?company_id=${encodeURIComponent(noteWsState.companyId)}` : "";
+    window.location.href = `/api/step7/notes/${encodeURIComponent(noteWsState.lineItemTag)}/export-xlsx${cidParam}`;
+}
+
+// ============================================================================
+// COMPANY PROFILE: REPORT FORMATS & DISCLOSURES DRAWER
+// ============================================================================
+
+async function openCompanyDisclosuresDrawer(companyId) {
+    closeAllDrawers();
+    activeDisclosuresDrawerCompanyId = companyId;
+    const drawer = document.getElementById("company-disclosures-drawer");
+    const backdrop = document.getElementById("drawer-backdrop");
+    const content = document.getElementById("company-disclosures-content");
+    const subtitle = document.getElementById("company-disclosures-subtitle");
+    if (!drawer || !content) return;
+
+    drawer.classList.remove("translate-x-full");
+    if (backdrop) backdrop.classList.remove("hidden");
+    content.innerHTML = `<div class="p-8 text-center text-xs text-slate-400">Loading saved Report Formats...</div>`;
+
+    try {
+        const res = await fetch(`/api/companies/${encodeURIComponent(companyId)}/disclosures`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Unable to load disclosures");
+
+        if (subtitle) subtitle.textContent = `${data.company_name} (${data.company_code}) — ${data.disclosures.length} saved formats`;
+        noteWsState.noteCatalog = data.note_catalog || [];
+
+        const savedMap = {};
+        (data.disclosures || []).forEach(d => { savedMap[d.line_item_tag] = d; });
+
+        const bsItems = (data.disclosures || []).filter(d => d.statement_type === "BS");
+        const plItems = (data.disclosures || []).filter(d => d.statement_type === "PL");
+
+        const renderCard = (d) => `
+            <div class="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-2 hover:border-kpmg-electric/50 transition">
+                <div class="flex items-start justify-between gap-2">
+                    <div class="min-w-0">
+                        <div class="flex items-center space-x-2">
+                            <span class="px-1.5 py-0.5 rounded bg-kpmg-blue text-white font-mono text-[10px] font-bold">Note ${escapeHtml(d.note_number)}</span>
+                            <span class="font-bold text-xs text-kpmg-navy truncate">${escapeHtml(d.line_item_title)}</span>
+                        </div>
+                        <div class="text-[11px] font-mono text-slate-500 mt-1 break-all">${escapeHtml(d.nomenclature)}</div>
+                    </div>
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-700 shrink-0">${escapeHtml(d.source_type)}</span>
+                </div>
+                <div class="flex items-center justify-between pt-2 border-t border-slate-100 text-[11px]">
+                    <span class="text-slate-400 font-mono">${d.row_count} &times; ${d.col_count} &bull; ${escapeHtml(d.extraction_method)}${d.copied_from ? ` &bull; Cloned` : ""}</span>
+                    <div class="flex items-center space-x-1.5">
+                        <button type="button" onclick="openNoteWorkspace('${escapeHtml(d.line_item_tag)}', '${escapeHtml(d.note_number)}', '${escapeHtml(d.line_item_title)}', { contextMode: 'COMPANY_TEMPLATE', companyId: '${escapeHtml(companyId)}' })"
+                            class="px-2.5 h-7 rounded bg-blue-50 hover:bg-blue-100 text-kpmg-blue font-semibold cursor-pointer">Edit Format</button>
+                        <a href="/api/step7/notes/${encodeURIComponent(d.line_item_tag)}/export-xlsx?company_id=${encodeURIComponent(companyId)}"
+                            class="px-2.5 h-7 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold inline-flex items-center">Export .xlsx</a>
+                        <button type="button" onclick="deleteCompanyDisclosure('${escapeHtml(companyId)}', '${escapeHtml(d.line_item_tag)}')"
+                            class="px-2 h-7 rounded hover:bg-rose-50 text-slate-400 hover:text-rose-600 font-semibold cursor-pointer">Delete</button>
+                    </div>
+                </div>
+            </div>
+        `;
+
+        const quickAddOptions = (data.note_catalog || []).map(n => {
+            const has = Boolean(savedMap[n.line_item_tag]);
+            return `<option value="${escapeHtml(n.line_item_tag)}">Note ${escapeHtml(n.note_number)} — ${escapeHtml(n.line_item_title)} (${n.statement_type})${has ? " ✓" : ""}</option>`;
+        }).join("");
+
+        content.innerHTML = `
+            <!-- Quick Attach / Create Format Section -->
+            <div class="p-4 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-2.5">
+                <div class="font-bold text-xs text-kpmg-navy">Attach or Edit a Note Disclosure Format</div>
+                <div class="flex items-center gap-2">
+                    <select id="drawer-quick-note-select" class="flex-1 h-8 px-2.5 rounded-lg border border-slate-300 text-xs text-kpmg-navy bg-white">
+                        ${quickAddOptions}
+                    </select>
+                    <button type="button" onclick="openSelectedCompanyDisclosureEditor('${escapeHtml(companyId)}')"
+                        class="h-8 px-3.5 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold cursor-pointer shrink-0 btn-tactile">
+                        Open / Upload
+                    </button>
+                </div>
+            </div>
+
+            ${data.disclosures.length === 0 ? `
+                <div class="p-8 text-center rounded-xl border border-dashed border-slate-200 bg-white text-xs text-slate-500">
+                    No Report Formats saved for <strong>${escapeHtml(data.company_name)}</strong> yet.<br>
+                    Select any Note above to upload an Excel, CSV, PDF, or Image format.
+                </div>
+            ` : `
+                ${bsItems.length ? `<div class="space-y-2"><h4 class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Consolidated Balance Sheet Disclosures (${bsItems.length})</h4>${bsItems.map(renderCard).join("")}</div>` : ""}
+                ${plItems.length ? `<div class="space-y-2 pt-2"><h4 class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Statement of Profit &amp; Loss Disclosures (${plItems.length})</h4>${plItems.map(renderCard).join("")}</div>` : ""}
+            `}
+        `;
+    } catch (err) {
+        content.innerHTML = `<div class="p-4 rounded bg-rose-50 text-rose-800 text-xs">${escapeHtml(err.message || String(err))}</div>`;
+    }
+}
+
+function openSelectedCompanyDisclosureEditor(companyId) {
+    const sel = document.getElementById("drawer-quick-note-select");
+    if (!sel || !sel.value) return;
+    const tag = sel.value;
+    const meta = (noteWsState.noteCatalog || []).find(n => n.line_item_tag === tag) || {};
+    openNoteWorkspace(tag, meta.note_number || "", meta.line_item_title || tag, {
+        contextMode: "COMPANY_TEMPLATE",
+        companyId
+    });
+}
+
+async function deleteCompanyDisclosure(companyId, tag) {
+    if (!confirm("Delete this saved Report Format from the Company Profile? Future consolidation runs will no longer pre-attach it.")) return;
+    try {
+        const res = await fetch(`/api/companies/${encodeURIComponent(companyId)}/disclosures/${encodeURIComponent(tag)}`, { method: "DELETE" });
+        if (!res.ok) throw new Error("Failed to delete report format.");
+        openCompanyDisclosuresDrawer(companyId);
+        if (typeof fetchCompanies === "function") fetchCompanies();
+        if (activeStep === 7) {
+            await refreshStep7NotesStatusMap();
+            const sc = document.getElementById("step-content");
+            if (sc) renderStep7(sc);
+        }
+    } catch (err) {
+        alert("Delete failed: " + (err.message || err));
+    }
+}
+
+function closeCompanyDisclosuresDrawer() {
+    const drawer = document.getElementById("company-disclosures-drawer");
+    const backdrop = document.getElementById("drawer-backdrop");
+    if (drawer) drawer.classList.add("translate-x-full");
+    if (backdrop) backdrop.classList.add("hidden");
+    activeDisclosuresDrawerCompanyId = null;
+}
+

@@ -792,6 +792,260 @@
         </div>
     </div>
 
+    <!-- 6c. Company Profile Report Formats / Disclosures Drawer -->
+    <div id="company-disclosures-drawer"
+        class="fixed inset-y-0 right-0 w-[640px] max-w-[96vw] bg-white shadow-2xl border-l border-kpmg-border z-50 transform translate-x-full transition-transform duration-300 flex flex-col">
+        <div class="h-16 px-6 glass-kpmg-drawer-header text-white flex items-center justify-between flex-shrink-0">
+            <div class="flex items-center space-x-2.5 min-w-0">
+                <div class="w-8 h-8 rounded-lg bg-blue-500/20 flex items-center justify-center border border-blue-400/30 flex-shrink-0">
+                    <svg class="w-4 h-4 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                            d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                    </svg>
+                </div>
+                <div class="min-w-0">
+                    <h3 class="font-bold text-sm text-white leading-tight">Report Formats &amp; Note Disclosures</h3>
+                    <p id="company-disclosures-subtitle" class="text-[11px] text-blue-200/85 font-mono mt-0.5 truncate">Reusable Balance Sheet &amp; P&amp;L schedules</p>
+                </div>
+            </div>
+            <button onclick="closeCompanyDisclosuresDrawer()"
+                class="w-7 h-7 rounded-md hover:bg-white/10 text-white/80 hover:text-white flex items-center justify-center text-lg font-bold transition cursor-pointer">&times;</button>
+        </div>
+
+        <div id="company-disclosures-content" class="flex-1 overflow-y-auto p-5 space-y-4 text-xs bg-slate-50/50">
+            <!-- Dynamically populated via app.js -->
+        </div>
+
+        <div class="p-3.5 border-t border-slate-200 bg-white flex items-center justify-between flex-shrink-0">
+            <span class="text-[11px] text-slate-500">Templates attached here auto-load in every future consolidation run.</span>
+            <button onclick="closeCompanyDisclosuresDrawer()"
+                class="px-4 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 text-xs font-semibold transition cursor-pointer">Close</button>
+        </div>
+    </div>
+
+    <!-- 6d. Step 7 IND AS Note Disclosure Workspace & Inbuilt Excel Editor Modal -->
+    <div id="modal-note-workspace"
+        class="hidden fixed inset-0 z-[70] bg-slate-900/65 backdrop-blur-md flex items-center justify-center p-3 sm:p-5">
+        <div class="note-workspace-card relative bg-white rounded-2xl border border-slate-200/90 w-full max-w-[1320px] h-[90vh] flex flex-col overflow-hidden">
+            <!-- Luxury Frosted Header -->
+            <div class="px-6 py-3.5 glass-kpmg-drawer-header text-white flex items-center justify-between gap-4 flex-shrink-0">
+                <div class="flex items-center space-x-3 min-w-0">
+                    <span id="note-ws-badge" class="px-2.5 py-1 rounded-lg bg-white/15 border border-white/25 font-mono text-xs font-bold text-[#ACEAFF] shrink-0">Note 1</span>
+                    <div class="min-w-0">
+                        <div class="flex items-center space-x-2">
+                            <h3 id="note-ws-title" class="font-bold text-sm sm:text-base text-white truncate">Property, plant and equipment</h3>
+                            <span id="note-ws-method-pill" class="hidden px-2 py-0.5 rounded-full text-[10px] font-semibold bg-white/15 text-blue-100 border border-white/20 shrink-0"></span>
+                        </div>
+                        <div class="flex items-center space-x-1.5 mt-0.5">
+                            <span id="note-ws-nomenclature" class="text-[11px] font-mono text-blue-200/90 truncate">C2_Balance Sheet_Assets_Non-Current Assets_Property, plant and equipment</span>
+                            <button type="button" onclick="copyNoteNomenclature()" title="Copy canonical nomenclature"
+                                class="text-blue-200/70 hover:text-white transition p-0.5 rounded cursor-pointer shrink-0">
+                                <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="flex items-center space-x-3 shrink-0">
+                    <!-- Live Statement Reconciliation Pill -->
+                    <div id="note-ws-reconcile-pill" class="hidden md:flex items-center space-x-3 px-3 py-1.5 rounded-xl bg-white/10 border border-white/15 text-[11px]">
+                        <div>
+                            <span class="text-blue-200/80 block text-[9px] uppercase tracking-wider">Statement Net</span>
+                            <span id="note-ws-stmt-val" class="font-mono font-bold text-white">0.00</span>
+                        </div>
+                        <div class="h-5 w-[1px] bg-white/20"></div>
+                        <div>
+                            <span class="text-blue-200/80 block text-[9px] uppercase tracking-wider">Note Total <span id="note-ws-total-ref-lbl" class="text-[#ACEAFF]"></span></span>
+                            <span id="note-ws-note-val" class="font-mono font-bold text-white">—</span>
+                        </div>
+                        <div id="note-ws-diff-badge" class="px-2 py-0.5 rounded-md font-mono font-bold text-[10px]"></div>
+                    </div>
+
+                    <button type="button" onclick="closeNoteWorkspace()"
+                        class="w-8 h-8 rounded-lg hover:bg-white/15 text-white/80 hover:text-white flex items-center justify-center text-xl font-bold transition cursor-pointer">&times;</button>
+                </div>
+            </div>
+
+            <!-- Action Toolbar -->
+            <div class="px-5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 flex-shrink-0 text-xs">
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <button type="button" onclick="switchNoteWorkspacePanel('INGEST')" id="btn-note-panel-ingest"
+                        class="note-ws-tab">
+                        <svg class="w-3.5 h-3.5 text-kpmg-blue" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+                        </svg>
+                        <span>Ingest Excel / PDF / Image</span>
+                    </button>
+                    <button type="button" onclick="switchNoteWorkspacePanel('COPY')" id="btn-note-panel-copy"
+                        class="note-ws-tab">
+                        <svg class="w-3.5 h-3.5 text-patina" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7v8a2 2 0 002 2h6M8 7V5a2 2 0 012-2h4.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V15a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2v-2" />
+                        </svg>
+                        <span>Copy From Company</span>
+                    </button>
+                    <button type="button" onclick="switchNoteWorkspacePanel('GRID')" id="btn-note-panel-grid"
+                        class="note-ws-tab is-active">
+                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M3 14h18m-9-4v8m-7 0h14a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                        </svg>
+                        <span>Spreadsheet View</span>
+                    </button>
+                </div>
+
+                <!-- Grid Structure Controls (visible when grid active) -->
+                <div id="note-grid-toolbar-controls" class="flex flex-wrap items-center gap-1.5">
+                    <button type="button" onclick="noteGridAddRow()" class="h-7 px-2.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-medium cursor-pointer">+ Row</button>
+                    <button type="button" onclick="noteGridAddCol()" class="h-7 px-2.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-medium cursor-pointer">+ Col</button>
+                    <button type="button" onclick="noteGridDeleteSelectedRow()" class="h-7 px-2.5 rounded bg-white hover:bg-rose-50 border border-slate-200 text-slate-600 hover:text-rose-700 font-medium cursor-pointer">- Row</button>
+                    <button type="button" onclick="noteGridToggleSelectedStyle('header')" class="h-7 px-2.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-medium cursor-pointer" title="Toggle Header Style on Selected Row">Header</button>
+                    <button type="button" onclick="noteGridToggleSelectedStyle('total')" class="h-7 px-2.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-medium cursor-pointer" title="Toggle Total Style on Selected Row">Total</button>
+                    <button type="button" onclick="noteGridSetReconcileCell()" class="h-7 px-2.5 rounded bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-800 font-semibold cursor-pointer" title="Designate selected cell as the Note's total for BS/P&amp;L reconciliation">Set Total Cell</button>
+                    <div class="h-5 w-[1px] bg-slate-200 mx-0.5"></div>
+                    <button type="button" onclick="exportCurrentNoteXlsx()" class="h-7 px-2.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-kpmg-navy font-semibold cursor-pointer flex items-center space-x-1">
+                        <svg class="w-3.5 h-3.5 text-kpmg-blue" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                        </svg>
+                        <span>Export .xlsx</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Main Workspace Body -->
+            <div id="note-ws-body" class="flex-1 min-h-0 flex flex-col overflow-hidden bg-white">
+                <!-- Panel A: Hybrid Ingest Panel -->
+                <div id="note-panel-ingest" class="hidden flex-1 overflow-y-auto p-6 bg-slate-50/50">
+                    <div class="max-w-2xl mx-auto space-y-5">
+                        <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-2xs space-y-4">
+                            <div>
+                                <h4 class="font-bold text-sm text-kpmg-navy">Ingest Schedule from Excel, CSV, PDF, or Photo</h4>
+                                <p class="text-xs text-slate-500 mt-0.5">Excel &amp; CSV parse deterministically (preserving merges &amp; formulas). Digital PDFs try deterministic table extraction first; scanned PDFs &amp; photos route to Gemini Multimodal Vision.</p>
+                            </div>
+
+                            <!-- Mode Selection -->
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <label class="flex items-start space-x-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-blue-50/40 cursor-pointer transition">
+                                    <input type="radio" name="note-ingest-mode" value="keep_numbers" checked class="mt-0.5 accent-kpmg-blue">
+                                    <div>
+                                        <span class="block text-xs font-bold text-kpmg-navy">Keep Format &amp; Numbers</span>
+                                        <span class="block text-[11px] text-slate-500 mt-0.5">Imports layout + values into this run, and saves a clean reusable format to Company Profile.</span>
+                                    </div>
+                                </label>
+                                <label class="flex items-start space-x-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-blue-50/40 cursor-pointer transition">
+                                    <input type="radio" name="note-ingest-mode" value="format_only" class="mt-0.5 accent-kpmg-blue">
+                                    <div>
+                                        <span class="block text-xs font-bold text-kpmg-navy">Format Only (Prior-Year / Report)</span>
+                                        <span class="block text-[11px] text-slate-500 mt-0.5">Extracts headers, particulars &amp; formulas while clearing numeric body cells so you can enter current figures.</span>
+                                    </div>
+                                </label>
+                            </div>
+
+                            <div id="note-ingest-dropzone" class="luxury-dropzone p-8 text-center cursor-pointer"
+                                onclick="document.getElementById('note-ingest-file-input').click()">
+                                <svg class="mx-auto h-10 w-10 text-kpmg-blue" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
+                                </svg>
+                                <p id="note-ingest-file-label" class="mt-2.5 text-xs font-semibold text-kpmg-navy">Drop Excel, CSV, PDF, or Image here, or click to browse</p>
+                                <p class="text-[11px] text-slate-500 mt-1">Supports .xlsx, .xls, .csv, .pdf, .png, .jpg, .jpeg, .webp (up to 15 MB)</p>
+                                <input id="note-ingest-file-input" type="file" accept=".xlsx,.xls,.csv,.pdf,.png,.jpg,.jpeg,.webp" class="hidden"
+                                    onclick="event.stopPropagation()" onchange="handleNoteIngestFileSelected(this)">
+                            </div>
+
+                            <div id="note-ingest-sheet-row" class="hidden flex items-center justify-between gap-3 p-3 rounded-lg bg-blue-50/60 border border-blue-200">
+                                <div class="text-xs text-kpmg-navy font-semibold">Workbook Sheet Selector:</div>
+                                <select id="note-ingest-sheet-select" onchange="reingestSelectedNoteSheet(this.value)"
+                                    class="h-8 px-2.5 rounded-lg border border-blue-300 bg-white text-xs font-mono text-kpmg-navy"></select>
+                            </div>
+
+                            <div id="note-ingest-status" class="hidden p-3 rounded-lg text-xs"></div>
+
+                            <div class="flex items-center justify-between pt-2 border-t border-slate-100">
+                                <button type="button" onclick="createBlankNoteGrid()" class="text-xs font-semibold text-kpmg-blue hover:underline cursor-pointer">
+                                    Or start with a blank 10&times;6 spreadsheet grid &rarr;
+                                </button>
+                                <button type="button" id="btn-run-note-ingest" onclick="submitNoteIngest()"
+                                    class="h-9 px-5 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold transition btn-tactile cursor-pointer disabled:opacity-50">
+                                    Ingest &amp; Build Table
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Panel B: Copy From Another Company -->
+                <div id="note-panel-copy" class="hidden flex-1 overflow-y-auto p-6 bg-slate-50/50">
+                    <div class="max-w-3xl mx-auto space-y-4">
+                        <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-2xs space-y-4">
+                            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div>
+                                    <h4 class="font-bold text-sm text-kpmg-navy">Copy Saved Disclosure Format From Another Company</h4>
+                                    <p class="text-xs text-slate-500 mt-0.5">Reuse formats already ingested for other client profiles. Clones structure, headers &amp; formulas under this company's nomenclature.</p>
+                                </div>
+                                <label class="inline-flex items-center space-x-2 text-xs text-slate-700 bg-slate-50 px-3 py-1.5 rounded-lg border border-slate-200 cursor-pointer shrink-0">
+                                    <input type="checkbox" id="chk-copy-include-values" class="accent-kpmg-blue">
+                                    <span>Also copy filled numbers</span>
+                                </label>
+                            </div>
+
+                            <input type="text" id="note-copy-search" oninput="renderNoteCopyCatalog()"
+                                placeholder="Filter by company code, nomenclature, or Note title (e.g. C2, Property, plant)..."
+                                class="w-full h-9 px-3 rounded-lg border border-slate-300 text-xs focus:ring-2 focus:ring-kpmg-electric focus:outline-none">
+
+                            <div id="note-copy-catalog-list" class="space-y-2 max-h-[50vh] overflow-y-auto">
+                                <!-- Populated dynamically -->
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Panel C: Dedicated Inbuilt Excel Spreadsheet View -->
+                <div id="note-panel-grid" class="flex-1 min-h-0 flex flex-col">
+                    <!-- Excel Formula Bar -->
+                    <div class="excel-formula-bar flex-shrink-0">
+                        <span id="excel-selected-ref" class="excel-cell-badge">A1</span>
+                        <span class="excel-fx-badge">fx</span>
+                        <input id="excel-formula-input" type="text"
+                            placeholder="Select a cell to view or edit text, number, or Excel formula (=SUM(B4:B8))"
+                            onkeydown="handleFormulaBarKeydown(event)"
+                            oninput="handleFormulaBarInput(this.value)"
+                            class="flex-1 h-7 px-2.5 rounded-md border border-slate-200 bg-white font-mono text-xs text-slate-900 focus:ring-2 focus:ring-kpmg-electric focus:outline-none">
+                        <span id="excel-formula-eval-preview" class="text-[11px] font-mono text-slate-500 px-2 hidden sm:inline"></span>
+                    </div>
+
+                    <!-- Spreadsheet Canvas -->
+                    <div id="excel-grid-scroll" class="excel-grid-scroll">
+                        <div id="excel-grid-container" class="min-w-full min-h-full">
+                            <!-- Rendered dynamically by app.js -->
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Footer -->
+            <div class="px-6 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 flex-shrink-0 text-xs">
+                <div class="flex items-center space-x-4">
+                    <label class="inline-flex items-center space-x-2 text-slate-700 cursor-pointer select-none">
+                        <input type="checkbox" id="chk-note-save-template" checked class="accent-kpmg-blue w-3.5 h-3.5">
+                        <span>Save format layout to <strong id="note-ws-company-lbl" class="text-kpmg-navy">Company Profile</strong> for future runs</span>
+                    </label>
+                    <span id="note-ws-dirty-badge" class="hidden text-[11px] font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">Unsaved changes</span>
+                </div>
+                <div class="flex items-center space-x-2.5">
+                    <button type="button" onclick="closeNoteWorkspace()"
+                        class="px-4 h-8 rounded-lg bg-white border border-slate-300 text-slate-700 font-medium hover:bg-slate-100 transition cursor-pointer">Close</button>
+                    <button type="button" id="btn-save-note-workspace" onclick="saveNoteWorkspace()"
+                        class="px-5 h-8 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white font-semibold transition btn-tactile shadow-xs cursor-pointer flex items-center space-x-1.5">
+                        <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
+                        </svg>
+                        <span id="btn-save-note-label">Save Note &amp; Format</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- 7. Batch File Upload Modal (Supports 10-15+ Mixed Files) -->
     <div id="modal-batch-upload"
         class="hidden fixed inset-0 z-50 overflow-y-auto bg-slate-900/65 backdrop-blur-sm flex items-center justify-center p-4">

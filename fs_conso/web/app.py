@@ -36,7 +36,10 @@ from fs_conso.core.goodwill_engine import GoodwillEngine
 from fs_conso.core.lineage_tracker import LineageTracker
 from fs_conso.core.loader import ConsoMasterLoader, get_active_profile, load_coa_for_company, load_entity_hierarchy_for_company, load_fx_rates_for_company, load_mappings_for_company
 from fs_conso.core.sample_generator import generate_benchmark_dataset, load_benchmark_raw_tbs
-from fs_conso.core.statement_builder import FinancialStatementBuilder
+from fs_conso.core.statement_builder import FinancialStatementBuilder, build_disclosure_nomenclature
+from fs_conso.core.disclosure_manager import disclosure_manager
+from fs_conso.core.note_ingestor import NoteIngestor, evaluate_grid_formulas, parse_cell_ref
+from fs_conso.models.disclosure import DisclosureCell, MergedRange, NoteDisclosureTemplate, RunNoteDisclosureData
 from fs_conso.core.step_registry import step_registry
 from fs_conso.core.translator import FXTranslationEngine
 from fs_conso.core.validator import TBValidator
@@ -2727,7 +2730,27 @@ async def export_excel():
     if not excel_path.is_relative_to(config.outputs_dir.resolve()):
         raise HTTPException(status_code=403, detail="Access denied: Path traversal attempt detected.")
 
-    if not excel_path.exists():
+    if session.state and session.state.consolidated_tb:
+        try:
+            from fs_conso.excel.report_writer import ExcelReportWriter
+            coa = load_coa_for_company(session.state.company_id)
+            hierarchy = load_entity_hierarchy_for_company(session.state.company_id)
+            fx_table = load_fx_rates_for_company(session.state.company_id, session.state.period)
+            writer = ExcelReportWriter(coa, hierarchy, fx_table)
+            merged_disclosures = _collect_merged_disclosures(session.state)
+            writer.write_workbook(
+                output_path=excel_path,
+                raw_tbs=session.state.raw_tbs,
+                translated_tbs=session.state.translated_tbs,
+                elimination_result=session.state.elimination_result,
+                consolidated_tb=session.state.consolidated_tb,
+                audit_log=session.state.audit_trail,
+                note_disclosures=merged_disclosures,
+            )
+        except Exception:
+            if not excel_path.exists():
+                raise
+    elif not excel_path.exists():
         if config.validate_api_key_strict():
             async with pipeline_lock:
                 result = session.graph.invoke(session.state)
@@ -2740,3 +2763,698 @@ async def export_excel():
         filename="Consolidated_Financial_Statements.xlsx",
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     )
+
+
+# ---------------------------------------------------------------------------
+# Step 7 IND AS Note Disclosures & Reusable Company Report Formats Endpoints
+# ---------------------------------------------------------------------------
+
+class SaveNoteDisclosureRequest(BaseModel):
+    rows: List[List[Dict[str, Any]]]
+    merges: List[Dict[str, int]] = Field(default_factory=list)
+    col_widths: List[int] = Field(default_factory=list)
+    total_cell_ref: Optional[str] = None
+    save_to_company_template: bool = True
+    source_type: Optional[str] = None
+    source_filename: Optional[str] = None
+    extraction_method: Optional[str] = None
+
+
+class CopyNoteDisclosureRequest(BaseModel):
+    source_company_id: str
+    source_tag: str
+    target_tag: str
+    include_values: bool = False
+
+
+def _extract_statement_values_by_tag(state: Optional[ConsolidationState]) -> Dict[str, float]:
+    """Returns Consolidated Net values keyed by line_item_tag for live Note reconciliation."""
+    if not state or not state.consolidated_tb:
+        return {}
+    vals: Dict[str, float] = {}
+    bs = FinancialStatementBuilder.build_balance_sheet(state.consolidated_tb)
+    pl = FinancialStatementBuilder.build_profit_and_loss(state.consolidated_tb)
+    for row in (bs.get("rows") or []) + (pl.get("rows") or []):
+        tag = row.get("tag")
+        if tag and not row.get("is_header") and row.get("note"):
+            v = (row.get("values") or {}).get("consolidated_net")
+            if v is not None:
+                vals[tag] = float(v)
+    return vals
+
+
+def _compute_note_total(rows: List[List[DisclosureCell]], total_cell_ref: Optional[str]) -> Optional[float]:
+    if not total_cell_ref or not rows:
+        return None
+    ref = parse_cell_ref(total_cell_ref)
+    if not ref:
+        return None
+    r_idx, c_idx = ref
+    if r_idx >= len(rows) or c_idx >= len(rows[r_idx]):
+        return None
+    cell = rows[r_idx][c_idx]
+    return cell.computed_value
+
+
+def _collect_merged_disclosures(state: Optional[ConsolidationState]) -> List[Dict[str, Any]]:
+    if not state:
+        return []
+    merged: List[Dict[str, Any]] = []
+    seen = set()
+    for tag, run_disc in (state.note_disclosures or {}).items():
+        if isinstance(run_disc, dict) and run_disc.get("rows"):
+            merged.append(run_disc)
+            seen.add(tag)
+    for tpl in disclosure_manager.list_company_disclosures(state.company_id):
+        if tpl.line_item_tag not in seen and tpl.rows:
+            merged.append(tpl.model_dump(mode="json"))
+    return merged
+
+
+def _build_note_response_payload(
+    company_id: str,
+    tag: str,
+    state: Optional[ConsolidationState],
+    stmt_values: Optional[Dict[str, float]] = None,
+) -> Dict[str, Any]:
+    catalog_map = FinancialStatementBuilder.get_note_catalog_map()
+    meta = catalog_map.get(tag)
+    if not meta:
+        raise HTTPException(status_code=404, detail=f"Unknown Step 7 Note tag '{tag}'.")
+
+    prof = company_manager.get_company(company_id)
+    company_code = (prof.company_code if prof else company_id).strip() or company_id.upper()
+    nomenclature = build_disclosure_nomenclature(
+        company_code=company_code,
+        section_path=meta["section_path"],
+        line_item_title=meta["line_item_title"],
+    )
+
+    tpl = disclosure_manager.get_disclosure(company_id, tag)
+    run_disc = (state.note_disclosures or {}).get(tag) if state else None
+
+    rows: List[List[DisclosureCell]] = []
+    merges: List[MergedRange] = []
+    col_widths: List[int] = []
+    total_cell_ref: Optional[str] = None
+    source_type = "MANUAL"
+    source_filename = None
+    extraction_method = "MANUAL"
+    copied_from = tpl.copied_from if tpl else None
+    updated_at = None
+    status = "UNCONFIGURED"
+
+    if run_disc and isinstance(run_disc, dict) and run_disc.get("rows"):
+        rows = [[DisclosureCell(**c) if isinstance(c, dict) else c for c in r] for r in run_disc["rows"]]
+        merges = [MergedRange(**m) if isinstance(m, dict) else m for m in (run_disc.get("merges") or [])]
+        col_widths = run_disc.get("col_widths") or []
+        total_cell_ref = run_disc.get("total_cell_ref")
+        source_type = run_disc.get("source_type", tpl.source_type if tpl else "MANUAL")
+        source_filename = run_disc.get("source_filename", tpl.source_filename if tpl else None)
+        extraction_method = run_disc.get("extraction_method", tpl.extraction_method if tpl else "MANUAL")
+        updated_at = run_disc.get("updated_at")
+        rows = evaluate_grid_formulas(rows)
+        has_any_number = any(
+            c.data_type == "number" or (c.data_type == "formula" and c.computed_value not in (None, 0.0))
+            for r in rows for c in r if not c.is_header
+        )
+        status = "FILLED" if has_any_number else "TEMPLATE_ATTACHED"
+    elif tpl and tpl.rows:
+        rows = [[c.model_copy(deep=True) for c in r] for r in tpl.rows]
+        merges = [m.model_copy(deep=True) for m in tpl.merges]
+        col_widths = list(tpl.col_widths)
+        total_cell_ref = tpl.total_cell_ref
+        source_type = tpl.source_type
+        source_filename = tpl.source_filename
+        extraction_method = tpl.extraction_method
+        updated_at = tpl.updated_at
+        rows = evaluate_grid_formulas(rows)
+        status = "TEMPLATE_ATTACHED"
+
+    stmt_map = stmt_values if stmt_values is not None else _extract_statement_values_by_tag(state)
+    statement_value = stmt_map.get(tag)
+    note_total = _compute_note_total(rows, total_cell_ref)
+    reconciliation_diff = (
+        round(abs(note_total - statement_value), 2)
+        if (note_total is not None and statement_value is not None)
+        else None
+    )
+
+    return {
+        "success": True,
+        "company_id": prof.company_id if prof else company_id,
+        "company_code": company_code,
+        "line_item_tag": tag,
+        "line_item_title": meta["line_item_title"],
+        "note_number": meta["note_number"],
+        "statement_type": meta["statement_type"],
+        "section_path": meta["section_path"],
+        "nomenclature": nomenclature,
+        "status": status,
+        "has_company_template": bool(tpl and tpl.rows),
+        "has_run_data": bool(run_disc and run_disc.get("rows")),
+        "rows": [[c.model_dump(mode="json") for c in r] for r in rows],
+        "merges": [m.model_dump(mode="json") for m in merges],
+        "col_widths": col_widths,
+        "total_cell_ref": total_cell_ref,
+        "statement_value": statement_value,
+        "note_total": note_total,
+        "reconciliation_diff": reconciliation_diff,
+        "source_type": source_type,
+        "source_filename": source_filename,
+        "extraction_method": extraction_method,
+        "copied_from": copied_from,
+        "updated_at": updated_at,
+        "is_finalized": bool(state.is_finalized) if state else False,
+    }
+
+
+def _parse_grid_payload(rows_raw: List[List[Dict[str, Any]]], merges_raw: List[Dict[str, int]]):
+    rows: List[List[DisclosureCell]] = []
+    for r in (rows_raw or [])[:250]:
+        row_cells: List[DisclosureCell] = []
+        for c in (r or [])[:35]:
+            val = c.get("value")
+            if isinstance(val, str):
+                s = val.strip()
+                if s == "":
+                    row_cells.append(DisclosureCell(
+                        value=None, data_type="blank",
+                        is_header=bool(c.get("is_header", False)),
+                        is_total=bool(c.get("is_total", False)),
+                        bold=bool(c.get("bold", False)),
+                        align=c.get("align") if c.get("align") in ("left", "center", "right") else "left",
+                    ))
+                    continue
+                if s.startswith("="):
+                    from fs_conso.core.note_ingestor import is_safe_formula
+                    if is_safe_formula(s):
+                        row_cells.append(DisclosureCell(
+                            value=s, data_type="formula",
+                            number_format=c.get("number_format") or "#,##0.00",
+                            is_header=bool(c.get("is_header", False)),
+                            is_total=bool(c.get("is_total", False)),
+                            bold=bool(c.get("bold", False)),
+                            align="right",
+                        ))
+                    else:
+                        row_cells.append(DisclosureCell(
+                            value=f"'{s}", data_type="text",
+                            is_header=bool(c.get("is_header", False)),
+                            is_total=bool(c.get("is_total", False)),
+                            bold=bool(c.get("bold", False)),
+                        ))
+                    continue
+                from fs_conso.core.note_ingestor import _parse_numeric_string, _looks_like_year_or_header_number
+                is_hdr = bool(c.get("is_header", False))
+                num = None if (is_hdr or _looks_like_year_or_header_number(s)) else _parse_numeric_string(s)
+                if num is not None:
+                    row_cells.append(DisclosureCell(
+                        value=num, computed_value=num, data_type="number",
+                        number_format=c.get("number_format") or "#,##0.00",
+                        is_header=is_hdr,
+                        is_total=bool(c.get("is_total", False)),
+                        bold=bool(c.get("bold", False)),
+                        align="right",
+                    ))
+                else:
+                    row_cells.append(DisclosureCell(
+                        value=s, data_type="text",
+                        is_header=is_hdr,
+                        is_total=bool(c.get("is_total", False)),
+                        bold=bool(c.get("bold", False)),
+                        align=c.get("align") if c.get("align") in ("left", "center", "right") else "left",
+                    ))
+            elif isinstance(val, (int, float)) and not isinstance(val, bool):
+                row_cells.append(DisclosureCell(
+                    value=float(val), computed_value=float(val), data_type="number",
+                    number_format=c.get("number_format") or "#,##0.00",
+                    is_header=bool(c.get("is_header", False)),
+                    is_total=bool(c.get("is_total", False)),
+                    bold=bool(c.get("bold", False)),
+                    align="right",
+                ))
+            else:
+                row_cells.append(DisclosureCell(
+                    value=None, data_type="blank",
+                    is_header=bool(c.get("is_header", False)),
+                    is_total=bool(c.get("is_total", False)),
+                    bold=bool(c.get("bold", False)),
+                    align=c.get("align") if c.get("align") in ("left", "center", "right") else "left",
+                ))
+        rows.append(row_cells)
+
+    rows = evaluate_grid_formulas(rows)
+    merges: List[MergedRange] = []
+    max_r = len(rows) - 1
+    max_c = max((len(r) for r in rows), default=1) - 1
+    for m in (merges_raw or []):
+        try:
+            sr = max(0, int(m["start_row"]))
+            sc = max(0, int(m["start_col"]))
+            er = min(max_r, int(m["end_row"]))
+            ec = min(max_c, int(m["end_col"]))
+            if (er > sr or ec > sc) and sr <= er and sc <= ec:
+                merges.append(MergedRange(start_row=sr, start_col=sc, end_row=er, end_col=ec))
+        except Exception:
+            continue
+    return rows, merges
+
+
+@app.get("/api/step7/notes")
+async def list_step7_notes():
+    """Returns status summary for all 30 Step 7 Balance Sheet & P&L Note slots."""
+    company_id = session.active_company_id or (session.state.company_id if session.state else "company-p")
+    stmt_vals = _extract_statement_values_by_tag(session.state)
+    catalog = FinancialStatementBuilder.get_note_catalog()
+    templates_map = {t.line_item_tag: t for t in disclosure_manager.list_company_disclosures(company_id)}
+    run_notes = (session.state.note_disclosures if session.state else {}) or {}
+
+    prof = company_manager.get_company(company_id)
+    company_code = (prof.company_code if prof else company_id).strip() or company_id.upper()
+
+    items = []
+    for meta in catalog:
+        tag = meta["line_item_tag"]
+        tpl = templates_map.get(tag)
+        run_d = run_notes.get(tag)
+        status = "UNCONFIGURED"
+        note_total = None
+        if run_d and isinstance(run_d, dict) and run_d.get("rows"):
+            parsed_rows = [[DisclosureCell(**c) if isinstance(c, dict) else c for c in r] for r in run_d["rows"]]
+            parsed_rows = evaluate_grid_formulas(parsed_rows)
+            note_total = _compute_note_total(parsed_rows, run_d.get("total_cell_ref"))
+            has_num = any(
+                c.data_type == "number" or (c.data_type == "formula" and c.computed_value not in (None, 0.0))
+                for r in parsed_rows for c in r if not c.is_header
+            )
+            status = "FILLED" if has_num else "TEMPLATE_ATTACHED"
+        elif tpl and tpl.rows:
+            status = "TEMPLATE_ATTACHED"
+
+        items.append({
+            "line_item_tag": tag,
+            "note_number": meta["note_number"],
+            "line_item_title": meta["line_item_title"],
+            "statement_type": meta["statement_type"],
+            "section_path": meta["section_path"],
+            "nomenclature": build_disclosure_nomenclature(company_code, meta["section_path"], meta["line_item_title"]),
+            "status": status,
+            "has_company_template": bool(tpl and tpl.rows),
+            "has_run_data": bool(run_d and isinstance(run_d, dict) and run_d.get("rows")),
+            "statement_value": stmt_vals.get(tag),
+            "note_total": note_total,
+            "source_type": (run_d or {}).get("source_type") or (tpl.source_type if tpl else None),
+            "extraction_method": (run_d or {}).get("extraction_method") or (tpl.extraction_method if tpl else None),
+            "updated_at": (run_d or {}).get("updated_at") or (tpl.updated_at if tpl else None),
+        })
+
+    return {"success": True, "company_id": company_id, "notes": items}
+
+
+@app.get("/api/step7/notes/{line_item_tag}")
+async def get_step7_note(line_item_tag: str):
+    """Fetches the resolved Note disclosure grid (run numbers or company template) for Step 7."""
+    company_id = session.active_company_id or (session.state.company_id if session.state else "company-p")
+    return _build_note_response_payload(company_id, line_item_tag, session.state)
+
+
+@app.post("/api/step7/notes/{line_item_tag}/ingest")
+async def ingest_step7_note(
+    line_item_tag: str,
+    file: UploadFile = File(...),
+    sheet_name: Optional[str] = Form(None),
+    mode: str = Form("keep_numbers"),
+):
+    """Ingests Excel, CSV, PDF, or Image/Photo into a Note disclosure schedule (Deterministic first, Gemini Multimodal fallback)."""
+    meta = FinancialStatementBuilder.get_note_catalog_map().get(line_item_tag)
+    if not meta:
+        raise HTTPException(status_code=404, detail=f"Unknown Step 7 Note tag '{line_item_tag}'.")
+
+    if session.state and session.state.is_finalized and mode != "format_only":
+        raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock a revision version to ingest run numbers.")
+
+    company_id = session.active_company_id or (session.state.company_id if session.state else "company-p")
+    prof = company_manager.get_company(company_id)
+    if not prof:
+        raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
+
+    raw_bytes = await file.read()
+    try:
+        parsed = NoteIngestor.ingest_file(
+            file_bytes=raw_bytes,
+            filename=file.filename or "upload",
+            note_number=meta["note_number"],
+            line_item_title=meta["line_item_title"],
+            sheet_name=sheet_name,
+            mode=mode,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to parse uploaded Note file: {sanitize_error_message(str(exc))}")
+
+    company_code = prof.company_code or prof.company_id.upper()
+    nomenclature = build_disclosure_nomenclature(company_code, meta["section_path"], meta["line_item_title"])
+
+    # Always save reusable format template (stripped of run-specific numeric inputs) to Company Profile
+    tpl = NoteDisclosureTemplate(
+        disclosure_id="",
+        nomenclature=nomenclature,
+        company_id=prof.company_id,
+        company_code=company_code,
+        statement_type=meta["statement_type"],
+        section_path=meta["section_path"],
+        line_item_tag=line_item_tag,
+        line_item_title=meta["line_item_title"],
+        note_number=meta["note_number"],
+        col_widths=parsed["col_widths"],
+        rows=parsed["rows"],
+        merges=parsed["merges"],
+        total_cell_ref=parsed["total_cell_ref"],
+        source_type=parsed["source_type"],
+        source_filename=parsed["source_filename"],
+        extraction_method=parsed["extraction_method"],
+    )
+    disclosure_manager.save_disclosure(prof.company_id, tpl, strip_numbers_in_template=True)
+
+    # Save active grid into current run if not finalized
+    if session.state and not session.state.is_finalized:
+        run_data = RunNoteDisclosureData(
+            line_item_tag=line_item_tag,
+            note_number=meta["note_number"],
+            nomenclature=nomenclature,
+            rows=parsed["rows"],
+            merges=parsed["merges"],
+            col_widths=parsed["col_widths"],
+            total_cell_ref=parsed["total_cell_ref"],
+            source_type=parsed["source_type"],
+            source_filename=parsed["source_filename"],
+            extraction_method=parsed["extraction_method"],
+        )
+        session.state.note_disclosures[line_item_tag] = run_data.model_dump(mode="json")
+
+        # Telemetry trace for Audit Ledger
+        tok = parsed.get("token_usage") or {}
+        now_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        session.state.agent_traces.append(AgentNodeTrace(
+            node_id="note_ingestor",
+            agent_role="DisclosureIngestorAgent",
+            status="SUCCESS",
+            start_time=now_ts,
+            end_time=now_ts,
+            execution_time_ms=parsed.get("latency_ms", 0.0),
+            input_summary={"file": parsed["source_filename"], "note": meta["note_number"], "mode": parsed["mode"]},
+            output_summary={"method": parsed["extraction_method"], "nomenclature": nomenclature},
+            decisions_count=len(parsed["rows"]),
+            token_usage={
+                "prompt_tokens": int(tok.get("prompt_tokens", 0)),
+                "completion_tokens": int(tok.get("completion_tokens", 0)),
+                "total_tokens": int(tok.get("total_tokens", 0)),
+            },
+            state_mutations=["note_disclosures"],
+            details=parsed.get("reasoning"),
+        ))
+        if session.active_run_id:
+            run_manager.save_run_state(prof.company_id, session.active_run_id, session.state)
+
+    payload = _build_note_response_payload(prof.company_id, line_item_tag, session.state)
+    payload["available_sheets"] = parsed.get("available_sheets", [])
+    payload["selected_sheet"] = parsed.get("selected_sheet")
+    payload["reasoning"] = parsed.get("reasoning", "")
+    payload["token_usage"] = parsed.get("token_usage", {})
+    return payload
+
+
+@app.post("/api/step7/notes/{line_item_tag}/save")
+async def save_step7_note(line_item_tag: str, req: SaveNoteDisclosureRequest):
+    """Saves inbuilt Excel edits to the active Run and optionally updates the Company Profile format template."""
+    meta = FinancialStatementBuilder.get_note_catalog_map().get(line_item_tag)
+    if not meta:
+        raise HTTPException(status_code=404, detail=f"Unknown Step 7 Note tag '{line_item_tag}'.")
+    if session.state and session.state.is_finalized:
+        raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock a revision version to edit Note values.")
+
+    company_id = session.active_company_id or (session.state.company_id if session.state else "company-p")
+    prof = company_manager.get_company(company_id)
+    if not prof:
+        raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
+
+    rows, merges = _parse_grid_payload(req.rows, req.merges)
+    company_code = prof.company_code or prof.company_id.upper()
+    nomenclature = build_disclosure_nomenclature(company_code, meta["section_path"], meta["line_item_title"])
+
+    existing_tpl = disclosure_manager.get_disclosure(prof.company_id, line_item_tag)
+    existing_run = (session.state.note_disclosures or {}).get(line_item_tag) if session.state else None
+
+    src_type = req.source_type or (existing_run or {}).get("source_type") or (existing_tpl.source_type if existing_tpl else "MANUAL")
+    src_file = req.source_filename or (existing_run or {}).get("source_filename") or (existing_tpl.source_filename if existing_tpl else None)
+    ext_method = req.extraction_method or (existing_run or {}).get("extraction_method") or (existing_tpl.extraction_method if existing_tpl else "MANUAL")
+
+    if req.save_to_company_template:
+        tpl = NoteDisclosureTemplate(
+            disclosure_id="",
+            nomenclature=nomenclature,
+            company_id=prof.company_id,
+            company_code=company_code,
+            statement_type=meta["statement_type"],
+            section_path=meta["section_path"],
+            line_item_tag=line_item_tag,
+            line_item_title=meta["line_item_title"],
+            note_number=meta["note_number"],
+            col_widths=req.col_widths or ([220] + [130] * max(0, (len(rows[0]) - 1 if rows else 0))),
+            rows=rows,
+            merges=merges,
+            total_cell_ref=req.total_cell_ref,
+            source_type=src_type,
+            source_filename=src_file,
+            extraction_method=ext_method,
+            copied_from=existing_tpl.copied_from if existing_tpl else None,
+        )
+        disclosure_manager.save_disclosure(prof.company_id, tpl, strip_numbers_in_template=True)
+
+    if session.state:
+        run_data = RunNoteDisclosureData(
+            line_item_tag=line_item_tag,
+            note_number=meta["note_number"],
+            nomenclature=nomenclature,
+            rows=rows,
+            merges=merges,
+            col_widths=req.col_widths or ([220] + [130] * max(0, (len(rows[0]) - 1 if rows else 0))),
+            total_cell_ref=req.total_cell_ref,
+            source_type=src_type,
+            source_filename=src_file,
+            extraction_method=ext_method,
+        )
+        session.state.note_disclosures[line_item_tag] = run_data.model_dump(mode="json")
+        if session.active_run_id:
+            run_manager.save_run_state(prof.company_id, session.active_run_id, session.state)
+
+    return _build_note_response_payload(prof.company_id, line_item_tag, session.state)
+
+
+@app.post("/api/step7/notes/copy-from-company")
+async def copy_note_from_company(req: CopyNoteDisclosureRequest):
+    """Clones a saved Note format from another company into the active company & target Note slot."""
+    company_id = session.active_company_id or (session.state.company_id if session.state else "company-p")
+    if session.state and session.state.is_finalized:
+        raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock a revision version to attach formats.")
+
+    try:
+        cloned_tpl = disclosure_manager.copy_disclosure(
+            source_company_id=req.source_company_id,
+            source_tag=req.source_tag,
+            target_company_id=company_id,
+            target_tag=req.target_tag,
+            include_values=req.include_values,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if session.state:
+        run_data = RunNoteDisclosureData(
+            line_item_tag=req.target_tag,
+            note_number=cloned_tpl.note_number,
+            nomenclature=cloned_tpl.nomenclature,
+            rows=cloned_tpl.rows,
+            merges=cloned_tpl.merges,
+            col_widths=cloned_tpl.col_widths,
+            total_cell_ref=cloned_tpl.total_cell_ref,
+            source_type="COPIED",
+            source_filename=cloned_tpl.source_filename,
+            extraction_method=cloned_tpl.extraction_method,
+        )
+        session.state.note_disclosures[req.target_tag] = run_data.model_dump(mode="json")
+        if session.active_run_id:
+            run_manager.save_run_state(company_id, session.active_run_id, session.state)
+
+    return _build_note_response_payload(company_id, req.target_tag, session.state)
+
+
+@app.get("/api/step7/notes/{line_item_tag}/export-xlsx")
+async def export_single_note_xlsx(line_item_tag: str, company_id: Optional[str] = None):
+    """Downloads an individual Note disclosure schedule as a formatted .xlsx with live formulas."""
+    target_company_id = company_id or session.active_company_id or (session.state.company_id if session.state else "company-p")
+    state_for_company = session.state if (session.state and session.state.company_id.lower() == target_company_id.lower() and not company_id) else None
+    payload = _build_note_response_payload(target_company_id, line_item_tag, state_for_company)
+    if not payload.get("rows"):
+        raise HTTPException(status_code=404, detail="No format or data attached to this Note yet.")
+
+    from fs_conso.excel.report_writer import ExcelReportWriter
+    coa = load_coa_for_company(target_company_id)
+    hierarchy = load_entity_hierarchy_for_company(target_company_id)
+    fx_table = load_fx_rates_for_company(target_company_id, state_for_company.period if state_for_company else None)
+    writer = ExcelReportWriter(coa, hierarchy, fx_table)
+
+    safe_nomenclature = re.sub(r"[^A-Za-z0-9_.-]+", "_", payload["nomenclature"]).strip("_") or f"Note_{payload['note_number']}"
+    tmp_path = (config.outputs_dir / f"{safe_nomenclature}.xlsx").resolve()
+    if not tmp_path.is_relative_to(config.outputs_dir.resolve()):
+        raise HTTPException(status_code=403, detail="Invalid export path.")
+
+    writer.write_single_note_workbook(tmp_path, payload)
+    return FileResponse(
+        path=str(tmp_path),
+        filename=f"{safe_nomenclature}.xlsx",
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
+
+@app.get("/api/disclosures/catalog")
+async def list_global_disclosures_catalog(exclude_company_id: Optional[str] = None):
+    """Lists all saved disclosures across companies for cross-company reuse."""
+    items = disclosure_manager.list_all_disclosures_catalog(exclude_company_id=exclude_company_id)
+    return {"success": True, "disclosures": items, "note_catalog": FinancialStatementBuilder.get_note_catalog()}
+
+
+@app.get("/api/companies/{company_id}/disclosures")
+async def list_company_disclosures_endpoint(company_id: str):
+    """Lists all saved Report Formats / Disclosures for a given Company Profile."""
+    prof = company_manager.get_company(company_id)
+    if not prof:
+        raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
+    templates = disclosure_manager.list_company_disclosures(prof.company_id)
+    return {
+        "success": True,
+        "company_id": prof.company_id,
+        "company_code": prof.company_code,
+        "company_name": prof.company_name,
+        "disclosures": [
+            {
+                **t.model_dump(mode="json", exclude={"rows"}),
+                "row_count": len(t.rows),
+                "col_count": max((len(r) for r in t.rows), default=0),
+            }
+            for t in templates
+        ],
+        "note_catalog": FinancialStatementBuilder.get_note_catalog(),
+    }
+
+
+@app.get("/api/companies/{company_id}/disclosures/{line_item_tag}")
+async def get_company_disclosure_endpoint(company_id: str, line_item_tag: str):
+    """Retrieves a specific saved Report Format template from a Company Profile."""
+    prof = company_manager.get_company(company_id)
+    if not prof:
+        raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
+    tpl = disclosure_manager.get_disclosure(prof.company_id, line_item_tag)
+    if not tpl:
+        raise HTTPException(status_code=404, detail=f"Report format '{line_item_tag}' not found for '{prof.company_name}'.")
+    return {"success": True, "disclosure": tpl.model_dump(mode="json")}
+
+
+@app.post("/api/companies/{company_id}/disclosures/{line_item_tag}/ingest")
+async def ingest_company_disclosure_endpoint(
+    company_id: str,
+    line_item_tag: str,
+    file: UploadFile = File(...),
+    sheet_name: Optional[str] = Form(None),
+):
+    """Uploads or replaces a reusable Report Format directly on a Company Profile."""
+    prof = company_manager.get_company(company_id)
+    if not prof:
+        raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
+    meta = FinancialStatementBuilder.get_note_catalog_map().get(line_item_tag)
+    if not meta:
+        raise HTTPException(status_code=404, detail=f"Unknown Step 7 Note tag '{line_item_tag}'.")
+
+    raw_bytes = await file.read()
+    try:
+        parsed = NoteIngestor.ingest_file(
+            file_bytes=raw_bytes,
+            filename=file.filename or "upload",
+            note_number=meta["note_number"],
+            line_item_title=meta["line_item_title"],
+            sheet_name=sheet_name,
+            mode="format_only",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    company_code = prof.company_code or prof.company_id.upper()
+    nomenclature = build_disclosure_nomenclature(company_code, meta["section_path"], meta["line_item_title"])
+    tpl = NoteDisclosureTemplate(
+        disclosure_id="",
+        nomenclature=nomenclature,
+        company_id=prof.company_id,
+        company_code=company_code,
+        statement_type=meta["statement_type"],
+        section_path=meta["section_path"],
+        line_item_tag=line_item_tag,
+        line_item_title=meta["line_item_title"],
+        note_number=meta["note_number"],
+        col_widths=parsed["col_widths"],
+        rows=parsed["rows"],
+        merges=parsed["merges"],
+        total_cell_ref=parsed["total_cell_ref"],
+        source_type=parsed["source_type"],
+        source_filename=parsed["source_filename"],
+        extraction_method=parsed["extraction_method"],
+    )
+    saved = disclosure_manager.save_disclosure(prof.company_id, tpl, strip_numbers_in_template=True)
+    return {"success": True, "disclosure": saved.model_dump(mode="json"), "reasoning": parsed.get("reasoning", "")}
+
+
+@app.post("/api/companies/{company_id}/disclosures/{line_item_tag}/save")
+async def save_company_disclosure_endpoint(company_id: str, line_item_tag: str, req: SaveNoteDisclosureRequest):
+    """Saves template edits directly to a Company Profile Report Format."""
+    prof = company_manager.get_company(company_id)
+    if not prof:
+        raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
+    meta = FinancialStatementBuilder.get_note_catalog_map().get(line_item_tag)
+    if not meta:
+        raise HTTPException(status_code=404, detail=f"Unknown Step 7 Note tag '{line_item_tag}'.")
+
+    rows, merges = _parse_grid_payload(req.rows, req.merges)
+    company_code = prof.company_code or prof.company_id.upper()
+    nomenclature = build_disclosure_nomenclature(company_code, meta["section_path"], meta["line_item_title"])
+    existing_tpl = disclosure_manager.get_disclosure(prof.company_id, line_item_tag)
+    tpl = NoteDisclosureTemplate(
+        disclosure_id="",
+        nomenclature=nomenclature,
+        company_id=prof.company_id,
+        company_code=company_code,
+        statement_type=meta["statement_type"],
+        section_path=meta["section_path"],
+        line_item_tag=line_item_tag,
+        line_item_title=meta["line_item_title"],
+        note_number=meta["note_number"],
+        col_widths=req.col_widths or ([220] + [130] * max(0, (len(rows[0]) - 1 if rows else 0))),
+        rows=rows,
+        merges=merges,
+        total_cell_ref=req.total_cell_ref,
+        source_type=req.source_type or (existing_tpl.source_type if existing_tpl else "MANUAL"),
+        source_filename=req.source_filename or (existing_tpl.source_filename if existing_tpl else None),
+        extraction_method=req.extraction_method or (existing_tpl.extraction_method if existing_tpl else "MANUAL"),
+        copied_from=existing_tpl.copied_from if existing_tpl else None,
+    )
+    saved = disclosure_manager.save_disclosure(prof.company_id, tpl, strip_numbers_in_template=True)
+    return {"success": True, "disclosure": saved.model_dump(mode="json")}
+
+
+@app.delete("/api/companies/{company_id}/disclosures/{line_item_tag}")
+async def delete_company_disclosure_endpoint(company_id: str, line_item_tag: str):
+    """Removes a saved Report Format from a Company Profile."""
+    ok = disclosure_manager.delete_disclosure(company_id, line_item_tag)
+    if not ok:
+        raise HTTPException(status_code=404, detail=f"Report format '{line_item_tag}' not found.")
+    return {"success": True}

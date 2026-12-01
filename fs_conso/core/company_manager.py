@@ -70,6 +70,11 @@ class CompanyManager:
             cdata = json.loads((cdir / "coa.json").read_text(encoding="utf-8"))
             coa_count = len(cdata.get("items", {}))
 
+        disclosure_count = 0
+        ddir = cdir / "disclosures"
+        if ddir.exists() and ddir.is_dir():
+            disclosure_count = len(list(ddir.glob("*.json")))
+
         comp_id = str(pdata.get("company_id", cdir.name)).strip().lower()
         return {
             "company_id": comp_id,
@@ -80,6 +85,7 @@ class CompanyManager:
             "number_of_subsidiaries": pdata.get("number_of_subsidiaries", len(subsidiaries)),
             "entity_count": len(entities_dict) if entities_dict else (1 + len(subsidiaries)),
             "coa_account_count": coa_count,
+            "disclosure_count": disclosure_count,
             "coa_filename": pdata.get("coa_filename"),
             "coa_uploaded_at": pdata.get("coa_uploaded_at"),
             "subsidiaries": subsidiaries,

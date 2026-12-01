@@ -49,6 +49,7 @@ class ConsolidationState(BaseModel):
     goodwill_schedule: Optional[GoodwillSchedule] = None
     consolidated_tb: Optional[ConsolidatedTrialBalance] = None
     financial_statements: Dict[str, Any] = Field(default_factory=dict)
+    note_disclosures: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     output_excel_path: Optional[str] = None
 
     # Stepper and gating state
