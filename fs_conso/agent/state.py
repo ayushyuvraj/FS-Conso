@@ -35,6 +35,7 @@ class ConsolidationState(BaseModel):
     company_id: str = "company-p"
     period: str = "31-Mar-2024"
     uploaded_ic_pairs: List[Any] = Field(default_factory=list)
+    ic_hitl_overrides: Dict[str, str] = Field(default_factory=dict)
     hitl_pending_reviews: List[Dict[str, Any]] = Field(default_factory=list)
     missing_prerequisites: List[str] = Field(default_factory=list)
 

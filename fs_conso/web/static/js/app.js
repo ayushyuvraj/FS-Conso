@@ -2297,6 +2297,9 @@ function renderStep1(el) {
             const rolePill = ent.is_parent
                 ? `<span class="px-1.5 py-0.2 rounded text-[10px] bg-blue-100 text-kpmg-blue font-semibold">PARENT</span>`
                 : `<span class="px-1.5 py-0.2 rounded text-[10px] bg-slate-100 text-slate-600 font-medium">${holdingPct} OWNED</span>`;
+            const icNoticePill = (isUploaded && tb.ic_columns_present === false)
+                ? `<span class="px-1.5 py-0.2 rounded text-[10px] bg-amber-50 text-amber-700 border border-amber-200/80 font-medium cursor-help" title="Intercompany Flag (Y/N) &amp; Counterparty columns were not detected in this TB; all rows defaulted to 'N'. You can proceed normally without blocking.">No IC Cols (Assumed N)</span>`
+                : '';
 
             // Detect issues for the row
             const issues = [];
@@ -2342,10 +2345,11 @@ function renderStep1(el) {
                                     <div class="font-bold text-kpmg-navy text-[13px] leading-snug">
                                         ${escapeHtml(displayName)}
                                     </div>
-                                    <div class="flex items-center space-x-1.5 mt-0.5 text-[11px] text-slate-500">
+                                    <div class="flex items-center flex-wrap gap-1.5 mt-0.5 text-[11px] text-slate-500">
                                         <span class="font-mono font-semibold">${escapeHtml(ent.entity_code)}</span>
                                         <span>•</span>
                                         ${rolePill}
+                                        ${icNoticePill}
                                     </div>
                                 </div>
                             </div>
@@ -2374,10 +2378,11 @@ function renderStep1(el) {
                                     <div class="font-bold text-slate-700 text-[13px] leading-snug">
                                         ${escapeHtml(displayName)}
                                     </div>
-                                    <div class="flex items-center space-x-1.5 mt-0.5 text-[11px] text-slate-500">
+                                    <div class="flex items-center flex-wrap gap-1.5 mt-0.5 text-[11px] text-slate-500">
                                         <span class="font-mono font-semibold">${escapeHtml(ent.entity_code)}</span>
                                         <span>•</span>
                                         ${rolePill}
+                                        ${icNoticePill}
                                     </div>
                                 </div>
                             </div>
@@ -2798,6 +2803,9 @@ function showApprovalTooltip(event, entityCode, statusType) {
 
         const cols = target.detected_columns || {};
         bullets.push(`<li class="text-slate-300">• Mapped: Code: ${escapeHtml(cols.account_code || 'None')}, Debit: ${escapeHtml(cols.debit || cols.amount || 'None')}, Credit: ${escapeHtml(cols.credit || cols.amount || 'None')}</li>`);
+        if (target.filename && !target.ic_columns_present && !(cols.ic_flag || cols.ic_counterparty)) {
+            bullets.push(`<li class="text-amber-300">• IC Columns: Not detected — all rows defaulted to 'N' (non-blocking)</li>`);
+        }
         bullets.push(`<li class="text-slate-400">• Method: ${confPct}% Confidence (${escapeHtml(target.method || 'Deterministic')})</li>`);
     }
 
@@ -3159,6 +3167,8 @@ function renderPerimeterApprovalModalContent(state) {
                             <th class="py-2 px-2 min-w-[110px]">Account Code</th>
                             <th class="py-2 px-2 min-w-[110px]">Debit</th>
                             <th class="py-2 px-2 min-w-[110px]">Credit</th>
+                            <th class="py-2 px-2 min-w-[100px]">IC Flag (Y/N)</th>
+                            <th class="py-2 px-2 min-w-[110px]">Counterparty</th>
                             <th class="py-2 px-2 min-w-[125px]">Scale / Denom</th>
                             <th class="py-2 px-2 text-center min-w-[110px]">Actions</th>
                         </tr>
@@ -3235,6 +3245,16 @@ function renderPerimeterApprovalModalContent(state) {
                     </select>
                 </td>
                 <td class="py-1.5 px-2 align-middle">
+                    <select id="col-parent-icflag" onchange="onApprovalSelectChange(this)" title="${cols.ic_flag ? 'Detected IC Flag column' : 'Not detected — defaulted to N (non-blocking)'}" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
+                        ${genColOptions(sampleRows, cols.ic_flag || '', 'IC Flag')}
+                    </select>
+                </td>
+                <td class="py-1.5 px-2 align-middle">
+                    <select id="col-parent-iccp" onchange="onApprovalSelectChange(this)" title="${cols.ic_counterparty ? 'Detected Counterparty column' : 'Not detected — optional (non-blocking)'}" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
+                        ${genColOptions(sampleRows, cols.ic_counterparty || '', 'Counterparty')}
+                    </select>
+                </td>
+                <td class="py-1.5 px-2 align-middle">
                     <select id="scale-parent" onchange="updateEntityScaleInstruction('${escapeHtml(code)}', this.value); onApprovalSelectChange(this);"
                         class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
                         ${genScaleOptions(parent.scale_multiplier)}
@@ -3266,7 +3286,7 @@ function renderPerimeterApprovalModalContent(state) {
 
             <!-- Parent Drawer Row -->
             <tr id="drawer-parent" class="hidden bg-slate-50/80 border-b border-slate-200">
-                <td colspan="9" class="p-3 font-sans">
+                <td colspan="11" class="p-3 font-sans">
                     ${hasDateMismatch ? `
                         <div class="mb-2 p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-900 text-xs flex items-center space-x-2">
                             <svg class="w-4 h-4 text-rose-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
@@ -3360,6 +3380,16 @@ function renderPerimeterApprovalModalContent(state) {
                     </select>
                 </td>
                 <td class="py-1.5 px-2 align-middle">
+                    <select id="col-${escapeHtml(code)}-icflag" onchange="onApprovalSelectChange(this)" title="${cols.ic_flag ? 'Detected IC Flag column' : 'Not detected — defaulted to N (non-blocking)'}" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
+                        ${genColOptions(sampleRows, cols.ic_flag || '', 'IC Flag')}
+                    </select>
+                </td>
+                <td class="py-1.5 px-2 align-middle">
+                    <select id="col-${escapeHtml(code)}-iccp" onchange="onApprovalSelectChange(this)" title="${cols.ic_counterparty ? 'Detected Counterparty column' : 'Not detected — optional (non-blocking)'}" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
+                        ${genColOptions(sampleRows, cols.ic_counterparty || '', 'Counterparty')}
+                    </select>
+                </td>
+                <td class="py-1.5 px-2 align-middle">
                     <select id="scale-${escapeHtml(code)}" onchange="updateEntityScaleInstruction('${escapeHtml(code)}', this.value); onApprovalSelectChange(this);"
                         class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
                         ${genScaleOptions(sub.scale_multiplier)}
@@ -3391,7 +3421,7 @@ function renderPerimeterApprovalModalContent(state) {
 
             <!-- Subsidiary Drawer Row -->
             <tr id="drawer-${escapeHtml(code)}" class="hidden bg-slate-50/80 border-b border-slate-200">
-                <td colspan="9" class="p-3 font-sans">
+                <td colspan="11" class="p-3 font-sans">
                     ${hasDateMismatch ? `
                         <div class="mb-2 p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-900 text-xs flex items-center space-x-2">
                             <svg class="w-4 h-4 text-rose-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
@@ -3419,7 +3449,7 @@ function renderPerimeterApprovalModalContent(state) {
     // Empty state row for filter/search
     html += `
                         <tr id="approval-grid-empty" class="hidden">
-                            <td colspan="9" class="p-8 text-center text-slate-400 font-sans">
+                            <td colspan="11" class="p-8 text-center text-slate-400 font-sans">
                                 No entities match the active filter or search query.
                             </td>
                         </tr>
@@ -3726,6 +3756,8 @@ async function confirmPerimeterApprovalModal() {
         const pCodeSel = document.getElementById('col-parent-code');
         const pDebitSel = document.getElementById('col-parent-debit');
         const pCreditSel = document.getElementById('col-parent-credit');
+        const pIcFlagSel = document.getElementById('col-parent-icflag');
+        const pIcCpSel = document.getElementById('col-parent-iccp');
         const pScaleSel = document.getElementById('scale-parent');
         const cols = Object.assign({}, step1ApprovalState.parent.detected_columns || {});
         if (pCodeSel && pCodeSel.value) cols.account_code = pCodeSel.value;
@@ -3734,6 +3766,8 @@ async function confirmPerimeterApprovalModal() {
             if (!pCreditSel || !pCreditSel.value) cols.amount = pDebitSel.value;
         }
         if (pCreditSel && pCreditSel.value) cols.credit = pCreditSel.value;
+        if (pIcFlagSel) cols.ic_flag = pIcFlagSel.value || '';
+        if (pIcCpSel) cols.ic_counterparty = pIcCpSel.value || '';
 
         const scaleMult = pScaleSel ? (parseFloat(pScaleSel.value) || 1.0) : (step1ApprovalState.parent.scale_multiplier || 1.0);
 
@@ -3752,6 +3786,8 @@ async function confirmPerimeterApprovalModal() {
                 const sCodeSel = document.getElementById(`col-${s.entity_code}-code`);
                 const sDebitSel = document.getElementById(`col-${s.entity_code}-debit`);
                 const sCreditSel = document.getElementById(`col-${s.entity_code}-credit`);
+                const sIcFlagSel = document.getElementById(`col-${s.entity_code}-icflag`);
+                const sIcCpSel = document.getElementById(`col-${s.entity_code}-iccp`);
                 const sScaleSel = document.getElementById(`scale-${s.entity_code}`);
                 const cols = Object.assign({}, s.detected_columns || {});
                 if (sCodeSel && sCodeSel.value) cols.account_code = sCodeSel.value;
@@ -3760,6 +3796,8 @@ async function confirmPerimeterApprovalModal() {
                     if (!sCreditSel || !sCreditSel.value) cols.amount = sDebitSel.value;
                 }
                 if (sCreditSel && sCreditSel.value) cols.credit = sCreditSel.value;
+                if (sIcFlagSel) cols.ic_flag = sIcFlagSel.value || '';
+                if (sIcCpSel) cols.ic_counterparty = sIcCpSel.value || '';
 
                 const scaleMult = sScaleSel ? (parseFloat(sScaleSel.value) || 1.0) : (s.scale_multiplier || 1.0);
 
@@ -5398,7 +5436,52 @@ async function toggleProceedDespiteExceptions(checked) {
     }
 }
 
-// STEP 4: ELIMINATIONS
+// STEP 4: ELIMINATIONS (IC FLAG Y/N + COUNTERPARTY TRANSLATED BASE-CURRENCY ENGINE)
+let step4ActiveTab = 'PAIRS'; // 'PAIRS' | 'MATRIX'
+
+function switchStep4Tab(tab) {
+    step4ActiveTab = tab;
+    const container = document.getElementById('step-content');
+    if (container && activeStep === 4) renderStep4(container);
+}
+
+function downloadIcExceptionReport() {
+    window.location.href = '/api/pipeline/eliminations/exception-report';
+}
+
+async function selectStep4HitlCounterparty(rowId, counterpartyRowId) {
+    if (!counterpartyRowId) return;
+    try {
+        const res = await fetch('/api/pipeline/eliminations/resolve-hitl', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ row_id: rowId, counterparty_row_id: counterpartyRowId })
+        });
+        const data = await res.json();
+        if (res.ok && data.success) {
+            await fetchStatus();
+            await loadPipelineData();
+            const container = document.getElementById('step-content');
+            if (container && activeStep === 4) renderStep4(container);
+            showToast('Counter-Entry Updated', 'Intercompany pair updated and re-evaluated.', 'success');
+        } else {
+            showToast('Update Failed', data.detail || 'Could not update intercompany pairing.', 'error');
+        }
+    } catch (e) {
+        showToast('Network Error', 'Failed to save intercompany selection: ' + e, 'error');
+    }
+}
+
+function _formatStep4StatusBadge(status) {
+    if (status === 'MATCHED') {
+        return { label: 'Matched', cls: 'bg-emerald-100 text-emerald-800', textCls: 'text-emerald-600' };
+    }
+    if (status === 'TOLERANCE_MATCH' || status === 'TOLERANCE_WARNING') {
+        return { label: 'Tolerance Match', cls: 'bg-amber-100 text-amber-800', textCls: 'text-amber-600' };
+    }
+    return { label: 'Exception', cls: 'bg-rose-100 text-rose-800', textCls: 'text-rose-600' };
+}
+
 function renderStep4(el) {
     const elim = pipelineData.eliminations;
     if (!elim || !elim.pairs) {
@@ -5406,40 +5489,177 @@ function renderStep4(el) {
         return;
     }
 
-    let rowsHtml = elim.pairs.map(p => {
-        const netVar = (p.net_variance !== undefined && p.net_variance !== null) ? Number(p.net_variance) : ((Number(p.entity_amount) || 0) + (Number(p.counterparty_amount) || 0));
-        const status = p.status || (Math.abs(netVar) < 0.01 ? 'MATCHED' : 'EXCEPTION');
-        const statusBadgeClass = status === 'MATCHED' 
-            ? 'bg-emerald-100 text-emerald-800' 
-            : (status === 'TOLERANCE_WARNING' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-800');
-        const netVarClass = Math.abs(netVar) < 0.01 ? 'text-emerald-600' : (status === 'TOLERANCE_WARNING' ? 'text-amber-600' : 'text-red-600');
-        return `
-        <tr class="hover:bg-slate-50/70 border-b border-gray-100 transition">
-            <td class="font-bold text-kpmg-navy py-2 px-3 text-xs">${escapeHtml(p.entity_code)}</td>
-            <td class="font-bold text-kpmg-blue py-2 px-3 text-xs">${escapeHtml(p.counterparty_code)}</td>
-            <td class="font-mono text-xs py-2 px-3 text-gray-600">${escapeHtml(p.account_code)}</td>
-            <td class="num-cell py-2 px-3 text-xs font-mono">${formatNum(p.entity_amount)}</td>
-            <td class="num-cell py-2 px-3 text-xs font-mono">${formatNum(p.counterparty_amount)}</td>
-            <td class="num-cell py-2 px-3 text-xs font-mono font-bold ${netVarClass}">${formatNum(netVar)}</td>
-            <td class="text-center py-2 px-3 text-xs">
-                <span class="px-2.5 py-0.5 rounded text-[11px] font-semibold ${statusBadgeClass}">
-                    ${escapeHtml(status)}
-                </span>
-            </td>
-        </tr>
-    `;
-    }).join("");
-
+    const repCurr = elim.reporting_currency || (appStatus && appStatus.reporting_currency) || 'INR';
     const isProceedChecked = !!(pipelineData && pipelineData.proceed_despite_exceptions);
+    const pairs = elim.pairs || [];
+
+    // 1. Grouped Two-Row IC Pairs HTML (matching reference photo rows 35-36)
+    let pairsHtml = '';
+    if (pairs.length === 0) {
+        pairsHtml = `
+            <tr>
+                <td colspan="10" class="p-10 text-center text-slate-500 text-xs">
+                    No transactions flagged with <strong>IC Flag = Y</strong> across the ingested Trial Balances. Zero intercompany eliminations required.
+                </td>
+            </tr>
+        `;
+    } else {
+        pairsHtml = pairs.map((p, idx) => {
+            const netVar = (p.net_variance !== undefined && p.net_variance !== null)
+                ? Number(p.net_variance)
+                : ((Number(p.entity_amount) || 0) + (Number(p.counterparty_amount) || 0));
+            const status = p.status || (Math.abs(netVar) < 0.01 ? 'MATCHED' : 'EXCEPTION');
+            const st = _formatStep4StatusBadge(status);
+            const groupId = p.ic_group_id || `IC Group ${idx + 1}`;
+            const rowBg = idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/40';
+
+            let row2MiddleHtml = '';
+            let row2AmtHtml = '';
+            if (p.needs_hitl) {
+                const opts = (p.candidates || []).map(c => {
+                    const cLabel = `${c.local_account_code || c.account_code} - ${c.account_description} (${formatNum(c.amount)} ${repCurr})`;
+                    return `<option value="${escapeHtml(c.row_id)}">${escapeHtml(cLabel)}</option>`;
+                }).join('');
+                row2MiddleHtml = `
+                    <td class="py-2 px-2.5 text-xs font-semibold text-kpmg-blue">${escapeHtml(p.counterparty_code)}</td>
+                    <td class="py-2 px-2.5 text-xs text-amber-700 font-semibold">HITL</td>
+                    <td colspan="4" class="py-1.5 px-2.5 text-xs">
+                        <select onchange="selectStep4HitlCounterparty('${escapeHtml(p.row_id)}', this.value)"
+                            class="w-full h-7 px-2 rounded border border-amber-300 bg-amber-50/70 text-xs font-medium text-slate-800 focus:ring-1 focus:ring-kpmg-blue cursor-pointer">
+                            <option value="">-- Select Counter-Entry in ${escapeHtml(p.counterparty_code)} --</option>
+                            ${opts}
+                            <option value="__UNMATCHED__">No Counter-Entry (Mark as Exception)</option>
+                        </select>
+                    </td>
+                `;
+                row2AmtHtml = `<td class="num-cell py-2 px-2.5 text-xs font-mono text-slate-400">—</td>`;
+            } else if (p.has_counter_entry) {
+                row2MiddleHtml = `
+                    <td class="py-2 px-2.5 text-xs font-semibold text-kpmg-blue">${escapeHtml(p.counterparty_code)}</td>
+                    <td class="py-2 px-2.5 text-xs text-slate-600">${escapeHtml(p.counterparty_account_type || 'Liability')}</td>
+                    <td class="py-2 px-2.5 text-xs font-mono text-slate-700">${escapeHtml(p.counterparty_local_account_code || p.counterparty_account_code || '')}</td>
+                    <td class="py-2 px-2.5 text-xs text-slate-700">${escapeHtml(p.counterparty_account_description || '')}</td>
+                    <td class="py-2 px-2.5 text-xs text-center font-mono font-semibold text-kpmg-navy">Y</td>
+                    <td class="py-2 px-2.5 text-xs font-semibold text-kpmg-navy">${escapeHtml(p.entity_code)}</td>
+                `;
+                row2AmtHtml = `<td class="num-cell py-2 px-2.5 text-xs font-mono">${formatNum(p.counterparty_amount)}</td>`;
+            } else {
+                row2MiddleHtml = `
+                    <td class="py-2 px-2.5 text-xs font-semibold text-rose-700">${escapeHtml(p.counterparty_code)}</td>
+                    <td class="py-2 px-2.5 text-xs text-slate-400">—</td>
+                    <td colspan="4" class="py-2 px-2.5 text-xs text-rose-700 italic">
+                        ${escapeHtml(p.reasoning || `No reciprocal IC='Y' counter-entry found in ${p.counterparty_code}`)}
+                    </td>
+                `;
+                row2AmtHtml = `<td class="num-cell py-2 px-2.5 text-xs font-mono text-rose-600">${formatNum(0)}</td>`;
+            }
+
+            return `
+                <tr class="${rowBg} border-b border-slate-100 hover:bg-blue-50/30 transition">
+                    <td class="py-2 px-2.5 text-xs font-bold text-kpmg-navy">${escapeHtml(p.entity_code)}</td>
+                    <td class="py-2 px-2.5 text-xs text-slate-600">${escapeHtml(p.entity_account_type || 'Asset')}</td>
+                    <td class="py-2 px-2.5 text-xs font-mono text-slate-700">${escapeHtml(p.local_account_code || p.account_code)}</td>
+                    <td class="py-2 px-2.5 text-xs text-slate-800">${escapeHtml(p.account_description)}</td>
+                    <td class="py-2 px-2.5 text-xs text-center font-mono font-semibold text-kpmg-navy">Y</td>
+                    <td class="py-2 px-2.5 text-xs font-semibold text-kpmg-blue">${escapeHtml(p.counterparty_code)}</td>
+                    <td class="num-cell py-2 px-2.5 text-xs font-mono font-semibold">${formatNum(p.entity_amount)}</td>
+                    <td rowspan="2" class="num-cell py-2 px-2.5 text-xs font-mono font-bold align-middle border-l border-b-2 border-slate-200 ${st.textCls}">
+                        ${formatNum(netVar)}
+                    </td>
+                    <td rowspan="2" class="text-center py-2 px-2.5 text-xs align-middle border-b-2 border-slate-200">
+                        <span class="px-2.5 py-0.5 rounded text-[11px] font-semibold ${st.cls}">
+                            ${escapeHtml(st.label)}
+                        </span>
+                    </td>
+                    <td rowspan="2" class="py-2 px-2.5 text-xs font-mono font-semibold text-slate-600 align-middle whitespace-nowrap border-b-2 border-slate-200">
+                        ${escapeHtml(groupId)}
+                    </td>
+                </tr>
+                <tr class="${rowBg} border-b-2 border-slate-200 hover:bg-blue-50/30 transition">
+                    ${row2MiddleHtml}
+                    ${row2AmtHtml}
+                </tr>
+            `;
+        }).join('');
+    }
+
+    // 2. Live Lower-Triangle Exception Matrix View (matching downloadable Excel format)
+    const perimeter = (appStatus && appStatus.perimeter_entities) ? appStatus.perimeter_entities : [];
+    const entityCodes = perimeter.map(e => e.entity_code);
+    pairs.forEach(p => {
+        if (p.entity_code && !entityCodes.includes(p.entity_code)) entityCodes.push(p.entity_code);
+        if (p.counterparty_code && p.counterparty_code !== 'UNSPECIFIED' && !entityCodes.includes(p.counterparty_code)) entityCodes.push(p.counterparty_code);
+    });
+    const entIdx = new Map(entityCodes.map((c, i) => [c, i]));
+    const matrixGrouped = new Map();
+    pairs.forEach(p => {
+        const ia = entIdx.has(p.entity_code) ? entIdx.get(p.entity_code) : -1;
+        const ib = entIdx.has(p.counterparty_code) ? entIdx.get(p.counterparty_code) : -1;
+        let rowEnt = p.entity_code;
+        let colCp = entIdx.has(p.counterparty_code) ? p.counterparty_code : null;
+        let accCode = p.local_account_code || p.account_code;
+        let accDesc = p.account_description;
+        if (ia >= 0 && ib >= 0 && ib > ia) {
+            rowEnt = p.counterparty_code;
+            colCp = p.entity_code;
+            accCode = p.counterparty_local_account_code || p.counterparty_account_code || accCode;
+            accDesc = p.counterparty_account_description || accDesc;
+        }
+        const key = `${entIdx.get(rowEnt) ?? 999}|${rowEnt}|${accCode}|${accDesc}`;
+        if (!matrixGrouped.has(key)) {
+            matrixGrouped.set(key, { entity_code: rowEnt, account_code: accCode, account_description: accDesc, deltas: {} });
+        }
+        if (colCp) {
+            const entry = matrixGrouped.get(key);
+            entry.deltas[colCp] = (entry.deltas[colCp] || 0) + (Number(p.net_variance) || 0);
+        }
+    });
+    const matrixRows = matrixGrouped.size > 0
+        ? Array.from(matrixGrouped.values())
+        : entityCodes.map(c => ({ entity_code: c, account_code: '', account_description: '', deltas: {} }));
+
+    const matrixHeaderCols = entityCodes.map(c => `<th class="text-center py-2 px-2.5 min-w-[110px]">${escapeHtml(c)}</th>`).join('');
+    const matrixBodyRows = matrixRows.map(mr => {
+        const rIdx = entIdx.get(mr.entity_code) ?? 0;
+        const cells = entityCodes.map((cpCode, j) => {
+            if (j >= rIdx) {
+                return `<td class="py-2 px-2.5 bg-slate-500/80 border border-slate-300"></td>`;
+            }
+            const d = mr.deltas[cpCode];
+            if (d === undefined || d === null) {
+                return `<td class="py-2 px-2.5 bg-white border border-slate-200"></td>`;
+            }
+            const valCls = Math.abs(d) >= 0.01 ? 'text-rose-700 font-bold' : 'text-emerald-700';
+            return `<td class="num-cell py-2 px-2.5 bg-white border border-slate-200 font-mono text-xs ${valCls}">${formatNum(d)}</td>`;
+        }).join('');
+        return `
+            <tr class="border-b border-slate-200">
+                <td class="py-2 px-2.5 font-mono text-xs text-slate-700">${escapeHtml(mr.account_code)}</td>
+                <td class="py-2 px-2.5 text-xs text-slate-700">${escapeHtml(mr.account_description)}</td>
+                <td class="py-2 px-2.5 text-xs font-bold text-kpmg-navy border-r border-slate-300">${escapeHtml(mr.entity_code)}</td>
+                ${cells}
+            </tr>
+        `;
+    }).join('');
 
     el.innerHTML = `
         <div class="space-y-4">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-kpmg-border pb-3">
                 <div>
-                    <h3 class="font-bold text-base text-kpmg-navy">Intercompany Elimination Matrix</h3>
-                    <p class="text-xs text-kpmg-muted">Dual-tolerance matching (₹${formatNum(appStatus.ic_absolute_tolerance || 10000)} / ${(appStatus.ic_percent_tolerance || 0.01) * 100}%) with entity-specific voucher postings.</p>
+                    <h3 class="font-bold text-base text-kpmg-navy">Intercompany Elimination (Translated Numbers — ${escapeHtml(repCurr)})</h3>
+                    <p class="text-xs text-kpmg-muted">Matched from TB <strong>IC Flag (Y/N)</strong> &amp; <strong>Counterparty</strong> in parent base currency (${escapeHtml(repCurr)}). Tolerance: ₹${formatNum(appStatus.ic_absolute_tolerance || 10000)} / ${((appStatus.ic_percent_tolerance || 0.01) * 100).toFixed(1)}%.</p>
                 </div>
-                <div class="flex items-center space-x-3 text-xs">
+                <div class="flex items-center flex-wrap gap-2.5 text-xs">
+                    <div class="inline-flex p-0.5 bg-slate-100 rounded-md border border-slate-200">
+                        <button type="button" onclick="switchStep4Tab('PAIRS')"
+                            class="px-2.5 py-1 rounded text-[11px] font-semibold transition cursor-pointer ${step4ActiveTab === 'PAIRS' ? 'bg-kpmg-navy text-white shadow-2xs' : 'text-slate-600 hover:text-slate-900'}">
+                            IC Group Pairs (${pairs.length})
+                        </button>
+                        <button type="button" onclick="switchStep4Tab('MATRIX')"
+                            class="px-2.5 py-1 rounded text-[11px] font-semibold transition cursor-pointer ${step4ActiveTab === 'MATRIX' ? 'bg-kpmg-navy text-white shadow-2xs' : 'text-slate-600 hover:text-slate-900'}">
+                            Exception Matrix
+                        </button>
+                    </div>
                     <label class="flex items-center space-x-1.5 cursor-pointer select-none text-xs text-slate-600 hover:text-slate-900 transition">
                         <input type="checkbox" id="chk-proceed-despite-exceptions" 
                             onchange="toggleProceedDespiteExceptions(this.checked)"
@@ -5447,6 +5667,14 @@ function renderStep4(el) {
                             class="w-3.5 h-3.5 text-kpmg-blue rounded border-slate-300 focus:ring-kpmg-blue/30 cursor-pointer">
                         <span class="font-medium text-[11px] text-slate-600 hover:text-slate-900">Proceed despite exceptions</span>
                     </label>
+                    <button type="button" id="btn-download-ic-exception-report" onclick="downloadIcExceptionReport()"
+                        class="h-7 px-3 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 hover:text-kpmg-blue hover:border-kpmg-blue text-[11px] font-semibold transition flex items-center space-x-1.5 btn-tactile cursor-pointer"
+                        title="Download Intercompany Elimination Exception Report (.xlsx)">
+                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                        </svg>
+                        <span>IC Exception Report</span>
+                    </button>
                     <button id="btn-run-pipeline" onclick="triggerRunPipeline()"
                         class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
                         title="Consolidate">
@@ -5459,29 +5687,43 @@ function renderStep4(el) {
                 </div>
             </div>
             <div class="overflow-x-auto min-h-[460px] max-h-[calc(100vh-280px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
+                ${step4ActiveTab === 'PAIRS' ? `
                 <table class="fin-table">
                     <thead class="bg-slate-100 shadow-xs">
                         <tr>
                             <th>Entity</th>
+                            <th>Account Type</th>
+                            <th>Account Code</th>
+                            <th>Description</th>
+                            <th class="text-center">IC Flag</th>
                             <th>Counterparty</th>
-                            <th>Account</th>
                             <th class="num-cell">
-                                <div>Entity Amount</div>
+                                <div>Amount (${escapeHtml(repCurr)})</div>
                                 ${getDenominationHeaderSuffix()}
                             </th>
                             <th class="num-cell">
-                                <div>Counterparty Amount</div>
-                                ${getDenominationHeaderSuffix()}
-                            </th>
-                            <th class="num-cell">
-                                <div>Net Variance</div>
+                                <div>Delta</div>
                                 ${getDenominationHeaderSuffix()}
                             </th>
                             <th class="text-center">Status</th>
+                            <th>Group</th>
                         </tr>
                     </thead>
-                    <tbody>${rowsHtml}</tbody>
+                    <tbody>${pairsHtml}</tbody>
                 </table>
+                ` : `
+                <table class="fin-table">
+                    <thead class="bg-slate-100 shadow-xs">
+                        <tr>
+                            <th class="py-2 px-2.5">Account codes</th>
+                            <th class="py-2 px-2.5">Account Description</th>
+                            <th class="py-2 px-2.5 border-r border-slate-300">Counter Party / Entity</th>
+                            ${matrixHeaderCols}
+                        </tr>
+                    </thead>
+                    <tbody>${matrixBodyRows}</tbody>
+                </table>
+                `}
             </div>
         </div>
     `;

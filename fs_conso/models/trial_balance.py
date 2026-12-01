@@ -13,6 +13,9 @@ class RawTBRow(BaseModel):
     amount: Optional[float] = None  # Signed amount if single-column format
     dimensions: Dict[str, Any] = Field(default_factory=dict)  # e.g., Counterparty, Cost Center, Dept
     row_number: Optional[int] = None
+    ic_flag: str = "N"  # "Y" or "N"
+    ic_counterparty: Optional[str] = None
+    ic_counterparty_code: Optional[str] = None
 
     @property
     def is_blank(self) -> bool:
@@ -34,6 +37,9 @@ class RawTrialBalance(BaseModel):
     entity_name: Optional[str] = None
     detected_columns: Dict[str, str] = Field(default_factory=dict)
     detection_trace: Optional[str] = None
+    ic_columns_present: bool = False
+    ic_flag_column_found: bool = False
+    ic_counterparty_column_found: bool = False
 
     @property
     def total_debit(self) -> float:
@@ -78,6 +84,9 @@ class StandardizedRow(BaseModel):
     currency: str
     source_row_index: Optional[int] = None
     dimensions: Dict[str, Any] = Field(default_factory=dict)
+    ic_flag: str = "N"
+    ic_counterparty: Optional[str] = None
+    ic_counterparty_code: Optional[str] = None
 
 
 class StandardizedTrialBalance(BaseModel):

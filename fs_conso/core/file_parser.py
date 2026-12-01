@@ -61,6 +61,16 @@ class FlexibleTBParser:
         "dr/cr", "d/c", "dr / cr", "d / c", "indicator", "type", "dc", "dr_cr",
         "sign", "balance type", "debit/credit"
     ]
+    IC_FLAG_ALIASES = [
+        "ic flag", "ic_flag", "icflag", "intercompany flag", "intercompany_flag",
+        "intercompany", "ic elimination", "ic_elimination", "elim flag", "ic",
+        "is intercompany", "is_ic", "related party flag", "ic (y/n)", "ic y/n", "y/n"
+    ]
+    IC_COUNTERPARTY_ALIASES = [
+        "counterparty", "counter party", "counter_party", "ic counterparty",
+        "ic_counterparty", "counterparty name", "counterparty_name", "counterparty entity",
+        "partner", "trading partner", "related party", "cp", "counterparty code", "counterparty_code"
+    ]
 
     FX_AS_ON_DATE_ALIASES = [
         "as on date", "as_on_date", "as of date", "as_of_date", "date", "period", "effective date", "effective_date"
@@ -269,6 +279,16 @@ class FlexibleTBParser:
                 return candidate
 
         return candidate
+
+    @classmethod
+    def _normalize_ic_flag(cls, val: Any) -> str:
+        """Normalizes an intercompany flag cell value strictly to 'Y' or 'N'."""
+        if val is None or pd.isna(val):
+            return "N"
+        s = str(val).strip().lower()
+        if s in ("y", "yes", "true", "1", "1.0", "ic"):
+            return "Y"
+        return "N"
 
     @classmethod
     def _is_summary_row(cls, code: str, desc: str) -> bool:
@@ -591,6 +611,12 @@ Schema:
         amount_col = amount_col if 'amount_col' in locals() and amount_col else cls._find_currency_specific_column(cols, cls.AMOUNT_ALIASES, target_currency=currency)
         dr_cr_col = dr_cr_col if 'dr_cr_col' in locals() and dr_cr_col else cls._find_column(cols, cls.DR_CR_INDICATOR_ALIASES)
 
+        used_cols = {c for c in (code_col, desc_col, debit_col, credit_col, amount_col, dr_cr_col) if c}
+        remaining_cols_for_ic = [c for c in cols if c not in used_cols]
+        ic_flag_col = cls._find_column(remaining_cols_for_ic, cls.IC_FLAG_ALIASES)
+        remaining_cols_for_cp = [c for c in remaining_cols_for_ic if c != ic_flag_col]
+        ic_cp_col = cls._find_column(remaining_cols_for_cp, cls.IC_COUNTERPARTY_ALIASES)
+
         # Smart period / annual column detection if neither debit nor credit nor amount was found
         if not (debit_col and credit_col) and not amount_col:
             candidates = [c for c in cols if c not in (code_col, desc_col, dr_cr_col) and c.lower() not in ("currency", "curr")]
@@ -637,6 +663,10 @@ Schema:
                 credit_col = column_overrides.get("credit") or column_overrides.get("credit_col")
             if column_overrides.get("amount") or column_overrides.get("amount_col") or column_overrides.get("net_amount"):
                 amount_col = column_overrides.get("amount") or column_overrides.get("amount_col") or column_overrides.get("net_amount")
+            if "ic_flag" in column_overrides:
+                ic_flag_col = column_overrides.get("ic_flag") or None
+            if "ic_counterparty" in column_overrides:
+                ic_cp_col = column_overrides.get("ic_counterparty") or None
 
             # If debit column is provided without credit (or debit == credit), it's a signed net amount column
             if debit_col and (not credit_col or debit_col == credit_col):
@@ -654,7 +684,7 @@ Schema:
             credit_col = None
 
         # Check for wide dimensional layout (e.g. 75 cost center/subsidiary columns)
-        numeric_cols = [c for c in cols if c not in (code_col, desc_col, dr_cr_col)]
+        numeric_cols = [c for c in cols if c not in (code_col, desc_col, dr_cr_col, ic_flag_col, ic_cp_col)]
         is_wide_matrix = len(numeric_cols) > 5 and not (debit_col and credit_col)
 
         if is_wide_matrix:
@@ -672,6 +702,12 @@ Schema:
 
             if cls._is_summary_row(code, desc):
                 continue
+
+            ic_flag_val = cls._normalize_ic_flag(row_data[ic_flag_col]) if ic_flag_col else "N"
+            ic_cp_raw = row_data[ic_cp_col] if ic_cp_col else None
+            ic_cp_val = str(ic_cp_raw).strip() if ic_cp_raw is not None and pd.notna(ic_cp_raw) and str(ic_cp_raw).strip() else None
+            if ic_flag_val != "Y":
+                ic_cp_val = None
 
             if amount_col:
                 # Single signed column: positive -> debit, negative -> credit
@@ -694,43 +730,62 @@ Schema:
                         account_description=desc,
                         debit=d_val,
                         credit=c_val,
-                        amount=amount_val
+                        amount=amount_val,
+                        ic_flag=ic_flag_val,
+                        ic_counterparty=ic_cp_val,
                     ))
                 else:
+                    # Preserve blank cell as None so TBValidator flags MISSING_DATA_BLANK
                     rows.append(RawTBRow(
                         account_code=code,
                         account_description=desc,
-                        debit=0.0,
-                        credit=0.0,
-                        amount=0.0
+                        debit=None,
+                        credit=None,
+                        amount=None,
+                        ic_flag=ic_flag_val,
+                        ic_counterparty=ic_cp_val,
                     ))
             else:
                 # Two-column TB
-                debit_val = cls.clean_number(row_data[debit_col]) if debit_col else 0.0
-                credit_val = cls.clean_number(row_data[credit_col]) if credit_col else 0.0
-                if scale_multiplier != 1.0 and scale_multiplier > 0:
-                    if debit_val is not None:
-                        debit_val = round(debit_val * float(scale_multiplier), 2)
-                    if credit_val is not None:
-                        credit_val = round(credit_val * float(scale_multiplier), 2)
-                amt_val = round((debit_val or 0.0) - (credit_val or 0.0), 2)
-                rows.append(RawTBRow(
-                    account_code=code,
-                    account_description=desc,
-                    debit=debit_val or 0.0,
-                    credit=credit_val or 0.0,
-                    amount=amt_val
-                ))
-
-        # Handle duplicate policy: "aggregate"
-        if duplicate_policy == "aggregate" and rows:
-            agg_map: Dict[str, RawTBRow] = {}
-            for r in rows:
-                c = r.account_code
-                if c not in agg_map:
-                    agg_map[c] = r.model_copy()
+                debit_raw = cls.clean_number(row_data[debit_col]) if debit_col else None
+                credit_raw = cls.clean_number(row_data[credit_col]) if credit_col else None
+                if debit_raw is None and credit_raw is None:
+                    # Both cells are genuinely blank -> preserve None so MISSING_DATA_BLANK catches missing numbers
+                    rows.append(RawTBRow(
+                        account_code=code,
+                        account_description=desc,
+                        debit=None,
+                        credit=None,
+                        amount=None,
+                        ic_flag=ic_flag_val,
+                        ic_counterparty=ic_cp_val,
+                    ))
                 else:
-                    curr = agg_map[c]
+                    debit_val = debit_raw or 0.0
+                    credit_val = credit_raw or 0.0
+                    if scale_multiplier != 1.0 and scale_multiplier > 0:
+                        debit_val = round(debit_val * float(scale_multiplier), 2)
+                        credit_val = round(credit_val * float(scale_multiplier), 2)
+                    amt_val = round(debit_val - credit_val, 2)
+                    rows.append(RawTBRow(
+                        account_code=code,
+                        account_description=desc,
+                        debit=debit_val,
+                        credit=credit_val,
+                        amount=amt_val,
+                        ic_flag=ic_flag_val,
+                        ic_counterparty=ic_cp_val,
+                    ))
+
+        # Handle duplicate policy: "aggregate" (preserve distinct IC Flag + Counterparty splits)
+        if duplicate_policy == "aggregate" and rows:
+            agg_map: Dict[Tuple[str, str, str], RawTBRow] = {}
+            for r in rows:
+                agg_key = (r.account_code, r.ic_flag, (r.ic_counterparty or "").strip().lower())
+                if agg_key not in agg_map:
+                    agg_map[agg_key] = r.model_copy()
+                else:
+                    curr = agg_map[agg_key]
                     if r.debit is not None or curr.debit is not None:
                         curr.debit = round((curr.debit or 0.0) + (r.debit or 0.0), 2)
                     if r.credit is not None or curr.credit is not None:
@@ -745,6 +800,8 @@ Schema:
         if debit_col: detected["debit"] = debit_col
         if credit_col: detected["credit"] = credit_col
         if amount_col: detected["amount"] = amount_col
+        if ic_flag_col: detected["ic_flag"] = ic_flag_col
+        if ic_cp_col: detected["ic_counterparty"] = ic_cp_col
 
         return RawTrialBalance(
             entity_code=entity_code,
@@ -753,7 +810,10 @@ Schema:
             currency=currency,
             rows=rows,
             detected_columns=detected,
-            detection_trace=f"Mapped columns for {entity_name or entity_code} ({currency}): Code={code_col}, Desc={desc_col}, Debit={debit_col}, Credit={credit_col}, Amount={amount_col}"
+            detection_trace=f"Mapped columns for {entity_name or entity_code} ({currency}): Code={code_col}, Desc={desc_col}, Debit={debit_col}, Credit={credit_col}, Amount={amount_col}, ICFlag={ic_flag_col}, Counterparty={ic_cp_col}",
+            ic_columns_present=bool(ic_flag_col or ic_cp_col),
+            ic_flag_column_found=bool(ic_flag_col),
+            ic_counterparty_column_found=bool(ic_cp_col),
         )
 
     @classmethod

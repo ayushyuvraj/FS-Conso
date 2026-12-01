@@ -147,16 +147,27 @@ class TBValidator:
                     account_code=acc_code
                 ))
 
-            # Duplicate account check
-            if acc_code in seen_accounts:
+            # Composite duplicate account check: allow repeated GL codes when (ic_flag, ic_counterparty) differs
+            dup_key = (acc_code, getattr(row, "ic_flag", "N") or "N", (getattr(row, "ic_counterparty", None) or "").strip().lower())
+            if dup_key in seen_accounts:
                 errors.append(ValidationError(
                     error_code="DUPLICATE_ACCOUNT",
-                    message=f"Duplicate account code '{acc_code}' found at row {idx}.",
+                    message=f"Duplicate account code '{acc_code}' (IC={dup_key[1]}, Counterparty='{dup_key[2] or 'None'}') found at row {idx}.",
                     severity=dup_severity,
                     row_index=idx,
                     account_code=acc_code
                 ))
-            seen_accounts.add(acc_code)
+            seen_accounts.add(dup_key)
+
+            # Non-blocking warning if IC Flag is Y without Counterparty
+            if (getattr(row, "ic_flag", "N") or "N") == "Y" and not (getattr(row, "ic_counterparty", None) or "").strip():
+                errors.append(ValidationError(
+                    error_code="IC_MISSING_COUNTERPARTY",
+                    message=f"Row {idx} (Account {acc_code}) is flagged IC='Y' but has no Counterparty specified. Step 4 will flag it as an Exception.",
+                    severity="WARNING",
+                    row_index=idx,
+                    account_code=acc_code
+                ))
 
             # Blank vs Zero distinction
             if row.is_blank:
@@ -252,3 +263,35 @@ class TBValidator:
             net_difference=net_diff,
             checked_rows=checked_rows
         )
+
+    @classmethod
+    def validate_fx_rates(
+        cls,
+        entities: List,
+        fx_table,
+        reporting_currency: str = "INR"
+    ) -> List[str]:
+        """Verifies all foreign entity currencies have valid positive Closing, Average, and Historical FX rates."""
+        issues: List[str] = []
+        rep = (reporting_currency or "INR").strip().upper()
+        checked_pairs = set()
+
+        for ent in entities or []:
+            curr = (getattr(ent, "input_currency", rep) or rep).strip().upper()
+            if curr == rep or (curr, rep) in checked_pairs:
+                continue
+            checked_pairs.add((curr, rep))
+            entry = fx_table.get_rate(curr, rep) if fx_table else None
+            if entry is None:
+                issues.append(f"Missing exchange rate for {curr} -> {rep}.")
+                continue
+            for rate_field, label in [
+                ("closing_rate", "Closing Rate"),
+                ("average_rate", "Average Rate"),
+                ("historical_rate", "Historical Rate"),
+            ]:
+                val = getattr(entry, rate_field, None)
+                if val is None or not isinstance(val, (int, float)) or math.isnan(val) or math.isinf(val) or val <= 0:
+                    issues.append(f"Invalid {label} ({val}) for {curr} -> {rep}; must be > 0.")
+
+        return issues

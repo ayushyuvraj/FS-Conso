@@ -6,6 +6,25 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-01 21:05] Milestone: Step 1 Ingestion Hardening, TB Intercompany Flag/Counterparty Columns & Step 4 Grouped IC Eliminations + Exception Report
+- **Branch**: `feature/profile-v2`
+- **Scope & Strict Isolation**: Modified **only Step 1 and Step 4** UI/UX and business logic (with invisible metadata pass-through of `ic_flag`, `ic_counterparty`, and `ic_counterparty_code` on `StandardizedRow` and `TranslatedRow`). Steps 2, 3, 5, 6, and 7 UI/UX and core behavior remain completely unchanged.
+- **Step 1 Hardening & Two Incremental TB Columns**:
+  1. **Denomination False-Positive Fix**: Updated `FileClassifier._detect_denomination()` so bare `Cr` / `Cr.` (Credit column header) no longer triggers `CRORES` (`10^7`), while explicit `Crores`, `in cr`, `Rs Cr`, `INR Cr`, and `₹ Cr` continue matching cleanly.
+  2. **Blank vs Zero Preservation**: Updated `FlexibleTBParser.parse_dataframe()` to preserve `None` (`is_blank = True`) when a single-column amount cell is blank or both Debit and Credit cells are blank, while one-sided 2-column double-entry rows default only the empty side to `0.0`.
+  3. **Immediate Validation at `confirm-ingestion`**: Added `TBValidator.validate()` and `TBValidator.validate_fx_rates()` inside `POST /api/pipeline/confirm-ingestion` so unbalanced TBs, empty TBs, blank amount cells, and missing/non-positive FX rates block Step 1 before locking.
+  4. **Upload Signature Hardening & `.xls` Preview Fallback**: Extracted shared `_validate_uploaded_file_bytes()` magic-byte validation for `upload_batch`, `single_entity_upload`, and `upload-tb`, plus `pandas.ExcelFile` fallback in `FileClassifier` for legacy `.xls`.
+  5. **Incremental TB Columns (`IC Flag` Y/N & `Counterparty`)**: Added alias detection, normalization (`Y`/`N`), Step 1 Approval Modal optional dropdowns, composite duplicate-key validation `(account_code, ic_flag, counterparty)`, and non-blocking defaults (`N` + hover indicator) when IC columns are absent.
+- **Step 4 IC-Flag Elimination Engine & Exception Matrix Report**:
+  1. **Base-Currency Comparison**: Replaced legacy heuristic/schedule Step 4 logic with `IntercompanyEliminationEngine.match_from_translated_tbs()`, asserting all translated TBs share the parent reporting currency (e.g. `INR`) and comparing strictly in translated base currency.
+  2. **Grouped Two-Row Pairs & Description-Guided HITL Dropdown**: Renders pairs as `IC Group 1`, `IC Group 2`, ... (Row 1 = Entity side, Row 2 = Counterparty side), classifies into `Matched`, `Tolerance Match`, or `Exception`, uses TB descriptions + accounting nature (+ Gemini semantic ranking when configured) for multi-row pools, and routes ambiguous pairs to a Step 4 HITL dropdown (`POST /api/pipeline/eliminations/resolve-hitl`). Emits balanced `EliminationVoucher`s into Step 6/7.
+  3. **Downloadable Exception Report & Ghost Button**: Created `ICExceptionReportWriter` (`fs_conso/excel/ic_exception_report.py`) and `GET /api/pipeline/eliminations/exception-report` generating the matrix report (`Account codes`, `Account Description`, `Counter Party / Entity`, dark-gray `#808080` upper half + diagonal shading, red `#C00000` lower-triangle delta values) + `Exception_Details` sheet, accessible via the **IC Exception Report** ghost button to the left of **Consolidate** in Step 4.
+- **Verification & Testing**:
+  - `python -m pytest tests/ -q` (post-final edit): **150 passed, 1 skipped** in 207.96s.
+  - `python -m pytest tests/test_elimination.py tests/test_step1_ingestion_hardening.py tests/test_step4_ic_flag_eliminations.py -v`: **13 passed**.
+  - `node -c fs_conso/web/static/js/app.js`: Passed (exit code 0).
+
+
 ### [2026-12-01 01:24] Milestone: Layout Freezing, Semantic Reciprocal Intercompany Pairing, Tooltip Lifecycle & Luxury Audit Telemetry
 - **Branch**: `feature/profile-v2`
 - **Root Cause & Technical Insights**:

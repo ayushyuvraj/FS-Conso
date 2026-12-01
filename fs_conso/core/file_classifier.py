@@ -14,6 +14,7 @@ Uses configurable dual-engine execution:
 3. Configurable flags: use_deterministic, use_ai, and dynamic confidence_threshold.
 """
 
+import csv
 import io
 import json
 import re
@@ -50,6 +51,7 @@ class ClassifiedFile(BaseModel):
     denomination: str = "UNITS"  # UNITS, LAKHS, CRORES, MILLIONS, THOUSANDS, HUNDREDS
     scale_multiplier: float = 1.0
     scale_instruction: str = "Reported in exact absolute currency (multiplier 1.0)"
+    ic_columns_present: bool = False
     raw_data: Optional[bytes] = Field(default=None, repr=False)
 
 
@@ -68,14 +70,24 @@ class FileClassifier:
         if fname_lower.endswith(".csv"):
             preview["sheets"] = ["Sheet1"]
             try:
-                content = file_bytes.decode("utf-8", errors="replace")
-                lines = [line.strip() for line in content.splitlines() if line.strip()][:10]
-                preview["sample_rows"] = [line.split(",")[:10] for line in lines]
+                content = file_bytes.decode("utf-8-sig", errors="replace")
+                lines = [line for line in content.splitlines() if line.strip()][:10]
+                sample = "\n".join(lines)
+                delimiter = ","
+                try:
+                    delimiter = csv.Sniffer().sniff(sample, delimiters=[",", ";", "\t", "|"]).delimiter
+                except Exception:
+                    counts = {",": sample.count(","), ";": sample.count(";"), "\t": sample.count("\t"), "|": sample.count("|")}
+                    delimiter = max(counts, key=counts.get) if max(counts.values()) > 0 else ","
+                preview["sample_rows"] = [
+                    [c.strip() for c in next(csv.reader([line], delimiter=delimiter))][:15]
+                    for line in lines
+                ]
             except Exception:
                 pass
             return preview
 
-        # Excel
+        # Excel (.xlsx via openpyxl, .xls fallback via pandas)
         try:
             wb = openpyxl.load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
             preview["sheets"] = list(wb.sheetnames)
@@ -90,7 +102,20 @@ class FileClassifier:
             preview["sample_rows"] = rows
             wb.close()
         except Exception:
-            pass
+            try:
+                xl = pd.ExcelFile(io.BytesIO(file_bytes))
+                preview["sheets"] = list(xl.sheet_names)
+                if xl.sheet_names:
+                    df_p = xl.parse(xl.sheet_names[0], header=None, nrows=15)
+                    rows = []
+                    for _, r in df_p.iterrows():
+                        if any(pd.notna(c) for c in r.values):
+                            rows.append([str(c).strip() if pd.notna(c) else "" for c in r.values][:15])
+                            if len(rows) >= 10:
+                                break
+                    preview["sample_rows"] = rows
+            except Exception:
+                pass
 
         return preview
 
@@ -156,10 +181,12 @@ class FileClassifier:
                 credit_col = FlexibleTBParser._find_column(row_vals, FlexibleTBParser.CREDIT_ALIASES, exclude_indicators=True)
                 amount_col = FlexibleTBParser._find_column(row_vals, FlexibleTBParser.AMOUNT_ALIASES)
                 ind_col = FlexibleTBParser._find_column(row_vals, FlexibleTBParser.DR_CR_INDICATOR_ALIASES)
+                ic_flag_col = FlexibleTBParser._find_column(row_vals, FlexibleTBParser.IC_FLAG_ALIASES)
+                ic_cp_col = FlexibleTBParser._find_column(row_vals, FlexibleTBParser.IC_COUNTERPARTY_ALIASES)
 
                 # Period / Fiscal year based amount column detection
                 if not (debit_col and credit_col) and not amount_col:
-                    candidates = [c for c in row_vals if c not in (code_col, desc_col, ind_col) and c.lower() not in ("currency", "curr")]
+                    candidates = [c for c in row_vals if c not in (code_col, desc_col, ind_col, ic_flag_col, ic_cp_col) and c.lower() not in ("currency", "curr")]
                     exp_year_m = re.search(r"20\d{2}", expected_period) if expected_period else None
                     exp_year = int(exp_year_m.group(0)) if exp_year_m else None
                     best_cand = None
@@ -212,6 +239,8 @@ class FileClassifier:
                         mapping["credit"] = amount_col
                     mapping["net_amount"] = amount_col
                 if ind_col: mapping["indicator"] = ind_col
+                if ic_flag_col: mapping["ic_flag"] = ic_flag_col
+                if ic_cp_col: mapping["ic_counterparty"] = ic_cp_col
 
                 if code_col and (debit_col or credit_col or amount_col or desc_col):
                     return mapping
@@ -278,7 +307,9 @@ class FileClassifier:
         sheet_name: Optional[str] = None,
         filename: Optional[str] = None
     ) -> Tuple[str, float, str]:
-        """Detects whether financial amounts are reported in Lakhs, Crores, Millions, Thousands, Hundreds, or Units."""
+        """Detects whether financial amounts are reported in Ten Crores, Crores, Lakhs, Millions, Ten Thousands, Thousands, Hundreds, Tens, or Units.
+        Strictly avoids matching bare 'Cr' / 'Cr.' column headers (Credit) as Crores.
+        """
         text_corpus = f"{filename or ''} {sheet_name or ''} "
         if sample_rows:
             for r in sample_rows[:10]:
@@ -286,8 +317,18 @@ class FileClassifier:
 
         norm = text_corpus.lower()
 
-        # 1. Crores (10^7 = 10,000,000)
-        if re.search(r"\b(?:in\s+)?(?:rs\.?|inr|₹)?\s*(?:cr(?:ore)?s?)\b|\b(?:in\s+crores?)\b|\bcrores?\b", norm):
+        # 0. Ten Crores (10^8 = 100,000,000)
+        if re.search(r"\b(?:in\s+)?(?:rs\.?|inr|₹)?\s*(?:ten\s+crores?|10\s*crores?|10\s*cr\.?)\b", norm):
+            return "TEN_CRORES", 100000000.0, "Reported in Ten Crores — multiplied by 100,000,000 to normalize to absolute currency"
+
+        # 1. Crores (10^7 = 10,000,000) — never match bare 'cr' / 'cr.' (Credit header)
+        if re.search(
+            r"\b(?:in\s+)?(?:rs\.?|inr|₹)?\s*crores?\b"
+            r"|\b(?:in\s+cr\.?)\b"
+            r"|\b(?:rs\.?|inr|₹)\s*cr\.?\b"
+            r"|\(\s*(?:rs\.?|inr|₹)?\s*cr\.?\s*\)",
+            norm
+        ):
             return "CRORES", 10000000.0, "Reported in ₹ Crores — multiplied by 10,000,000 to normalize to absolute currency"
 
         # 2. Lakhs (10^5 = 100,000)
@@ -298,13 +339,21 @@ class FileClassifier:
         if re.search(r"\b(?:in\s+)?(?:usd|\$|eur|€|inr|₹)?\s*(?:millions?|mn)\b|\b(?:in\s+millions?)\b|\bmillions?\b", norm):
             return "MILLIONS", 1000000.0, "Reported in Millions — multiplied by 1,000,000 to normalize to absolute currency"
 
-        # 4. Thousands (10^3 = 1,000)
+        # 4. Ten Thousands (10^4 = 10,000)
+        if re.search(r"\b(?:in\s+)?(?:ten\s+thousands?|10\s*thousands?|10k)\b", norm):
+            return "TEN_THOUSAND", 10000.0, "Reported in Ten Thousands — multiplied by 10,000 to normalize to absolute currency"
+
+        # 5. Thousands (10^3 = 1,000)
         if re.search(r"\b(?:in\s+)?(?:usd|\$|eur|€|inr|₹)?\s*(?:thousands?|'000|000s?)\b|\b(?:in\s+'000)\b|\bthousands?\b", norm):
             return "THOUSANDS", 1000.0, "Reported in Thousands — multiplied by 1,000 to normalize to absolute currency"
 
-        # 5. Hundreds (10^2 = 100)
+        # 6. Hundreds (10^2 = 100)
         if re.search(r"\b(?:in\s+)?(?:hundreds?|'00)\b|\bhundreds?\b", norm):
             return "HUNDREDS", 100.0, "Reported in Hundreds — multiplied by 100 to normalize to absolute currency"
+
+        # 7. Tens (10^1 = 10)
+        if re.search(r"\b(?:in\s+tens)\b", norm):
+            return "TENS", 10.0, "Reported in Tens — multiplied by 10 to normalize to absolute currency"
 
         # Default: Units / Absolute (1.0)
         return "UNITS", 1.0, "Reported in exact absolute currency (multiplier 1.0)"
@@ -617,6 +666,7 @@ class FileClassifier:
                         denomination=det_denom,
                         scale_multiplier=det_multiplier,
                         scale_instruction=det_instruction,
+                        ic_columns_present=bool(det_cols.get("ic_flag") or det_cols.get("ic_counterparty")),
                         raw_data=file_bytes
                     )
 
@@ -643,6 +693,7 @@ class FileClassifier:
                 ai_cf.detected_period = detected_date
                 if not ai_cf.detected_columns:
                     ai_cf.detected_columns = cls._detect_columns_from_sample(rows, is_fx=(ai_cf.file_type == "FX_RATES"), expected_period=expected_period)
+                ai_cf.ic_columns_present = bool(ai_cf.detected_columns.get("ic_flag") or ai_cf.detected_columns.get("ic_counterparty"))
                 if date_status == "MISMATCH":
                     ai_cf.needs_review = True
                     ai_cf.reasoning += f" [Period Mismatch: Found {detected_date} vs Run Date {expected_period}]"
@@ -688,6 +739,7 @@ class FileClassifier:
             denomination=det_denom,
             scale_multiplier=det_multiplier,
             scale_instruction=det_instruction,
+            ic_columns_present=bool(det_cols.get("ic_flag") or det_cols.get("ic_counterparty")),
             raw_data=file_bytes
         )
 
@@ -886,6 +938,33 @@ Respond STRICTLY in JSON format matching this schema:
                         results.append(cf)
                     wb.close()
                 except Exception:
+                    # Fallback via pandas for legacy .xls workbooks before single-file fallback
+                    try:
+                        xl = pd.ExcelFile(io.BytesIO(file_bytes))
+                        sheet_names = list(xl.sheet_names)
+                        for s_name in sheet_names:
+                            df_s = xl.parse(s_name, header=None, nrows=50)
+                            s_rows = [
+                                [str(c).strip() if pd.notna(c) else "" for c in r.values][:20]
+                                for _, r in df_s.iterrows()
+                                if any(pd.notna(c) for c in r.values)
+                            ]
+                            cf = cls.classify_sheet_or_file(
+                                file_bytes=file_bytes,
+                                filename=filename,
+                                sheet_name=s_name,
+                                sample_rows=s_rows,
+                                all_sheet_names=sheet_names,
+                                expected_period=expected_period,
+                                target_entities=target_entities,
+                                use_deterministic=use_deterministic,
+                                use_ai=use_ai,
+                                confidence_threshold=confidence_threshold
+                            )
+                            results.append(cf)
+                        continue
+                    except Exception:
+                        pass
                     # Fallback single file classification
                     cf = cls.classify_file(
                         file_bytes=file_bytes,

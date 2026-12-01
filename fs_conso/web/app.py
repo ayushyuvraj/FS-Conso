@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from fs_conso.agent.graph import build_consolidation_graph
+from fs_conso.agent.nodes import elimination_node
 from fs_conso.agent.state import ConsolidationState, AgentNodeTrace
 from fs_conso.config import config
 from fs_conso.core.coa_parser import COAParser
@@ -39,6 +40,7 @@ from fs_conso.core.statement_builder import FinancialStatementBuilder
 from fs_conso.core.step_registry import step_registry
 from fs_conso.core.translator import FXTranslationEngine
 from fs_conso.core.validator import TBValidator
+from fs_conso.excel.ic_exception_report import ICExceptionReportWriter
 from fs_conso.models.fx import FXRateEntry, FXRateTable
 from fs_conso.core.run_manager import run_manager
 from fs_conso.models.denomination import (
@@ -1032,7 +1034,8 @@ def build_perimeter_approval_state(
         "reasoning": parent_cf.reasoning if parent_cf else "Trial balance not yet uploaded.",
         "denomination": parent_cf.denomination if parent_cf else "UNITS",
         "scale_multiplier": parent_cf.scale_multiplier if parent_cf else 1.0,
-        "scale_instruction": parent_cf.scale_instruction if parent_cf else "Reported in exact absolute currency (multiplier 1.0)"
+        "scale_instruction": parent_cf.scale_instruction if parent_cf else "Reported in exact absolute currency (multiplier 1.0)",
+        "ic_columns_present": parent_cf.ic_columns_present if parent_cf else False,
     }
 
     # 2. Subsidiaries cards
@@ -1062,7 +1065,8 @@ def build_perimeter_approval_state(
             "reasoning": sub_cf.reasoning if sub_cf else f"Trial balance for '{sub.entity_name}' not yet uploaded.",
             "denomination": sub_cf.denomination if sub_cf else "UNITS",
             "scale_multiplier": sub_cf.scale_multiplier if sub_cf else 1.0,
-            "scale_instruction": sub_cf.scale_instruction if sub_cf else "Reported in exact absolute currency (multiplier 1.0)"
+            "scale_instruction": sub_cf.scale_instruction if sub_cf else "Reported in exact absolute currency (multiplier 1.0)",
+            "ic_columns_present": sub_cf.ic_columns_present if sub_cf else False,
         })
 
     # 3. FX Rates card
@@ -1135,9 +1139,7 @@ async def upload_batch(
 
     for f in files:
         b = await f.read()
-        if len(b) > MAX_FILE_SIZE:
-            raise HTTPException(status_code=413, detail=f"File '{f.filename}' exceeds maximum {MAX_FILE_SIZE // (1024*1024)}MB limit.")
-        safe_n = re.sub(r"[^a-zA-Z0-9_.-]", "_", f.filename.split("/")[-1].split("\\")[-1])
+        safe_n, _ = _validate_uploaded_file_bytes(f.filename or "upload.xlsx", b)
         files_data.append((safe_n, b))
         session.cached_file_bytes[safe_n] = b
 
@@ -1145,7 +1147,7 @@ async def upload_batch(
         disk_path = upload_dir / f"{session.active_company_id}_{safe_n}"
         disk_path.write_bytes(b)
 
-        # Detect sheets
+        # Detect sheets (.xlsx via openpyxl, .xls via pandas fallback)
         if safe_n.lower().endswith((".xlsx", ".xls")):
             try:
                 import openpyxl
@@ -1153,7 +1155,11 @@ async def upload_batch(
                 files_map[safe_n] = list(wb.sheetnames)
                 wb.close()
             except Exception:
-                files_map[safe_n] = ["Sheet1"]
+                try:
+                    xl = pd.ExcelFile(io.BytesIO(b))
+                    files_map[safe_n] = list(xl.sheet_names) or ["Sheet1"]
+                except Exception:
+                    files_map[safe_n] = ["Sheet1"]
         else:
             files_map[safe_n] = ["Sheet1"]
 
@@ -1230,10 +1236,7 @@ async def single_entity_upload(
     target_period = period or (session.state.period if session.state and session.state.period else None) or prof.current_period or config.current_period
 
     content = await file.read()
-    if len(content) > MAX_FILE_SIZE:
-        raise HTTPException(status_code=413, detail=f"File exceeds maximum {MAX_FILE_SIZE // (1024*1024)}MB limit.")
-
-    safe_n = re.sub(r"[^a-zA-Z0-9_.-]", "_", file.filename.split("/")[-1].split("\\")[-1])
+    safe_n, _ = _validate_uploaded_file_bytes(file.filename or "upload.xlsx", content)
     session.cached_file_bytes[safe_n] = content
 
     upload_dir = (config.project_root / "inputs" / "uploads").resolve()
@@ -1249,7 +1252,11 @@ async def single_entity_upload(
             sheet_names = list(wb.sheetnames)
             wb.close()
         except Exception:
-            pass
+            try:
+                xl = pd.ExcelFile(io.BytesIO(content))
+                sheet_names = list(xl.sheet_names) or ["Sheet1"]
+            except Exception:
+                pass
 
     # Classify file
     classified_items = FileClassifier.classify_batch(
@@ -1360,6 +1367,14 @@ async def confirm_ingestion(payload: ConfirmIngestionPayload):
                 scale_multiplier=ent_item.scale_multiplier
             )
 
+            # Resolve IC counterparty entity codes deterministically against perimeter
+            perimeter_list = list(hierarchy.entities.keys()) if hierarchy and hierarchy.entities else [ent_item.entity_code]
+            for r in raw_tb.rows:
+                if r.ic_flag == "Y" and r.ic_counterparty:
+                    r.ic_counterparty_code = IntercompanyEliminationEngine._resolve_entity_code(
+                        r.ic_counterparty, raw_tb.entity_code, hierarchy, perimeter_list
+                    )
+
             # Insert or replace in session state
             replaced = False
             for idx, existing in enumerate(session.state.raw_tbs):
@@ -1386,7 +1401,7 @@ async def confirm_ingestion(payload: ConfirmIngestionPayload):
                 prof.set_fx_table_for_period(target_period, fx_table)
                 company_manager.save_company(prof)
 
-        # Verification: Check that all perimeter entities have ingested TBs
+        # Verification 1: Check that all perimeter entities have ingested TBs
         all_perimeter_codes = set(hierarchy.entities.keys()) if hierarchy.entities else {prof.company_code or prof.company_id}
         ingested_codes = {tb.entity_code.upper() for tb in session.state.raw_tbs}
         missing_codes = [c for c in all_perimeter_codes if c.upper() not in ingested_codes]
@@ -1397,14 +1412,39 @@ async def confirm_ingestion(payload: ConfirmIngestionPayload):
                 detail=f"Cannot close Step 1: Missing trial balances for perimeter entities: {', '.join(missing_codes)}."
             )
 
-        # Verify FX table exists
-        current_fx = prof.get_fx_table_for_period(target_period)
-        missing_fx = FXTranslationEngine.check_missing_rates(list(hierarchy.entities.values()), current_fx, prof.reporting_currency)
-        if missing_fx:
-            pairs_str = ", ".join(f"{f}->{t}" for f, t in missing_fx)
+        # Verification 2: Validate every ingested TB (non-empty, debit==credit, no blank cells, valid numeric)
+        val_results = []
+        tb_blocking_errors = []
+        for raw_tb in session.state.raw_tbs:
+            v_res = TBValidator.validate(raw_tb, expected_period=target_period, expected_entity=raw_tb.entity_code)
+            val_results.append(v_res)
+            if not v_res.is_valid:
+                for err in v_res.errors:
+                    if err.severity == "BLOCKING":
+                        tb_blocking_errors.append(f"[{raw_tb.entity_code}] {err.message}")
+        session.state.validation_results = val_results
+
+        if tb_blocking_errors:
+            session.state.completed_steps = []
+            session.state.current_step = 1
+            if session.active_company_id and session.active_run_id and session.state:
+                run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
             raise HTTPException(
                 status_code=400,
-                detail=f"Cannot close Step 1: Missing exchange rates for pairs: {pairs_str}."
+                detail="Cannot close Step 1: " + "; ".join(tb_blocking_errors[:6])
+            )
+
+        # Verification 3: Verify FX table exists and has positive Closing, Average, and Historical rates
+        current_fx = prof.get_fx_table_for_period(target_period)
+        fx_issues = TBValidator.validate_fx_rates(list(hierarchy.entities.values()), current_fx, prof.reporting_currency)
+        if fx_issues:
+            session.state.completed_steps = []
+            session.state.current_step = 1
+            if session.active_company_id and session.active_run_id and session.state:
+                run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot close Step 1: " + " ".join(fx_issues)
             )
 
         # Mark Step 1 completed and advance to Step 2
@@ -1688,17 +1728,9 @@ RESERVED_DEVICE_NAMES = {
     "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3"
 }
 
-@app.post("/api/upload-tb")
-async def upload_trial_balance(
-    file: UploadFile = File(...),
-    entity_code: str = Form(...),
-    period: Optional[str] = Form(None),
-    currency: Optional[str] = Form("INR")
-):
-    """Secure file upload with path traversal defense, magic byte checks, and stream size capping."""
-    raw_filename = file.filename or "unknown.xlsx"
 
-    # A. Path Traversal & Sanitization
+def _validate_uploaded_file_bytes(raw_filename: str, content: bytes) -> tuple[str, str]:
+    """Sanitizes upload filename and enforces extension, size, and magic-byte signature checks."""
     if ".." in raw_filename or "/" in raw_filename or "\\" in raw_filename or "\x00" in raw_filename:
         raise HTTPException(status_code=400, detail="Invalid filename: Directory traversal characters detected.")
 
@@ -1716,7 +1748,38 @@ async def upload_trial_balance(
     if stem in RESERVED_DEVICE_NAMES:
         safe_name = f"upload_{safe_name}"
 
-    # B. Streaming Chunk Inspection (Max 25MB)
+    if len(content) == 0:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty (0 bytes).")
+    if len(content) > MAX_FILE_SIZE:
+        raise HTTPException(
+            status_code=413,
+            detail=f"File '{safe_name}' exceeds maximum allowed size cap of {MAX_FILE_SIZE // (1024 * 1024)}MB."
+        )
+
+    if ext == ".xlsx" and not content.startswith(b"PK\x03\x04"):
+        raise HTTPException(status_code=400, detail="File signature mismatch: Not a valid .xlsx spreadsheet.")
+    if ext == ".xls" and not content.startswith(b"\xD0\xCF\x11\xE0"):
+        raise HTTPException(status_code=400, detail="File signature mismatch: Not a valid legacy .xls workbook.")
+    if ext == ".csv":
+        if content.startswith(b"MZ") or content.startswith(b"\x7fELF"):
+            raise HTTPException(status_code=400, detail="Security violation: Executable payload detected.")
+        if b"\x00" in content[:4096]:
+            raise HTTPException(status_code=400, detail="Invalid CSV format: Binary null bytes detected.")
+
+    return safe_name, ext
+
+
+@app.post("/api/upload-tb")
+async def upload_trial_balance(
+    file: UploadFile = File(...),
+    entity_code: str = Form(...),
+    period: Optional[str] = Form(None),
+    currency: Optional[str] = Form("INR")
+):
+    """Secure file upload with path traversal defense, magic byte checks, and stream size capping."""
+    raw_filename = file.filename or "unknown.xlsx"
+
+    # Streaming Chunk Inspection (Max 25MB)
     total_bytes = 0
     content = bytearray()
     while True:
@@ -1731,21 +1794,7 @@ async def upload_trial_balance(
             )
         content.extend(chunk)
 
-    if total_bytes == 0:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty (0 bytes).")
-
-    # C. File Content-Type & Magic Byte Signature Verification
-    if ext == ".xlsx":
-        if not content.startswith(b"PK\x03\x04"):
-            raise HTTPException(status_code=400, detail="File signature mismatch: Not a valid .xlsx spreadsheet.")
-    elif ext == ".xls":
-        if not content.startswith(b"\xD0\xCF\x11\xE0"):
-            raise HTTPException(status_code=400, detail="File signature mismatch: Not a valid legacy .xls workbook.")
-    elif ext == ".csv":
-        if content.startswith(b"MZ") or content.startswith(b"\x7fELF"):
-            raise HTTPException(status_code=400, detail="Security violation: Executable payload detected.")
-        if b"\x00" in content[:4096]:
-            raise HTTPException(status_code=400, detail="Invalid CSV format: Binary null bytes detected.")
+    safe_name, _ = _validate_uploaded_file_bytes(raw_filename, bytes(content))
 
     # D. Ingestion & Accounting Validation
     target_period = (period or config.current_period).strip()
@@ -1951,6 +2000,75 @@ async def toggle_eliminations_override(req: Dict[str, Any] = Body(...)):
                 run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
         return {"success": True, "proceed_despite_exceptions": flag}
 
+
+class ICEliminationHITLRequest(BaseModel):
+    row_id: str
+    counterparty_row_id: str
+
+
+@app.post("/api/pipeline/eliminations/resolve-hitl")
+async def resolve_ic_elimination_hitl(req: ICEliminationHITLRequest):
+    """Stores an auditor's Step 4 HITL counter-entry dropdown selection and re-evaluates Step 4."""
+    if not session.state:
+        raise HTTPException(status_code=400, detail="No active consolidation session found.")
+
+    async with pipeline_lock:
+        if getattr(session.state, "is_finalized", False):
+            raise HTTPException(status_code=400, detail="Run is finalized and locked. Unlock to create a revision before editing.")
+        if not hasattr(session.state, "ic_hitl_overrides") or session.state.ic_hitl_overrides is None:
+            session.state.ic_hitl_overrides = {}
+        session.state.ic_hitl_overrides[req.row_id] = req.counterparty_row_id
+        session.state.is_blocked = False
+        session.state.error_message = None
+
+        updated = elimination_node(session.state)
+        session.state = updated
+        if session.active_company_id and session.active_run_id:
+            run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
+
+    elim = session.state.elimination_result
+    return {
+        "success": True,
+        "eliminations": elim.model_dump() if (elim and hasattr(elim, "model_dump")) else (elim.dict() if elim else None),
+        "is_blocked": session.state.is_blocked,
+        "current_step": session.state.current_step,
+        "completed_steps": session.state.completed_steps,
+        "error_message": session.state.error_message,
+    }
+
+
+@app.get("/api/pipeline/eliminations/exception-report")
+async def download_ic_exception_report():
+    """Generates and streams the Intercompany Elimination Exception Report (.xlsx) in the reference matrix format."""
+    if not session.state:
+        raise HTTPException(status_code=400, detail="No active consolidation run found.")
+
+    prof = company_manager.get_company(session.active_company_id) if session.active_company_id else None
+    hierarchy = prof.entity_hierarchy if prof else None
+    rep_curr = (prof.reporting_currency if prof else None) or (hierarchy.reporting_currency if hierarchy else None) or config.reporting_currency or "INR"
+    company_name = (prof.company_name if prof else None) or session.active_company_id or "Consolidated Group"
+    period = (session.state.period if session.state else None) or config.current_period
+    denom_key = getattr(session.state, "denomination", "units")
+    denom_factor = getattr(session.state, "denomination_factor", 1.0) or 1.0
+    denom_label = get_denomination_label(denom_key)
+
+    xlsx_bytes = ICExceptionReportWriter.build_bytes(
+        elimination_result=session.state.elimination_result,
+        hierarchy=hierarchy,
+        company_name=company_name,
+        period=period,
+        reporting_currency=rep_curr,
+        denomination_label=denom_label,
+        denomination_factor=denom_factor,
+    )
+    safe_period = re.sub(r"[^a-zA-Z0-9_-]", "_", str(period))
+    fname = f"Intercompany_Elimination_Exception_Report_{safe_period}.xlsx"
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
 @app.post("/api/pipeline/finalize")
 async def finalize_pipeline():
     """Finalizes and locks the consolidation run, freezing all steps against further modifications."""
@@ -2142,6 +2260,9 @@ async def get_pipeline_data():
                 "is_tallied": abs(tb.total_signed_amount or (tb.total_debit - tb.total_credit)) < 0.01,
                 "detected_columns": getattr(tb, "detected_columns", {}),
                 "detection_trace": getattr(tb, "detection_trace", ""),
+                "ic_columns_present": getattr(tb, "ic_columns_present", False),
+                "ic_flag_column_found": getattr(tb, "ic_flag_column_found", False),
+                "ic_counterparty_column_found": getattr(tb, "ic_counterparty_column_found", False),
                 "rows": [r.dict() for r in tb.rows]
             }
             for tb in st.raw_tbs

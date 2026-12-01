@@ -74,7 +74,9 @@ def test_elimination_node_blocking_and_override():
                 source_amount=-450000000.0,
                 rate_applied=1.0,
                 rate_type="Identity",
-                translated_amount=-450000000.0
+                translated_amount=-450000000.0,
+                ic_flag="Y",
+                ic_counterparty="A",
             )
         ]
     )
@@ -92,7 +94,9 @@ def test_elimination_node_blocking_and_override():
                 source_amount=97500000.0,
                 rate_applied=1.0,
                 rate_type="Identity",
-                translated_amount=97500000.0
+                translated_amount=97500000.0,
+                ic_flag="Y",
+                ic_counterparty="C2",
             )
         ]
     )

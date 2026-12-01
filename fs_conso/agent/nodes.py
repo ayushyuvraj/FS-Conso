@@ -92,18 +92,17 @@ def validator_node(state: ConsolidationState) -> ConsolidationState:
             if not res.is_valid:
                 blocking_errors.extend([f"[{res.entity_code}] {e.message}" for e in res.errors if e.severity == "BLOCKING"])
 
-    # 2. Check for missing foreign currency FX rates
+    # 2. Check for missing or invalid foreign currency FX rates
     if hierarchy and hierarchy.entities:
-        missing_fx = FXTranslationEngine.check_missing_rates(
+        prof = get_active_profile(state.company_id)
+        rep_curr = (prof.reporting_currency if prof else None) or config.reporting_currency
+        fx_issues = TBValidator.validate_fx_rates(
             list(hierarchy.entities.values()),
             fx_table,
-            config.reporting_currency
+            rep_curr
         )
-        if missing_fx:
-            pairs_str = ", ".join(f"{f}->{t}" for f, t in missing_fx)
-            blocking_errors.append(
-                f"Missing Exchange Rates for period '{state.period}' ({pairs_str} required). Please upload an FX Rate table for this date."
-            )
+        if fx_issues:
+            blocking_errors.extend(fx_issues)
 
     state.validation_results = val_results
     t1 = time.perf_counter()
@@ -447,29 +446,82 @@ def elimination_node(state: ConsolidationState) -> ConsolidationState:
     start_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
     coa = load_coa_for_company(state.company_id)
+    hierarchy = load_entity_hierarchy_for_company(state.company_id)
+    prof = get_active_profile(state.company_id)
+    rep_curr = (prof.reporting_currency if prof else None) or (hierarchy.reporting_currency if hierarchy else None) or config.reporting_currency or "INR"
+
     engine = IntercompanyEliminationEngine(
         abs_tolerance=config.ic_absolute_tolerance,
         pct_tolerance=config.ic_percent_tolerance
     )
 
-    # 1. Extract reciprocal pairs from TB lines
-    raw_pairs = engine.extract_intercompany_pairs_from_tbs(state.translated_tbs, coa)
-
-    # 2. Merge user uploaded intercompany pairs if present
-    if state.uploaded_ic_pairs:
-        raw_pairs.extend(state.uploaded_ic_pairs)
-
-    all_ents = [tb.entity_code for tb in state.translated_tbs]
-    res = engine.process_intercompany_pairs(raw_pairs, all_entity_codes=all_ents)
+    # Match strictly on TB rows with IC Flag = 'Y' & Counterparty in translated base currency
+    res = engine.match_from_translated_tbs(
+        translated_tbs=state.translated_tbs,
+        hierarchy=hierarchy,
+        coa=coa,
+        reporting_currency=rep_curr,
+        hitl_overrides=getattr(state, "ic_hitl_overrides", None) or {},
+        use_ai=True
+    )
     state.elimination_result = res
+
+    tok = getattr(engine, "last_token_usage", {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0})
+    state.token_usage = {
+        "prompt_tokens": state.token_usage.get("prompt_tokens", 0) + tok.get("prompt_tokens", 0),
+        "completion_tokens": state.token_usage.get("completion_tokens", 0) + tok.get("completion_tokens", 0),
+        "total_tokens": state.token_usage.get("total_tokens", 0) + tok.get("total_tokens", 0),
+    }
 
     t1 = time.perf_counter()
     elapsed_ms = round((t1 - t0) * 1000, 2)
     end_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
     state.agent_traces = [t for t in state.agent_traces if t.node_id != "elimination"]
+    pairs_checked = len(res.pairs)
 
-    if res.exception_count > 0:
+    if res.unresolved_hitl_count > 0:
+        state.is_blocked = True
+        state.current_step = 4
+        state.completed_steps = [s for s in state.completed_steps if s < 4]
+        state.halted_node = "elimination"
+        state.halted_stage = "Intercompany Eliminations"
+        state.error_message = (
+            f"Intercompany Pairing Review Required: {res.unresolved_hitl_count} ambiguous multi-row IC entry(s) "
+            f"require counter-entry selection from the dropdown in Step 4."
+        )
+        state.remediation_items = [
+            f"{res.unresolved_hitl_count} intercompany transaction(s) have multiple probable counter-entries. "
+            f"Select the matching counter-entry from the dropdown in Step 4 Eliminations."
+        ]
+        _log_event(state, "Elimination", "EliminationArbiter", f"Ambiguous IC pairings routed to HITL ({res.unresolved_hitl_count})", "REVIEW_REQUIRED", state.error_message, "HUMAN_IN_THE_LOOP")
+        state.agent_traces.append(AgentNodeTrace(
+            node_id="elimination",
+            agent_role="IntercompanyMatchingAgent",
+            status="WARNING",
+            start_time=start_ts,
+            end_time=end_ts,
+            execution_time_ms=elapsed_ms,
+            token_usage=tok,
+            ai_calls=getattr(engine, "ai_calls", []),
+            input_summary={
+                "intercompany_pairs_checked": pairs_checked,
+                "reporting_currency": rep_curr,
+                "abs_tolerance": config.ic_absolute_tolerance,
+                "pct_tolerance": config.ic_percent_tolerance,
+            },
+            output_summary={
+                "matched_pairs": res.matched_count,
+                "within_tolerance_warnings": res.tolerance_warning_count,
+                "exceptions_flagged": res.exception_count,
+                "unresolved_hitl_count": res.unresolved_hitl_count,
+                "elimination_vouchers_created": len(res.vouchers)
+            },
+            decisions_count=pairs_checked,
+            state_mutations=["elimination_result", "current_step", "completed_steps"],
+            details=f"Flagged {res.unresolved_hitl_count} ambiguous IC row(s) for Step 4 HITL dropdown selection."
+        ))
+    elif res.exception_count > 0:
         if getattr(state, "proceed_despite_exceptions", False):
             # Auditor explicitly checked "Proceed despite exceptions"
             state.is_blocked = False
@@ -487,10 +539,11 @@ def elimination_node(state: ConsolidationState) -> ConsolidationState:
                 start_time=start_ts,
                 end_time=end_ts,
                 execution_time_ms=elapsed_ms,
-                token_usage=getattr(engine, "last_token_usage", {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}),
+                token_usage=tok,
                 ai_calls=getattr(engine, "ai_calls", []),
                 input_summary={
-                    "intercompany_pairs_checked": len(raw_pairs),
+                    "intercompany_pairs_checked": pairs_checked,
+                    "reporting_currency": rep_curr,
                     "abs_tolerance": config.ic_absolute_tolerance,
                     "pct_tolerance": config.ic_percent_tolerance,
                     "proceed_despite_exceptions": True
@@ -502,9 +555,9 @@ def elimination_node(state: ConsolidationState) -> ConsolidationState:
                     "elimination_vouchers_created": len(res.vouchers),
                     "auditor_override": True
                 },
-                decisions_count=len(res.pairs),
+                decisions_count=pairs_checked,
                 state_mutations=["elimination_result", "current_step", "completed_steps"],
-                details=f"Dual-tolerance elimination flagged {res.exception_count} exception(s) overridden by auditor ('Proceed despite exceptions')."
+                details=f"IC-flag elimination flagged {res.exception_count} exception(s) overridden by auditor ('Proceed despite exceptions')."
             ))
         else:
             state.is_blocked = True
@@ -524,10 +577,11 @@ def elimination_node(state: ConsolidationState) -> ConsolidationState:
                 start_time=start_ts,
                 end_time=end_ts,
                 execution_time_ms=elapsed_ms,
-                token_usage=getattr(engine, "last_token_usage", {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}),
+                token_usage=tok,
                 ai_calls=getattr(engine, "ai_calls", []),
                 input_summary={
-                    "intercompany_pairs_checked": len(raw_pairs),
+                    "intercompany_pairs_checked": pairs_checked,
+                    "reporting_currency": rep_curr,
                     "abs_tolerance": config.ic_absolute_tolerance,
                     "pct_tolerance": config.ic_percent_tolerance,
                     "proceed_despite_exceptions": False
@@ -538,9 +592,9 @@ def elimination_node(state: ConsolidationState) -> ConsolidationState:
                     "exceptions_flagged": res.exception_count,
                     "elimination_vouchers_created": len(res.vouchers)
                 },
-                decisions_count=len(res.pairs),
+                decisions_count=pairs_checked,
                 state_mutations=["elimination_result", "current_step", "completed_steps"],
-                details=f"Dual-tolerance elimination flagged {res.exception_count} exception(s) requiring human review."
+                details=f"IC-flag elimination flagged {res.exception_count} exception(s) requiring human review."
             ))
     else:
         state.is_blocked = False
@@ -550,7 +604,7 @@ def elimination_node(state: ConsolidationState) -> ConsolidationState:
         state.halted_node = None
         state.error_message = None
         state.remediation_items = []
-        _log_event(state, "Elimination", "EliminationArbiter", f"Processed {len(res.pairs)} intercompany pairs", "PASSED", f"Matched: {res.matched_count}, Warnings: {res.tolerance_warning_count}, Exceptions: 0", "DETERMINISTIC")
+        _log_event(state, "Elimination", "EliminationArbiter", f"Processed {pairs_checked} intercompany pairs", "PASSED", f"Matched: {res.matched_count}, Tolerance Match: {res.tolerance_warning_count}, Exceptions: 0", "AGENTIC_BRAIN" if getattr(engine, "ai_calls", []) else "DETERMINISTIC")
         state.agent_traces.append(AgentNodeTrace(
             node_id="elimination",
             agent_role="IntercompanyMatchingAgent",
@@ -558,10 +612,11 @@ def elimination_node(state: ConsolidationState) -> ConsolidationState:
             start_time=start_ts,
             end_time=end_ts,
             execution_time_ms=elapsed_ms,
-            token_usage=getattr(engine, "last_token_usage", {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}),
+            token_usage=tok,
             ai_calls=getattr(engine, "ai_calls", []),
             input_summary={
-                "intercompany_pairs_checked": len(raw_pairs),
+                "intercompany_pairs_checked": pairs_checked,
+                "reporting_currency": rep_curr,
                 "abs_tolerance": config.ic_absolute_tolerance,
                 "pct_tolerance": config.ic_percent_tolerance
             },
@@ -571,9 +626,9 @@ def elimination_node(state: ConsolidationState) -> ConsolidationState:
                 "exceptions_flagged": res.exception_count,
                 "elimination_vouchers_created": len(res.vouchers)
             },
-            decisions_count=len(res.pairs),
+            decisions_count=pairs_checked,
             state_mutations=["elimination_result", "current_step", "completed_steps"],
-            details=f"Dual-tolerance elimination matched {res.matched_count} pairs ({len(res.vouchers)} vouchers) in {elapsed_ms}ms."
+            details=f"IC-flag elimination matched {res.matched_count} pairs ({len(res.vouchers)} vouchers) in {elapsed_ms}ms."
         ))
 
     return state

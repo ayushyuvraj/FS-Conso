@@ -25,6 +25,12 @@ class TranslatedRow(BaseModel):
     translated_amount: float
     is_fctr_plug: bool = False
     formula: Optional[str] = None
+    local_account_code: Optional[str] = None
+    local_description: Optional[str] = None
+    source_row_index: Optional[int] = None
+    ic_flag: str = "N"
+    ic_counterparty: Optional[str] = None
+    ic_counterparty_code: Optional[str] = None
 
 
 class TranslatedTrialBalance(BaseModel):
@@ -159,7 +165,13 @@ class FXTranslationEngine:
                 rate_applied=rate,
                 rate_type=rate_type,
                 translated_amount=trans_amt,
-                is_fctr_plug=False
+                is_fctr_plug=False,
+                local_account_code=getattr(row, "local_account_code", None),
+                local_description=getattr(row, "local_description", None),
+                source_row_index=getattr(row, "source_row_index", idx),
+                ic_flag=getattr(row, "ic_flag", "N") or "N",
+                ic_counterparty=getattr(row, "ic_counterparty", None),
+                ic_counterparty_code=getattr(row, "ic_counterparty_code", None),
             ))
 
         # Check translation balance

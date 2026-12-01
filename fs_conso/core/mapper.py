@@ -504,7 +504,10 @@ Your role is to act as an expert accounting judge to standardize subsidiary and 
                 local_description=local_desc,
                 entity_code=raw_tb.entity_code,
                 currency=raw_tb.currency,
-                source_row_index=idx
+                source_row_index=idx,
+                ic_flag=getattr(row, "ic_flag", "N") or "N",
+                ic_counterparty=getattr(row, "ic_counterparty", None),
+                ic_counterparty_code=getattr(row, "ic_counterparty_code", None),
             ))
 
         std_tb = StandardizedTrialBalance(
