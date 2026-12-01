@@ -23,6 +23,13 @@ This document tracks all autonomous verification runs, edge-case hardening audit
   - `python -m pytest tests/ -q` (post-final edit): **150 passed, 1 skipped** in 207.96s.
   - `python -m pytest tests/test_elimination.py tests/test_step1_ingestion_hardening.py tests/test_step4_ic_flag_eliminations.py -v`: **13 passed**.
   - `node -c fs_conso/web/static/js/app.js`: Passed (exit code 0).
+- **Live Chrome E2E Verification & Hardening Fixes**:
+  - Verified full flow in live Chrome (`http://127.0.0.1:8000`) across `Client_1` (`P` INR, `S1` INR, `S2` USD) with `c1_ic_test.xlsx`:
+    1. Fixed `TBValidator` composite duplicate key to include `account_description` when `ic_flag == "Y"` so multiple IC transactions under the same GL account & counterparty (e.g. Loan vs Mgmt Fee) validate cleanly.
+    2. Raised `#modal-perimeter-approval` to `z-[80]` (above `.fin-table` sticky `z-index: 55`) and added `#perimeter-approval-error-banner` inside the modal for immediate inline HTTP 400 validation error display.
+    3. Fixed Python loop-variable shadowing (`row_by_idx[idx]`) in `COAMappingEngine.standardize_trial_balance` so per-row `ic_flag` & `ic_counterparty` survive Step 2 into Step 3 & Step 4.
+    4. Fixed `currentStep === 2` -> `activeStep === 2` `ReferenceError` in `startStep1AIMappingAndConsolidation()` and applied `#C00000` red styling override on Step 4 Exception Matrix delta cells.
+  - Confirmed zero application JS console errors, HTTP 200 across all API endpoints, Step 4 HITL dropdown resolution, Exception Matrix shading + red deltas, `IC Exception Report` ghost button download, and Step 5 progression.
 
 
 ### [2026-12-01 01:24] Milestone: Layout Freezing, Semantic Reciprocal Intercompany Pairing, Tooltip Lifecycle & Luxury Audit Telemetry

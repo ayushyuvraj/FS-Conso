@@ -2266,7 +2266,7 @@ async function startStep1AIMappingAndConsolidation() {
     } finally {
         hideStep2AgenticLoader();
         const container = document.getElementById("step-content");
-        if (container && currentStep === 2) {
+        if (container && activeStep === 2) {
             renderStep2(container);
         }
         refreshHITLCounters();
@@ -2629,6 +2629,11 @@ function openPerimeterApprovalModal(approvalState) {
     }
     const modal = document.getElementById('modal-perimeter-approval');
     if (!modal) return;
+    const errBanner = document.getElementById('perimeter-approval-error-banner');
+    if (errBanner) {
+        errBanner.classList.add('hidden');
+        errBanner.innerHTML = '';
+    }
 
     renderPerimeterApprovalModalContent(step1ApprovalState);
     modal.classList.remove('hidden');
@@ -3747,6 +3752,11 @@ async function confirmPerimeterApprovalModal() {
         btn.disabled = true;
         btn.innerHTML = `<span>Validating & Normalizing Balances...</span>`;
     }
+    const errBanner = document.getElementById('perimeter-approval-error-banner');
+    if (errBanner) {
+        errBanner.classList.add('hidden');
+        errBanner.innerHTML = '';
+    }
 
     const payload = {
         entities: []
@@ -3849,9 +3859,18 @@ async function confirmPerimeterApprovalModal() {
                 startStep1AIMappingAndConsolidation();
             }
         } else {
-            showToast('Approval Incomplete', data.detail || 'Cannot close Step 1 until all perimeter entities are uploaded.', 'error');
+            const msg = data.detail || 'Cannot close Step 1 until all perimeter entities pass validation.';
+            if (errBanner) {
+                errBanner.innerHTML = `<svg class="w-4 h-4 text-rose-600 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg><div><strong>Validation Failed:</strong> ${escapeHtml(msg)}</div>`;
+                errBanner.classList.remove('hidden');
+            }
+            showToast('Approval Incomplete', msg, 'error');
         }
     } catch (err) {
+        if (errBanner) {
+            errBanner.innerHTML = `<div><strong>Network Error:</strong> ${escapeHtml(String(err))}</div>`;
+            errBanner.classList.remove('hidden');
+        }
         showToast('Network Error', 'Confirmation failed: ' + err, 'error');
     } finally {
         if (btn) {
@@ -5474,12 +5493,12 @@ async function selectStep4HitlCounterparty(rowId, counterpartyRowId) {
 
 function _formatStep4StatusBadge(status) {
     if (status === 'MATCHED') {
-        return { label: 'Matched', cls: 'bg-emerald-100 text-emerald-800', textCls: 'text-emerald-600' };
+        return { label: 'Matched', cls: 'bg-emerald-100 text-emerald-800', textCls: '!text-emerald-600' };
     }
     if (status === 'TOLERANCE_MATCH' || status === 'TOLERANCE_WARNING') {
-        return { label: 'Tolerance Match', cls: 'bg-amber-100 text-amber-800', textCls: 'text-amber-600' };
+        return { label: 'Tolerance Match', cls: 'bg-amber-100 text-amber-800', textCls: '!text-amber-600' };
     }
-    return { label: 'Exception', cls: 'bg-rose-100 text-rose-800', textCls: 'text-rose-600' };
+    return { label: 'Exception', cls: 'bg-rose-100 text-rose-800', textCls: '!text-rose-600' };
 }
 
 function renderStep4(el) {
@@ -5629,8 +5648,9 @@ function renderStep4(el) {
             if (d === undefined || d === null) {
                 return `<td class="py-2 px-2.5 bg-white border border-slate-200"></td>`;
             }
-            const valCls = Math.abs(d) >= 0.01 ? 'text-rose-700 font-bold' : 'text-emerald-700';
-            return `<td class="num-cell py-2 px-2.5 bg-white border border-slate-200 font-mono text-xs ${valCls}">${formatNum(d)}</td>`;
+            const valCls = Math.abs(d) >= 0.01 ? '!text-rose-700 font-bold' : '!text-emerald-700';
+            const valStyle = Math.abs(d) >= 0.01 ? 'color: #C00000 !important;' : 'color: #047857 !important;';
+            return `<td class="num-cell py-2 px-2.5 bg-white border border-slate-200 font-mono text-xs ${valCls}" style="${valStyle}">${formatNum(d)}</td>`;
         }).join('');
         return `
             <tr class="border-b border-slate-200">

@@ -333,8 +333,10 @@ Your role is to act as an expert accounting judge to standardize subsidiary and 
         # Step 1: Pre-classify all rows using fast local heuristics, cache, and rules
         pending_rows = []
         unmapped_for_ai = []
+        row_by_idx = {}
 
         for idx, row in enumerate(raw_tb.rows, start=1):
+            row_by_idx[idx] = row
             local_code = row.account_code.strip()
             local_desc = row.account_description.strip()
 
@@ -496,6 +498,7 @@ Your role is to act as an expert accounting judge to standardize subsidiary and 
             )
             decisions.append(decision)
 
+            src_row = row_by_idx.get(idx)
             standardized_rows.append(StandardizedRow(
                 account_code=target_code,
                 account_description=target_desc,
@@ -505,9 +508,9 @@ Your role is to act as an expert accounting judge to standardize subsidiary and 
                 entity_code=raw_tb.entity_code,
                 currency=raw_tb.currency,
                 source_row_index=idx,
-                ic_flag=getattr(row, "ic_flag", "N") or "N",
-                ic_counterparty=getattr(row, "ic_counterparty", None),
-                ic_counterparty_code=getattr(row, "ic_counterparty_code", None),
+                ic_flag=(getattr(src_row, "ic_flag", "N") or "N") if src_row else "N",
+                ic_counterparty=getattr(src_row, "ic_counterparty", None) if src_row else None,
+                ic_counterparty_code=getattr(src_row, "ic_counterparty_code", None) if src_row else None,
             ))
 
         std_tb = StandardizedTrialBalance(

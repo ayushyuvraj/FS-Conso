@@ -939,7 +939,7 @@
 
     <!-- 7b. Perimeter Review & Human Approval Dialog (Shown after batch upload) -->
     <div id="modal-perimeter-approval"
-        class="hidden fixed inset-0 z-50 overflow-y-auto bg-slate-900/65 backdrop-blur-sm flex items-center justify-center p-4">
+        class="hidden fixed inset-0 z-[80] overflow-y-auto bg-slate-900/65 backdrop-blur-sm flex items-center justify-center p-4">
         <div
             class="modal-dialog-card relative bg-white rounded-xl shadow-2xl border border-kpmg-border max-w-6xl w-full max-h-[92vh] overflow-hidden transform transition-all flex flex-col">
             <div class="h-14 px-6 glass-kpmg-drawer-header text-white flex items-center justify-between flex-shrink-0">
@@ -957,6 +957,9 @@
             </div>
 
             <div class="p-6 space-y-4 overflow-y-auto flex-1 bg-slate-50/50">
+                <div id="perimeter-approval-error-banner"
+                    class="hidden p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-900 text-xs font-medium flex items-start space-x-2">
+                </div>
                 <div id="perimeter-approval-cards-container" class="space-y-4">
                     <!-- Populated dynamically by app.js: Parent card, Sub cards, FX rate card, and Extra sheets -->
                 </div>

@@ -147,8 +147,12 @@ class TBValidator:
                     account_code=acc_code
                 ))
 
-            # Composite duplicate account check: allow repeated GL codes when (ic_flag, ic_counterparty) differs
-            dup_key = (acc_code, getattr(row, "ic_flag", "N") or "N", (getattr(row, "ic_counterparty", None) or "").strip().lower())
+            # Composite duplicate account check: allow repeated GL codes when (ic_flag, ic_counterparty) differs,
+            # and for IC='Y' rows allow multiple distinct transactions (differing descriptions) under the same GL & counterparty
+            row_ic_flag = getattr(row, "ic_flag", "N") or "N"
+            row_ic_cp = (getattr(row, "ic_counterparty", None) or "").strip().lower()
+            row_desc = (getattr(row, "account_description", None) or "").strip().lower() if row_ic_flag == "Y" else ""
+            dup_key = (acc_code, row_ic_flag, row_ic_cp, row_desc)
             if dup_key in seen_accounts:
                 errors.append(ValidationError(
                     error_code="DUPLICATE_ACCOUNT",
