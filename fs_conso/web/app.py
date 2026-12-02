@@ -3458,3 +3458,7 @@ async def delete_company_disclosure_endpoint(company_id: str, line_item_tag: str
     if not ok:
         raise HTTPException(status_code=404, detail=f"Report format '{line_item_tag}' not found.")
     return {"success": True}
+
+
+from fs_conso.web.multi_period_routes import router as multi_period_router
+app.include_router(multi_period_router)

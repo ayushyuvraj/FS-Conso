@@ -983,7 +983,7 @@ function renderHeaderStatus() {
     const wrapPeriodCurr = document.getElementById("header-period-curr-wrap");
 
     if (wrapPeriodCurr) {
-        if (activeNavSection === 'COMPANIES' || isLauncherActive || !appStatus.active_company_id) {
+        if (activeNavSection === 'COMPANIES' || activeNavSection === 'MULTI_PERIOD' || isLauncherActive || !appStatus.active_company_id) {
             wrapPeriodCurr.classList.add("hidden");
             wrapPeriodCurr.classList.remove("md:flex", "flex");
         } else {
@@ -1017,7 +1017,7 @@ function renderHeaderStatus() {
     const miniCompanyCode = document.getElementById("sidebar-mini-company-code");
 
     if (headerCenterContainer) {
-        if (activeNavSection === 'AUDIT' || activeNavSection === 'COMPANIES' || isLauncherActive || !appStatus.active_company_id) {
+        if (activeNavSection === 'AUDIT' || activeNavSection === 'COMPANIES' || activeNavSection === 'MULTI_PERIOD' || isLauncherActive || !appStatus.active_company_id) {
             headerCenterContainer.classList.add("hidden");
             headerCenterContainer.classList.remove("sm:flex");
         } else {
@@ -1027,14 +1027,14 @@ function renderHeaderStatus() {
     }
 
     if (headerCompany) {
-        if (activeNavSection === 'AUDIT' || activeNavSection === 'COMPANIES' || isLauncherActive || !appStatus.active_company_id) {
+        if (activeNavSection === 'AUDIT' || activeNavSection === 'COMPANIES' || activeNavSection === 'MULTI_PERIOD' || isLauncherActive || !appStatus.active_company_id) {
             headerCompany.textContent = "";
         } else {
             headerCompany.textContent = appStatus.active_company_name || activeRunName || "No Active Profile";
         }
     }
     if (headerRunMeta && headerRunId) {
-        if (activeNavSection === 'AUDIT' || activeNavSection === 'COMPANIES' || isLauncherActive || !appStatus.active_company_id || !appStatus.active_run_id) {
+        if (activeNavSection === 'AUDIT' || activeNavSection === 'COMPANIES' || activeNavSection === 'MULTI_PERIOD' || isLauncherActive || !appStatus.active_company_id || !appStatus.active_run_id) {
             headerRunMeta.classList.add("hidden");
             headerRunMeta.classList.remove("flex");
             headerRunId.textContent = "";
@@ -1204,8 +1204,9 @@ function switchNavSection(section) {
     const itemCompanies = document.getElementById("nav-item-companies");
     const itemPipeline = document.getElementById("nav-item-pipeline");
     const itemAudit = document.getElementById("nav-item-audit");
+    const itemMultiPeriod = document.getElementById("nav-item-multi-period");
 
-    [itemCompanies, itemPipeline, itemAudit].forEach(el => el?.classList.remove("active"));
+    [itemCompanies, itemPipeline, itemAudit, itemMultiPeriod].forEach(el => el?.classList.remove("active"));
 
     if (section === 'COMPANIES') {
         itemCompanies?.classList.add("active");
@@ -1213,6 +1214,8 @@ function switchNavSection(section) {
         itemPipeline?.classList.add("active");
     } else if (section === 'AUDIT') {
         itemAudit?.classList.add("active");
+    } else if (section === 'MULTI_PERIOD') {
+        itemMultiPeriod?.classList.add("active");
     }
 
     // Direct click on Consolidation in left sidebar nav defaults to fresh run launcher
@@ -1226,6 +1229,7 @@ function switchNavSection(section) {
     const viewLauncher = document.getElementById("view-conso-launcher");
     const viewPipeline = document.getElementById("view-pipeline-run");
     const viewAudit = document.getElementById("view-observability");
+    const viewMultiPeriod = document.getElementById("view-multi-period");
     const stepperContainer = document.getElementById("pipeline-stepper-container");
 
     if (section === 'COMPANIES') {
@@ -1233,11 +1237,13 @@ function switchNavSection(section) {
         viewLauncher?.classList.add("hidden");
         viewPipeline?.classList.add("hidden");
         viewAudit?.classList.add("hidden");
+        viewMultiPeriod?.classList.add("hidden");
         stepperContainer?.classList.add("hidden");
         renderCompanyWorkspace();
     } else if (section === 'PIPELINE') {
         viewCompanies?.classList.add("hidden");
         viewAudit?.classList.add("hidden");
+        viewMultiPeriod?.classList.add("hidden");
         if (isLauncherActive) {
             viewLauncher?.classList.remove("hidden");
             viewPipeline?.classList.add("hidden");
@@ -1254,9 +1260,20 @@ function switchNavSection(section) {
         viewCompanies?.classList.add("hidden");
         viewLauncher?.classList.add("hidden");
         viewPipeline?.classList.add("hidden");
+        viewMultiPeriod?.classList.add("hidden");
         viewAudit?.classList.remove("hidden");
         stepperContainer?.classList.add("hidden");
         fetchAndRenderAuditRuns();
+    } else if (section === 'MULTI_PERIOD') {
+        viewCompanies?.classList.add("hidden");
+        viewLauncher?.classList.add("hidden");
+        viewPipeline?.classList.add("hidden");
+        viewAudit?.classList.add("hidden");
+        viewMultiPeriod?.classList.remove("hidden");
+        stepperContainer?.classList.add("hidden");
+        if (typeof window.renderMultiPeriodWorkspace === "function") {
+            window.renderMultiPeriodWorkspace();
+        }
     }
 }
 
