@@ -524,7 +524,7 @@ async function fetchCompanies() {
             const data = await res.json();
             availableCompanies = data.companies || [];
             populateCompanySelector(data.active_company_id);
-            populateLauncherCompanies();
+            populateLauncherCompanies(true);
         }
     } catch (err) {
         console.error("Failed to load companies:", err);
@@ -8113,12 +8113,13 @@ function onAuditStatusFilter(val) {
 // Preliminary Consolidation Run Launcher (Fresh Run Setup)
 // -------------------------------------------------------------
 
-async function populateLauncherCompanies() {
+async function populateLauncherCompanies(skipFetch = false) {
     const select = document.getElementById("launcher-company-select");
     if (!select) return;
 
-    if (!availableCompanies || availableCompanies.length === 0) {
+    if (!skipFetch && (!availableCompanies || availableCompanies.length === 0)) {
         await fetchCompanies();
+        return;
     }
 
     const curVal = select.value;
