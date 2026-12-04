@@ -29,6 +29,14 @@ class MultiPeriodManager:
         self.run_manager = run_mgr or default_run_manager
         self.workspaces_dir = self.company_manager.workspaces_dir
 
+    @property
+    def _use_remote(self) -> bool:
+        return bool(getattr(self.company_manager, "_use_remote", False))
+
+    @property
+    def _storage(self):
+        return getattr(self.company_manager, "_storage", None)
+
     @staticmethod
     def _validate_comparison_id(comparison_id: str) -> str:
         clean = str(comparison_id or "").strip()
@@ -43,7 +51,8 @@ class MultiPeriodManager:
         comp_dir = (cdir / "comparisons").resolve()
         if not comp_dir.is_relative_to(cdir.resolve()):
             raise ValueError("Directory traversal detected in comparisons path.")
-        comp_dir.mkdir(parents=True, exist_ok=True)
+        if not self._use_remote:
+            comp_dir.mkdir(parents=True, exist_ok=True)
         return comp_dir
 
     def _comparison_file(self, company_id: str, comparison_id: str) -> Path:
@@ -109,10 +118,17 @@ class MultiPeriodManager:
         return eligible
 
     def _next_comparison_id(self, company_id: str) -> str:
-        comp_dir = self._comparisons_dir(company_id)
         prof = self.company_manager.get_company(company_id)
         prefix = re.sub(r"[^a-zA-Z0-9_-]+", "_", (prof.company_id if prof else company_id)).strip("_") or "comp"
         max_num = 0
+        if self._use_remote:
+            for _, doc_key, _ in self._storage.list_docs("comparison", prof.company_id if prof else company_id):
+                m = re.search(r"_cmp_(\d+)$", doc_key)
+                if m:
+                    max_num = max(max_num, int(m.group(1)))
+            return f"{prefix}_cmp_{max_num + 1}"
+
+        comp_dir = self._comparisons_dir(company_id)
         for f in comp_dir.glob("*.json"):
             m = re.search(r"_cmp_(\d+)$", f.stem)
             if m:
@@ -245,9 +261,14 @@ class MultiPeriodManager:
 
     def save_comparison(self, comparison: MultiPeriodComparison) -> MultiPeriodComparison:
         comparison.updated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        payload = comparison.model_dump(mode="json")
+        if self._use_remote:
+            safe_id = self._validate_comparison_id(comparison.comparison_id)
+            self._storage.put_doc("comparison", comparison.company_id, safe_id, payload)
+            return comparison
         fpath = self._comparison_file(comparison.company_id, comparison.comparison_id)
         fpath.write_text(
-            json.dumps(comparison.model_dump(mode="json"), indent=2, ensure_ascii=False),
+            json.dumps(payload, indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
         return comparison
@@ -258,6 +279,22 @@ class MultiPeriodManager:
         company_id: Optional[str] = None,
     ) -> Optional[MultiPeriodComparison]:
         safe_id = self._validate_comparison_id(comparison_id)
+        if self._use_remote:
+            if company_id:
+                data = self._storage.get_doc("comparison", company_id, safe_id)
+                if data:
+                    try:
+                        return MultiPeriodComparison(**data)
+                    except Exception:
+                        return None
+            for _, doc_key, data in self._storage.list_docs("comparison"):
+                if doc_key == safe_id:
+                    try:
+                        return MultiPeriodComparison(**data)
+                    except Exception:
+                        return None
+            return None
+
         if company_id:
             try:
                 fpath = self._comparison_file(company_id, safe_id)
@@ -280,6 +317,42 @@ class MultiPeriodManager:
         return None
 
     def list_comparisons(self, company_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        if self._use_remote:
+            items: List[Dict[str, Any]] = []
+            target_cid = None
+            if company_id:
+                prof = self.company_manager.get_company(company_id)
+                target_cid = prof.company_id if prof else company_id
+            for cid, doc_key, data in self._storage.list_docs("comparison", target_cid):
+                try:
+                    periods = data.get("periods") or []
+                    run_count = sum(1 for p in periods if p.get("source_type") == "RUN")
+                    upload_count = sum(1 for p in periods if p.get("source_type") == "UPLOADED")
+                    has_warning = any(
+                        bool((p.get("bs_data") or {}).get("has_reconciliation_warning"))
+                        or bool((p.get("pl_data") or {}).get("has_reconciliation_warning"))
+                        for p in periods
+                    )
+                    items.append({
+                        "comparison_id": data.get("comparison_id", doc_key),
+                        "company_id": data.get("company_id", cid),
+                        "company_name": data.get("company_name", ""),
+                        "company_code": data.get("company_code", ""),
+                        "reporting_currency": data.get("reporting_currency", "INR"),
+                        "title": data.get("title", doc_key),
+                        "period_count": len(periods),
+                        "run_count": run_count,
+                        "upload_count": upload_count,
+                        "period_labels": [p.get("label", "") for p in periods],
+                        "denomination": data.get("denomination", "units"),
+                        "has_reconciliation_warning": has_warning,
+                        "created_at": data.get("created_at", ""),
+                        "updated_at": data.get("updated_at", ""),
+                    })
+                except Exception:
+                    continue
+            return sorted(items, key=lambda x: (x.get("updated_at") or "", x.get("title") or ""), reverse=True)
+
         dirs: List[Path] = []
         if company_id:
             prof = self.company_manager.get_company(company_id)
@@ -332,6 +405,8 @@ class MultiPeriodManager:
         comp = self.get_comparison(safe_id, company_id)
         if not comp:
             return False
+        if self._use_remote:
+            return self._storage.delete_doc("comparison", comp.company_id, safe_id)
         fpath = self._comparison_file(comp.company_id, safe_id)
         if fpath.exists():
             fpath.unlink()

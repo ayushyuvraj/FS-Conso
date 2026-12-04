@@ -1468,5 +1468,22 @@ This document tracks all autonomous verification runs, edge-case hardening audit
   - Zero JavaScript syntax errors via `node -c fs_conso/web/static/js/app.js`.
   - Backend integration test confirmed `Confirm ingestion: 200 True (0.73s)`, `GET /api/pipeline-data: 200 (0.23s)`, and `Run pipeline: True (current_step: 7, completed_steps: [1..7])`.
 
+### [2026-12-04 23:30] Milestone: Vercel Free (Hobby) Serverless Deployment Layer & Certified Personnel Auth Gate
+- **Branch**: `deploy/vercel` (isolated from `feature/profile-v2`)
+- **Permanent Deployment Workflow Rule**:
+  - `feature/profile-v2` remains untouched for continuous local development.
+  - `deploy/vercel` carries only the essential Vercel deployment layer (`api/index.py`, `vercel.json`, `.vercelignore`, `fs_conso/core/storage.py`, `fs_conso/web/auth.py`, minimal `/tmp` + session/auth wiring, `python-multipart` + `pg8000` in `requirements.txt`).
+  - For incremental cloud updates: merge `feature/profile-v2` into `deploy/vercel`, resolve any rare conflicts preserving the deployment adapter, push `deploy/vercel`, and deploy to Vercel production.
+- **Persistence & Serverless Hardening**:
+  - Added dual-mode `StorageBackend` (`fs_conso/core/storage.py`) routing workspaces, runs, disclosures, multi-period comparisons, uploaded file blobs (`fs_blobs`), and active sessions (`fs_sessions`) to Neon/Postgres when `DATABASE_URL` or `POSTGRES_URL` is configured, while keeping local disk unchanged.
+  - Updated `fs_conso/config.py` and `fs_conso/web/app.py` to redirect writable paths (`inputs_dir`, `outputs_dir`) to `/tmp/fs_conso/*` when `VERCEL=1`, skip `.env` writes on read-only filesystems, and include dynamic `VERCEL_URL` CORS origins.
+- **Certified Personnel Login Gate**:
+  - Added `fs_conso/web/auth.py` with HMAC-SHA256 `HttpOnly` cookie sessions (`fs_auth`), supporting both `AUTHORIZED_USERS` (org-wide personnel `email:passcode` allowlist) and `APP_ACCESS_CODE` (shared passcode), plus the KPMG-styled Sign-In overlay in `index.html` / `app.js`.
+- **Verification**:
+  - `python -m pytest tests/test_vercel_deployment.py -v`: 3/3 PASSED.
+  - `node --check fs_conso/web/static/js/app.js`: PASSED (exit code 0).
+  - Full `python -m pytest tests/ -q`: 167 passed, 1 skipped, 1 pre-existing live-Gemini non-deterministic classifier failure (`tests/test_generalization.py::test_batch_file_classifier_multi_file`).
+
+
 
 

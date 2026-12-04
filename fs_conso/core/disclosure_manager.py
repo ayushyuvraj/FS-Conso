@@ -36,6 +36,14 @@ class DisclosureManager:
     def __init__(self, company_mgr: Optional[CompanyManager] = None):
         self.company_manager = company_mgr or default_company_manager
 
+    @property
+    def _use_remote(self) -> bool:
+        return bool(getattr(self.company_manager, "_use_remote", False))
+
+    @property
+    def _storage(self):
+        return getattr(self.company_manager, "_storage", None)
+
     @staticmethod
     def _safe_tag_slug(line_item_tag: str) -> str:
         slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(line_item_tag or "").strip()).strip("_").upper()
@@ -50,7 +58,8 @@ class DisclosureManager:
         ddir = (cdir / "disclosures").resolve()
         if not ddir.is_relative_to(cdir.resolve()):
             raise ValueError("Directory traversal detected in disclosures path.")
-        ddir.mkdir(parents=True, exist_ok=True)
+        if not self._use_remote:
+            ddir.mkdir(parents=True, exist_ok=True)
         return ddir
 
     def _disclosure_file(self, company_id: str, line_item_tag: str) -> Path:
@@ -66,6 +75,20 @@ class DisclosureManager:
         prof = self.company_manager.get_company(company_id)
         if not prof:
             return []
+        if self._use_remote:
+            items: List[NoteDisclosureTemplate] = []
+            for _, _, data in self._storage.list_docs("disclosure", prof.company_id):
+                try:
+                    items.append(NoteDisclosureTemplate(**data))
+                except Exception:
+                    continue
+            def _sort_key_remote(tpl: NoteDisclosureTemplate):
+                try:
+                    return (0, int(tpl.note_number), tpl.line_item_title.lower())
+                except Exception:
+                    return (1, 9999, tpl.line_item_title.lower())
+            return sorted(items, key=_sort_key_remote)
+
         ddir = self._disclosures_dir(prof.company_id)
         items: List[NoteDisclosureTemplate] = []
         for f in sorted(ddir.glob("*.json")):
@@ -88,6 +111,10 @@ class DisclosureManager:
         if not prof:
             return None
         try:
+            slug = self._safe_tag_slug(line_item_tag)
+            if self._use_remote:
+                data = self._storage.get_doc("disclosure", prof.company_id, slug)
+                return NoteDisclosureTemplate(**data) if data else None
             fpath = self._disclosure_file(prof.company_id, line_item_tag)
             if not fpath.exists():
                 return None
@@ -148,8 +175,12 @@ class DisclosureManager:
             updated_at=now_str,
         )
 
-        fpath = self._disclosure_file(prof.company_id, template.line_item_tag)
-        fpath.write_text(json.dumps(saved_tpl.model_dump(mode="json"), indent=2, ensure_ascii=False), encoding="utf-8")
+        payload = saved_tpl.model_dump(mode="json")
+        if self._use_remote:
+            self._storage.put_doc("disclosure", prof.company_id, self._safe_tag_slug(template.line_item_tag), payload)
+        else:
+            fpath = self._disclosure_file(prof.company_id, template.line_item_tag)
+            fpath.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
         # Update profile updated_at
         prof.updated_at = now_str
@@ -162,6 +193,13 @@ class DisclosureManager:
         if not prof:
             return False
         try:
+            if self._use_remote:
+                deleted = self._storage.delete_doc("disclosure", prof.company_id, self._safe_tag_slug(line_item_tag))
+                if deleted:
+                    prof.updated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    self.company_manager.save_company(prof)
+                    return True
+                return False
             fpath = self._disclosure_file(prof.company_id, line_item_tag)
             if fpath.exists():
                 fpath.unlink()

@@ -46,6 +46,16 @@ from fs_conso.core.validator import TBValidator
 from fs_conso.excel.ic_exception_report import ICExceptionReportWriter
 from fs_conso.models.fx import FXRateEntry, FXRateTable
 from fs_conso.core.run_manager import run_manager
+from fs_conso.core.storage import storage_backend
+from fs_conso.web.auth import (
+    SESSION_COOKIE_NAME,
+    auth_router,
+    get_authenticated_user,
+    get_or_create_session_id,
+    hydrate_session,
+    is_auth_enabled,
+    serialize_session,
+)
 from fs_conso.models.denomination import (
     Denomination,
     DENOMINATION_METADATA,
@@ -67,6 +77,12 @@ ALLOWED_ORIGINS = [
     "http://127.0.0.1:8000",
     "http://localhost:8000",
 ]
+for _vercel_host_var in ("VERCEL_URL", "VERCEL_BRANCH_URL", "VERCEL_PROJECT_PRODUCTION_URL"):
+    _vh = (os.getenv(_vercel_host_var) or "").strip()
+    if _vh:
+        _origin = _vh if _vh.startswith("http") else f"https://{_vh}"
+        if _origin not in ALLOWED_ORIGINS:
+            ALLOWED_ORIGINS.append(_origin)
 
 app.add_middleware(
     CORSMiddleware,
@@ -76,10 +92,58 @@ app.add_middleware(
     allow_headers=["Content-Type", "Authorization"],
 )
 
-# 2. Defense-in-Depth Security Headers Middleware
+_PUBLIC_API_PATHS = {"/api/auth/login", "/api/auth/logout", "/api/auth/status", "/api/health"}
+
+# 2. Defense-in-Depth Security Headers, Certified Personnel Auth Gate & Serverless Session Sync
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api/") and path not in _PUBLIC_API_PATHS:
+        if is_auth_enabled() and not get_authenticated_user(request):
+            resp = JSONResponse(status_code=401, content={"detail": "Certified personnel authentication required."})
+            resp.headers["X-Content-Type-Options"] = "nosniff"
+            resp.headers["X-Frame-Options"] = "DENY"
+            resp.headers["X-XSS-Protection"] = "1; mode=block"
+            resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+            return resp
+
+    session_id = None
+    is_new_sid = False
+    if storage_backend.is_remote and path.startswith("/api/") and not path.startswith("/api/auth/"):
+        session_id, is_new_sid = get_or_create_session_id(request)
+        try:
+            saved_session = storage_backend.get_session(session_id)
+            if saved_session:
+                hydrate_session(session, saved_session)
+            else:
+                session.active_company_id = None
+                session.active_run_id = None
+                session.active_run_name = None
+                session.is_launcher_active = True
+                session.state = None
+                session.pending_approval_state = None
+        except Exception:
+            pass
+
     response: Response = await call_next(request)
+
+    if storage_backend.is_remote and session_id and (request.method in ("POST", "PUT", "DELETE") or is_new_sid):
+        try:
+            storage_backend.put_session(session_id, serialize_session(session))
+        except Exception:
+            pass
+        if is_new_sid:
+            is_https = request.url.scheme == "https" or config.is_vercel or request.headers.get("x-forwarded-proto") == "https"
+            response.set_cookie(
+                key=SESSION_COOKIE_NAME,
+                value=session_id,
+                max_age=60 * 60 * 24 * 7,
+                httponly=True,
+                secure=is_https,
+                samesite="lax",
+                path="/",
+            )
+
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-XSS-Protection"] = "1; mode=block"
@@ -113,10 +177,11 @@ class SessionManager:
         self.current_node: Optional[str] = None
         self.pending_approval_state: Optional[Dict[str, Any]] = None
         self.cached_file_bytes: Dict[str, bytes] = {}
-        companies = company_manager.list_companies()
-        if companies:
-            self.initialize_company(companies[0]["company_id"], load_samples=False)
-            self.is_launcher_active = True
+        if not storage_backend.is_remote:
+            companies = company_manager.list_companies()
+            if companies:
+                self.initialize_company(companies[0]["company_id"], load_samples=False)
+                self.is_launcher_active = True
 
     def initialize_company(self, company_id: Optional[str], load_samples: bool = False):
         self.pending_approval_state = None
@@ -170,8 +235,13 @@ session = SessionManager()
 
 # Mount static files and templates
 STATIC_DIR = Path(__file__).parent / "static"
-STATIC_DIR.mkdir(parents=True, exist_ok=True)
+if not STATIC_DIR.exists():
+    STATIC_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+@app.get("/api/health")
+async def health_check():
+    return {"ok": True, "remote_storage": storage_backend.is_remote}
 
 @app.get("/", response_class=HTMLResponse)
 async def serve_index():
@@ -1140,7 +1210,7 @@ async def upload_batch(
     hierarchy = prof.entity_hierarchy or EntityHierarchy(parent_code=prof.company_code or prof.company_id)
     target_period = period or (session.state.period if session.state and session.state.period else None) or prof.current_period or config.current_period
 
-    upload_dir = (config.project_root / "inputs" / "uploads").resolve()
+    upload_dir = (config.inputs_dir / "uploads").resolve()
     upload_dir.mkdir(parents=True, exist_ok=True)
 
     files_data = []
@@ -1152,9 +1222,11 @@ async def upload_batch(
         files_data.append((safe_n, b))
         session.cached_file_bytes[safe_n] = b
 
-        # Persist to upload_dir
+        # Persist to upload_dir and remote blob storage (if enabled)
         disk_path = upload_dir / f"{session.active_company_id}_{safe_n}"
         disk_path.write_bytes(b)
+        if storage_backend.is_remote:
+            storage_backend.put_blob(f"uploads/{session.active_company_id}/{safe_n}", b)
 
         # Detect sheets (.xlsx via openpyxl, .xls via pandas fallback)
         if safe_n.lower().endswith((".xlsx", ".xls")):
@@ -1249,10 +1321,12 @@ async def single_entity_upload(
     safe_n, _ = _validate_uploaded_file_bytes(file.filename or "upload.xlsx", content)
     session.cached_file_bytes[safe_n] = content
 
-    upload_dir = (config.project_root / "inputs" / "uploads").resolve()
+    upload_dir = (config.inputs_dir / "uploads").resolve()
     upload_dir.mkdir(parents=True, exist_ok=True)
     disk_path = upload_dir / f"{session.active_company_id}_{safe_n}"
     disk_path.write_bytes(content)
+    if storage_backend.is_remote:
+        storage_backend.put_blob(f"uploads/{session.active_company_id}/{safe_n}", content)
 
     sheet_names = ["Sheet1"]
     if safe_n.lower().endswith((".xlsx", ".xls")):
@@ -1327,7 +1401,7 @@ async def confirm_ingestion(payload: ConfirmIngestionPayload):
         raise HTTPException(status_code=400, detail="No active Company Profile found.")
     hierarchy = prof.entity_hierarchy or EntityHierarchy(parent_code=prof.company_code or prof.company_id)
     target_period = (session.state.period if session.state and session.state.period else None) or prof.current_period or config.current_period
-    upload_dir = (config.project_root / "inputs" / "uploads").resolve()
+    upload_dir = (config.inputs_dir / "uploads").resolve()
 
     def get_file_bytes(fname: str) -> Optional[bytes]:
         if fname in session.cached_file_bytes:
@@ -1338,6 +1412,11 @@ async def confirm_ingestion(payload: ConfirmIngestionPayload):
         wildcard_matches = list(upload_dir.glob(f"*{fname}"))
         if wildcard_matches and wildcard_matches[0].exists():
             return wildcard_matches[0].read_bytes()
+        if storage_backend.is_remote:
+            blob = storage_backend.get_blob(f"uploads/{session.active_company_id}/{fname}")
+            if blob is not None:
+                return blob
+            return storage_backend.find_blob_by_suffix(f"/{fname}")
         return None
 
     ingested_tbs = []
@@ -1528,7 +1607,7 @@ async def confirm_ingestion_mappings(payload: ConfirmMappingsPayload):
     hierarchy = prof.entity_hierarchy or EntityHierarchy(parent_code=prof.company_code or prof.company_id)
     target_period = (session.state.period if session.state and session.state.period else None) or prof.current_period or config.current_period
 
-    upload_dir = (config.project_root / "inputs" / "uploads").resolve()
+    upload_dir = (config.inputs_dir / "uploads").resolve()
     re_ingested = []
 
     async with pipeline_lock:
@@ -1537,10 +1616,12 @@ async def confirm_ingestion_mappings(payload: ConfirmMappingsPayload):
             ent_name = legal_ent.entity_name if legal_ent else ov.entity_code
             ent_curr = legal_ent.input_currency if legal_ent else prof.reporting_currency
 
-            matching_files = list(upload_dir.glob(f"*{ov.filename}"))
+            matching_files = list(upload_dir.glob(f"*{ov.filename}")) if upload_dir.exists() else []
             file_bytes = None
             if matching_files and matching_files[0].exists():
                 file_bytes = matching_files[0].read_bytes()
+            elif storage_backend.is_remote:
+                file_bytes = storage_backend.get_blob(f"uploads/{session.active_company_id}/{ov.filename}") or storage_backend.find_blob_by_suffix(f"/{ov.filename}")
 
             col_overrides = {
                 "account_code": ov.account_code,
@@ -1834,12 +1915,14 @@ async def upload_trial_balance(
     val_res = TBValidator.validate(raw_tb, expected_period=target_period, expected_entity=target_entity)
 
     # Save copy to inputs/uploads
-    upload_dir = (config.project_root / "inputs" / "uploads").resolve()
+    upload_dir = (config.inputs_dir / "uploads").resolve()
     upload_dir.mkdir(parents=True, exist_ok=True)
     save_dest = upload_dir / f"{target_entity}_{safe_name}"
     if not save_dest.resolve().is_relative_to(upload_dir):
         raise HTTPException(status_code=400, detail="Invalid destination path.")
     save_dest.write_bytes(bytes(content))
+    if storage_backend.is_remote:
+        storage_backend.put_blob(f"uploads/{session.active_company_id}/{safe_name}", bytes(content))
 
     # Synchronize into session
     async with pipeline_lock:
@@ -3461,4 +3544,5 @@ async def delete_company_disclosure_endpoint(company_id: str, line_item_tag: str
 
 
 from fs_conso.web.multi_period_routes import router as multi_period_router
+app.include_router(auth_router)
 app.include_router(multi_period_router)

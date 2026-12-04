@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 import openpyxl
 
 from fs_conso.config import config
+from fs_conso.core.storage import storage_backend
 from fs_conso.models.coa import AccountClassification, ChartOfAccounts, COAItem, RollUpOperator
 from fs_conso.models.company import CompanyProfile, PeriodStatus
 from fs_conso.models.entity import EntityHierarchy, LegalEntity
@@ -18,9 +19,16 @@ from fs_conso.models.fx import FXRateEntry, FXRateTable
 class CompanyManager:
     """Manages isolated multi-company workspaces and master data persistence."""
 
-    def __init__(self, workspaces_dir: Optional[Path] = None, workspaces_root: Optional[Path] = None):
-        self.workspaces_dir = workspaces_dir or workspaces_root or (config.project_root / "inputs" / "workspaces")
-        self.workspaces_dir.mkdir(parents=True, exist_ok=True)
+    def __init__(self, workspaces_dir: Optional[Path] = None, workspaces_root: Optional[Path] = None, storage: Any = None):
+        self._explicit_dir = (workspaces_dir is not None or workspaces_root is not None)
+        self._storage = storage or storage_backend
+        self.workspaces_dir = workspaces_dir or workspaces_root or (config.inputs_dir / "workspaces")
+        if not self._use_remote:
+            self.workspaces_dir.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def _use_remote(self) -> bool:
+        return bool(not self._explicit_dir and self._storage and self._storage.is_remote)
 
     @staticmethod
     def slugify_code(code: str) -> str:
@@ -38,12 +46,29 @@ class CompanyManager:
             raise ValueError(f"Directory traversal detected in company_id '{company_id}'.")
         return target_dir
 
-    def _build_company_summary(self, cdir: Path, pdata: Dict[str, Any]) -> Dict[str, Any]:
+    def _build_company_summary(self, cdir: Optional[Path], pdata: Dict[str, Any], company_id: Optional[str] = None) -> Dict[str, Any]:
         """Builds a complete snapshot summary dictionary for UI and API responses."""
+        comp_id = str(pdata.get("company_id") or company_id or (cdir.name if cdir else "")).strip().lower()
         entities_dict: Dict[str, Any] = {}
-        if (cdir / "entities.json").exists():
-            edata = json.loads((cdir / "entities.json").read_text(encoding="utf-8"))
+        coa_count = 0
+        disclosure_count = 0
+
+        if self._use_remote:
+            edata = self._storage.get_doc("company", comp_id, "entities") or {}
             entities_dict = edata.get("entities", {}) or {}
+            cdata = self._storage.get_doc("company", comp_id, "coa") or {}
+            coa_count = len(cdata.get("items", {}))
+            disclosure_count = len(self._storage.list_docs("disclosure", comp_id))
+        elif cdir is not None:
+            if (cdir / "entities.json").exists():
+                edata = json.loads((cdir / "entities.json").read_text(encoding="utf-8"))
+                entities_dict = edata.get("entities", {}) or {}
+            if (cdir / "coa.json").exists():
+                cdata = json.loads((cdir / "coa.json").read_text(encoding="utf-8"))
+                coa_count = len(cdata.get("items", {}))
+            ddir = cdir / "disclosures"
+            if ddir.exists() and ddir.is_dir():
+                disclosure_count = len(list(ddir.glob("*.json")))
 
         subsidiaries: List[Dict[str, Any]] = []
         for ent_code, ent in entities_dict.items():
@@ -65,17 +90,6 @@ class CompanyManager:
                 "consolidation_method": ent.get("consolidation_method", "Full Consolidation"),
             })
 
-        coa_count = 0
-        if (cdir / "coa.json").exists():
-            cdata = json.loads((cdir / "coa.json").read_text(encoding="utf-8"))
-            coa_count = len(cdata.get("items", {}))
-
-        disclosure_count = 0
-        ddir = cdir / "disclosures"
-        if ddir.exists() and ddir.is_dir():
-            disclosure_count = len(list(ddir.glob("*.json")))
-
-        comp_id = str(pdata.get("company_id", cdir.name)).strip().lower()
         return {
             "company_id": comp_id,
             "company_code": pdata.get("company_code") or str(comp_id).upper(),
@@ -92,6 +106,36 @@ class CompanyManager:
             "created_at": pdata.get("created_at"),
             "updated_at": pdata.get("updated_at"),
         }
+
+    def _load_profile_from_remote(self, company_id: str, pdata: Optional[Dict[str, Any]] = None) -> Optional[CompanyProfile]:
+        try:
+            pdata = pdata or self._storage.get_doc("company", company_id, "profile")
+            if not pdata:
+                return None
+            profile = CompanyProfile(**pdata)
+            coa_data = self._storage.get_doc("company", company_id, "coa")
+            if coa_data:
+                try:
+                    profile.group_coa = ChartOfAccounts(**coa_data)
+                except Exception:
+                    pass
+            ent_data = self._storage.get_doc("company", company_id, "entities")
+            if ent_data:
+                try:
+                    profile.entity_hierarchy = EntityHierarchy(**ent_data)
+                except Exception:
+                    pass
+            fx_data = self._storage.get_doc("company", company_id, "fx_rates")
+            if fx_data:
+                try:
+                    profile.fx_tables_by_date = {
+                        period: FXRateTable(**tbl) for period, tbl in fx_data.items()
+                    }
+                except Exception:
+                    pass
+            return profile
+        except Exception:
+            return None
 
     def _load_profile_from_dir(self, cdir: Path) -> Optional[CompanyProfile]:
         """Safely loads a CompanyProfile and its master data from a workspace directory."""
@@ -138,6 +182,16 @@ class CompanyManager:
     def list_companies(self) -> List[Dict[str, Any]]:
         """Lists all stored company profiles with high-level summaries and subsidiary snapshots."""
         companies = []
+        if self._use_remote:
+            for cid, doc_key, pdata in self._storage.list_docs("company"):
+                if doc_key != "profile":
+                    continue
+                try:
+                    companies.append(self._build_company_summary(None, pdata, company_id=cid))
+                except Exception:
+                    continue
+            return sorted(companies, key=lambda x: (x.get("company_name") or "").lower())
+
         if not self.workspaces_dir.exists():
             return companies
         for cdir in self.workspaces_dir.iterdir():
@@ -160,6 +214,49 @@ class CompanyManager:
             return None
         clean_id = str(company_id).strip()
         if not clean_id:
+            return None
+
+        if self._use_remote:
+            clean_lower = clean_id.lower()
+            clean_upper = clean_id.upper()
+            try:
+                slug_candidate = self.slugify_code(clean_id)
+            except Exception:
+                slug_candidate = clean_lower
+
+            direct = self._load_profile_from_remote(slug_candidate)
+            if direct:
+                return direct
+
+            all_profiles = [
+                (cid, pdata)
+                for cid, doc_key, pdata in self._storage.list_docs("company")
+                if doc_key == "profile"
+            ]
+            for cid, pdata in all_profiles:
+                stored_id = str(pdata.get("company_id") or cid).strip().lower()
+                stored_code = str(pdata.get("company_code") or "").strip().upper()
+                try:
+                    code_slug = self.slugify_code(stored_code) if stored_code else ""
+                except Exception:
+                    code_slug = ""
+                if (
+                    stored_id == clean_lower
+                    or stored_code == clean_upper
+                    or cid == clean_lower
+                    or cid == slug_candidate
+                    or code_slug == slug_candidate
+                ):
+                    prof = self._load_profile_from_remote(cid, pdata)
+                    if prof:
+                        return prof
+
+            for cid, pdata in all_profiles:
+                stored_name = str(pdata.get("company_name") or "").strip().lower()
+                if stored_name and stored_name == clean_lower:
+                    prof = self._load_profile_from_remote(cid, pdata)
+                    if prof:
+                        return prof
             return None
 
         # 1. Direct directory slug match
@@ -230,11 +327,23 @@ class CompanyManager:
 
     def save_company(self, profile: CompanyProfile) -> None:
         """Saves company profile and master data structures."""
+        pdata = profile.model_dump(mode="json", exclude={"group_coa", "entity_hierarchy", "fx_tables_by_date"})
+        if self._use_remote:
+            cid = self.slugify_code(profile.company_id)
+            self._storage.put_doc("company", cid, "profile", pdata)
+            if profile.group_coa:
+                self._storage.put_doc("company", cid, "coa", profile.group_coa.model_dump(mode="json"))
+            if profile.entity_hierarchy:
+                self._storage.put_doc("company", cid, "entities", profile.entity_hierarchy.model_dump(mode="json"))
+            if profile.fx_tables_by_date:
+                fx_data = {p: tbl.model_dump(mode="json") for p, tbl in profile.fx_tables_by_date.items()}
+                self._storage.put_doc("company", cid, "fx_rates", fx_data)
+            return
+
         cdir = self._company_dir(profile.company_id)
         cdir.mkdir(parents=True, exist_ok=True)
 
         # Save main profile
-        pdata = profile.model_dump(mode="json", exclude={"group_coa", "entity_hierarchy", "fx_tables_by_date"})
         (cdir / "profile.json").write_text(json.dumps(pdata, indent=2), encoding="utf-8")
 
         # Save COA
@@ -482,6 +591,12 @@ class CompanyManager:
             )
 
         self.save_company(profile)
+        if self._use_remote:
+            cid = self.slugify_code(target_id)
+            pdata = self._storage.get_doc("company", cid, "profile") or profile.model_dump(
+                mode="json", exclude={"group_coa", "entity_hierarchy", "fx_tables_by_date"}
+            )
+            return self._build_company_summary(None, pdata, company_id=cid)
         cdir = self._company_dir(target_id)
         pdata = json.loads((cdir / "profile.json").read_text(encoding="utf-8"))
         return self._build_company_summary(cdir, pdata)
@@ -489,6 +604,10 @@ class CompanyManager:
     def delete_company(self, company_id: str) -> bool:
         """Deletes a company workspace directory cleanly with case-insensitive and code-aware lookup."""
         prof = self.get_company(company_id)
+        if self._use_remote:
+            cid = prof.company_id if prof is not None else self.slugify_code(company_id)
+            return self._storage.delete_company_docs(cid) > 0
+
         target_dir = None
         if prof is not None:
             target_dir = self._company_dir(prof.company_id)

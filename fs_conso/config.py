@@ -7,6 +7,7 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+IS_VERCEL = os.getenv("VERCEL") == "1" or bool(os.getenv("VERCEL_ENV"))
 
 # Load environment from .env file if present (project root or user home directory)
 ENV_PATH = PROJECT_ROOT / ".env"
@@ -84,9 +85,22 @@ API_KEY_REGEX = re.compile(r"^AIza[A-Za-z0-9_-]{20,55}$")
 class AppConfig(BaseModel):
     """Hardened configuration for consolidation engine and web application."""
     project_root: Path = PROJECT_ROOT
-    inputs_dir: Path = PROJECT_ROOT / "inputs"
-    outputs_dir: Path = PROJECT_ROOT / "outputs"
+    inputs_dir: Path = Path("/tmp/fs_conso/inputs") if IS_VERCEL else (PROJECT_ROOT / "inputs")
+    outputs_dir: Path = Path("/tmp/fs_conso/outputs") if IS_VERCEL else (PROJECT_ROOT / "outputs")
     rules_dir: Path = PROJECT_ROOT / "rules"
+    is_vercel: bool = IS_VERCEL
+    app_access_code: str = Field(
+        default_factory=lambda: _clean_key_string(os.getenv("APP_ACCESS_CODE", "")),
+        repr=False
+    )
+    authorized_users_raw: str = Field(
+        default_factory=lambda: (os.getenv("AUTHORIZED_USERS", "") or "").strip(),
+        repr=False
+    )
+    session_secret: str = Field(
+        default_factory=lambda: _clean_key_string(os.getenv("SESSION_SECRET", "")),
+        repr=False
+    )
     
     # AI settings - repr=False prevents credential dump in logs/repr
     gemini_api_key: Optional[str] = Field(
@@ -145,7 +159,7 @@ class AppConfig(BaseModel):
         self.gemini_api_key = cleaned
         os.environ["GEMINI_API_KEY"] = cleaned
 
-        if persist_to_env:
+        if persist_to_env and not self.is_vercel:
             _save_env_var(ENV_PATH, "GEMINI_API_KEY", cleaned)
             try:
                 _save_env_var(HOME_ENV_PATH, "GEMINI_API_KEY", cleaned)

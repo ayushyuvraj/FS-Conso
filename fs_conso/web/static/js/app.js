@@ -30,6 +30,92 @@ let activeDenominationLabel = 'Units';
 let step6SelectedEntity = 'ALL';
 let step7SelectedEntity = 'ALL';
 
+let _portalAuthReadyPromise = null;
+
+async function ensurePortalAuthenticated() {
+    try {
+        const res = await fetch("/api/auth/status");
+        if (!res.ok) return true;
+        const data = await res.json();
+        if (!data.auth_required || data.authenticated) {
+            const modal = document.getElementById("modal-portal-auth");
+            if (modal) modal.classList.add("hidden");
+            return true;
+        }
+        return await promptPortalAuthModal(Boolean(data.requires_username));
+    } catch (_) {
+        return true;
+    }
+}
+
+function promptPortalAuthModal(requiresUsername) {
+    const modal = document.getElementById("modal-portal-auth");
+    if (!modal) return Promise.resolve(true);
+    const userGrp = document.getElementById("portal-auth-username-group");
+    if (userGrp) userGrp.classList.toggle("hidden", !requiresUsername);
+    const errEl = document.getElementById("portal-auth-error");
+    if (errEl) {
+        errEl.textContent = "";
+        errEl.classList.add("hidden");
+    }
+    modal.classList.remove("hidden");
+    const passInput = document.getElementById("portal-auth-passcode");
+    const userInput = document.getElementById("portal-auth-username");
+    setTimeout(() => (requiresUsername && userInput ? userInput : passInput)?.focus(), 50);
+
+    if (!_portalAuthReadyPromise) {
+        _portalAuthReadyPromise = new Promise((resolve) => {
+            window._resolvePortalAuth = () => {
+                _portalAuthReadyPromise = null;
+                resolve(true);
+            };
+        });
+    }
+    return _portalAuthReadyPromise;
+}
+
+async function submitPortalAuth(event) {
+    event.preventDefault();
+    const userInput = document.getElementById("portal-auth-username");
+    const passInput = document.getElementById("portal-auth-passcode");
+    const errEl = document.getElementById("portal-auth-error");
+    const btn = document.getElementById("portal-auth-submit");
+    if (errEl) errEl.classList.add("hidden");
+    if (btn) btn.disabled = true;
+
+    try {
+        const res = await fetch("/api/auth/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                username: userInput ? userInput.value.trim() : "",
+                passcode: passInput ? passInput.value : ""
+            })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+            if (errEl) {
+                errEl.textContent = data.detail || "Invalid credentials or passcode.";
+                errEl.classList.remove("hidden");
+            }
+            return;
+        }
+        if (passInput) passInput.value = "";
+        const modal = document.getElementById("modal-portal-auth");
+        if (modal) modal.classList.add("hidden");
+        if (typeof window._resolvePortalAuth === "function") {
+            window._resolvePortalAuth();
+        }
+    } catch (_) {
+        if (errEl) {
+            errEl.textContent = "Unable to reach authentication service.";
+            errEl.classList.remove("hidden");
+        }
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
 document.addEventListener("DOMContentLoaded", async () => {
     initSidebar();
     initToolbarDropdowns();
@@ -38,6 +124,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     initTableColumnResizers();
     initTableObserver();
     populateProfileCurrencySelects();
+    await ensurePortalAuthenticated();
     await fetchCompanies();
     await fetchStatus();
     await loadPipelineStepsMetadata();
