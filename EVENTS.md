@@ -1483,6 +1483,11 @@ This document tracks all autonomous verification runs, edge-case hardening audit
   - `python -m pytest tests/test_vercel_deployment.py -v`: 3/3 PASSED.
   - `node --check fs_conso/web/static/js/app.js`: PASSED (exit code 0).
   - Full `python -m pytest tests/ -q`: 167 passed, 1 skipped, 1 pre-existing live-Gemini non-deterministic classifier failure (`tests/test_generalization.py::test_batch_file_classifier_multi_file`).
+  - **Live Vercel Production Verification (`https://fs-conso.vercel.app`)**:
+    - Provisioned free-tier Neon Postgres (`fs-conso-db`, `free_v3`) and configured encrypted `GEMINI_API_KEY`, `AUTHORIZED_USERS`, and `SESSION_SECRET` on Vercel.
+    - Pinned `fastapi==0.133.1` (`2626ebb`), switched `vercel.json` to zero-config FastAPI routing (`98c2009`), and fixed empty-workspace `fetchCompanies` <-> `populateLauncherCompanies` infinite recursion (`a69ad53`).
+    - Verified in live Chrome browser: Certified Personnel Sign-In rejects bad credentials (`401`), accepts valid login (`200` + `HttpOnly; Secure` cookie), persists across page reload, shows active masked `GEMINI_API_KEY`, executes `GET /api/companies` once (`200`) with zero HTTP 500s and zero app JS console errors.
+
 
 
 
