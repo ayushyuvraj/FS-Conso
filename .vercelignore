@@ -5,6 +5,8 @@ __pycache__/
 *.pyo
 *.log
 .env
+.env.local
+.vercel/
 .agent/
 .agents/
 inputs/workspaces/
