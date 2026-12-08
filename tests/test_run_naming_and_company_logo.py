@@ -111,6 +111,37 @@ def test_audit_header_hides_period_currency_denomination():
     assert "activeNavSection === 'AUDIT'" in wrap_block
 
 
+def test_ui_rearrangement_table_header_and_modal_slot_contracts():
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "fs_conso" / "web" / "templates" / "index.html").read_text(encoding="utf-8")
+    js = (root / "fs_conso" / "web" / "static" / "js" / "app.js").read_text(encoding="utf-8")
+
+    # 1. Consolidation top-center header lockup: borderless logo + hairline divider + stacked text
+    hdr_idx = html.index('id="header-center-title-container"')
+    hdr_end = html.index('<!-- Right Actions:', hdr_idx)
+    hdr_block = html[hdr_idx:hdr_end]
+    assert 'id="header-active-company-logo"' in hdr_block
+    assert 'id="header-active-company-divider"' in hdr_block
+    assert 'id="header-center-text-stack"' in hdr_block
+    assert "border-slate-200/80 p-0.5" not in hdr_block
+
+    # 2. Modal logo slot: no big gray wrapper box, compact 64x64 slot + 3 ghost buttons below
+    modal_idx = html.index("<!-- Company Website Domain & Compact Logo Slot -->")
+    modal_end = html.index("<!-- Section 2: Dynamic Subsidiary Details -->", modal_idx)
+    modal_block = html[modal_idx:modal_end]
+    assert 'id="profile-logo-slot"' in modal_block
+    assert "bg-slate-50/70 p-3 space-y-2.5" not in modal_block
+    assert modal_block.index('id="profile-logo-slot"') < modal_block.index('id="btn-search-logo-online"')
+
+    # 3. Company Profile table: headerless symbol column -> Company Name -> Code, colspan=11
+    tbl_idx = js.index("function renderCompanyTableBody()")
+    tbl_end = js.index("function goToCompanyPage(", tbl_idx)
+    tbl_block = js[tbl_idx:tbl_end]
+    assert 'aria-label="Company Symbol"></th>' in tbl_block
+    assert tbl_block.index('<th class="px-3 py-2.5">Company Name</th>') < tbl_block.index('<th class="px-3 py-2.5">Code</th>')
+    assert 'colspan="11"' in tbl_block
+
+
 def test_run_name_validation_uniqueness_and_immutability(isolated_env):
     cm, rm, web_app, client, _ = isolated_env
     cm.create_company("alpha", "Alpha Corp", reporting_currency="USD", company_code="ALPHA")

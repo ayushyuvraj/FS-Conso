@@ -755,6 +755,7 @@ function resetProfileLogoState(existingLogoUrl = null, autoFetchDefault = true) 
 }
 
 function renderProfileLogoPreview() {
+    const slotEl = document.getElementById("profile-logo-slot");
     const imgEl = document.getElementById("profile-logo-preview-img");
     const fallbackEl = document.getElementById("profile-logo-fallback");
     const statusEl = document.getElementById("profile-logo-status");
@@ -764,17 +765,38 @@ function renderProfileLogoPreview() {
 
     const activeSrc = selectedLogoPreviewUrl || selectedLogoDataUrl || (!removeExistingLogo ? editingProfileLogoUrl : null);
 
+    const EMPTY_SLOT_CLS = [
+        "border-dashed", "border-slate-300", "bg-slate-50/70",
+        "hover:border-kpmg-electric", "hover:bg-blue-50/40",
+        "text-slate-400", "hover:text-kpmg-blue"
+    ];
+    const POPULATED_SLOT_CLS = [
+        "border-solid", "border-slate-200", "bg-white",
+        "shadow-xs", "ring-1", "ring-slate-900/[0.04]",
+        "hover:border-kpmg-blue/50"
+    ];
+
     if (imgEl && fallbackEl) {
         if (activeSrc) {
             imgEl.src = activeSrc;
             imgEl.classList.remove("hidden");
             fallbackEl.classList.add("hidden");
+            if (slotEl) {
+                slotEl.classList.remove(...EMPTY_SLOT_CLS);
+                slotEl.classList.add(...POPULATED_SLOT_CLS);
+                slotEl.title = "Click to replace company logo";
+                slotEl.setAttribute("aria-label", "Replace company logo");
+            }
         } else {
             imgEl.classList.add("hidden");
             imgEl.removeAttribute("src");
-            const codeVal = (document.getElementById("profile-company-code")?.value || "").trim().toUpperCase();
-            fallbackEl.textContent = codeVal ? codeVal.slice(0, 4) : "LOGO";
             fallbackEl.classList.remove("hidden");
+            if (slotEl) {
+                slotEl.classList.remove(...POPULATED_SLOT_CLS);
+                slotEl.classList.add(...EMPTY_SLOT_CLS);
+                slotEl.title = "Click to upload company logo";
+                slotEl.setAttribute("aria-label", "Upload company logo");
+            }
         }
     }
 
@@ -794,15 +816,15 @@ function renderProfileLogoPreview() {
     }
     if (statusEl) {
         if (selectedLogoFile) {
-            statusEl.textContent = `Uploaded photo ready: ${selectedLogoFile.name}`;
+            statusEl.textContent = `Ready: ${selectedLogoFile.name}`;
         } else if (selectedLogoDataUrl) {
-            statusEl.textContent = "Online logo selected (will save with profile)";
+            statusEl.textContent = "Online logo selected (unsaved)";
         } else if (!removeExistingLogo && editingProfileLogoUrl) {
-            statusEl.textContent = "Current company logo saved";
+            statusEl.textContent = "Saved logo";
         } else if (autoCheck && autoCheck.checked) {
-            statusEl.textContent = "Auto-fetch online enabled by default";
+            statusEl.textContent = "Auto-fetch enabled";
         } else {
-            statusEl.textContent = "No logo set (manual or online optional)";
+            statusEl.textContent = "No logo set (optional)";
         }
     }
 }
@@ -876,7 +898,7 @@ async function searchCompanyLogoOnline() {
     const origHtml = btn ? btn.innerHTML : "";
     if (btn) {
         btn.disabled = true;
-        btn.innerHTML = `<svg class="w-4 h-4 animate-spin text-kpmg-blue" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path></svg>`;
+        btn.innerHTML = `<svg class="w-3.5 h-3.5 animate-spin text-kpmg-blue" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path></svg>`;
     }
 
     try {
@@ -901,9 +923,9 @@ async function searchCompanyLogoOnline() {
 
         list.innerHTML = onlineLogoCandidates.map((cand, idx) => `
             <button type="button" onclick="selectOnlineLogoCandidate(${idx})"
-                class="flex items-center space-x-2 p-2 rounded-lg bg-white hover:bg-blue-50/70 border border-slate-200 hover:border-kpmg-blue text-left transition cursor-pointer btn-tactile">
+                class="flex items-center space-x-2 p-1.5 rounded-lg bg-white hover:bg-blue-50/70 border border-slate-200 hover:border-kpmg-blue text-left transition cursor-pointer btn-tactile">
                 <img src="${escapeHtml(cand.preview_data_url)}" alt="${escapeHtml(cand.name)}"
-                    class="w-8 h-8 rounded object-contain bg-white border border-slate-100 p-0.5 flex-shrink-0" />
+                    class="w-7 h-7 rounded object-contain bg-white border border-slate-100 p-0.5 flex-shrink-0" />
                 <div class="min-w-0 flex-1">
                     <div class="font-semibold text-[11px] text-kpmg-navy truncate">${escapeHtml(cand.name)}</div>
                     <div class="text-[10px] font-mono text-slate-400 truncate">${escapeHtml(cand.domain || cand.source)}</div>
@@ -1288,6 +1310,8 @@ function renderHeaderStatus() {
     // Active Company Titles & Badges
     const headerCenterContainer = document.getElementById("header-center-title-container");
     const headerCompanyLogo = document.getElementById("header-active-company-logo");
+    const headerCompanyDivider = document.getElementById("header-active-company-divider");
+    const headerCenterTextStack = document.getElementById("header-center-text-stack");
     const headerCompany = document.getElementById("header-active-company-name");
     const headerRunMeta = document.getElementById("header-run-meta");
     const headerRunName = document.getElementById("header-active-run-name");
@@ -1309,8 +1333,9 @@ function renderHeaderStatus() {
         }
     }
 
+    const showCompanyLogo = !hideHeaderCenter && Boolean(appStatus.active_company_has_logo && appStatus.active_company_id);
     if (headerCompanyLogo) {
-        if (!hideHeaderCenter && appStatus.active_company_has_logo && appStatus.active_company_id) {
+        if (showCompanyLogo) {
             const ver = encodeURIComponent(appStatus.active_company_logo_updated_at || "1");
             headerCompanyLogo.src = `/api/companies/${encodeURIComponent(appStatus.active_company_id)}/logo?v=${ver}`;
             headerCompanyLogo.alt = appStatus.active_company_name || "Company Logo";
@@ -1319,6 +1344,19 @@ function renderHeaderStatus() {
             headerCompanyLogo.classList.add("hidden");
             headerCompanyLogo.removeAttribute("src");
         }
+    }
+    if (headerCompanyDivider) {
+        headerCompanyDivider.classList.toggle("hidden", !showCompanyLogo);
+    }
+    if (headerCenterTextStack) {
+        headerCenterTextStack.classList.toggle("items-start", showCompanyLogo);
+        headerCenterTextStack.classList.toggle("text-left", showCompanyLogo);
+        headerCenterTextStack.classList.toggle("items-center", !showCompanyLogo);
+        headerCenterTextStack.classList.toggle("text-center", !showCompanyLogo);
+    }
+    if (headerRunMeta) {
+        headerRunMeta.classList.toggle("justify-start", showCompanyLogo);
+        headerRunMeta.classList.toggle("justify-center", !showCompanyLogo);
     }
 
     if (headerCompany) {
@@ -2166,19 +2204,21 @@ function renderCompanyTableBody() {
                     <span id="chevron-${escapeHtml(comp.company_id)}" class="chevron-icon ${isExpanded ? 'expanded' : ''} text-slate-400 group-hover:text-kpmg-blue text-xs font-mono font-bold">▶</span>
                 </td>
 
-                <!-- Company Code -->
-                <td class="px-3 py-2 whitespace-nowrap">
-                    <span class="font-mono text-xs text-slate-700">${escapeHtml(comp.company_code || comp.company_id)}</span>
+                <!-- Headerless Unboxed Company Symbol Column (32x32) -->
+                <td class="company-symbol-col w-14 text-center align-middle">
+                    ${comp.has_logo
+                        ? `<img src="/api/companies/${encodeURIComponent(comp.company_id)}/logo?v=${encodeURIComponent(comp.logo_updated_at || '1')}" alt="${escapeHtml(comp.company_name)}" class="w-8 h-8 min-w-[32px] mx-auto object-contain flex-shrink-0" />`
+                        : `<span class="w-8 h-8 min-w-[32px] mx-auto flex items-center justify-center text-[11px] font-mono font-semibold tracking-tight text-slate-400 select-none">${escapeHtml((comp.company_code || comp.company_name || 'C').slice(0, 2).toUpperCase())}</span>`}
                 </td>
 
                 <!-- Company Name -->
-                <td class="px-3 py-2">
-                    <div class="flex items-center space-x-2">
-                        ${comp.has_logo
-                            ? `<img src="/api/companies/${encodeURIComponent(comp.company_id)}/logo?v=${encodeURIComponent(comp.logo_updated_at || '1')}" alt="${escapeHtml(comp.company_name)}" class="w-6 h-6 rounded object-contain bg-white border border-slate-200/80 p-0.5 flex-shrink-0" />`
-                            : `<span class="w-6 h-6 rounded bg-slate-100 border border-slate-200/80 text-[9px] font-mono font-bold text-slate-500 flex items-center justify-center flex-shrink-0">${escapeHtml((comp.company_code || comp.company_name || 'C').slice(0, 2).toUpperCase())}</span>`}
-                        <span class="text-xs text-slate-700 group-hover:text-kpmg-navy transition">${escapeHtml(comp.company_name)}</span>
-                    </div>
+                <td class="px-3 py-2 align-middle">
+                    <span class="text-xs font-semibold text-slate-800 group-hover:text-kpmg-navy transition">${escapeHtml(comp.company_name)}</span>
+                </td>
+
+                <!-- Company Code -->
+                <td class="px-3 py-2 whitespace-nowrap align-middle">
+                    <span class="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100/80 font-mono text-[11px] font-medium text-slate-500 tracking-tight">${escapeHtml(comp.company_code || comp.company_id)}</span>
                 </td>
 
                 <!-- Reporting Currency -->
@@ -2250,7 +2290,7 @@ function renderCompanyTableBody() {
 
             <!-- Expandable Nested Tray for Subsidiaries & Master Details -->
             <tr id="tray-${escapeHtml(comp.company_id)}" class="company-detail-tray ${isExpanded ? '' : 'hidden'} bg-slate-50/70 border-b border-slate-200">
-                <td colspan="10" class="p-4 pl-10 pr-6">
+                <td colspan="11" class="p-4 pl-12 pr-6">
                     <div class="space-y-3">
                         <!-- Summary Ribbon inside Tray -->
                         <div class="flex flex-wrap items-center justify-between text-xs text-slate-600 gap-2 border-b border-slate-200 pb-2.5">
@@ -2303,8 +2343,9 @@ function renderCompanyTableBody() {
                     <thead class="bg-slate-50 border-b border-slate-200 text-[10px] font-bold text-slate-500 uppercase tracking-wider select-none sticky top-0 z-10">
                         <tr>
                             <th class="w-10 px-3 py-2.5 text-center"></th>
-                            <th class="px-3 py-2.5">Code</th>
+                            <th class="company-symbol-col w-14" aria-label="Company Symbol"></th>
                             <th class="px-3 py-2.5">Company Name</th>
+                            <th class="px-3 py-2.5">Code</th>
                             <th class="px-3 py-2.5 text-center">Currency</th>
                             <th class="px-3 py-2.5">Subsidiaries</th>
                             <th class="px-3 py-2.5">Subsidiary Currencies</th>

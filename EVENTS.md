@@ -6,6 +6,21 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-08 19:41] Milestone: Executive UI Rearrangement (Company Symbol Column, Consolidation Header Lockup & Compact Modal Logo Slot)
+- **Branch**: `feature/profile-v2`
+- **Changes**:
+  1. **Company Profile Table (`fs_conso/web/static/js/app.js`, `fs_conso/web/static/css/style.css`)**:
+     - Added a dedicated headerless `.company-symbol-col` (`3.5rem` / `56px` wide, `padding: 0.35rem 0.5rem !important`) between the expand chevron and **Company Name**, rendering borderless, zero-background `32×32px` company symbols (`w-8 h-8 min-w-[32px] object-contain` or subtle unboxed 2-char monogram when no logo is set), and placed **Company Name** to the left of **Code** (updating expanded tray `colspan="11"`).
+  2. **Consolidation Top-Center Lockup (`fs_conso/web/templates/index.html`, `fs_conso/web/static/js/app.js`)**:
+     - Rearranged `#header-center-title-container` to mirror the top-left KPMG mark: borderless `h-6` (`24px`) company logo + vertical hairline divider (`#header-active-company-divider`, hidden dynamically when no logo exists) + stacked Company Name above `Run Name · Run Code [Locked]` (and replaced invalid `py-0.2` with `py-0.5`).
+  3. **Company Profile Modal Compact Logo Slot (`fs_conso/web/templates/index.html`, `fs_conso/web/static/js/app.js`)**:
+     - Removed the oversized gray container box (`bg-slate-50/70 rounded-xl p-3`) and redundant `"Company Logo"` block; replaced with an unmistakable clickable `64×64px` (`w-16 h-16`) `#profile-logo-slot` (dashed slate border + image glyph + `Logo` cue when empty, switching to solid white `shadow-xs` when populated) with the 3 `24×24px` (`w-6 h-6`) ghost buttons centered directly beneath it alongside `Official Website / Domain` and the compact `Auto-fetch logo online` toggle.
+     - Added `?v=20261208` cache-busting query versions to `style.css` and `app.js` in `index.html`.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js`: Passed (exit code `0`).
+  - `pytest tests/test_run_naming_and_company_logo.py tests/test_company_profile.py tests/test_finalize_lock.py -v`: **13 passed** in 9.65s (including `test_ui_rearrangement_table_header_and_modal_slot_contracts`).
+  - Live Chrome E2E (`http://127.0.0.1:8000/`): Confirmed `32×32px` borderless symbols in column 2 (`width: 56px`, `8px` horizontal padding), `Company Name` left of `Code`, `colspan="11"` expanded tray alignment, `64×64px` `#profile-logo-slot` with centered `24×24px` ghost rail underneath (both empty & OpenAI-populated states), horizontal `24px` logo + `1×28px` divider + stacked `Apollo Hospitals` / `c2 - Run 122 - 2025-03-31 · c2_run_122_20250331` lockup in Consolidation header, and zero application JS console errors.
+
 ### [2026-12-08 19:00] Milestone: Convert Company Logo Action Buttons to Ghost Icon Buttons
 - **Branch**: `feature/profile-v2`
 - **Changes (`fs_conso/web/templates/index.html`, `fs_conso/web/static/js/app.js`)**:

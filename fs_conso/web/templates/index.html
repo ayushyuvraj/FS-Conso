@@ -42,7 +42,7 @@
         }
     </script>
     <link rel="icon" href="/static/img/kpmg-logo.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="/static/css/style.css">
+    <link rel="stylesheet" href="/static/css/style.css?v=20261208">
     <link rel="stylesheet" href="/static/css/multi_period.css?v=20261202">
 </head>
 
@@ -80,24 +80,31 @@
             </div>
         </div>
 
-        <!-- Center: Company Logo, Company Name, Run Name & Code (Absolute Center of Screen) -->
+        <!-- Center: Co-Branded Client Lockup (Absolute Center of Screen) -->
         <div id="header-center-title-container"
-            class="hidden sm:flex flex-col items-center justify-center absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none max-w-[46vw] text-center leading-tight">
-            <div class="flex items-center justify-center space-x-2 max-w-full pointer-events-auto">
-                <img id="header-active-company-logo" src="" alt=""
-                    class="hidden w-6 h-6 rounded object-contain bg-white border border-slate-200/80 p-0.5 flex-shrink-0 shadow-2xs" />
+            class="hidden sm:flex flex-row items-center justify-center gap-3 absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none max-w-[46vw] leading-tight">
+            <img id="header-active-company-logo" src="" alt=""
+                class="hidden h-6 w-auto max-w-[44px] object-contain flex-shrink-0 pointer-events-auto" />
+            <div id="header-active-company-divider"
+                class="hidden w-[1px] h-7 bg-slate-200 flex-shrink-0"></div>
+            <div id="header-center-text-stack"
+                class="flex flex-col items-start justify-center min-w-0 text-left pointer-events-auto">
                 <span id="header-active-company-name"
-                    class="font-bold text-sm md:text-base tracking-tight text-kpmg-navy truncate">No
+                    class="font-bold text-sm md:text-[15px] tracking-tight text-kpmg-navy truncate max-w-full">No
                     Active Profile</span>
-            </div>
-            <div id="header-run-meta" class="hidden items-center justify-center space-x-1.5 mt-0.5 pointer-events-auto max-w-full">
-                <span id="header-active-run-name" class="text-[11px] font-semibold text-slate-700 truncate max-w-[26vw]"></span>
-                <span id="header-active-run-sep" class="text-slate-300 text-[10px]">·</span>
-                <span id="header-active-run-id" class="text-[10px] font-mono text-slate-400 font-medium truncate"></span>
-                <span id="header-active-lock-pill" class="hidden inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-medium bg-slate-100 text-slate-600 border border-slate-200 flex-shrink-0">
-                    <svg class="w-2.5 h-2.5 mr-0.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
-                    Locked
-                </span>
+                <div id="header-run-meta"
+                    class="hidden items-center justify-start space-x-1.5 mt-0.5 max-w-full">
+                    <span id="header-active-run-name"
+                        class="text-[11px] font-semibold text-slate-600 truncate max-w-[24vw]"></span>
+                    <span id="header-active-run-sep" class="text-slate-300 text-[10px]">·</span>
+                    <span id="header-active-run-id"
+                        class="text-[10px] font-mono text-slate-400 font-medium truncate"></span>
+                    <span id="header-active-lock-pill"
+                        class="hidden inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-medium bg-slate-100 text-slate-600 border border-slate-200 flex-shrink-0">
+                        <svg class="w-2.5 h-2.5 mr-0.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+                        Locked
+                    </span>
+                </div>
             </div>
         </div>
 
@@ -1766,78 +1773,90 @@
                             </div>
                         </div>
 
-                        <!-- Company Website Domain & Logo Management -->
-                        <div class="pt-2 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-                            <div class="lg:col-span-4">
-                                <label for="profile-company-domain"
-                                    class="font-semibold text-slate-700 block mb-1">Official Website / Domain <span class="text-slate-400 font-normal">(Optional)</span></label>
+                        <!-- Company Website Domain & Compact Logo Slot -->
+                        <div class="pt-1 flex flex-col sm:flex-row items-start gap-4">
+                            <!-- Compact 64x64 Logo Slot + Squeezed 3-Ghost Rail Directly Underneath -->
+                            <div class="flex-shrink-0 flex flex-col items-center">
+                                <button type="button" id="profile-logo-slot"
+                                    onclick="document.getElementById('profile-logo-input').click()"
+                                    title="Click to upload company logo" aria-label="Upload company logo"
+                                    class="group relative w-16 h-16 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 hover:border-kpmg-electric hover:bg-blue-50/40 text-slate-400 hover:text-kpmg-blue flex items-center justify-center overflow-hidden p-1.5 transition-all duration-150 cursor-pointer btn-tactile focus:outline-none focus:ring-2 focus:ring-kpmg-electric/40">
+                                    <img id="profile-logo-preview-img" src="" alt="Company Logo"
+                                        class="hidden w-full h-full object-contain transition-opacity duration-150 group-hover:opacity-80" />
+                                    <span id="profile-logo-fallback"
+                                        class="flex flex-col items-center justify-center gap-0.5 select-none transition-transform duration-150 group-hover:scale-105">
+                                        <svg class="w-4 h-4 stroke-[1.75]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                            <path stroke-linecap="round" stroke-linejoin="round"
+                                                d="M3 7.5A2.5 2.5 0 015.5 5h13A2.5 2.5 0 0121 7.5v9a2.5 2.5 0 01-2.5 2.5h-13A2.5 2.5 0 013 16.5v-9z" />
+                                            <path stroke-linecap="round" stroke-linejoin="round"
+                                                d="M3.5 15.5l4.2-4.2a1.5 1.5 0 012.1 0l3.2 3.2m-1.5-1.5l1.7-1.7a1.5 1.5 0 012.1 0l4.7 4.7M9.5 9.25h.01" />
+                                        </svg>
+                                        <span class="text-[10px] font-medium tracking-tight leading-none">Logo</span>
+                                    </span>
+                                </button>
+
+                                <div class="mt-1.5 flex items-center justify-center gap-0.5">
+                                    <button type="button" id="btn-search-logo-online" onclick="searchCompanyLogoOnline()"
+                                        class="w-6 h-6 rounded-md text-slate-400 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none disabled:opacity-40 disabled:cursor-not-allowed"
+                                        title="Search Logo Online" aria-label="Search Logo Online">
+                                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                                        </svg>
+                                    </button>
+                                    <button type="button" id="btn-upload-logo" onclick="document.getElementById('profile-logo-input').click()"
+                                        class="w-6 h-6 rounded-md text-slate-400 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none"
+                                        title="Upload Photo" aria-label="Upload Photo">
+                                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+                                        </svg>
+                                    </button>
+                                    <button type="button" id="btn-remove-profile-logo" onclick="clearSelectedCompanyLogo()"
+                                        class="hidden w-6 h-6 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition items-center justify-center cursor-pointer btn-tactile relative select-none"
+                                        title="Delete Logo" aria-label="Delete Logo">
+                                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                                        </svg>
+                                    </button>
+                                </div>
+                                <input id="profile-logo-input" type="file" accept=".png,.jpg,.jpeg,.webp" class="hidden"
+                                    onclick="event.stopPropagation()" onchange="handleLogoFileSelected(this)">
+                            </div>
+
+                            <!-- Compact Domain Input + Inline Auto-Fetch Toggle + On-Demand Candidate Picker -->
+                            <div class="flex-1 min-w-0 w-full space-y-1.5">
+                                <div class="flex items-baseline justify-between gap-2">
+                                    <label for="profile-company-domain" class="font-semibold text-slate-700">
+                                        Official Website / Domain <span class="text-slate-400 font-normal">(Optional)</span>
+                                    </label>
+                                    <span class="hidden sm:inline text-[10px] text-slate-400">Improves online logo match</span>
+                                </div>
                                 <input id="profile-company-domain" type="text" placeholder="e.g. acme.com"
                                     oninput="clearFieldError(this)"
                                     class="w-full h-9 px-3 rounded-lg border border-slate-300 font-mono text-xs text-slate-900 focus:ring-2 focus:ring-kpmg-electric focus:border-kpmg-blue focus:outline-none transition">
-                                <p class="text-[10px] text-slate-500 mt-1">Helps disambiguate similar company names during online logo lookup.</p>
-                            </div>
 
-                            <div class="lg:col-span-8 rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
-                                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                                    <div class="flex items-center space-x-3">
-                                        <div class="w-14 h-14 rounded-lg bg-white border border-slate-200 shadow-2xs flex items-center justify-center overflow-hidden flex-shrink-0 p-1">
-                                            <img id="profile-logo-preview-img" src="" alt="Company Logo"
-                                                class="hidden w-full h-full object-contain" />
-                                            <span id="profile-logo-fallback"
-                                                class="text-xs font-bold font-mono text-slate-400 tracking-tight select-none">LOGO</span>
-                                        </div>
-                                        <div class="space-y-0.5 min-w-0">
-                                            <div class="font-semibold text-xs text-kpmg-navy">Company Logo</div>
-                                            <div id="profile-logo-status" class="text-[11px] text-slate-500 truncate max-w-[260px]">
-                                                Auto-fetch online enabled by default
-                                            </div>
-                                            <label class="inline-flex items-center space-x-1.5 text-[11px] text-slate-700 cursor-pointer pt-0.5 select-none">
-                                                <input id="profile-logo-autofetch" type="checkbox" checked
-                                                    onchange="onLogoAutoFetchToggle()"
-                                                    class="rounded border-slate-300 text-kpmg-blue focus:ring-kpmg-blue cursor-pointer">
-                                                <span>Auto-fetch logo online by default</span>
-                                            </label>
-                                        </div>
-                                    </div>
-
-                                    <div class="flex items-center space-x-1">
-                                        <button type="button" id="btn-search-logo-online" onclick="searchCompanyLogoOnline()"
-                                            class="w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none disabled:opacity-40 disabled:cursor-not-allowed"
-                                            title="Search Logo Online" aria-label="Search Logo Online">
-                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                                    d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-                                            </svg>
-                                        </button>
-                                        <button type="button" id="btn-upload-logo" onclick="document.getElementById('profile-logo-input').click()"
-                                            class="w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none"
-                                            title="Upload Photo" aria-label="Upload Photo">
-                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                                    d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
-                                            </svg>
-                                        </button>
-                                        <button type="button" id="btn-remove-profile-logo" onclick="clearSelectedCompanyLogo()"
-                                            class="hidden w-8 h-8 rounded text-slate-500 hover:text-rose-600 hover:bg-rose-50 transition items-center justify-center cursor-pointer btn-tactile relative select-none"
-                                            title="Delete Logo" aria-label="Delete Logo">
-                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                                    d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                                            </svg>
-                                        </button>
-                                        <input id="profile-logo-input" type="file" accept=".png,.jpg,.jpeg,.webp" class="hidden"
-                                            onclick="event.stopPropagation()" onchange="handleLogoFileSelected(this)">
-                                    </div>
+                                <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pt-0.5">
+                                    <label class="inline-flex items-center space-x-1.5 text-[11px] text-slate-600 cursor-pointer select-none">
+                                        <input id="profile-logo-autofetch" type="checkbox" checked
+                                            onchange="onLogoAutoFetchToggle()"
+                                            class="rounded border-slate-300 text-kpmg-blue focus:ring-kpmg-blue cursor-pointer">
+                                        <span>Auto-fetch logo online</span>
+                                    </label>
+                                    <span id="profile-logo-status" class="text-[11px] text-slate-400 truncate max-w-[260px]">
+                                        Auto-fetch enabled
+                                    </span>
                                 </div>
 
                                 <!-- Online Candidate Picker (Disambiguation for Similar Company Names) -->
                                 <div id="profile-logo-candidates" class="hidden pt-2 border-t border-slate-200/80 space-y-1.5">
                                     <div class="flex items-center justify-between">
-                                        <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Select Matching Company Logo</span>
+                                        <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Select Matching Logo</span>
                                         <button type="button" onclick="hideLogoCandidates()"
                                             class="text-[10px] text-slate-400 hover:text-slate-600 cursor-pointer">Dismiss</button>
                                     </div>
-                                    <div id="profile-logo-candidates-list" class="grid grid-cols-1 sm:grid-cols-3 gap-2"></div>
+                                    <div id="profile-logo-candidates-list" class="grid grid-cols-1 sm:grid-cols-3 gap-1.5"></div>
                                 </div>
                             </div>
                         </div>
@@ -1957,7 +1976,7 @@
 
     <!-- App Scripts -->
     <script src="/static/js/reference_data.js"></script>
-    <script src="/static/js/app.js?v=20261202"></script>
+    <script src="/static/js/app.js?v=20261208"></script>
     <script src="/static/js/multi_period.js?v=20261202b"></script>
 </body>
 

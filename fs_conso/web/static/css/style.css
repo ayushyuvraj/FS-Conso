@@ -773,6 +773,14 @@ body.modal-resizing * {
     vertical-align: middle;
 }
 
+.fin-ledger-table th.company-symbol-col,
+.fin-ledger-table td.company-symbol-col {
+    width: 3.5rem;
+    min-width: 3.5rem;
+    padding: 0.35rem 0.5rem !important;
+    text-align: center;
+}
+
 .fin-ledger-row {
     transition: background-color 0.15s ease;
 }
