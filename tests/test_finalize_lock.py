@@ -149,3 +149,19 @@ def test_ui_unification_morph_and_finalize_lock_contracts():
 
     # Morph transition tracking in switchStep/renderActiveStepContent
     assert "_applyStepMorphAnimation(" in js
+
+    # Persistent Step 7 statement toolbar shell, body-only morph & unified ghost buttons
+    assert 'id="step7-persistent-shell"' in js
+    assert 'id="step7-persistent-actions"' in js
+    assert 'id="step7-statement-body"' in js
+    assert ".stmt-morph-forward" in css
+    assert ".stmt-morph-backward" in css
+    assert 'id="btn-cfs-company-format"' in js
+    assert 'id="cfs-company-format-popover"' in js
+    assert 'id="btn-cfs-reload-template"' in js
+    assert 'id="btn-cfs-save-template"' in js
+    assert "function _buildCommentsGhostBtnHtml(" in js
+    assert "function _buildAuditLockGhostBtnHtml(" in js
+    assert js.count("_buildCommentsGhostBtnHtml(") >= 3
+    assert js.count("_buildAuditLockGhostBtnHtml(") >= 3
+    assert 'id="btn-finish-pipeline"' in js

@@ -858,11 +858,47 @@ body.modal-resizing * {
     animation: step-morph-in-backward 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+/* Statement Tab Body Morph (keeps Step 7 persistent toolbar shell motionless) */
+.stmt-morph-forward {
+    animation: step-morph-in-forward 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.stmt-morph-backward {
+    animation: step-morph-in-backward 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
     .step-morph-forward,
-    .step-morph-backward {
+    .step-morph-backward,
+    .stmt-morph-forward,
+    .stmt-morph-backward {
         animation: none !important;
     }
+}
+
+/* Unified 3-State Audit Lock Ghost Icon Tokens (Step 7 & Audit Ledger) */
+.ghost-lock-unlocked {
+    color: #64748B;
+}
+.ghost-lock-unlocked:hover {
+    color: #001D48;
+    background-color: #F1F5F9;
+}
+.ghost-lock-editor {
+    color: #00338D;
+    background-color: rgba(239, 246, 255, 0.72);
+}
+.ghost-lock-editor:hover {
+    color: #001D48;
+    background-color: rgba(219, 234, 254, 0.9);
+}
+.ghost-lock-auditor {
+    color: #0D9488;
+    background-color: rgba(240, 253, 250, 0.85);
+}
+.ghost-lock-auditor:hover {
+    color: #0F766E;
+    background-color: rgba(204, 251, 241, 0.9);
 }
 
 /* Unified 2-Line Entity Tab Component (Shared Across Steps 2 & 3) */

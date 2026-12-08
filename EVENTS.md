@@ -6,6 +6,23 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-08 17:06] Milestone: Step 7 Persistent Statement Toolbar, Ghost Unification & 3-State Audit Lock
+- **Branch**: `feature/profile-v2`
+- **Changes**:
+  1. **Persistent Step 7 Toolbar Shell & Body-Only Morph (`fs_conso/web/static/js/app.js`, `fs_conso/web/static/css/style.css`)**:
+     - Refactored `renderStep7()` and `switchStatementTab()` around `#step7-persistent-shell`, keeping `#step7-tab-bar` and `#step7-persistent-actions` (`Comments`, `Download`, `Audit Lock`, `Finish`) mounted across `BS -> PL -> CFS` switches while applying directional `.stmt-morph-forward` / `.stmt-morph-backward` (`0.22s cubic-bezier(0.16, 1, 0.3, 1)`, `prefers-reduced-motion` guarded) only to `#step7-statement-body`.
+     - Placed the contextual slot (`#step7-entity-filter` on live BS/P&L; `#btn-cfs-company-format` on CFS) left of `#step7-toolbar-divider`, keeping `#btn-finish-pipeline` (`Finish`, `Unlock as New Version`, `Branch Revision`, `Consolidate`) and `#step7-audit-seal-banner` untouched.
+  2. **Merged Company Format Popover & Transient Save Indicator (`fs_conso/web/static/js/app.js`)**:
+     - Replaced `#btn-cfs-reload-template` and `#btn-cfs-save-template` boxed buttons with a single `w-8 h-8` `#btn-cfs-company-format` ghost icon button + `#cfs-company-format-popover` (`Save / Update Company Format` and `Reload Company Format`, dismissed on outside click and `Escape`).
+     - Updated `_cfsSetSaveBadge()` and `switchCompanyStatementFormatTab()` so `#cfs-autosave-indicator` and `#company-stmt-cfs-save-badge` stay hidden when idle (`saved`) and only appear transiently for `Saving...` or `Save Failed`.
+  3. **Shared Comments Ghost Button & 3-State Audit Lock Ghost Icon (`fs_conso/web/static/js/app.js`, `fs_conso/web/static/css/style.css`)**:
+     - Extracted `_buildCommentsGhostBtnHtml()` (speech-bubble ghost icon with corner count badge) and `_buildAuditLockGhostBtnHtml()` (`UNLOCKED` open slate padlock, `EDITOR` closed KPMG Blue padlock, `AUDITOR` closed Verdigris Teal `#0D9488` + Gold `#D4AF37` sealed padlock opening `#audit-seal-floating-popover`), shared cleanly across Step 7 and `renderAuditRunsTable()` in the Audit Ledger.
+  4. **Contract Tests (`tests/test_finalize_lock.py`)**: Extended `test_ui_unification_morph_and_finalize_lock_contracts` with assertions for the persistent Step 7 shell, body-only morph classes, single Company Format popover button, shared ghost helper functions, and preserved `#btn-finish-pipeline`.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js`: Passed (exit code 0, post-final edit).
+  - `python -m pytest tests/test_finalize_lock.py tests/test_audit_lock_and_period_cash_flow.py tests/test_statement_formats_and_preview.py tests/test_step7_cash_flow_templates.py tests/test_step7_cash_flow.py -v`: **16 passed** in 12.35s (post-final edit).
+  - Live Chrome E2E (`http://127.0.0.1:8000/`): Verified identical `32x32` ghost button geometry & unchanging persistent `#step7-persistent-actions` DOM across `BS -> PL -> CFS`, zero idle `Saved` badge in Step 7 CFS and `#modal-company-statement-formats`, `#btn-cfs-company-format` popover actions, 3-state Audit Lock (`UNLOCKED`, `EDITOR`, `AUDITOR` + `#audit-seal-floating-popover`), `w-7 h-7 shrink-0` (`28x28`) Comments & Audit Lock icons in Audit Ledger, and zero uncaught application JS errors or 4xx/5xx responses.
+
 ### [2026-12-08 16:30] Milestone: Remove Redundant Left-Sidebar Workflow Actions
 - **Branch**: `feature/profile-v2`
 - **Changes**:
