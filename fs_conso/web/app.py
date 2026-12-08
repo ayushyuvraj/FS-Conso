@@ -46,6 +46,7 @@ from fs_conso.core.cash_flow_engine import (
     evaluate_workbook_expression,
     parse_non_tb_workbook,
 )
+from fs_conso.core.cash_flow_template_manager import cash_flow_template_manager
 from fs_conso.models.cash_flow import (
     CashFlowLineItem,
     CashFlowOpeningConfig,
@@ -2926,6 +2927,7 @@ async def export_excel():
             fx_table = load_fx_rates_for_company(session.state.company_id, session.state.period)
             writer = ExcelReportWriter(coa, hierarchy, fx_table)
             merged_disclosures = _collect_merged_disclosures(session.state)
+            cf_payload = _resolve_cash_flow_for_export(session.state)
             writer.write_workbook(
                 output_path=excel_path,
                 raw_tbs=session.state.raw_tbs,
@@ -2934,7 +2936,7 @@ async def export_excel():
                 consolidated_tb=session.state.consolidated_tb,
                 audit_log=session.state.audit_trail,
                 note_disclosures=merged_disclosures,
-                cash_flow_statement=getattr(session.state, "cash_flow_statement", None),
+                cash_flow_statement=cf_payload,
                 non_tb_workbooks=getattr(session.state, "non_tb_workbooks", None),
             )
         except Exception:
@@ -3698,7 +3700,60 @@ def _parse_workbooks_map(state: Optional[ConsolidationState]) -> Dict[str, NonTB
     return out
 
 
-def _build_cash_flow_payload(state: Optional[ConsolidationState]) -> Dict[str, Any]:
+def _ensure_cash_flow_initialized(state: Optional[ConsolidationState], persist: bool = True) -> bool:
+    """Auto-instantiates the company's saved Cash Flow format into an uninitialized non-finalized run.
+
+    Returns True if a template was newly instantiated during this call.
+    """
+    if not state or not state.consolidated_tb:
+        return False
+    raw_cf = getattr(state, "cash_flow_statement", None) or {}
+    if raw_cf.get("initialized") or raw_cf.get("items"):
+        return False
+    if getattr(state, "is_finalized", False):
+        return False
+
+    tpl_state = cash_flow_template_manager.instantiate_run_state(state.company_id)
+    if not tpl_state:
+        return False
+
+    state.cash_flow_statement = tpl_state.model_dump(mode="json")
+    if persist and session.active_run_id:
+        run_manager.save_run_state(state.company_id, session.active_run_id, state)
+    return True
+
+
+def _resolve_cash_flow_for_export(state: ConsolidationState) -> Dict[str, Any]:
+    """Resolves Cash Flow state (auto-hydrating company template if uninitialized) for Excel export."""
+    bs_data = FinancialStatementBuilder.build_balance_sheet(state.consolidated_tb)
+    pl_data = FinancialStatementBuilder.build_profit_and_loss(state.consolidated_tb)
+    workbooks = _parse_workbooks_map(state)
+    note_grids = _collect_note_grids_map(state.company_id, state)
+    run_denom = getattr(state, "denomination", "units") or "units"
+
+    raw_cf = getattr(state, "cash_flow_statement", None) or {}
+    if not raw_cf.get("initialized") and not raw_cf.get("items"):
+        tpl_state = cash_flow_template_manager.instantiate_run_state(state.company_id)
+        cf_state = tpl_state or CashFlowStatementState()
+    else:
+        cf_state = CashFlowStatementState(**raw_cf)
+
+    computed = compute_cash_flow_statement(
+        cf_state=cf_state,
+        bs_data=bs_data,
+        pl_data=pl_data,
+        workbooks=workbooks,
+        note_grids=note_grids,
+        run_denomination=run_denom,
+    )
+    return computed.model_dump(mode="json")
+
+
+def _build_cash_flow_payload(
+    state: Optional[ConsolidationState],
+    auto_hydrated_now: bool = False,
+    auto_saved_company_template: bool = False,
+) -> Dict[str, Any]:
     if not state or not state.consolidated_tb:
         return {
             "success": False,
@@ -3720,6 +3775,7 @@ def _build_cash_flow_payload(state: Optional[ConsolidationState]) -> Dict[str, A
         note_grids=note_grids,
         run_denomination=run_denom,
     )
+    company_tpl = cash_flow_template_manager.get_template(state.company_id)
 
     bs_items = [
         {
@@ -3761,13 +3817,18 @@ def _build_cash_flow_payload(state: Optional[ConsolidationState]) -> Dict[str, A
         "workbooks": wb_summaries,
         "run_denomination": normalize_denomination(run_denom),
         "is_finalized": bool(getattr(state, "is_finalized", False)),
+        "has_company_template": company_tpl is not None,
+        "company_template_updated_at": company_tpl.updated_at if company_tpl else None,
+        "auto_hydrated_now": auto_hydrated_now,
+        "auto_saved_company_template": auto_saved_company_template,
     }
 
 
 @app.get("/api/step7/cash-flow")
 async def get_step7_cash_flow():
-    """Returns the evaluated Step 7 Cash Flow Statement, BS/P&L selectors, and Non-TB workbook catalog."""
-    return _build_cash_flow_payload(session.state)
+    """Returns the evaluated Step 7 Cash Flow Statement, auto-loading company format on fresh runs."""
+    hydrated = _ensure_cash_flow_initialized(session.state, persist=True)
+    return _build_cash_flow_payload(session.state, auto_hydrated_now=hydrated)
 
 
 @app.put("/api/step7/cash-flow")
@@ -3784,10 +3845,13 @@ async def save_step7_cash_flow(req: SaveCashFlowRequest):
         d.setdefault("order", idx)
         items.append(CashFlowLineItem(**d))
 
+    prev_cf = getattr(session.state, "cash_flow_statement", None) or {}
     opening_cfg = CashFlowOpeningConfig(**(req.opening_cash or {}))
     cf_state = CashFlowStatementState(
         items=items,
         opening_cash=opening_cfg,
+        initialized=True,
+        loaded_from_template=bool(prev_cf.get("loaded_from_template", False)),
         updated_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     )
 
@@ -3810,7 +3874,72 @@ async def save_step7_cash_flow(req: SaveCashFlowRequest):
     if session.active_run_id:
         run_manager.save_run_state(session.state.company_id, session.active_run_id, session.state)
 
-    return _build_cash_flow_payload(session.state)
+    # First-Time Auto-Save: if company has no Cash Flow template yet and items exist, save initial blueprint
+    auto_saved_tpl = False
+    if len(computed_cf.items) > 0 and cash_flow_template_manager.get_template(session.state.company_id) is None:
+        try:
+            if company_manager.get_company(session.state.company_id):
+                cash_flow_template_manager.save_template(
+                    company_id=session.state.company_id,
+                    cf_state=computed_cf,
+                    source_run_id=session.active_run_id,
+                )
+                auto_saved_tpl = True
+        except Exception:
+            auto_saved_tpl = False
+
+    return _build_cash_flow_payload(session.state, auto_saved_company_template=auto_saved_tpl)
+
+
+@app.post("/api/step7/cash-flow/template/save")
+async def save_company_cash_flow_template():
+    """Explicitly saves/updates the Company Profile's master Cash Flow format from the active run."""
+    if not session.state or not session.state.consolidated_tb:
+        raise HTTPException(status_code=400, detail="No active consolidated run available.")
+    raw_cf = getattr(session.state, "cash_flow_statement", None) or {}
+    cf_state = CashFlowStatementState(**raw_cf) if raw_cf else CashFlowStatementState()
+    if not cf_state.items:
+        raise HTTPException(status_code=400, detail="Add at least one Cash Flow line item before saving as the Company Format.")
+
+    tpl = cash_flow_template_manager.save_template(
+        company_id=session.state.company_id,
+        cf_state=cf_state,
+        source_run_id=session.active_run_id,
+    )
+    return {
+        "success": True,
+        "company_id": tpl.company_id,
+        "item_count": len(tpl.items),
+        "updated_at": tpl.updated_at,
+    }
+
+
+@app.post("/api/step7/cash-flow/template/reload")
+async def reload_company_cash_flow_template():
+    """Reloads the Company Profile's saved Cash Flow format into the active run with this run's figures."""
+    if not session.state or not session.state.consolidated_tb:
+        raise HTTPException(status_code=400, detail="No active consolidated run available.")
+    if session.state.is_finalized:
+        raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock a revision version to reload the format.")
+
+    tpl_state = cash_flow_template_manager.instantiate_run_state(session.state.company_id)
+    if not tpl_state:
+        raise HTTPException(status_code=404, detail="No saved Cash Flow format found for this Company Profile.")
+
+    session.state.cash_flow_statement = tpl_state.model_dump(mode="json")
+    if session.active_run_id:
+        run_manager.save_run_state(session.state.company_id, session.active_run_id, session.state)
+
+    return _build_cash_flow_payload(session.state, auto_hydrated_now=True)
+
+
+@app.delete("/api/companies/{company_id}/cash-flow-template")
+async def delete_company_cash_flow_template(company_id: str):
+    """Deletes a Company Profile's saved Cash Flow format template."""
+    ok = cash_flow_template_manager.delete_template(company_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="No saved Cash Flow format found for this company.")
+    return {"success": True}
 
 
 @app.post("/api/step7/cash-flow/non-tb/upload")
@@ -3818,8 +3947,10 @@ async def upload_cash_flow_non_tb_workbook(
     file: UploadFile = File(...),
     line_title: str = Form(""),
     section: str = Form("CFO"),
+    hint_sheet: str = Form(""),
+    hint_formula: str = Form(""),
 ):
-    """Parses all sheets of an uploaded Non-TB Excel/CSV workbook and deploys Gemini AI to pre-populate Sheet, Cell, and Denomination."""
+    """Parses all sheets of an uploaded Non-TB Excel/CSV workbook and deploys Gemini AI (plus optional template hints) to pre-populate Sheet, Cell, and Denomination."""
     if not session.state or not session.state.consolidated_tb:
         raise HTTPException(status_code=400, detail="No active consolidated run available.")
     if session.state.is_finalized:
@@ -3834,6 +3965,21 @@ async def upload_cash_flow_non_tb_workbook(
         raise HTTPException(status_code=500, detail=f"Failed to parse Non-TB workbook: {sanitize_error_message(str(exc))}")
 
     run_denom = getattr(session.state, "denomination", "units") or "units"
+
+    # Check if template hint (sheet + formula) resolves cleanly on the new run's uploaded workbook
+    template_hint_matched = False
+    matched_sheet = None
+    if hint_sheet.strip() and hint_formula.strip():
+        sheet_grids = {s: sh.rows for s, sh in workbook.sheets.items()}
+        for sname in workbook.sheet_names:
+            if sname.strip().lower() == hint_sheet.strip().lower():
+                matched_sheet = sname
+                break
+        if matched_sheet:
+            val, err = evaluate_workbook_expression(sheet_grids, hint_formula.strip(), default_sheet=matched_sheet)
+            if err is None and val is not None:
+                template_hint_matched = True
+
     ai_suggestion, token_usage, latency_ms = analyze_non_tb_with_gemini(
         workbook=workbook,
         line_title=line_title,
@@ -3847,15 +3993,16 @@ async def upload_cash_flow_non_tb_workbook(
     session.state.agent_traces.append(AgentNodeTrace(
         node_id="cash_flow_non_tb_analyzer",
         agent_role="CashFlowNonTBAnalyzerAgent",
-        status="SUCCESS" if ai_suggestion.ai_available else "WARNING",
+        status="SUCCESS" if (ai_suggestion.ai_available or template_hint_matched) else "WARNING",
         start_time=now_ts,
         end_time=now_ts,
         execution_time_ms=latency_ms,
         input_summary={"filename": workbook.filename, "sheets": workbook.sheet_names, "line_title": line_title},
         output_summary={
-            "sheet_name": ai_suggestion.sheet_name,
-            "cell_formula": ai_suggestion.cell_formula,
+            "sheet_name": matched_sheet if template_hint_matched else ai_suggestion.sheet_name,
+            "cell_formula": hint_formula.strip() if template_hint_matched else ai_suggestion.cell_formula,
             "denomination": ai_suggestion.denomination,
+            "template_hint_matched": template_hint_matched,
             "confidence": ai_suggestion.confidence,
         },
         decisions_count=1,
@@ -3875,6 +4022,9 @@ async def upload_cash_flow_non_tb_workbook(
         "success": True,
         "workbook": workbook.model_dump(mode="json"),
         "ai_suggestion": ai_suggestion.model_dump(mode="json"),
+        "template_hint_matched": template_hint_matched,
+        "matched_sheet": matched_sheet,
+        "matched_formula": hint_formula.strip() if template_hint_matched else None,
         "token_usage": token_usage,
         "latency_ms": latency_ms,
     }

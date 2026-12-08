@@ -86,6 +86,7 @@ class CompanyManager:
             "entity_count": len(entities_dict) if entities_dict else (1 + len(subsidiaries)),
             "coa_account_count": coa_count,
             "disclosure_count": disclosure_count,
+            "has_cash_flow_template": (cdir / "cash_flow_template.json").exists(),
             "coa_filename": pdata.get("coa_filename"),
             "coa_uploaded_at": pdata.get("coa_uploaded_at"),
             "subsidiaries": subsidiaries,

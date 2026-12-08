@@ -922,6 +922,43 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
         if tpl.line_item_tag not in seen_tags and tpl.rows:
             merged_disclosures.append(tpl.model_dump(mode="json"))
 
+    # Auto-instantiate Company Cash Flow template if run has no Cash Flow yet
+    cf_for_export = getattr(state, "cash_flow_statement", None) or {}
+    if not cf_for_export.get("initialized") and not cf_for_export.get("items") and not getattr(state, "is_finalized", False):
+        from fs_conso.core.cash_flow_template_manager import cash_flow_template_manager
+        from fs_conso.core.cash_flow_engine import compute_cash_flow_statement
+        from fs_conso.core.statement_builder import FinancialStatementBuilder
+        from fs_conso.core.note_ingestor import evaluate_grid_formulas
+        from fs_conso.models.cash_flow import NonTBWorkbook
+        from fs_conso.models.disclosure import DisclosureCell
+
+        tpl_state = cash_flow_template_manager.instantiate_run_state(state.company_id)
+        if tpl_state:
+            bs_d = FinancialStatementBuilder.build_balance_sheet(state.consolidated_tb)
+            pl_d = FinancialStatementBuilder.build_profit_and_loss(state.consolidated_tb)
+            note_g = {}
+            for d_item in merged_disclosures:
+                tag = d_item.get("line_item_tag")
+                if tag and d_item.get("rows"):
+                    parsed_r = [[DisclosureCell(**c) if isinstance(c, dict) else c for c in r] for r in d_item["rows"]]
+                    note_g[tag] = evaluate_grid_formulas(parsed_r)
+            wb_m = {}
+            for wid, rwb in (getattr(state, "non_tb_workbooks", None) or {}).items():
+                try:
+                    wb_m[wid] = NonTBWorkbook(**rwb) if isinstance(rwb, dict) else rwb
+                except Exception:
+                    pass
+            computed_cf = compute_cash_flow_statement(
+                cf_state=tpl_state,
+                bs_data=bs_d,
+                pl_data=pl_d,
+                workbooks=wb_m,
+                note_grids=note_g,
+                run_denomination=getattr(state, "denomination", "units") or "units",
+            )
+            cf_for_export = computed_cf.model_dump(mode="json")
+            state.cash_flow_statement = cf_for_export
+
     out_file = config.outputs_dir / "Consolidated_Financial_Statements.xlsx"
     writer.write_workbook(
         output_path=out_file,
@@ -931,7 +968,7 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
         consolidated_tb=state.consolidated_tb,
         audit_log=state.audit_trail,
         note_disclosures=merged_disclosures,
-        cash_flow_statement=getattr(state, "cash_flow_statement", None),
+        cash_flow_statement=cf_for_export,
         non_tb_workbooks=getattr(state, "non_tb_workbooks", None),
     )
 

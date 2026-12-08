@@ -7293,6 +7293,18 @@ async function renderStep7(el) {
                 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-kpmg-border pb-3">
                     ${tabBarHtml}
                     <div class="flex items-center space-x-2">
+                        <button type="button" id="btn-cfs-reload-template" onclick="reloadCfsFromCompanyTemplate()"
+                            class="hidden h-7 px-2.5 rounded bg-white hover:bg-slate-50 text-kpmg-navy text-[11px] font-semibold border border-slate-300 shadow-2xs transition inline-flex items-center space-x-1 btn-tactile cursor-pointer"
+                            title="Reload the saved Company Profile Cash Flow format into this run (keeps this run's numbers)">
+                            <svg class="w-3.5 h-3.5 text-kpmg-blue" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+                            <span>Reload Format</span>
+                        </button>
+                        <button type="button" id="btn-cfs-save-template" onclick="saveCfsAsCompanyTemplate()"
+                            class="h-7 px-2.5 rounded bg-white hover:bg-blue-50 text-kpmg-blue text-[11px] font-semibold border border-slate-300 hover:border-kpmg-blue shadow-2xs transition inline-flex items-center space-x-1 btn-tactile cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                            title="Save this Cash Flow layout to Company Profile for future runs (past runs are never altered)">
+                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4"/></svg>
+                            <span id="lbl-cfs-save-template">Save Company Format</span>
+                        </button>
                         <span id="cfs-autosave-indicator" class="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-md bg-slate-100 text-slate-600 text-[11px] font-medium border border-slate-200">
                             <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
                             <span>Saved</span>
@@ -10759,6 +10771,8 @@ let cfsWorkspace = {
     noteGridCache: {},  // tag -> note payload
     runDenomination: "units",
     isFinalized: false,
+    hasCompanyTemplate: false,
+    companyTemplateUpdatedAt: null,
     saveTimer: null,
     saving: false,
     saveSeq: 0,
@@ -10818,6 +10832,69 @@ function _cfsSortedNotesList() {
     });
 }
 
+function _syncCfsTemplateToolbar() {
+    const reloadBtn = document.getElementById("btn-cfs-reload-template");
+    const saveBtn = document.getElementById("btn-cfs-save-template");
+    const saveLbl = document.getElementById("lbl-cfs-save-template");
+    const hasItems = Boolean(cfsWorkspace.state && Array.isArray(cfsWorkspace.state.items) && cfsWorkspace.state.items.length > 0);
+    if (reloadBtn) {
+        if (cfsWorkspace.hasCompanyTemplate && !cfsWorkspace.isFinalized) {
+            reloadBtn.classList.remove("hidden");
+        } else {
+            reloadBtn.classList.add("hidden");
+        }
+    }
+    if (saveBtn) {
+        saveBtn.disabled = !hasItems;
+    }
+    if (saveLbl) {
+        saveLbl.textContent = cfsWorkspace.hasCompanyTemplate ? "Update Company Format" : "Save Company Format";
+    }
+}
+
+async function saveCfsAsCompanyTemplate() {
+    if (!cfsWorkspace.state || !cfsWorkspace.state.items || cfsWorkspace.state.items.length === 0) {
+        showToast("Empty Format", "Add at least one Cash Flow line item before saving as Company Format.", "info");
+        return;
+    }
+    const msg = cfsWorkspace.hasCompanyTemplate
+        ? "Update the saved Company Profile Cash Flow format? Future runs will inherit this layout. Past and existing runs remain unchanged."
+        : "Save this Cash Flow layout to the Company Profile for all future runs?";
+    if (cfsWorkspace.hasCompanyTemplate && !confirm(msg)) return;
+    try {
+        const res = await fetch("/api/step7/cash-flow/template/save", { method: "POST" });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.detail || "Failed to save company format.");
+        cfsWorkspace.hasCompanyTemplate = true;
+        cfsWorkspace.companyTemplateUpdatedAt = data.updated_at;
+        _syncCfsTemplateToolbar();
+        showToast("Company Format Updated", `Saved ${data.item_count} line(s) to Company Profile for future runs.`, "success");
+    } catch (err) {
+        showToast("Save Failed", err.message || String(err), "error");
+    }
+}
+
+async function reloadCfsFromCompanyTemplate() {
+    if (cfsWorkspace.isFinalized) return;
+    if (!confirm("Replace this run's Cash Flow layout with the saved Company Profile format? Numbers will populate strictly from this run.")) {
+        return;
+    }
+    try {
+        const res = await fetch("/api/step7/cash-flow/template/reload", { method: "POST" });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.detail || "Failed to reload company format.");
+        cashFlowData = data;
+        cfsWorkspace.state = data.cash_flow;
+        cfsWorkspace.hasCompanyTemplate = Boolean(data.has_company_template);
+        cfsWorkspace.companyTemplateUpdatedAt = data.company_template_updated_at || null;
+        _syncCfsTemplateToolbar();
+        _paintStep7CashFlowTable(document.getElementById("step7-cfs-container"));
+        showToast("Format Reloaded", "Loaded Company Profile Cash Flow format with this run's figures.", "info");
+    } catch (err) {
+        showToast("Reload Failed", err.message || String(err), "error");
+    }
+}
+
 async function renderStep7CashFlow(containerEl) {
     if (!containerEl) return;
     try {
@@ -10837,8 +10914,14 @@ async function renderStep7CashFlow(containerEl) {
         cfsWorkspace.workbooks = data.workbooks || [];
         cfsWorkspace.runDenomination = data.run_denomination || activeDenomination || "units";
         cfsWorkspace.isFinalized = Boolean(data.is_finalized || isRunFinalized());
+        cfsWorkspace.hasCompanyTemplate = Boolean(data.has_company_template);
+        cfsWorkspace.companyTemplateUpdatedAt = data.company_template_updated_at || null;
 
+        _syncCfsTemplateToolbar();
         _paintStep7CashFlowTable(containerEl);
+        if (data.auto_hydrated_now) {
+            showToast("Company Format Loaded", "Applied your company's Cash Flow layout with this run's figures.", "info");
+        }
     } catch (err) {
         console.error("Failed to load Cash Flow Statement:", err);
         containerEl.innerHTML = `<div class="p-8 text-center text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg">Unable to load Cash Flow Statement: ${escapeHtml(String(err))}</div>`;
@@ -10877,7 +10960,15 @@ async function _persistCfsState(seq, reRender = true) {
         cashFlowData = data;
         cfsWorkspace.state = data.cash_flow;
         cfsWorkspace.workbooks = data.workbooks || cfsWorkspace.workbooks;
+        if (data.has_company_template !== undefined) {
+            cfsWorkspace.hasCompanyTemplate = Boolean(data.has_company_template);
+            cfsWorkspace.companyTemplateUpdatedAt = data.company_template_updated_at || null;
+        }
+        _syncCfsTemplateToolbar();
         _cfsSetSaveBadge("saved");
+        if (data.auto_saved_company_template) {
+            showToast("Company Format Saved", "Cash Flow layout saved to Company Profile for future runs.", "success");
+        }
         const activeId = document.activeElement ? document.activeElement.id : "";
         const isTypingText = activeId.startsWith("cfs-title-") || activeId.startsWith("cfs-rem-");
         if (!reRender || isTypingText) {
@@ -10957,12 +11048,19 @@ function _cfsBuildMappingControlsHtml(obj, targetKind, isLocked) {
     if (stype === "NON_TB") {
         const wb = (cfsWorkspace.workbooks || []).find(w => w.workbook_id === obj.non_tb_workbook_id);
         if (!wb) {
+            const hintParts = [obj.non_tb_sheet, obj.cell_formula].filter(Boolean);
+            const hintBadge = hintParts.length > 0
+                ? `<span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 truncate max-w-[140px]" title="Expected template link: ${escapeHtml(hintParts.join(' • '))}">Expects: ${escapeHtml(hintParts.join(" • "))}</span>`
+                : "";
             return `
-                <button type="button" ${disAttr} onclick="openCfsGridPicker('${targetKind}', '${escapeHtml(idKey)}', 'NON_TB')"
-                    class="h-7 px-3 rounded border border-dashed border-slate-300 hover:border-kpmg-blue bg-white hover:bg-blue-50/40 text-kpmg-blue text-[11px] font-semibold inline-flex items-center space-x-1.5 transition cursor-pointer btn-tactile disabled:opacity-50">
-                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
-                    <span>Upload Excel / Pick Cells</span>
-                </button>
+                <div class="flex items-center gap-1.5 flex-wrap">
+                    <button type="button" ${disAttr} onclick="openCfsGridPicker('${targetKind}', '${escapeHtml(idKey)}', 'NON_TB')"
+                        class="h-7 px-3 rounded border border-dashed border-slate-300 hover:border-kpmg-blue bg-white hover:bg-blue-50/40 text-kpmg-blue text-[11px] font-semibold inline-flex items-center space-x-1.5 transition cursor-pointer btn-tactile disabled:opacity-50">
+                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
+                        <span>Upload Excel / Pick Cells</span>
+                    </button>
+                    ${hintBadge}
+                </div>
             `;
         }
         const sheetOpts = (wb.sheet_names || []).map(sn =>
@@ -11765,6 +11863,8 @@ async function handleCfsNonTbFileUpload(input) {
         fd.append("file", file);
         fd.append("line_title", (obj && obj.title) || (cfsPickerState.targetKind === "OPENING" ? "Opening Cash & Cash Equivalents" : ""));
         fd.append("section", (obj && obj.section) || "CFO");
+        if (obj && obj.non_tb_sheet) fd.append("hint_sheet", obj.non_tb_sheet);
+        if (obj && obj.cell_formula) fd.append("hint_formula", obj.cell_formula);
 
         const res = await fetch("/api/step7/cash-flow/non-tb/upload", { method: "POST", body: fd });
         const data = await res.json();
@@ -11786,14 +11886,22 @@ async function handleCfsNonTbFileUpload(input) {
 
         cfsPickerState.workbookId = wb.workbook_id;
         cfsPickerState.aiSuggestion = ai;
-        cfsPickerState.activeSheet = (ai && ai.sheet_name) || wb.sheet_names[0] || null;
-        cfsPickerState.baseSheet = cfsPickerState.activeSheet;
-        if (ai && ai.cell_formula) {
-            cfsPickerState.formula = ai.cell_formula;
+        if (data.template_hint_matched && data.matched_sheet && data.matched_formula) {
+            cfsPickerState.activeSheet = data.matched_sheet;
+            cfsPickerState.baseSheet = data.matched_sheet;
+            cfsPickerState.formula = data.matched_formula;
             const fInput = document.getElementById("cfs-picker-formula-input");
             if (fInput) fInput.value = cfsPickerState.formula;
+        } else {
+            cfsPickerState.activeSheet = (ai && ai.sheet_name) || wb.sheet_names[0] || null;
+            cfsPickerState.baseSheet = cfsPickerState.activeSheet;
+            if (ai && ai.cell_formula) {
+                cfsPickerState.formula = ai.cell_formula;
+                const fInput = document.getElementById("cfs-picker-formula-input");
+                if (fInput) fInput.value = cfsPickerState.formula;
+            }
         }
-        if (ai && ai.denomination) {
+        if (ai && ai.denomination && !data.template_hint_matched) {
             cfsPickerState.sourceDenomination = ai.denomination;
             const denomSel = document.getElementById("cfs-picker-denom-select");
             if (denomSel) denomSel.value = ai.denomination;

@@ -95,4 +95,17 @@ class CashFlowStatementState(BaseModel):
     closing_cash: float = 0.0
     bs_cash_balance: float = 0.0
     cash_variance: float = 0.0
+    initialized: bool = False
+    loaded_from_template: bool = False
     updated_at: Optional[str] = None
+
+
+class CompanyCashFlowTemplate(BaseModel):
+    """Company-level reusable Cash Flow Statement format (stripped of run-specific values & remarks)."""
+    company_id: str
+    company_code: str = ""
+    items: List[CashFlowLineItem] = Field(default_factory=list)
+    opening_cash: CashFlowOpeningConfig = Field(default_factory=CashFlowOpeningConfig)
+    source_run_id: Optional[str] = None
+    created_at: str = Field(default_factory=lambda: datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+    updated_at: str = Field(default_factory=lambda: datetime.now().strftime("%Y-%m-%d %H:%M:%S"))

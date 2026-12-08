@@ -6,6 +6,20 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-08 12:30] Milestone: Company-Level Reusable Cash Flow Format & Run-Isolated Hydration
+- **Branch**: `feature/profile-v2`
+- **Architecture & Persistence (`fs_conso/models/cash_flow.py`, `fs_conso/core/cash_flow_template_manager.py`, `fs_conso/core/company_manager.py`)**:
+  1. **Company Profile Blueprint Storage**: Added `CompanyCashFlowTemplate` persisted under `inputs/workspaces/<company_id>/cash_flow_template.json` with strict `is_relative_to()` path containment and `has_cash_flow_template` reporting in `CompanyManager`.
+  2. **Structural Preservation & Run Stripping (`strip_cash_flow_for_template`)**: Preserves exact sections (`CFO`/`CFI`/`CFF`), 2-layer Parent/Child IDs, ordering, titles, source types, BS/P&L/Schedule links, and Non-TB sheet/formula/denomination hints while clearing `non_tb_workbook_id`, `manual_amount`, `raw_extracted_amount`, `resolved_amount`, `remarks`, and `ai_suggestion`.
+  3. **Run Snapshot Isolation & First-Time Auto-Save (`app.py`, `cash_flow_engine.py`, `nodes.py`)**:
+     - Added `initialized` and `loaded_from_template` flags on `CashFlowStatementState` so an explicitly emptied run is never overwritten and historical finalized runs are never retroactively mutated.
+     - First-time Cash Flow creation on a company automatically saves the initial Company Format (`auto_saved_company_template`); subsequent runs auto-hydrate on fresh entry (`GET /api/step7/cash-flow` and Excel export) resolving live figures strictly from the active run, while routine run edits remain isolated until the user explicitly clicks **Update Company Format** (`POST /api/step7/cash-flow/template/save`) or **Reload Format** (`POST /api/step7/cash-flow/template/reload`).
+     - Added Non-TB template hint matching (`hint_sheet`, `hint_formula`) on `POST /api/step7/cash-flow/non-tb/upload` and inline hint chips in `app.js`.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js`: Passed (exit code 0).
+  - `pytest tests/test_step7_cash_flow_templates.py tests/test_step7_cash_flow.py tests/test_step7_note_disclosures.py tests/test_robust_company_updates.py tests/test_formula_integrity.py -v`: **20 passed** in 7.95s.
+  - Live server endpoints (`/`, `/static/js/app.js`, `/api/step7/cash-flow`): Verified `200 OK`. (Note: Live Chrome browser click-through for this incremental template UI was interrupted by a `429 RESOURCE_EXHAUSTED` quota error on the browser subagent.)
+
 ### [2026-12-08 11:45] Milestone: Step 7 Interactive Cash Flow Statement (CFO/CFI/CFF, 2-Layer Hierarchy, Non-TB AI + Cross-Sheet Arithmetic, Schedule Picker & Drag-and-Drop)
 - **Branch**: `feature/profile-v2`
 - **Architecture & Domain Models (`fs_conso/models/cash_flow.py`, `fs_conso/core/cash_flow_engine.py`, `fs_conso/agent/state.py`)**:

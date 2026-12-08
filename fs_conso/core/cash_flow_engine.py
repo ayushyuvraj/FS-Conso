@@ -940,5 +940,7 @@ def compute_cash_flow_statement(
         closing_cash=closing_cash,
         bs_cash_balance=bs_cash,
         cash_variance=variance,
+        initialized=cf_state.initialized,
+        loaded_from_template=cf_state.loaded_from_template,
         updated_at=cf_state.updated_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     )
