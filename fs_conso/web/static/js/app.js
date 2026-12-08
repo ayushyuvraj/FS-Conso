@@ -2157,7 +2157,9 @@ function switchStep(step) {
     const hasPendingStep2Reviews = mappings.some(m => m.needs_review);
 
     // GENERIC RULE: If anything in any given step is not complete, cannot proceed to the next step.
-    if (step >= 2) {
+    // Exception: steps with supports_format_preview (e.g. Step 7 Format View) can open before consolidation finishes.
+    const bypassForFormatPreview = isFormatPreviewStep(step);
+    if (step >= 2 && !bypassForFormatPreview) {
         // Step 1 prerequisite: Raw TBs uploaded and verified
         if (rawTbs.length === 0 || appStatus.is_perimeter_complete === false) {
             showToast("Step Locked", "Cannot proceed to Step 2: Step 1 Ingestion is not complete. Please upload and validate all perimeter trial balances first.", "warning");
@@ -2168,7 +2170,7 @@ function switchStep(step) {
         }
     }
 
-    if (step >= 3) {
+    if (step >= 3 && !bypassForFormatPreview) {
         // Step 2 prerequisite: Chart of Accounts mapping complete with zero pending reviews
         if (mappings.length === 0 || hasPendingStep2Reviews || !completed.includes(2)) {
             const pendingCount = mappings.filter(m => m.needs_review).length;
@@ -2180,7 +2182,7 @@ function switchStep(step) {
         }
     }
 
-    if (step >= 4) {
+    if (step >= 4 && !bypassForFormatPreview) {
         // Step 3 prerequisite: FX Translation complete
         if (!completed.includes(3) || !pipelineData.translated_tbs || pipelineData.translated_tbs.length === 0) {
             showToast("Step Locked", `Cannot proceed to Step ${step}: Step 3 Currency Translation is not complete.`, "warning");
@@ -2191,7 +2193,7 @@ function switchStep(step) {
         }
     }
 
-    if (step >= 5) {
+    if (step >= 5 && !bypassForFormatPreview) {
         // Step 4 prerequisite: Intercompany Eliminations complete
         if (!completed.includes(4) || !pipelineData.eliminations) {
             showToast("Step Locked", `Cannot proceed to Step ${step}: Step 4 Intercompany Eliminations are not complete.`, "warning");
@@ -2202,7 +2204,7 @@ function switchStep(step) {
         }
     }
 
-    if (step >= 6) {
+    if (step >= 6 && !bypassForFormatPreview) {
         // Step 5 prerequisite: Goodwill Calculation Schedule complete
         if (!completed.includes(5)) {
             showToast("Step Locked", "Cannot proceed to Step 6: Step 5 Goodwill schedule must be reviewed and confirmed first.", "warning");
@@ -9558,6 +9560,153 @@ let noteWsState = {
     selectedCell: { r: 0, c: 0 },
     editingCell: null,
     dirty: false,
+    activePanel: "GRID", // "INGEST" | "COPY" | "GRID"
+    pendingFile: null,
+    availableSheets: [],
+    selectedSheet: null,
+    copyCatalog: [],
+    noteCatalog: []
+};
+
+let activeDisclosuresDrawerCompanyId = null;
+
+function _colIdxToLetter(idx) {
+    let n = idx + 1;
+    let str = "";
+    while (n > 0) {
+        const rem = (n - 1) % 26;
+        str = String.fromCharCode(65 + rem) + str;
+        n = Math.floor((n - 1) / 26);
+    }
+    return str;
+}
+
+function _letterToColIdx(letters) {
+    let col = 0;
+    const up = String(letters || "").toUpperCase();
+    for (let i = 0; i < up.length; i++) {
+        col = col * 26 + (up.charCodeAt(i) - 64);
+    }
+    return col - 1;
+}
+
+function _parseA1Ref(ref) {
+    const m = String(ref || "").trim().match(/^\$?([A-Za-z]{1,3})\$?(\d{1,5})$/);
+    if (!m) return null;
+    const c = _letterToColIdx(m[1]);
+    const r = parseInt(m[2], 10) - 1;
+    if (r < 0 || c < 0) return null;
+    return { r, c };
+}
+
+function _toA1Ref(r, c) {
+    return `${_colIdxToLetter(c)}${r + 1}`;
+}
+
+function _parseClientNumeric(raw) {
+    if (raw === null || raw === undefined || typeof raw === "boolean") return null;
+    if (typeof raw === "number") return isNaN(raw) ? null : raw;
+    let s = String(raw).trim();
+    if (!s || ["-", "—", "–", "nil", "NIL", "N/A", "n/a"].includes(s)) return null;
+    if (s.startsWith("=")) return null;
+    let neg = false;
+    if (s.startsWith("(") && s.endsWith(")")) {
+        neg = true;
+        s = s.slice(1, -1).trim();
+    }
+    s = s.replace(/[₹$€£¥,\s]/g, "");
+    if (s.endsWith("-")) {
+        neg = true;
+        s = s.slice(0, -1).trim();
+    }
+    if (!/^[+-]?\d+(\.\d+)?$/.test(s)) return null;
+    const v = parseFloat(s);
+    if (isNaN(v)) return null;
+    return neg ? -v : v;
+}
+
+function evaluateClientGridFormulas(rows) {
+    const numRows = rows.length;
+    if (!numRows) return rows;
+    const numCols = Math.max(...rows.map(r => r.length), 1);
+    rows.forEach(r => {
+        while (r.length < numCols) {
+            r.push({ value: null, computed_value: null, data_type: "blank", is_header: false, is_total: false, bold: false, align: "left" });
+        }
+    });
+
+    const cache = new Map();
+    const visiting = new Set();
+
+    function getVal(r, c) {
+        if (r < 0 || c < 0 || r >= numRows || c >= numCols) return 0;
+        const key = `${r}:${c}`;
+        if (cache.has(key)) return cache.get(key) ?? 0;
+        if (visiting.has(key)) return 0;
+        const cell = rows[r][c];
+        if (cell.data_type === "number" || typeof cell.value === "number") {
+            const num = _parseClientNumeric(cell.value) ?? 0;
+            cell.computed_value = Math.round(num * 100) / 100;
+            cache.set(key, num);
+            return num;
+        }
+        if (typeof cell.value === "string" && cell.value.trim().startsWith("=")) {
+            visiting.add(key);
+            const val = evalFormula(cell.value.trim());
+            visiting.delete(key);
+            cell.computed_value = val !== null ? Math.round(val * 100) / 100 : null;
+            cache.set(key, val);
+            return val ?? 0;
+        }
+        const n = _parseClientNumeric(cell.value);
+        if (n !== null) {
+            cache.set(key, n);
+            return n;
+        }
+        cache.set(key, 0);
+        return 0;
+    }
+
+    function expandRange(a1, a2) {
+        const p1 = _parseA1Ref(a1);
+        const p2 = _parseA1Ref(a2);
+        if (!p1 || !p2) return [];
+        const r1 = Math.min(p1.r, p2.r), r2 = Math.max(p1.r, p2.r);
+        const c1 = Math.min(p1.c, p2.c), c2 = Math.max(p1.c, p2.c);
+        const vals = [];
+        for (let rr = r1; rr <= r2; rr++) {
+            for (let cc = c1; cc <= c2; cc++) {
+                if (rr >= numRows || cc >= numCols) continue;
+                const cell = rows[rr][cc];
+                if (cell.data_type === "number" || cell.data_type === "formula" || _parseClientNumeric(cell.value) !== null) {
+                    vals.push(getVal(rr, cc));
+                }
+            }
+        }
+        return vals;
+    }
+
+    function evalSafeArithmetic(exprStr) {
+        const resolved = String(exprStr).replace(/\$?[A-Za-z]{1,3}\$?\d{1,5}/g, m => {
+            const p = _parseA1Ref(m);
+            return p ? String(getVal(p.r, p.c)) : m;
+        });
+        if (!/^[0-9eE.+\-*/()\s]+$/.test(resolved)) return null;
+        try {
+            // Tokenized shunting-yard parser (no eval)
+            const tokens = resolved.match(/(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[+\-*/()])/g);
+            if (!tokens) return null;
+            const output = [];
+            const ops = [];
+            const prec = { "+": 1, "-": 1, "*": 2, "/": 2, "u-": 3 };
+            let prevType = "op";
+            for (const tok of tokens) {
+                if (/^\d/.test(tok)) {
+                    output.push(parseFloat(tok));
+                    prevType = "num";
+                } else if (tok === "(") {
+                    ops.push(tok);
+                    prevType = "op";
                 } else if (tok === ")") {
                     while (ops.length && ops[ops.length - 1] !== "(") output.push(ops.pop());
                     ops.pop();

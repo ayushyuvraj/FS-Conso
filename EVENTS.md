@@ -18,9 +18,16 @@ This document tracks all autonomous verification runs, edge-case hardening audit
      - Added the 4th ghost action button (`Statement Formats`) immediately left of `Report Formats & Note Disclosures` on every Company Profile row and expanded card tray, opening `#modal-company-statement-formats` with 3 live tabs (`Consolidated Balance Sheet`, `Statement of Profit and Loss`, `Cash Flow Statement`).
      - Unlocked Step 7 on the pipeline stepper via `isFormatPreviewStep(step)`, added automatic re-fetch when transitioning from Format Preview to Live Consolidated figures after Step 6 completes, enabled clickable Note Pills directly from preview/Company Profile BS & P&L tables, and extended `cfsWorkspace` with `COMPANY_PROFILE` / `RUN` dual-context editing.
 - **Verification**:
-  - `node --check fs_conso/web/static/js/app.js`: Passed (exit code 0).
-  - `pytest tests/test_statement_formats_and_preview.py tests/test_step7_cash_flow_templates.py tests/test_step7_cash_flow.py tests/test_step7_note_disclosures.py tests/test_step_registry.py tests/test_robust_company_updates.py tests/test_formula_integrity.py -v`: **28 passed** in 8.15s.
-  - Live HTTP verification (`127.0.0.1:8000`): Verified `200 OK` on `/`, `/static/js/app.js`, `/api/pipeline/steps`, `/api/companies/c2/statement-formats`, `/api/companies/c1/statement-formats`, and `/api/financial-statements`.
+  - `node --check fs_conso/web/static/js/app.js`: Passed (`exit code 0`, 12,654 lines / 652,601 bytes).
+  - `pytest tests/test_statement_formats_and_preview.py tests/test_step7_cash_flow_templates.py tests/test_step7_cash_flow.py tests/test_step7_note_disclosures.py tests/test_step_registry.py tests/test_robust_company_updates.py tests/test_formula_integrity.py -v`: **28 passed** in 8.15s (post-JS-fix re-run of `test_statement_formats_and_preview`, `test_step7_cash_flow_templates`, `test_step_registry`: **10 passed** in 5.74s).
+  - Live Chrome E2E Verification (`http://127.0.0.1:8000/`):
+    - **Caught & Fixed During Browser E2E**:
+      1. Restored 147 lines (`noteWsState` trailing keys through `evalSafeArithmetic`) in `fs_conso/web/static/js/app.js` that had been truncated by an earlier oversized-file edit.
+      2. Fixed `switchStep(step)` in `fs_conso/web/static/js/app.js` by adding `!bypassForFormatPreview` (`isFormatPreviewStep(step)`) to sequential checks `step >= 2`..`step >= 6`, so clicking unlocked Step 7 opens Format View prior to consolidation while Steps 2–6 remain strictly gated.
+    - **Re-Verified Clean Pass in Chrome**:
+      1. Company Profile **Statement Formats** 4th ghost action button (left of **Report Formats & Note Disclosures**) + expanded tray link -> `#modal-company-statement-formats` 3-tab real-time view (`Consolidated Balance Sheet` 34 COA L1 lines with clickable `Note 1 TPL` workspace modal, `Statement of Profit and Loss` 15 COA L1 lines, and editable/persistent `Cash Flow Statement` with cleanup).
+      2. Incomplete fresh run on `c2`: Steps 2–6 remain locked (`locked cursor-not-allowed`), clicking Step 7 opens **FORMAT VIEW** across BS, P&L, and Cash Flow (`Download Excel` disabled, `Consolidate` CTA active, Note pill opens cleanly, Cash Flow add/delete auto-saves).
+      3. Finalized run `c2_run_120_20250331` in Audit Ledger still opens Step 7 with live consolidated figures (`97,979.20` PPE, `1,89,609.10` Total Equity & Liabilities, `32,080.00` Cash Note 8) and read-only lock enforced; zero uncaught JS console errors and zero `4xx`/`5xx` HTTP responses.
 
 ### [2026-12-08 12:30] Milestone: Company-Level Reusable Cash Flow Format & Run-Isolated Hydration
 - **Branch**: `feature/profile-v2`
