@@ -11486,7 +11486,7 @@ function _paintStep7CashFlowTable(containerEl, paintOpts = {}) {
     ];
 
     const childrenMap = {};
-    const parentsBySec = { CFO: [], CFI: [], CFF: [] };
+    const parentsBySec = { CFO: [], CFI: [], CFF: [], OPENING: [] };
     items.forEach(it => {
         if (it.parent_id) {
             if (!childrenMap[it.parent_id]) childrenMap[it.parent_id] = [];
@@ -11503,7 +11503,8 @@ function _paintStep7CashFlowTable(containerEl, paintOpts = {}) {
         }
         const idKey = targetKind === "OPENING" ? "OPENING" : obj.id;
         const st = obj.source_type || "BS";
-        const openingOpts = targetKind === "OPENING"
+        const allowOpeningOpts = targetKind === "OPENING" || (obj && obj.section === "OPENING");
+        const openingOpts = allowOpeningOpts
             ? `<option value="PRIOR_CLOSING_CASH" ${st === "PRIOR_CLOSING_CASH" ? "selected" : ""}>Prior Closing Cash</option>
                <option value="MANUAL" ${st === "MANUAL" ? "selected" : ""}>Manual Input</option>`
             : "";
@@ -11537,18 +11538,21 @@ function _paintStep7CashFlowTable(containerEl, paintOpts = {}) {
 
     const renderAmountCell = (obj, targetKind, hasChildren) => {
         const refPairHtml = renderPriorCurrentCells(obj, hasChildren);
-        if (targetKind === "OPENING" && (obj.source_type || "MANUAL") === "MANUAL") {
+        const isManualLeaf = !hasChildren && ((targetKind === "OPENING" && (obj.source_type || "MANUAL") === "MANUAL") || (obj && obj.section === "OPENING" && obj.source_type === "MANUAL"));
+        if (isManualLeaf) {
             if (isBlankPreview) {
                 return refPairHtml + `
                     <td class="num-cell py-2 px-3 font-mono text-xs text-slate-400" title="Opening balance populates during consolidation runs">&mdash;</td>
                 `;
             }
+            const idKey = targetKind === "OPENING" ? "OPENING" : obj.id;
+            const inputId = targetKind === "OPENING" ? "cfs-opening-manual-input" : `cfs-manual-${escapeHtml(idKey)}`;
             const rawVal = obj.manual_amount != null ? obj.manual_amount : 0;
             return refPairHtml + `
                 <td class="num-cell py-1.5 px-3">
-                    <input id="cfs-opening-manual-input" type="number" step="any" ${disAttr}
+                    <input id="${inputId}" type="number" step="any" ${disAttr}
                         value="${rawVal}"
-                        oninput="onCfsOpeningManualInput(this.value)"
+                        oninput="onCfsManualInput('${targetKind}', '${escapeHtml(idKey)}', this.value)"
                         class="num-cell w-full h-7 px-2 rounded border border-slate-300 bg-white font-mono text-xs font-semibold text-kpmg-navy text-right focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
                 </td>
             `;
@@ -11748,25 +11752,87 @@ function _paintStep7CashFlowTable(containerEl, paintOpts = {}) {
             ${netRefCells}
             <td class="num-cell py-2.5 px-3 text-xs font-mono ${isBlankPreview ? 'text-slate-400 font-normal' : (netCf < 0 ? 'text-rose-700' : 'text-kpmg-blue')}">${isBlankPreview ? '&mdash;' : formatNum(netCf)}</td>
         </tr>
-        <tr class="bg-white border-b border-slate-200">
-            <td class="col-pinned-line-item py-2 px-3 text-xs font-semibold text-kpmg-navy bg-white" style="position: sticky; left: 0px; width: 265px; min-width: 265px; max-width: 265px; z-index: 20;">
-                Opening Cash &amp; Cash Equivalents
-            </td>
-            <td class="py-1.5 px-2 w-[148px] min-w-[148px]">
-                ${renderSourceSelect(opening, "OPENING", false)}
-            </td>
-            <td class="py-1.5 px-2 min-w-[285px]">
-                ${_cfsBuildMappingControlsHtml(opening, "OPENING", isLocked)}
-            </td>
-            <td class="py-1.5 px-2 w-[140px] min-w-[140px]">
-                <input id="cfs-rem-OPENING" type="text" ${disAttr}
-                    value="${escapeHtml(opening.remarks || '')}"
-                    placeholder="Opening balance remarks..."
-                    oninput="onCfsRemarksInput('OPENING', 'OPENING', this.value)"
-                    class="w-full h-7 px-2 rounded border border-slate-200 bg-white text-[11px] text-slate-700 focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
-            </td>
-            ${renderAmountCell(opening, "OPENING", false)}
-        </tr>
+    `;
+
+    const openingParents = parentsBySec.OPENING || [];
+    if (openingParents.length > 0) {
+        bodyHtml += `
+            <tr data-cfs-section-header="OPENING"
+                class="bg-slate-50 border-t border-b border-slate-200"
+                ondragover="cfsOnSectionDragOver(event, 'OPENING')"
+                ondragleave="cfsOnSectionDragLeave(event)"
+                ondrop="cfsOnSectionDrop(event, 'OPENING')">
+                <td colspan="${totalColCount}" class="py-2 px-3 border-l-4 border-kpmg-blue">
+                    <div class="flex items-center justify-between gap-3">
+                        <span class="text-xs font-bold uppercase tracking-wider text-kpmg-navy">IV. Opening Cash &amp; Cash Equivalents &mdash; Components</span>
+                        <button type="button" ${disAttr} onclick="addCfsLineItem('OPENING', null)"
+                            class="h-6 px-2.5 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold inline-flex items-center space-x-1 transition shadow-2xs btn-tactile cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
+                            ${_cfsSvgPlus()}
+                            <span>Add Line</span>
+                        </button>
+                    </div>
+                </td>
+            </tr>
+        `;
+        openingParents.forEach(p => {
+            bodyHtml += renderRow(p, false);
+            (childrenMap[p.id] || []).forEach(ch => {
+                bodyHtml += renderRow(ch, true);
+            });
+        });
+        const openAmt = Number(opening.resolved_amount || 0);
+        const openRefCells = showPeriodCols
+            ? `<td class="num-cell py-2 px-3 text-xs font-mono text-slate-600">${isBlankPreview || opening.prior_amount == null ? '&mdash;' : formatNum(Number(opening.prior_amount))}</td>
+               <td class="num-cell py-2 px-3 text-xs font-mono text-slate-600">${isBlankPreview || opening.current_amount == null ? '&mdash;' : formatNum(Number(opening.current_amount))}</td>`
+            : "";
+        bodyHtml += `
+            <tr class="bg-slate-100/80 font-bold border-t border-b border-slate-300">
+                <td class="col-pinned-line-item py-2 px-3 text-xs font-bold text-kpmg-navy bg-inherit" style="position: sticky; left: 0px; width: 265px; min-width: 265px; max-width: 265px; z-index: 20;">
+                    Opening Cash &amp; Cash Equivalents
+                </td>
+                <td class="py-2 px-2 w-[148px] min-w-[148px]">
+                    <span class="inline-flex items-center px-2 py-0.5 rounded bg-blue-50 text-kpmg-blue border border-blue-200 text-[10px] font-semibold">Sum of ${openingParents.length} parent${openingParents.length === 1 ? "" : "s"}</span>
+                </td>
+                <td colspan="2" class="py-2 px-2 text-[11px] text-slate-500 italic">Automatically aggregated from Opening Cash components above</td>
+                ${openRefCells}
+                <td class="num-cell py-2 px-3 text-xs font-mono ${isBlankPreview ? 'text-slate-400 font-normal' : (openAmt < 0 ? 'text-rose-700' : 'text-kpmg-navy')}">${isBlankPreview ? '&mdash;' : formatNum(openAmt)}</td>
+            </tr>
+        `;
+    } else {
+        bodyHtml += `
+            <tr class="bg-white border-b border-slate-200"
+                ondragover="cfsOnSectionDragOver(event, 'OPENING')"
+                ondragleave="cfsOnSectionDragLeave(event)"
+                ondrop="cfsOnSectionDrop(event, 'OPENING')">
+                <td class="col-pinned-line-item py-2 px-3 text-xs font-semibold text-kpmg-navy bg-white" style="position: sticky; left: 0px; width: 265px; min-width: 265px; max-width: 265px; z-index: 20;">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="truncate">Opening Cash &amp; Cash Equivalents</span>
+                        <button type="button" id="btn-cfs-add-opening-line" ${disAttr} onclick="addCfsLineItem('OPENING', null)"
+                            class="w-5 h-5 rounded bg-blue-50 hover:bg-kpmg-blue text-kpmg-blue hover:text-white border border-blue-200 inline-flex items-center justify-center transition cursor-pointer btn-tactile shrink-0 disabled:opacity-40"
+                            title="Add Parent &amp; Child breakdown lines under Opening Cash &amp; Cash Equivalents">
+                            ${_cfsSvgPlus()}
+                        </button>
+                    </div>
+                </td>
+                <td class="py-1.5 px-2 w-[148px] min-w-[148px]">
+                    ${renderSourceSelect(opening, "OPENING", false)}
+                </td>
+                <td class="py-1.5 px-2 min-w-[285px]">
+                    ${_cfsBuildMappingControlsHtml(opening, "OPENING", isLocked)}
+                </td>
+                <td class="py-1.5 px-2 w-[140px] min-w-[140px]">
+                    <input id="cfs-rem-OPENING" type="text" ${disAttr}
+                        value="${escapeHtml(opening.remarks || '')}"
+                        placeholder="Opening balance remarks..."
+                        oninput="onCfsRemarksInput('OPENING', 'OPENING', this.value)"
+                        class="w-full h-7 px-2 rounded border border-slate-200 bg-white text-[11px] text-slate-700 focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
+                </td>
+                ${renderAmountCell(opening, "OPENING", false)}
+            </tr>
+        `;
+    }
+
+    bodyHtml += `
         <tr class="bg-blue-50/60 font-bold border-t border-b-2 border-kpmg-navy">
             <td colspan="4" class="py-2.5 px-3 text-xs text-kpmg-navy">
                 <div class="flex flex-wrap items-center justify-between gap-2">
@@ -11930,12 +11996,17 @@ function onCfsRemarksInput(targetKind, idKey, val) {
     _scheduleCfsSave(false, false);
 }
 
-function onCfsOpeningManualInput(val) {
-    if (!cfsWorkspace.state) return;
+function onCfsManualInput(targetKind, idKey, val) {
+    const obj = _getCfsTargetObj(targetKind, idKey);
+    if (!obj) return;
     const n = parseFloat(val);
-    cfsWorkspace.state.opening_cash.source_type = "MANUAL";
-    cfsWorkspace.state.opening_cash.manual_amount = isNaN(n) ? 0.0 : n;
+    obj.source_type = "MANUAL";
+    obj.manual_amount = isNaN(n) ? 0.0 : n;
     _scheduleCfsSave(false);
+}
+
+function onCfsOpeningManualInput(val) {
+    onCfsManualInput("OPENING", "OPENING", val);
 }
 
 function onCfsSourceTypeChange(targetKind, idKey, newType) {

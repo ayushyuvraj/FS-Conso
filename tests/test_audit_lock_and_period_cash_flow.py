@@ -354,3 +354,68 @@ def test_audit_lock_comments_revision_and_period_cash_flow_e2e(tmp_path: Path):
         web_app.run_manager = orig_rm
         web_app.disclosure_manager = orig_dm
         web_app.cash_flow_template_manager = orig_tm
+
+
+def test_opening_cash_parent_child_hierarchy_and_excel(tmp_path: Path):
+    """Opening Cash & Cash Equivalents supports 2-layer Parent/Child components, template reuse, and Excel formulas."""
+    tb = _make_conso_tb("2026-03-31", cash=350.0, receivables=100.0, payables=-50.0, pat_rev=-400.0, dep=40.0)
+    from fs_conso.core.statement_builder import FinancialStatementBuilder
+
+    bs_data = FinancialStatementBuilder.build_balance_sheet(tb)
+    pl_data = FinancialStatementBuilder.build_profit_and_loss(tb)
+
+    cf_state = CashFlowStatementState(
+        items=[
+            CashFlowLineItem(id="cfo_dep", section="CFO", order=0, title="Depreciation", source_type="PL", statement_tag="DEP_EXP"),
+            CashFlowLineItem(id="op_p1", section="OPENING", order=1, title="Cash & Bank Balances (Opening)", source_type="MANUAL"),
+            CashFlowLineItem(id="op_c1", section="OPENING", parent_id="op_p1", order=2, title="Cash on Hand", source_type="MANUAL", manual_amount=100.0),
+            CashFlowLineItem(id="op_c2", section="OPENING", parent_id="op_p1", order=3, title="Bank Current Account", source_type="MANUAL", manual_amount=210.0),
+        ],
+        opening_cash=CashFlowOpeningConfig(source_type="MANUAL", manual_amount=999.0),  # Ignored when OPENING lines exist
+        initialized=True,
+    )
+
+    computed = compute_cash_flow_statement(
+        cf_state=cf_state,
+        bs_data=bs_data,
+        pl_data=pl_data,
+        workbooks={},
+        note_grids={},
+        run_denomination="units",
+    )
+    assert computed.section_totals["CFO"] == 40.0
+    assert computed.net_cash_flow == 40.0
+    assert computed.items[1].has_children is True
+    assert computed.items[1].resolved_amount == 310.0
+    assert computed.opening_cash.resolved_amount == 310.0
+    assert computed.closing_cash == 350.0
+    assert computed.cash_variance == 0.0
+
+    # Strip for Company Template preserves OPENING Parent/Child hierarchy while clearing manual amounts
+    stripped_items, _ = strip_cash_flow_for_template(computed)
+    assert any(it.section == "OPENING" and it.id == "op_p1" for it in stripped_items)
+    assert any(it.section == "OPENING" and it.parent_id == "op_p1" and it.manual_amount is None for it in stripped_items)
+
+    # Excel export writes IV. Opening Cash & Cash Equivalents — Components with =SUM formula
+    out_xlsx = tmp_path / "opening_hierarchy.xlsx"
+    writer = ExcelReportWriter(
+        coa=ChartOfAccounts(),
+        hierarchy=EntityHierarchy(parent_code="P1"),
+        fx_table=FXRateTable(),
+    )
+    writer.write_workbook(
+        output_path=out_xlsx,
+        raw_tbs=[],
+        translated_tbs=[],
+        elimination_result=EliminationResult(pairs=[]),
+        consolidated_tb=tb,
+        cash_flow_statement=computed.model_dump(mode="json"),
+    )
+    wb = openpyxl.load_workbook(out_xlsx, data_only=False)
+    ws = wb["Cash_Flow_Statement"]
+    vals_col_a = [ws.cell(row=r, column=1).value for r in range(1, ws.max_row + 1)]
+    assert "IV. Opening Cash & Cash Equivalents — Components" in vals_col_a
+    open_hdr_idx = vals_col_a.index("Opening Cash & Cash Equivalents") + 1
+    open_formula = str(ws.cell(row=open_hdr_idx, column=5).value)
+    assert open_formula.startswith("=")
+    wb.close()

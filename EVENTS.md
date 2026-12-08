@@ -6,6 +6,21 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-08 16:00] Milestone: 2-Layer Parent/Child Hierarchy for Opening Cash & Cash Equivalents
+- **Branch**: `feature/profile-v2`
+- **Capabilities Implemented**:
+  1. **Domain Model & Engine (`fs_conso/models/cash_flow.py`, `fs_conso/core/cash_flow_engine.py`)**:
+     - Extended `CashFlowSectionId` with `"OPENING"` (`Literal["CFO", "CFI", "CFF", "OPENING"]`).
+     - Updated `compute_cash_flow_statement()` so when `section == "OPENING"` parent lines exist, Opening Cash aggregates all Opening Parent rows (preserving 2-layer `Parent -> Child` summation and keeping `CFO`/`CFI`/`CFF` `Net Cash Flow` isolated), while falling back cleanly to the single editable `opening_cash` row when zero Opening component lines exist; automatically inherited by `strip_cash_flow_for_template()`.
+  2. **Shared Formula-Linked Excel Export (`fs_conso/excel/report_writer.py`)**:
+     - Extracted shared `_write_group_items()` helper in `_write_cash_flow_statement()` (no duplicated parent/child code) and added `IV. Opening Cash & Cash Equivalents — Components` with `=SUM(...)` Excel formulas linking `"Opening Cash & Cash Equivalents"` directly to its components.
+  3. **Operate-Mode UI (`fs_conso/web/static/js/app.js`)**:
+     - Added `#btn-cfs-add-opening-line` (`+`) inside `"Opening Cash & Cash Equivalents"`, `IV. Opening Cash & Cash Equivalents — Components` section header + Parent/Child rows (`addCfsLineItem('OPENING', ...)`), `Prior Closing Cash` & `Manual Input` support on Opening Cash rows (`onCfsManualInput`), live Opening/Closing Cash recalculation after debounce, and smooth reversion when deleted.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js`: Passed (`exit code 0`, `13,387` lines).
+  - `pytest tests/test_audit_lock_and_period_cash_flow.py tests/test_statement_formats_and_preview.py tests/test_step7_cash_flow_templates.py tests/test_step7_cash_flow.py -v`: **14 passed** in 4.79s (including `test_opening_cash_parent_child_hierarchy_and_excel`).
+  - Live Chrome E2E (`http://127.0.0.1:8000/`): Verified `#btn-cfs-add-opening-line`, Parent (`Cash & Bank Opening Group`) + 2 Children (`100` + `200` = `300.00`), unaffected CFO/CFI/CFF, Closing Cash recalculation (`10,17,698.00`), zero scroll jump (`.cfs-scroll-wrap = 168.5`, `window.scrollY = 41`), `#modal-company-statement-formats` parity, clean deletion back to 4 lines/`0` template lines, zero uncaught JS console errors, and 44/44 HTTP requests returning `200`/`302`.
+
 ### [2026-12-08 15:40] Milestone: Cash Flow Scroll & Focus Preservation Across Dropdown Selections
 - **Branch**: `feature/profile-v2`
 - **Root Cause & Fix (`fs_conso/web/static/js/app.js`)**:

@@ -985,7 +985,7 @@ class ExcelReportWriter:
         }
         note_map = note_sheet_map or {}
         items = list(cash_flow_statement.get("items") or [])
-        parents_by_sec: Dict[str, List[Dict[str, Any]]] = {"CFO": [], "CFI": [], "CFF": []}
+        parents_by_sec: Dict[str, List[Dict[str, Any]]] = {"CFO": [], "CFI": [], "CFF": [], "OPENING": []}
         children_by_parent: Dict[str, List[Dict[str, Any]]] = {}
         for it in items:
             pid = it.get("parent_id")
@@ -1096,21 +1096,13 @@ class ExcelReportWriter:
             cell.font = self.font_bold if bold else (self.font_formula if is_f else self.font_regular)
             cell.alignment = Alignment(horizontal="right", vertical="center")
 
-        for sec_id, sec_title, sec_subtotal_label in sections_meta:
-            ws.merge_cells(f"A{curr_row}:{last_col_letter}{curr_row}")
-            sec_hdr = ws.cell(row=curr_row, column=1, value=sec_title)
-            sec_hdr.font = self.font_bold
-            sec_hdr.fill = self.fill_subtle
-            for col_i in range(1, max_col + 1):
-                ws.cell(row=curr_row, column=col_i).border = self.thin_border
-                ws.cell(row=curr_row, column=col_i).fill = self.fill_subtle
-            curr_row += 1
-
-            parent_rows_for_sum: List[int] = []
-            for p_item in parents_by_sec.get(sec_id, []):
+        def _write_group_items(group_parents: List[Dict[str, Any]]) -> List[int]:
+            nonlocal curr_row
+            written_parent_rows: List[int] = []
+            for p_item in group_parents:
                 kids = children_by_parent.get(p_item.get("id", ""), [])
                 p_row = curr_row
-                parent_rows_for_sum.append(p_row)
+                written_parent_rows.append(p_row)
 
                 ws.cell(row=p_row, column=1, value=escape_csv_formula_injection(str(p_item.get("title") or "Untitled Line"))).font = self.font_bold
                 ws.cell(row=p_row, column=4, value=escape_csv_formula_injection(str(p_item.get("remarks") or "")))
@@ -1153,6 +1145,19 @@ class ExcelReportWriter:
 
                 for col_i in range(1, max_col + 1):
                     ws.cell(row=p_row, column=col_i).border = self.thin_border
+            return written_parent_rows
+
+        for sec_id, sec_title, sec_subtotal_label in sections_meta:
+            ws.merge_cells(f"A{curr_row}:{last_col_letter}{curr_row}")
+            sec_hdr = ws.cell(row=curr_row, column=1, value=sec_title)
+            sec_hdr.font = self.font_bold
+            sec_hdr.fill = self.fill_subtle
+            for col_i in range(1, max_col + 1):
+                ws.cell(row=curr_row, column=col_i).border = self.thin_border
+                ws.cell(row=curr_row, column=col_i).fill = self.fill_subtle
+            curr_row += 1
+
+            parent_rows_for_sum = _write_group_items(parents_by_sec.get(sec_id, []))
 
             # Section Subtotal row
             sub_row = curr_row
@@ -1188,21 +1193,52 @@ class ExcelReportWriter:
             ws.cell(row=net_row, column=col_i).border = self.thin_border
         curr_row += 1
 
-        open_row = curr_row
-        opening_cfg = cash_flow_statement.get("opening_cash") or {}
-        op_src_lbl, op_ref_lbl, op_p, op_c, op_val, op_is_f = _build_leaf_excel_value(opening_cfg, open_row)
-        ws.cell(row=open_row, column=1, value="Opening Cash & Cash Equivalents").font = self.font_bold
-        ws.cell(row=open_row, column=2, value=op_src_lbl).alignment = Alignment(horizontal="center")
-        ws.cell(row=open_row, column=3, value=escape_csv_formula_injection(op_ref_lbl))
-        ws.cell(row=open_row, column=4, value=escape_csv_formula_injection(str(opening_cfg.get("remarks") or "")))
-        if has_period:
-            _fmt_num_cell(ws.cell(row=open_row, column=5, value=op_p))
-            _fmt_num_cell(ws.cell(row=open_row, column=6, value=op_c), is_f=isinstance(op_c, str) and op_c.startswith("="))
-        open_cell = ws.cell(row=open_row, column=amt_col_idx, value=op_val)
-        _fmt_num_cell(open_cell, is_f=op_is_f)
-        for col_i in range(1, max_col + 1):
-            ws.cell(row=open_row, column=col_i).border = self.thin_border
-        curr_row += 1
+        opening_parents = parents_by_sec.get("OPENING", [])
+        if opening_parents:
+            ws.merge_cells(f"A{curr_row}:{last_col_letter}{curr_row}")
+            op_hdr = ws.cell(row=curr_row, column=1, value="IV. Opening Cash & Cash Equivalents — Components")
+            op_hdr.font = self.font_bold
+            op_hdr.fill = self.fill_subtle
+            for col_i in range(1, max_col + 1):
+                ws.cell(row=curr_row, column=col_i).border = self.thin_border
+                ws.cell(row=curr_row, column=col_i).fill = self.fill_subtle
+            curr_row += 1
+
+            op_parent_rows = _write_group_items(opening_parents)
+            open_row = curr_row
+            ws.cell(row=open_row, column=1, value="Opening Cash & Cash Equivalents").font = self.font_bold
+            ws.cell(row=open_row, column=2, value="Group Sum").alignment = Alignment(horizontal="center")
+            ws.cell(row=open_row, column=3, value=f"Sum of {len(opening_parents)} parent item(s)")
+            if has_period:
+                for col_l, col_idx_s in (("E", 5), ("F", 6)):
+                    oc = ws.cell(row=open_row, column=col_idx_s, value=f"={'+'.join(f'{col_l}{r}' for r in op_parent_rows)}")
+                    _fmt_num_cell(oc, bold=True)
+            open_cell = ws.cell(
+                row=open_row,
+                column=amt_col_idx,
+                value=f"={'+'.join(f'{amt_col_letter}{r}' for r in op_parent_rows)}",
+            )
+            _fmt_num_cell(open_cell, bold=True)
+            for col_i in range(1, max_col + 1):
+                ws.cell(row=open_row, column=col_i).fill = self.fill_subtle
+                ws.cell(row=open_row, column=col_i).border = self.thin_border
+            curr_row += 1
+        else:
+            open_row = curr_row
+            opening_cfg = cash_flow_statement.get("opening_cash") or {}
+            op_src_lbl, op_ref_lbl, op_p, op_c, op_val, op_is_f = _build_leaf_excel_value(opening_cfg, open_row)
+            ws.cell(row=open_row, column=1, value="Opening Cash & Cash Equivalents").font = self.font_bold
+            ws.cell(row=open_row, column=2, value=op_src_lbl).alignment = Alignment(horizontal="center")
+            ws.cell(row=open_row, column=3, value=escape_csv_formula_injection(op_ref_lbl))
+            ws.cell(row=open_row, column=4, value=escape_csv_formula_injection(str(opening_cfg.get("remarks") or "")))
+            if has_period:
+                _fmt_num_cell(ws.cell(row=open_row, column=5, value=op_p))
+                _fmt_num_cell(ws.cell(row=open_row, column=6, value=op_c), is_f=isinstance(op_c, str) and op_c.startswith("="))
+            open_cell = ws.cell(row=open_row, column=amt_col_idx, value=op_val)
+            _fmt_num_cell(open_cell, is_f=op_is_f)
+            for col_i in range(1, max_col + 1):
+                ws.cell(row=open_row, column=col_i).border = self.thin_border
+            curr_row += 1
 
         close_row = curr_row
         ws.cell(row=close_row, column=1, value="Closing Cash & Cash Equivalents").font = self.font_bold

@@ -22,7 +22,7 @@ CashFlowComparisonMode = Literal[
     "PRIOR_MINUS_CURRENT",
     "PRIOR_ONLY",
 ]
-CashFlowSectionId = Literal["CFO", "CFI", "CFF"]
+CashFlowSectionId = Literal["CFO", "CFI", "CFF", "OPENING"]
 
 
 class CashFlowAISuggestion(BaseModel):

@@ -1148,35 +1148,47 @@ def compute_cash_flow_statement(
     prior_net_cf = round(prior_sec_totals["CFO"] + prior_sec_totals["CFI"] + prior_sec_totals["CFF"], 2)
     cur_net_cf = round(cur_sec_totals["CFO"] + cur_sec_totals["CFI"] + cur_sec_totals["CFF"], 2)
 
-    # 4. Opening Cash
+    # 4. Opening Cash (supports either 2-layer Parent/Child OPENING lines OR direct single opening_cash row)
     op = cf_state.opening_cash.model_copy(deep=True)
-    if (op.period_comparison or "CURRENT") != "CURRENT" or op.source_type in ("PERIOD_FORMULA", "PRIOR_CLOSING_CASH"):
-        uses_period_feature = True
-    op_raw, op_base, op_p, op_c, op_err = _resolve_leaf_source(
-        source_type=op.source_type,
-        statement_tag=op.statement_tag,
-        non_tb_workbook_id=op.non_tb_workbook_id,
-        non_tb_sheet=op.non_tb_sheet,
-        schedule_tag=op.schedule_tag,
-        cell_formula=op.cell_formula,
-        source_denomination=op.source_denomination,
-        manual_amount=op.manual_amount,
-        bs_data=bs_data,
-        pl_data=pl_data,
-        workbooks=workbooks,
-        note_grids=note_grids,
-        run_denomination=run_denomination,
-        period_comparison=op.period_comparison,
-        period_formula=op.period_formula,
-        prev_bs_data=prev_bs_data,
-        prev_pl_data=prev_pl_data,
-        prev_cash_flow_state=prev_cash_flow_state,
-    )
-    op.raw_extracted_amount = op_raw
-    op.resolved_amount = op_base
-    op.prior_amount = op_p
-    op.current_amount = op_c
-    op.resolution_error = op_err
+    opening_parents = [it for it in items if it.parent_id is None and it.section == "OPENING"]
+    if opening_parents:
+        if (op.period_comparison or "CURRENT") != "CURRENT" or op.source_type in ("PERIOD_FORMULA", "PRIOR_CLOSING_CASH"):
+            uses_period_feature = True
+        op.resolved_amount = round(sum(p.resolved_amount for p in opening_parents), 2)
+        op.raw_extracted_amount = op.resolved_amount
+        p_open_vals = [p.prior_amount for p in opening_parents if p.prior_amount is not None]
+        c_open_vals = [p.current_amount for p in opening_parents if p.current_amount is not None]
+        op.prior_amount = round(sum(p_open_vals), 2) if p_open_vals else None
+        op.current_amount = round(sum(c_open_vals), 2) if c_open_vals else None
+        op.resolution_error = None
+    else:
+        if (op.period_comparison or "CURRENT") != "CURRENT" or op.source_type in ("PERIOD_FORMULA", "PRIOR_CLOSING_CASH"):
+            uses_period_feature = True
+        op_raw, op_base, op_p, op_c, op_err = _resolve_leaf_source(
+            source_type=op.source_type,
+            statement_tag=op.statement_tag,
+            non_tb_workbook_id=op.non_tb_workbook_id,
+            non_tb_sheet=op.non_tb_sheet,
+            schedule_tag=op.schedule_tag,
+            cell_formula=op.cell_formula,
+            source_denomination=op.source_denomination,
+            manual_amount=op.manual_amount,
+            bs_data=bs_data,
+            pl_data=pl_data,
+            workbooks=workbooks,
+            note_grids=note_grids,
+            run_denomination=run_denomination,
+            period_comparison=op.period_comparison,
+            period_formula=op.period_formula,
+            prev_bs_data=prev_bs_data,
+            prev_pl_data=prev_pl_data,
+            prev_cash_flow_state=prev_cash_flow_state,
+        )
+        op.raw_extracted_amount = op_raw
+        op.resolved_amount = op_base
+        op.prior_amount = op_p
+        op.current_amount = op_c
+        op.resolution_error = op_err
 
     closing_cash = round(net_cf + op.resolved_amount, 2)
     prior_closing_cash = round(prior_net_cf + (op.prior_amount or 0.0), 2)
