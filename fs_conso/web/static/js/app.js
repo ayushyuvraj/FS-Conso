@@ -11452,7 +11452,7 @@ function _paintStep7CashFlowTable(containerEl) {
     const isBlankPreview = Boolean(cfsWorkspace.isFormatPreview || cfsWorkspace.contextMode === "COMPANY_PROFILE");
     const disAttr = isLocked ? "disabled" : "";
     const items = cfs.items || [];
-    const showPeriodCols = Boolean(cfs.has_period_comparison || cfs.prior_run_id);
+    const showPeriodCols = cfsWorkspace.contextMode !== "COMPANY_PROFILE" && Boolean(cfs.has_period_comparison || cfs.prior_run_id);
     const totalColCount = showPeriodCols ? 7 : 5;
     const priorLblShort = cfs.prior_run_period || "Prior";
     const curLblShort = (appStatus && appStatus.current_period) || "Current";
@@ -11604,19 +11604,19 @@ function _paintStep7CashFlowTable(containerEl) {
                 ondragover="cfsOnRowDragOver(event, '${escapeHtml(item.id)}')"
                 ondragleave="cfsOnRowDragLeave(event)"
                 ondrop="cfsOnRowDrop(event, '${escapeHtml(item.id)}')">
-                <td class="col-pinned-line-item py-1.5 px-3 bg-inherit" style="position: sticky; left: 0px; width: 310px; min-width: 310px; max-width: 310px; z-index: 20;">
+                <td class="col-pinned-line-item py-1.5 px-3 bg-inherit" style="position: sticky; left: 0px; width: 265px; min-width: 265px; max-width: 265px; z-index: 20;">
                     <div class="flex items-center gap-1.5 ${isChild ? 'cfs-tree-branch' : ''}">
                         ${actionControls}
                         ${titleInput}
                     </div>
                 </td>
-                <td class="py-1.5 px-2.5 w-[130px] min-w-[130px]">
+                <td class="py-1.5 px-2 w-[148px] min-w-[148px]">
                     ${renderSourceSelect(item, "ITEM", hasChildren)}
                 </td>
-                <td class="py-1.5 px-2.5 min-w-[300px]">
+                <td class="py-1.5 px-2 min-w-[285px]">
                     ${mappingCell}
                 </td>
-                <td class="py-1.5 px-2.5 w-[180px] min-w-[160px]">
+                <td class="py-1.5 px-2 w-[140px] min-w-[140px]">
                     <input id="cfs-rem-${escapeHtml(item.id)}" type="text" ${disAttr}
                         value="${escapeHtml(item.remarks || '')}"
                         placeholder="Remarks..."
@@ -11727,16 +11727,16 @@ function _paintStep7CashFlowTable(containerEl) {
             <td class="num-cell py-2.5 px-3 text-xs font-mono ${isBlankPreview ? 'text-slate-400 font-normal' : (netCf < 0 ? 'text-rose-700' : 'text-kpmg-blue')}">${isBlankPreview ? '&mdash;' : formatNum(netCf)}</td>
         </tr>
         <tr class="bg-white border-b border-slate-200">
-            <td class="col-pinned-line-item py-2 px-3 text-xs font-semibold text-kpmg-navy bg-white" style="position: sticky; left: 0px; width: 310px; min-width: 310px; max-width: 310px; z-index: 20;">
+            <td class="col-pinned-line-item py-2 px-3 text-xs font-semibold text-kpmg-navy bg-white" style="position: sticky; left: 0px; width: 265px; min-width: 265px; max-width: 265px; z-index: 20;">
                 Opening Cash &amp; Cash Equivalents
             </td>
-            <td class="py-1.5 px-2.5 w-[130px] min-w-[130px]">
+            <td class="py-1.5 px-2 w-[148px] min-w-[148px]">
                 ${renderSourceSelect(opening, "OPENING", false)}
             </td>
-            <td class="py-1.5 px-2.5 min-w-[300px]">
+            <td class="py-1.5 px-2 min-w-[285px]">
                 ${_cfsBuildMappingControlsHtml(opening, "OPENING", isLocked)}
             </td>
-            <td class="py-1.5 px-2.5 w-[180px] min-w-[160px]">
+            <td class="py-1.5 px-2 w-[140px] min-w-[140px]">
                 <input id="cfs-rem-OPENING" type="text" ${disAttr}
                     value="${escapeHtml(opening.remarks || '')}"
                     placeholder="Opening balance remarks..."
@@ -11774,10 +11774,10 @@ function _paintStep7CashFlowTable(containerEl) {
             <table class="fin-table">
                 <thead class="bg-slate-100 shadow-xs">
                     <tr>
-                        <th class="col-pinned-line-item text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200" style="position: sticky; left: 0px; top: 0px; width: 310px; min-width: 310px; max-width: 310px; z-index: 55;">Line Item</th>
-                        <th class="text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200 w-[130px] min-w-[130px]">Source</th>
-                        <th class="text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200 min-w-[340px]">Reference / Mapping</th>
-                        <th class="text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200 w-[180px] min-w-[160px]">Remarks</th>
+                        <th class="col-pinned-line-item text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200" style="position: sticky; left: 0px; top: 0px; width: 265px; min-width: 265px; max-width: 265px; z-index: 55;">Line Item</th>
+                        <th class="text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200 w-[148px] min-w-[148px]">Source</th>
+                        <th class="text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200 min-w-[285px]">Reference / Mapping</th>
+                        <th class="text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200 w-[140px] min-w-[140px]">Remarks</th>
                         ${periodHdrCols}
                         <th class="num-cell px-3 py-2 bg-slate-900 text-[#ACEAFF] font-bold min-w-[140px]">
                             <div>${showPeriodCols ? "Cash Flow" : "Amount"}</div>
