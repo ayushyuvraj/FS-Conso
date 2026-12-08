@@ -6,6 +6,18 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-08 17:19] Milestone: Run Comments Drawer Backdrop, Outside-Click Dismissal & Popover Layering Fix
+- **Branch**: `feature/profile-v2`
+- **Root Cause & Fix (`fs_conso/web/static/js/app.js`)**:
+  - `openRunCommentsDrawer()` previously lacked `#drawer-backdrop` activation and did not close `#audit-seal-floating-popover` or other drawers, while `closeAllDrawers()` omitted `#run-comments-drawer`, allowing clicks outside `#run-comments-drawer` on the Audit Ledger to click through to underlying `<tr>` elements and open `#telemetry-drawer` behind it.
+  - Updated `openRunCommentsDrawer()` to call `closeStep7Popovers()` and `closeAllDrawers()` and reveal `#drawer-backdrop`, updated `closeRunCommentsDrawer()` with `_hasAnyOpenRightDrawer()` to hide `#drawer-backdrop`, added `#run-comments-drawer` and `closeStep7Popovers()` into `closeAllDrawers()`, added `closeStep7Popovers()` + `closeAllDrawers()` into `openRunTelemetryDrawer()` and `openAuditLockModal()`, and bound `Escape` to `closeRunCommentsDrawer()` and `closeAuditLockModal()`.
+  - Also restored the `resizer.addEventListener("mousedown", ...)` block in `initTableColumnResizers()`.
+- **Contract Tests (`tests/test_finalize_lock.py`)**: Extended `test_ui_unification_morph_and_finalize_lock_contracts` to assert `openRunCommentsDrawer` and `closeAllDrawers` manage `#drawer-backdrop`, `#run-comments-drawer`, and `closeStep7Popovers`.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js`: Passed (exit code 0, post-final edit).
+  - `python -m pytest tests/test_finalize_lock.py tests/test_audit_lock_and_period_cash_flow.py -v`: **5 passed** in 8.63s (post-final edit).
+  - Live Chrome E2E (`http://127.0.0.1:8000/`): Verified Audit Seal popover auto-dismisses when opening Comments, `#drawer-backdrop` intercepts outside clicks on both Audit Ledger rows and Step 7 without opening `#telemetry-drawer`, `Escape` closes `#run-comments-drawer` cleanly, and zero application JS console errors occur.
+
 ### [2026-12-08 17:06] Milestone: Step 7 Persistent Statement Toolbar, Ghost Unification & 3-State Audit Lock
 - **Branch**: `feature/profile-v2`
 - **Changes**:

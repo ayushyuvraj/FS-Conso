@@ -1350,6 +1350,8 @@ function initToolbarDropdowns() {
             closeSortDropdown();
             closeFilterDropdown();
             closeStep7Popovers();
+            closeRunCommentsDrawer();
+            closeAuditLockModal();
         }
     });
 }
@@ -9160,6 +9162,8 @@ async function triggerViewRun(runId) {
 
 async function openRunTelemetryDrawer(runId, event) {
     if (event && event.stopPropagation) event.stopPropagation();
+    closeStep7Popovers();
+    closeAllDrawers();
     const drawer = document.getElementById("telemetry-drawer");
     const backdrop = document.getElementById("drawer-backdrop");
     const container = document.getElementById("telemetry-drawer-content");
@@ -9508,16 +9512,28 @@ function toggleSettingsDrawer(forceOpen = false) {
     }
 }
 
+function _hasAnyOpenRightDrawer() {
+    const ids = ["settings-drawer", "hitl-drawer", "telemetry-drawer", "company-disclosures-drawer", "run-comments-drawer"];
+    return ids.some(id => {
+        const d = document.getElementById(id);
+        return d && !d.classList.contains("translate-x-full");
+    });
+}
+
 function closeAllDrawers() {
     const sDrawer = document.getElementById("settings-drawer");
     const hDrawer = document.getElementById("hitl-drawer");
     const tDrawer = document.getElementById("telemetry-drawer");
     const dDrawer = document.getElementById("company-disclosures-drawer");
+    const cDrawer = document.getElementById("run-comments-drawer");
     const backdrop = document.getElementById("drawer-backdrop");
     if (sDrawer) sDrawer.classList.add("translate-x-full");
     if (hDrawer) hDrawer.classList.add("translate-x-full");
     if (tDrawer) tDrawer.classList.add("translate-x-full");
     if (dDrawer) dDrawer.classList.add("translate-x-full");
+    if (cDrawer) cDrawer.classList.add("translate-x-full");
+    activeCommentsRunId = null;
+    if (typeof closeStep7Popovers === "function") closeStep7Popovers();
     if (backdrop) backdrop.classList.add("hidden");
 }
 
@@ -13284,6 +13300,8 @@ let activeCommentsRunId = null;
 function openAuditLockModal(runId, runName) {
     const modal = document.getElementById("modal-audit-lock");
     if (!modal || !runId) return;
+    if (typeof closeStep7Popovers === "function") closeStep7Popovers();
+    if (typeof closeAllDrawers === "function") closeAllDrawers();
     activeAuditLockRunId = runId;
     const lbl = document.getElementById("audit-lock-run-label");
     const aud = document.getElementById("audit-lock-auditor-input");
@@ -13350,10 +13368,14 @@ async function submitAuditLockRun() {
 
 async function openRunCommentsDrawer(runId) {
     if (!runId) return;
-    activeCommentsRunId = runId;
     const drawer = document.getElementById("run-comments-drawer");
+    const backdrop = document.getElementById("drawer-backdrop");
     const listEl = document.getElementById("run-comments-list");
     if (!drawer || !listEl) return;
+    if (typeof closeStep7Popovers === "function") closeStep7Popovers();
+    if (typeof closeAllDrawers === "function") closeAllDrawers();
+    activeCommentsRunId = runId;
+    if (backdrop) backdrop.classList.remove("hidden");
     drawer.classList.remove("translate-x-full");
     listEl.innerHTML = `<div class="text-xs text-slate-500 p-4 text-center">Loading comments...</div>`;
     try {
@@ -13368,8 +13390,12 @@ async function openRunCommentsDrawer(runId) {
 
 function closeRunCommentsDrawer() {
     const drawer = document.getElementById("run-comments-drawer");
+    const backdrop = document.getElementById("drawer-backdrop");
     if (drawer) drawer.classList.add("translate-x-full");
     activeCommentsRunId = null;
+    if (backdrop && !_hasAnyOpenRightDrawer()) {
+        backdrop.classList.add("hidden");
+    }
 }
 
 function _renderRunCommentsDrawerPayload(data) {

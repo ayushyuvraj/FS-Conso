@@ -165,3 +165,12 @@ def test_ui_unification_morph_and_finalize_lock_contracts():
     assert js.count("_buildCommentsGhostBtnHtml(") >= 3
     assert js.count("_buildAuditLockGhostBtnHtml(") >= 3
     assert 'id="btn-finish-pipeline"' in js
+
+    # Comments drawer shares backdrop & mutual exclusion across drawers/popovers
+    comments_open_fn = js.split("async function openRunCommentsDrawer(runId)")[1].split("function closeRunCommentsDrawer()")[0]
+    assert "closeStep7Popovers" in comments_open_fn
+    assert "closeAllDrawers" in comments_open_fn
+    assert "drawer-backdrop" in comments_open_fn
+    close_all_fn = js.split("function closeAllDrawers()")[1].split("function updateThresholdDisplay(")[0]
+    assert "run-comments-drawer" in close_all_fn
+    assert "closeStep7Popovers" in close_all_fn
