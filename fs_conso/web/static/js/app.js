@@ -7504,9 +7504,9 @@ function toggleEntityCollapse() {
 // ============================================================================
 let statementsData = null;
 let cashFlowData = null;
-let currentStatementTab = 'BS'; // 'BS' | 'PL' | 'CFS'
+let currentStatementTab = 'BS'; // 'BS' | 'PL' | 'CFS' | 'SOCIE'
 let step7NotesStatusMap = {};
-const STATEMENT_TAB_INDEX = { BS: 0, PL: 1, CFS: 2 };
+const STATEMENT_TAB_INDEX = { BS: 0, PL: 1, CFS: 2, SOCIE: 3 };
 let step7ShellSig = null;
 let lastStatementTabIndex = 0;
 let _auditSealMetaRegistry = {};
@@ -7782,6 +7782,7 @@ async function renderStep7(el, renderOpts = {}) {
     const isBS = currentStatementTab === 'BS';
     const isPL = currentStatementTab === 'PL';
     const isCFS = currentStatementTab === 'CFS';
+    const isSOCIE = currentStatementTab === 'SOCIE';
     const isFinalized = isRunFinalized();
     const isAuditLocked = isRunAuditLocked();
     const isPreview = Boolean(statementsData.is_format_preview);
@@ -7903,6 +7904,9 @@ async function renderStep7(el, renderOpts = {}) {
                         <button type="button" data-stmt-tab="CFS" onclick="switchStatementTab('CFS')" class="px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile">
                             Cash Flow Statement
                         </button>
+                        <button type="button" data-stmt-tab="SOCIE" onclick="switchStatementTab('SOCIE')" class="px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile">
+                            Statement of Changes in Equity
+                        </button>
                     </div>
                     <div class="flex items-center space-x-1.5 shrink-0">
                         <div id="step7-contextual-slot" class="flex items-center space-x-1.5" data-ctx-mode="NONE"></div>
@@ -7963,6 +7967,25 @@ async function renderStep7(el, renderOpts = {}) {
                 </div>
             `;
             await renderStep7CashFlow(document.getElementById("step7-cfs-container"));
+        }
+        return;
+    }
+
+    if (isSOCIE) {
+        if (ctxSlot && ctxSlot.dataset.ctxMode !== "SOCIE_TOOLS") {
+            ctxSlot.innerHTML = typeof _buildSocieToolbarSlotHtml === "function" ? _buildSocieToolbarSlotHtml() : "";
+            ctxSlot.dataset.ctxMode = "SOCIE_TOOLS";
+        }
+        if (ctxDivider) ctxDivider.classList.remove("hidden");
+        if (bodyEl) {
+            bodyEl.innerHTML = `
+                <div id="step7-socie-container" class="w-full">
+                    <div class="p-10 text-center text-xs text-slate-500 bg-white border border-kpmg-border rounded-lg">Loading Consolidated Statement of Changes in Equity...</div>
+                </div>
+            `;
+            if (typeof renderStep7Socie === "function") {
+                await renderStep7Socie(document.getElementById("step7-socie-container"));
+            }
         }
         return;
     }
@@ -13627,7 +13650,7 @@ function switchCompanyStatementFormatTab(tab) {
     const bodyEl = document.getElementById("company-stmt-formats-body");
     const badgeEl = document.getElementById("company-stmt-cfs-save-badge");
 
-    ["BS", "PL", "CFS"].forEach(t => {
+    ["BS", "PL", "CFS", "SOCIE"].forEach(t => {
         const btn = document.getElementById(`btn-comp-stmt-tab-${t}`);
         if (!btn) return;
         if (t === companyStmtFormatsState.activeTab) {
@@ -13662,6 +13685,13 @@ function switchCompanyStatementFormatTab(tab) {
             data.company_id,
             "COMPANY_PROFILE"
         );
+        return;
+    }
+
+    if (companyStmtFormatsState.activeTab === "SOCIE") {
+        if (typeof renderCompanySocieFormatTab === "function") {
+            renderCompanySocieFormatTab(bodyEl, data);
+        }
         return;
     }
 
@@ -13700,6 +13730,10 @@ function closeCompanyStatementFormatsModal() {
     cfsWorkspace.contextMode = "RUN";
     cfsWorkspace.containerId = "step7-cfs-container";
     cfsWorkspace.saveBadgeId = "cfs-autosave-indicator";
+    if (typeof socieWorkspace !== "undefined") {
+        socieWorkspace.contextMode = "RUN";
+        socieWorkspace.containerId = "step7-socie-container";
+    }
 
     if (typeof fetchCompanies === "function") {
         fetchCompanies();

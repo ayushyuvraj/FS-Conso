@@ -1394,6 +1394,133 @@ body.modal-resizing * {
     }
 }
 
+/* ============================================================================
+ * STEP 7: STATEMENT OF CHANGES IN EQUITY (SOCIE) & CHECKS ENGINE
+ * ============================================================================ */
+
+.socie-grid-table {
+    border-collapse: separate;
+    border-spacing: 0;
+    width: max-content;
+    min-width: 100%;
+    font-size: 12px;
+}
+
+.socie-grid-table th.socie-col-addr {
+    position: sticky;
+    top: 0;
+    z-index: 15;
+    background: #F1F5F9;
+    color: #475569;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    text-align: center;
+    padding: 4px 6px;
+    border-bottom: 1px solid #CBD5E1;
+    border-right: 1px solid #E2E8F0;
+    user-select: none;
+}
+
+.socie-grid-table td.socie-row-addr {
+    position: sticky;
+    left: 0;
+    z-index: 10;
+    width: 36px;
+    min-width: 36px;
+    background: #F8FAFC;
+    color: #64748B;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    text-align: center;
+    border-right: 1px solid #CBD5E1;
+    border-bottom: 1px solid #E2E8F0;
+    user-select: none;
+}
+
+.socie-grid-table td.socie-cell {
+    position: relative;
+    padding: 5px 8px;
+    border-right: 1px solid #E2E8F0;
+    border-bottom: 1px solid #E2E8F0;
+    font-variant-numeric: tabular-nums;
+    transition: background-color 0.14s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+    cursor: cell;
+    max-width: 320px;
+}
+
+.socie-grid-table td.socie-cell.is-header {
+    background-color: #00338D;
+    color: #FFFFFF;
+    font-weight: 700;
+    border-color: rgba(255, 255, 255, 0.16);
+}
+
+.socie-grid-table td.socie-cell.is-total {
+    background-color: #EFF6FF;
+    color: #001D48;
+    font-weight: 700;
+    border-bottom: 2px solid #001D48;
+}
+
+.socie-grid-table td.socie-cell.is-selected {
+    box-shadow: inset 0 0 0 2px #0091DA !important;
+    z-index: 5;
+}
+
+.socie-grid-table td.socie-cell.socie-cell-linked::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    width: 6px;
+    height: 6px;
+    border-radius: 9999px;
+    background-color: #0091DA;
+    pointer-events: none;
+}
+
+.socie-grid-table td.socie-cell.socie-cell-check-fail {
+    background-color: #FEE2E2 !important;
+    color: #991B1B !important;
+    box-shadow: inset 0 0 0 1.5px #DC2626 !important;
+}
+
+.socie-grid-table td.socie-cell.socie-cell-check-fail.is-selected {
+    box-shadow: inset 0 0 0 2px #DC2626 !important;
+}
+
+.socie-grid-table td.socie-cell.socie-cell-check-pass::before {
+    content: "";
+    position: absolute;
+    bottom: 2px;
+    right: 2px;
+    width: 5px;
+    height: 5px;
+    border-radius: 9999px;
+    background-color: #0D9488;
+    pointer-events: none;
+}
+
+.socie-check-badge-btn {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    z-index: 6;
+    font-family: var(--font-mono);
+    font-size: 9px;
+    font-weight: 800;
+    line-height: 1;
+    padding: 1px 4px;
+    border-radius: 4px;
+    background-color: #DC2626;
+    color: #FFFFFF;
+    cursor: pointer;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
+}
+
+
 
 
 

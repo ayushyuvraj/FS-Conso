@@ -12,6 +12,7 @@ import json
 import math
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -54,6 +55,23 @@ from fs_conso.models.cash_flow import (
     CashFlowStatementState,
     NonTBWorkbook,
 )
+from fs_conso.core.equity_changes_engine import (
+    compute_equity_changes_statement,
+    evaluate_socie_expression,
+    is_safe_socie_formula,
+)
+from fs_conso.core.equity_changes_template_manager import equity_changes_template_manager
+from fs_conso.core.statement_checks_engine import evaluate_statement_checks
+from fs_conso.models.equity_changes import (
+    EquityChangesState,
+    SocieCell,
+    SocieCellLink,
+    SociePartData,
+    SociePartId,
+    default_part_a,
+    default_part_b,
+)
+from fs_conso.models.statement_checks import StatementCheckRule
 from fs_conso.core.step_registry import step_registry
 from fs_conso.core.translator import FXTranslationEngine
 from fs_conso.core.validator import TBValidator
@@ -888,8 +906,19 @@ async def get_run_telemetry_details(run_id: str, company_id: Optional[str] = Non
     # Active model from run state or config fallback
     active_model = state_dict.get("active_model") or getattr(config, "gemini_model", None) or "gemini-1.5-flash"
 
-    # Index traces by node_id
+    # Index traces by node_id (and keep list of Step 7 sub-traces for Code-vs-Agent telemetry)
     traces_by_node = {t.get("node_id"): t for t in raw_traces if isinstance(t, dict) and t.get("node_id")}
+    step7_sub_traces = [
+        t for t in raw_traces
+        if isinstance(t, dict) and t.get("node_id") in (
+            "socie_ingestor_code",
+            "socie_ingestor_agent",
+            "socie_evaluator",
+            "socie_checks_engine",
+            "note_ingestor",
+            "cash_flow_non_tb_analyzer",
+        )
+    ]
 
     # Self-healing synthesis: Only synthesize mapper trace if Step 2 actually ran (mapping_decisions or step 2 completed)
     mapping_decisions = state_dict.get("mapping_decisions") or []
@@ -936,7 +965,15 @@ async def get_run_telemetry_details(run_id: str, company_id: Optional[str] = Non
 
     for step in step_registry.get_all_steps():
         trace = traces_by_node.get(step.node_id) or {}
-        tok = trace.get("token_usage") or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        tok = dict(trace.get("token_usage") or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0})
+        exec_ms = float(trace.get("execution_time_ms", 0.0) or 0.0)
+        if step.step_id == "statements" and step7_sub_traces:
+            for st_t in step7_sub_traces:
+                st_tok = st_t.get("token_usage") or {}
+                tok["prompt_tokens"] = tok.get("prompt_tokens", 0) + int(st_tok.get("prompt_tokens", 0) or 0)
+                tok["completion_tokens"] = tok.get("completion_tokens", 0) + int(st_tok.get("completion_tokens", 0) or 0)
+                tok["total_tokens"] = tok.get("total_tokens", 0) + int(st_tok.get("total_tokens", 0) or 0)
+                exec_ms += float(st_t.get("execution_time_ms", 0.0) or 0.0)
         prompt_t = tok.get("prompt_tokens", 0)
         comp_t = tok.get("completion_tokens", 0)
         total_prompt += prompt_t
@@ -1001,6 +1038,22 @@ async def get_run_telemetry_details(run_id: str, company_id: Optional[str] = Non
         elif step.step_id == "statements":
             deterministic_items.append("Generated structured IND AS Balance Sheet and Statement of Profit and Loss.")
             deterministic_items.append("Generated Excel workbook with 100% dynamic cell formulas linking raw TBs -> translated -> eliminations -> consolidated.")
+            for st_t in step7_sub_traces:
+                nid = st_t.get("node_id")
+                det = st_t.get("details") or ""
+                st_tok = st_t.get("token_usage") or {}
+                t_tot = int(st_tok.get("total_tokens", 0) or 0)
+                if nid in ("socie_ingestor_code", "socie_evaluator", "socie_checks_engine"):
+                    if det:
+                        deterministic_items.append(f"[Code] {det}")
+                elif nid == "socie_ingestor_agent":
+                    if det:
+                        llm_items.append(f"[AI Agent · {t_tot:,} tokens] {det}")
+                elif nid in ("note_ingestor", "cash_flow_non_tb_analyzer"):
+                    if t_tot > 0:
+                        llm_items.append(f"[AI Agent · {t_tot:,} tokens] {det or st_t.get('agent_role')}")
+                    elif det:
+                        deterministic_items.append(f"[Code] {det}")
 
         status = trace.get("status") or ("SUCCESS" if step.step_number in rec.get("completed_steps", []) else "PENDING")
 
@@ -1010,7 +1063,7 @@ async def get_run_telemetry_details(run_id: str, company_id: Optional[str] = Non
             "name": step.name,
             "agent_role": step.agent_role,
             "status": status,
-            "execution_time_ms": trace.get("execution_time_ms", 0.0),
+            "execution_time_ms": round(exec_ms, 2),
             "token_usage": tok,
             "cost": cost_info,
             "cost_usd_formatted": cost_info.get("cost_usd_formatted", "$0.00"),
@@ -3292,6 +3345,7 @@ async def export_excel():
             )
             merged_disclosures = _collect_merged_disclosures(session.state)
             cf_payload = _resolve_cash_flow_for_export(session.state)
+            socie_payload = _resolve_equity_changes_for_export(session.state)
             writer.write_workbook(
                 output_path=excel_path,
                 raw_tbs=session.state.raw_tbs,
@@ -3302,6 +3356,7 @@ async def export_excel():
                 note_disclosures=merged_disclosures,
                 cash_flow_statement=cf_payload,
                 non_tb_workbooks=getattr(session.state, "non_tb_workbooks", None),
+                equity_changes_statement=socie_payload,
             )
         except Exception:
             if not excel_path.exists():
@@ -4097,6 +4152,7 @@ def _load_prior_baseline_data(
         "prior_bs_data": None,
         "prior_pl_data": None,
         "prior_cf_state": None,
+        "prior_socie_state": None,
         "prior_run_id": None,
         "prior_run_name": None,
         "prior_run_period": None,
@@ -4155,6 +4211,11 @@ def _load_prior_baseline_data(
         "prior_bs_data": p_bs,
         "prior_pl_data": p_pl,
         "prior_cf_state": p_cf_state,
+        "prior_socie_state": (
+            EquityChangesState(**(st_dict.get("equity_changes_statement") or {}))
+            if (st_dict.get("equity_changes_statement") or {}).get("initialized")
+            else None
+        ),
         "prior_run_id": rec.get("run_id", pid),
         "prior_run_name": rec.get("run_name", pid),
         "prior_run_period": rec.get("run_date") or st_dict.get("period") or "",
@@ -4590,6 +4651,29 @@ def _build_company_statement_formats_payload(company_id: str) -> Dict[str, Any]:
             "status": "TEMPLATE_ATTACHED" if (d and d.rows) else "UNCONFIGURED",
         }
 
+    socie_tpl = equity_changes_template_manager.get_template(prof.company_id)
+    socie_state = (
+        EquityChangesState(
+            part_a=socie_tpl.part_a.model_copy(deep=True),
+            part_b=socie_tpl.part_b.model_copy(deep=True),
+            checks=[c.model_copy(deep=True) for c in (socie_tpl.checks or [])],
+            initialized=True,
+            loaded_from_template=True,
+            updated_at=socie_tpl.updated_at,
+        )
+        if socie_tpl
+        else EquityChangesState(initialized=True)
+    )
+    computed_socie = compute_equity_changes_statement(
+        socie_state=socie_state,
+        bs_data=None,
+        pl_data=None,
+        cf_state=None,
+        workbooks={},
+        note_grids=note_grids,
+        run_denomination="units",
+    )
+
     return {
         "success": True,
         "company_id": prof.company_id,
@@ -4600,11 +4684,14 @@ def _build_company_statement_formats_payload(company_id: str) -> Dict[str, Any]:
         "balance_sheet": coa_formats["balance_sheet"],
         "profit_and_loss": coa_formats["profit_and_loss"],
         "cash_flow": computed_cf.model_dump(mode="json"),
+        "equity_changes": computed_socie.model_dump(mode="json"),
         "bs_items": bs_items,
         "pl_items": pl_items,
         "notes_status": notes_status,
         "has_cash_flow_template": tpl is not None,
         "cash_flow_updated_at": tpl.updated_at if tpl else None,
+        "has_socie_template": socie_tpl is not None,
+        "socie_updated_at": socie_tpl.updated_at if socie_tpl else None,
     }
 
 
@@ -4802,3 +4889,1066 @@ async def evaluate_cash_flow_formula(req: EvaluateCashFlowFormulaRequest):
         "source_denomination": src_denom,
         "run_denomination": run_denom,
     }
+
+
+# ---------------------------------------------------------------------------
+# Step 7 Consolidated Statement of Changes in Equity (SOCIE) & Checks Endpoints
+# ---------------------------------------------------------------------------
+
+_socie_upload_cache: Dict[str, Dict[str, Any]] = {}
+
+
+def _normalize_socie_part_id(part_id: str) -> SociePartId:
+    p = (part_id or "").strip().upper()
+    if p in ("PART_A", "EQUITY_CAPITAL", "A"):
+        return "PART_A"
+    if p in ("PART_B", "OTHER_EQUITY", "B"):
+        return "PART_B"
+    raise HTTPException(status_code=400, detail=f"Invalid SOCIE part '{part_id}'. Expected PART_A or PART_B.")
+
+
+def _parse_socie_grid_payload(rows_raw: List[List[Dict[str, Any]]], merges_raw: List[Dict[str, int]]):
+    from fs_conso.core.note_ingestor import _looks_like_year_or_header_number, _parse_numeric_string
+
+    rows: List[List[SocieCell]] = []
+    for r in (rows_raw or [])[:250]:
+        row_cells: List[SocieCell] = []
+        for c in (r or [])[:35]:
+            val = c.get("value")
+            is_hdr = bool(c.get("is_header", False))
+            is_tot = bool(c.get("is_total", False))
+            is_bold = bool(c.get("bold", False))
+            align = c.get("align") if c.get("align") in ("left", "center", "right") else "left"
+            nfmt = c.get("number_format") or "#,##0.00"
+            raw_link = c.get("link")
+            parsed_link: Optional[SocieCellLink] = None
+            if isinstance(raw_link, dict) and raw_link.get("source_type"):
+                try:
+                    parsed_link = SocieCellLink(**raw_link)
+                except Exception:
+                    parsed_link = None
+
+            if isinstance(val, str):
+                s = val.strip()
+                if s == "" and parsed_link is None:
+                    row_cells.append(SocieCell(
+                        value=None, data_type="blank",
+                        is_header=is_hdr, is_total=is_tot, bold=is_bold, align=align,
+                    ))
+                    continue
+                if s.startswith("=") or parsed_link is not None:
+                    if s.startswith("=") and not is_safe_socie_formula(s):
+                        row_cells.append(SocieCell(
+                            value=f"'{s}", data_type="text",
+                            is_header=is_hdr, is_total=is_tot, bold=is_bold, align="left",
+                        ))
+                    else:
+                        row_cells.append(SocieCell(
+                            value=s or None, data_type="formula", number_format=nfmt,
+                            is_header=is_hdr, is_total=is_tot, bold=is_bold, align="right",
+                            link=parsed_link,
+                        ))
+                    continue
+                num = None if (is_hdr or _looks_like_year_or_header_number(s)) else _parse_numeric_string(s)
+                if num is not None:
+                    row_cells.append(SocieCell(
+                        value=num, computed_value=num, data_type="number", number_format=nfmt,
+                        is_header=is_hdr, is_total=is_tot, bold=is_bold, align="right",
+                    ))
+                else:
+                    row_cells.append(SocieCell(
+                        value=s, data_type="text",
+                        is_header=is_hdr, is_total=is_tot, bold=is_bold, align=align,
+                    ))
+            elif isinstance(val, (int, float)) and not isinstance(val, bool):
+                row_cells.append(SocieCell(
+                    value=float(val), computed_value=float(val), data_type="number", number_format=nfmt,
+                    is_header=is_hdr, is_total=is_tot, bold=is_bold, align="right",
+                    link=parsed_link,
+                ))
+            else:
+                row_cells.append(SocieCell(
+                    value=None, data_type="formula" if parsed_link else "blank",
+                    is_header=is_hdr, is_total=is_tot, bold=is_bold,
+                    align="right" if parsed_link else align,
+                    link=parsed_link,
+                ))
+        rows.append(row_cells)
+
+    merges: List[MergedRange] = []
+    max_r = max(len(rows) - 1, 0)
+    max_c = max(max((len(r) for r in rows), default=1) - 1, 0)
+    for m in (merges_raw or []):
+        try:
+            sr = max(0, int(m["start_row"]))
+            sc = max(0, int(m["start_col"]))
+            er = min(max_r, int(m["end_row"]))
+            ec = min(max_c, int(m["end_col"]))
+            if (er > sr or ec > sc) and sr <= er and sc <= ec:
+                merges.append(MergedRange(start_row=sr, start_col=sc, end_row=er, end_col=ec))
+        except Exception:
+            continue
+    return rows, merges
+
+
+def _socie_template_uses_period_rules(socie_state: EquityChangesState) -> bool:
+    for part in (socie_state.part_a, socie_state.part_b):
+        for r in (part.rows or []):
+            for c in r:
+                if c.link and (c.link.period_comparison or "CURRENT") != "CURRENT":
+                    return True
+                if c.link and c.link.source_type == "PERIOD_FORMULA":
+                    return True
+                if isinstance(c.value, str) and "PREV[" in c.value.upper():
+                    return True
+    for chk in (socie_state.checks or []):
+        if chk.reference_type == "PRIOR_BASELINE" or (chk.reference_formula and "PREV[" in chk.reference_formula.upper()):
+            return True
+    return False
+
+
+def _ensure_equity_changes_initialized(state: Optional[ConsolidationState], persist: bool = True) -> bool:
+    """Auto-instantiates the company's saved SOCIE format into an uninitialized non-finalized run."""
+    if not state:
+        return False
+    raw_socie = getattr(state, "equity_changes_statement", None) or {}
+    if raw_socie.get("initialized") or (raw_socie.get("part_a") or {}).get("rows") or (raw_socie.get("part_b") or {}).get("rows"):
+        return False
+    if getattr(state, "is_finalized", False) or getattr(state, "is_audit_locked", False):
+        return False
+
+    tpl_state = equity_changes_template_manager.instantiate_run_state(state.company_id)
+    if not tpl_state:
+        return False
+
+    if not tpl_state.prior_run_id and _socie_template_uses_period_rules(tpl_state):
+        locked_baselines = _list_company_baseline_runs(
+            state.company_id,
+            exclude_run_id=session.active_run_id,
+            include_non_sealed=False,
+        )
+        if locked_baselines:
+            tpl_state.prior_run_id = locked_baselines[0]["run_id"]
+            tpl_state.prior_run_name = locked_baselines[0]["run_name"]
+            tpl_state.prior_run_period = locked_baselines[0]["run_date"]
+            tpl_state.prior_run_locked = True
+
+    state.equity_changes_statement = tpl_state.model_dump(mode="json")
+    if persist and session.active_run_id:
+        run_manager.save_run_state(state.company_id, session.active_run_id, state)
+    return True
+
+
+def _resolve_equity_changes_for_export(state: ConsolidationState) -> Optional[Dict[str, Any]]:
+    """Resolves SOCIE state for Excel export if initialized on the run or Company Profile."""
+    raw_socie = getattr(state, "equity_changes_statement", None) or {}
+    if not raw_socie.get("initialized") and not (raw_socie.get("part_a") or {}).get("rows") and not (raw_socie.get("part_b") or {}).get("rows"):
+        tpl_state = equity_changes_template_manager.instantiate_run_state(state.company_id)
+        if not tpl_state or (not tpl_state.part_a.rows and not tpl_state.part_b.rows):
+            return None
+        socie_state = tpl_state
+    else:
+        socie_state = EquityChangesState(**raw_socie)
+        if not socie_state.part_a.rows and not socie_state.part_b.rows:
+            return None
+
+    bs_data = FinancialStatementBuilder.build_balance_sheet(state.consolidated_tb)
+    pl_data = FinancialStatementBuilder.build_profit_and_loss(state.consolidated_tb)
+    cf_payload = _resolve_cash_flow_for_export(state)
+    cf_state = CashFlowStatementState(**cf_payload) if cf_payload else None
+    workbooks = _parse_workbooks_map(state)
+    note_grids = _collect_note_grids_map(state.company_id, state)
+    run_denom = getattr(state, "denomination", "units") or "units"
+
+    prior_ctx = _load_prior_baseline_data(state.company_id, socie_state.prior_run_id)
+    computed = compute_equity_changes_statement(
+        socie_state=socie_state,
+        bs_data=bs_data,
+        pl_data=pl_data,
+        cf_state=cf_state,
+        workbooks=workbooks,
+        note_grids=note_grids,
+        run_denomination=run_denom,
+        prev_bs_data=prior_ctx["prior_bs_data"],
+        prev_pl_data=prior_ctx["prior_pl_data"],
+        prev_cf_state=prior_ctx["prior_cf_state"],
+        prev_socie_state=prior_ctx.get("prior_socie_state"),
+    )
+    return computed.model_dump(mode="json")
+
+
+def _build_socie_payload(
+    state: Optional[ConsolidationState],
+    auto_hydrated_now: bool = False,
+    auto_saved_company_template: bool = False,
+) -> Dict[str, Any]:
+    comp_id = (state.company_id if state else None) or session.active_company_id
+    if not state and not comp_id:
+        return {"success": False, "message": "No active company or run selected."}
+
+    is_preview = not (state and state.consolidated_tb)
+    entities: List[str] = []
+    if not is_preview:
+        bs_data = FinancialStatementBuilder.build_balance_sheet(state.consolidated_tb)
+        pl_data = FinancialStatementBuilder.build_profit_and_loss(state.consolidated_tb)
+        bs_items = _extract_live_statement_selector_items(bs_data)
+        pl_items = _extract_live_statement_selector_items(pl_data)
+        entities = list(getattr(state.consolidated_tb, "entity_codes", []) or [])
+    else:
+        bs_data = None
+        pl_data = None
+        coa = _resolve_company_coa(comp_id)
+        coa_formats = FinancialStatementBuilder.build_coa_statement_formats(coa)
+        bs_items = _extract_coa_selector_items(coa_formats["balance_sheet"], "BS")
+        pl_items = _extract_coa_selector_items(coa_formats["profit_and_loss"], "PL")
+
+    workbooks = _parse_workbooks_map(state)
+    note_grids = _collect_note_grids_map(comp_id, state)
+    run_denom = (getattr(state, "denomination", "units") if state else "units") or "units"
+
+    raw_cf = (getattr(state, "cash_flow_statement", None) or {}) if state else {}
+    cf_state = CashFlowStatementState(**raw_cf) if raw_cf else None
+
+    raw_socie = (getattr(state, "equity_changes_statement", None) or {}) if state else {}
+    if raw_socie:
+        socie_state = EquityChangesState(**raw_socie)
+    elif not state:
+        socie_state = equity_changes_template_manager.instantiate_run_state(comp_id) or EquityChangesState()
+    else:
+        socie_state = EquityChangesState()
+
+    prior_ctx = _load_prior_baseline_data(comp_id, socie_state.prior_run_id)
+    if prior_ctx["prior_run_id"]:
+        socie_state.prior_run_name = prior_ctx["prior_run_name"]
+        socie_state.prior_run_period = prior_ctx["prior_run_period"]
+        socie_state.prior_run_locked = prior_ctx["prior_run_locked"]
+
+    computed_socie = compute_equity_changes_statement(
+        socie_state=socie_state,
+        bs_data=bs_data,
+        pl_data=pl_data,
+        cf_state=cf_state,
+        workbooks=workbooks,
+        note_grids=note_grids,
+        run_denomination=run_denom,
+        prev_bs_data=prior_ctx["prior_bs_data"],
+        prev_pl_data=prior_ctx["prior_pl_data"],
+        prev_cf_state=prior_ctx["prior_cf_state"],
+        prev_socie_state=prior_ctx.get("prior_socie_state"),
+    )
+
+    company_tpl = equity_changes_template_manager.get_template(comp_id)
+    baseline_runs = _list_company_baseline_runs(
+        comp_id,
+        exclude_run_id=session.active_run_id,
+        include_non_sealed=True,
+    )
+    wb_summaries = [
+        {
+            "workbook_id": wb.workbook_id,
+            "filename": wb.filename,
+            "uploaded_at": wb.uploaded_at,
+            "sheet_names": wb.sheet_names,
+        }
+        for wb in workbooks.values()
+    ]
+    notes_catalog = FinancialStatementBuilder.get_note_catalog()
+    cfs_items = [
+        {"tag": "CFO_TOTAL", "title": "Net Cash from Operating Activities (CFO)"},
+        {"tag": "CFI_TOTAL", "title": "Net Cash from Investing Activities (CFI)"},
+        {"tag": "CFF_TOTAL", "title": "Net Cash from Financing Activities (CFF)"},
+        {"tag": "NET_CASH_FLOW", "title": "Net Increase / (Decrease) in Cash"},
+        {"tag": "OPENING_CASH", "title": "Opening Cash & Cash Equivalents"},
+        {"tag": "CLOSING_CASH", "title": "Closing Cash & Cash Equivalents"},
+    ]
+
+    run_key = session.active_run_id or comp_id
+    return {
+        "success": True,
+        "is_format_preview": is_preview,
+        "equity_changes": computed_socie.model_dump(mode="json"),
+        "bs_items": bs_items,
+        "pl_items": pl_items,
+        "cfs_items": cfs_items,
+        "notes_catalog": notes_catalog,
+        "entities": entities,
+        "prior_bs_items": prior_ctx["prior_bs_items"],
+        "prior_pl_items": prior_ctx["prior_pl_items"],
+        "prior_run_error": prior_ctx["error"],
+        "baseline_runs": baseline_runs,
+        "workbooks": wb_summaries,
+        "run_denomination": normalize_denomination(run_denom),
+        "is_finalized": bool(getattr(state, "is_finalized", False)) if state else False,
+        "is_audit_locked": bool(getattr(state, "is_audit_locked", False)) if state else False,
+        "has_company_template": company_tpl is not None,
+        "company_template_updated_at": company_tpl.updated_at if company_tpl else None,
+        "has_cached_upload": {
+            "PART_A": f"{run_key}:PART_A" in _socie_upload_cache,
+            "PART_B": f"{run_key}:PART_B" in _socie_upload_cache,
+        },
+        "auto_hydrated_now": auto_hydrated_now,
+        "auto_saved_company_template": auto_saved_company_template,
+    }
+
+
+class SaveSociePartPayload(BaseModel):
+    rows: List[List[Dict[str, Any]]] = []
+    merges: List[Dict[str, int]] = []
+    col_widths: List[int] = []
+    source_type: str = "MANUAL"
+    source_filename: Optional[str] = None
+    extraction_method: str = "MANUAL"
+    rerouted_to_agent: bool = False
+    quality_gate_reasons: List[str] = []
+    copied_from: Optional[str] = None
+
+
+class SaveSocieRequest(BaseModel):
+    part_a: SaveSociePartPayload
+    part_b: SaveSociePartPayload
+    prior_run_id: Optional[str] = None
+    checks: List[Dict[str, Any]] = []
+    save_as_company_template: bool = True
+
+
+class CopySociePartRequest(BaseModel):
+    source_company_id: str
+    source_part_id: str
+    include_values: bool = False
+
+
+class EvaluateSocieChecksRequest(BaseModel):
+    part_a: Optional[SaveSociePartPayload] = None
+    part_b: Optional[SaveSociePartPayload] = None
+    prior_run_id: Optional[str] = None
+    checks: List[Dict[str, Any]] = []
+
+
+class EvaluateSocieExpressionRequest(BaseModel):
+    formula: str
+    active_part: str = "PART_A"
+    prior_run_id: Optional[str] = None
+    part_a: Optional[SaveSociePartPayload] = None
+    part_b: Optional[SaveSociePartPayload] = None
+
+
+@app.get("/api/step7/equity-changes")
+async def get_step7_equity_changes():
+    """Returns evaluated SOCIE (Part A & Part B), dynamic links, and Check results for Step 7."""
+    hydrated = _ensure_equity_changes_initialized(session.state, persist=True)
+    return _build_socie_payload(session.state, auto_hydrated_now=hydrated)
+
+
+@app.put("/api/step7/equity-changes")
+@app.post("/api/step7/equity-changes/save")
+async def save_step7_equity_changes(req: SaveSocieRequest):
+    """Saves SOCIE Part A & Part B grids, dynamic cell links, Prior Baseline, and multi-rule Checks."""
+    if not session.state:
+        raise HTTPException(status_code=400, detail="No active consolidation run available.")
+    if session.state.is_audit_locked:
+        raise HTTPException(status_code=403, detail="Run is Audit-Locked and permanently sealed. Branch as New Revision to edit SOCIE.")
+    if session.state.is_finalized:
+        raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock a revision version to edit SOCIE.")
+
+    t0 = time.perf_counter()
+    rows_a, merges_a = _parse_socie_grid_payload(req.part_a.rows, req.part_a.merges)
+    rows_b, merges_b = _parse_socie_grid_payload(req.part_b.rows, req.part_b.merges)
+
+    prev_socie = getattr(session.state, "equity_changes_statement", None) or {}
+    selected_prior_id = req.prior_run_id if req.prior_run_id is not None else prev_socie.get("prior_run_id")
+    prior_ctx = _load_prior_baseline_data(session.state.company_id, selected_prior_id)
+    if selected_prior_id and prior_ctx["error"]:
+        raise HTTPException(status_code=400, detail=prior_ctx["error"])
+
+    parsed_checks: List[StatementCheckRule] = []
+    for raw_chk in (req.checks or []):
+        try:
+            parsed_checks.append(StatementCheckRule(**raw_chk))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid check rule payload: {exc}")
+
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    socie_state = EquityChangesState(
+        part_a=SociePartData(
+            part_id="PART_A",
+            title="A. Equity Share Capital",
+            rows=rows_a,
+            merges=merges_a,
+            col_widths=req.part_a.col_widths or [220] + [130] * max(0, (max((len(r) for r in rows_a), default=1) - 1)),
+            source_type=req.part_a.source_type,
+            source_filename=req.part_a.source_filename,
+            extraction_method=req.part_a.extraction_method,
+            rerouted_to_agent=req.part_a.rerouted_to_agent,
+            quality_gate_reasons=req.part_a.quality_gate_reasons,
+            copied_from=req.part_a.copied_from,
+            updated_at=now_str,
+        ),
+        part_b=SociePartData(
+            part_id="PART_B",
+            title="B. Other Equity",
+            rows=rows_b,
+            merges=merges_b,
+            col_widths=req.part_b.col_widths or [220] + [130] * max(0, (max((len(r) for r in rows_b), default=1) - 1)),
+            source_type=req.part_b.source_type,
+            source_filename=req.part_b.source_filename,
+            extraction_method=req.part_b.extraction_method,
+            rerouted_to_agent=req.part_b.rerouted_to_agent,
+            quality_gate_reasons=req.part_b.quality_gate_reasons,
+            copied_from=req.part_b.copied_from,
+            updated_at=now_str,
+        ),
+        prior_run_id=prior_ctx["prior_run_id"],
+        prior_run_name=prior_ctx["prior_run_name"],
+        prior_run_period=prior_ctx["prior_run_period"],
+        prior_run_locked=prior_ctx["prior_run_locked"],
+        checks=parsed_checks,
+        initialized=True,
+        loaded_from_template=bool(prev_socie.get("loaded_from_template", False)),
+        updated_at=now_str,
+    )
+
+    bs_data = FinancialStatementBuilder.build_balance_sheet(session.state.consolidated_tb) if session.state.consolidated_tb else None
+    pl_data = FinancialStatementBuilder.build_profit_and_loss(session.state.consolidated_tb) if session.state.consolidated_tb else None
+    raw_cf = getattr(session.state, "cash_flow_statement", None) or {}
+    cf_state = CashFlowStatementState(**raw_cf) if raw_cf else None
+    workbooks = _parse_workbooks_map(session.state)
+    note_grids = _collect_note_grids_map(session.state.company_id, session.state)
+    run_denom = getattr(session.state, "denomination", "units") or "units"
+
+    computed = compute_equity_changes_statement(
+        socie_state=socie_state,
+        bs_data=bs_data,
+        pl_data=pl_data,
+        cf_state=cf_state,
+        workbooks=workbooks,
+        note_grids=note_grids,
+        run_denomination=run_denom,
+        prev_bs_data=prior_ctx["prior_bs_data"],
+        prev_pl_data=prior_ctx["prior_pl_data"],
+        prev_cf_state=prior_ctx["prior_cf_state"],
+        prev_socie_state=prior_ctx.get("prior_socie_state"),
+    )
+    session.state.equity_changes_statement = computed.model_dump(mode="json")
+
+    # Telemetry: record deterministic formula/link evaluation & check evaluation separately
+    link_count = sum(
+        1 for p in (computed.part_a, computed.part_b) for r in p.rows for c in r
+        if c.link is not None or (isinstance(c.value, str) and c.value.strip().startswith("="))
+    )
+    passed_cnt = sum(1 for r in computed.check_results if r.passed)
+    failed_cnt = len(computed.check_results) - passed_cnt
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+    now_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+
+    # Replace previous evaluator/checks summary trace so Audit stays concise and accurate
+    session.state.agent_traces = [
+        t for t in (session.state.agent_traces or [])
+        if t.node_id not in ("socie_evaluator", "socie_checks_engine")
+    ]
+    session.state.agent_traces.append(AgentNodeTrace(
+        node_id="socie_evaluator",
+        agent_role="DeterministicSocieEngine",
+        status="SUCCESS",
+        start_time=now_ts,
+        end_time=now_ts,
+        execution_time_ms=elapsed_ms,
+        input_summary={"part_a_rows": len(computed.part_a.rows), "part_b_rows": len(computed.part_b.rows)},
+        output_summary={"dynamic_links_and_formulas": link_count},
+        decisions_count=link_count,
+        token_usage={"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+        state_mutations=["equity_changes_statement"],
+        details=f"Evaluated SOCIE Part A ({len(computed.part_a.rows)} rows) & Part B ({len(computed.part_b.rows)} rows) with {link_count} formula/cell-link bindings deterministically.",
+    ))
+    if computed.check_results:
+        session.state.agent_traces.append(AgentNodeTrace(
+            node_id="socie_checks_engine",
+            agent_role="DeterministicChecksEngine",
+            status="WARNING" if failed_cnt > 0 else "SUCCESS",
+            start_time=now_ts,
+            end_time=now_ts,
+            execution_time_ms=0.0,
+            input_summary={"rules_count": len(computed.checks)},
+            output_summary={"passed": passed_cnt, "failed": failed_cnt},
+            decisions_count=len(computed.check_results),
+            token_usage={"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            state_mutations=["equity_changes_statement.check_results"],
+            details=f"Evaluated {len(computed.check_results)} SOCIE check rule(s) via Code ({passed_cnt} passed, {failed_cnt} highlighted in red).",
+        ))
+
+    auto_saved_tpl = False
+    if req.save_as_company_template and (computed.part_a.rows or computed.part_b.rows):
+        try:
+            if company_manager.get_company(session.state.company_id):
+                equity_changes_template_manager.save_template(
+                    company_id=session.state.company_id,
+                    socie_state=computed,
+                    source_run_id=session.active_run_id,
+                    strip_numbers=True,
+                )
+                auto_saved_tpl = True
+        except Exception:
+            auto_saved_tpl = False
+
+    if session.active_run_id:
+        run_manager.save_run_state(session.state.company_id, session.active_run_id, session.state)
+
+    return _build_socie_payload(session.state, auto_saved_company_template=auto_saved_tpl)
+
+
+@app.post("/api/step7/equity-changes/{part_id}/ingest")
+async def ingest_step7_socie_part(
+    part_id: str,
+    file: Optional[UploadFile] = File(None),
+    sheet_name: Optional[str] = Form(None),
+    mode: str = Form("keep_numbers"),
+    force_ai_agent: bool = Form(False),
+    use_cached_file: bool = Form(False),
+):
+    """Ingests Excel/CSV/PDF/Image for SOCIE Part A or Part B with automatic Deterministic Quality Gate -> AI Agent reroute."""
+    pid = _normalize_socie_part_id(part_id)
+    part_title = "A. Equity Share Capital" if pid == "PART_A" else "B. Other Equity"
+    fmt_only = (mode or "keep_numbers").strip().lower() == "format_only"
+
+    if session.state and session.state.is_audit_locked:
+        raise HTTPException(status_code=403, detail="Run is Audit-Locked and permanently sealed.")
+    if session.state and session.state.is_finalized and not fmt_only:
+        raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock a revision version to ingest run numbers.")
+
+    company_id = session.active_company_id or (session.state.company_id if session.state else "company-p")
+    prof = company_manager.get_company(company_id)
+    if not prof:
+        raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
+
+    run_key = session.active_run_id or prof.company_id
+    cache_key = f"{run_key}:{pid}"
+
+    if use_cached_file and cache_key in _socie_upload_cache:
+        cached = _socie_upload_cache[cache_key]
+        raw_bytes = cached["bytes"]
+        filename = cached["filename"]
+    elif file is not None:
+        raw_bytes = await file.read()
+        filename = file.filename or "upload"
+        if len(_socie_upload_cache) > 24:
+            _socie_upload_cache.clear()
+        _socie_upload_cache[cache_key] = {"bytes": raw_bytes, "filename": filename}
+    else:
+        raise HTTPException(status_code=400, detail="Please upload a file (.xlsx, .xls, .csv, .pdf, .png, .jpg) first.")
+
+    try:
+        parsed = NoteIngestor.ingest_file(
+            file_bytes=raw_bytes,
+            filename=filename,
+            note_number="SOCIE",
+            line_item_title=f"Statement of Changes in Equity — {part_title}",
+            sheet_name=sheet_name,
+            mode=mode,
+            enable_quality_gate=True,
+            force_ai_agent=force_ai_agent,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to parse uploaded SOCIE file: {sanitize_error_message(str(exc))}")
+
+    socie_rows: List[List[SocieCell]] = [
+        [SocieCell(**c.model_dump(mode="json")) for c in r]
+        for r in parsed["rows"]
+    ]
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    new_part = SociePartData(
+        part_id=pid,
+        title=part_title,
+        rows=socie_rows,
+        merges=parsed["merges"],
+        col_widths=parsed["col_widths"],
+        source_type=parsed["source_type"],
+        source_filename=parsed["source_filename"],
+        extraction_method=parsed["extraction_method"],
+        rerouted_to_agent=bool(parsed.get("rerouted_to_agent", False)),
+        quality_gate_reasons=list(parsed.get("quality_gate_reasons") or []),
+        updated_at=now_str,
+    )
+
+    if session.state:
+        raw_socie = getattr(session.state, "equity_changes_statement", None) or {}
+        socie_state = EquityChangesState(**raw_socie) if raw_socie else EquityChangesState()
+        if pid == "PART_A":
+            socie_state.part_a = new_part
+        else:
+            socie_state.part_b = new_part
+        socie_state.initialized = True
+        socie_state.updated_at = now_str
+
+        # Save stripped template onto Company Profile
+        try:
+            equity_changes_template_manager.save_template(
+                company_id=prof.company_id,
+                socie_state=socie_state,
+                source_run_id=session.active_run_id,
+                strip_numbers=True,
+            )
+        except Exception:
+            pass
+
+        # Recompute links & checks
+        bs_data = FinancialStatementBuilder.build_balance_sheet(session.state.consolidated_tb) if session.state.consolidated_tb else None
+        pl_data = FinancialStatementBuilder.build_profit_and_loss(session.state.consolidated_tb) if session.state.consolidated_tb else None
+        raw_cf = getattr(session.state, "cash_flow_statement", None) or {}
+        cf_state = CashFlowStatementState(**raw_cf) if raw_cf else None
+        workbooks = _parse_workbooks_map(session.state)
+        note_grids = _collect_note_grids_map(prof.company_id, session.state)
+        prior_ctx = _load_prior_baseline_data(prof.company_id, socie_state.prior_run_id)
+        computed = compute_equity_changes_statement(
+            socie_state=socie_state,
+            bs_data=bs_data,
+            pl_data=pl_data,
+            cf_state=cf_state,
+            workbooks=workbooks,
+            note_grids=note_grids,
+            run_denomination=getattr(session.state, "denomination", "units") or "units",
+            prev_bs_data=prior_ctx["prior_bs_data"],
+            prev_pl_data=prior_ctx["prior_pl_data"],
+            prev_cf_state=prior_ctx["prior_cf_state"],
+            prev_socie_state=prior_ctx.get("prior_socie_state"),
+        )
+        session.state.equity_changes_statement = computed.model_dump(mode="json")
+
+        # Strict Code vs AI Agent Audit & Telemetry logging
+        tok = parsed.get("token_usage") or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        now_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        gate_reasons = list(parsed.get("quality_gate_reasons") or [])
+        rerouted = bool(parsed.get("rerouted_to_agent", False))
+
+        if parsed["extraction_method"] == "DETERMINISTIC":
+            session.state.agent_traces.append(AgentNodeTrace(
+                node_id="socie_ingestor_code",
+                agent_role="DeterministicScheduleParser",
+                status="SUCCESS",
+                start_time=now_ts,
+                end_time=now_ts,
+                execution_time_ms=parsed.get("latency_ms", 0.0),
+                input_summary={"part": pid, "file": parsed["source_filename"], "mode": parsed["mode"]},
+                output_summary={"method": "DETERMINISTIC", "rows": len(socie_rows)},
+                decisions_count=len(socie_rows),
+                token_usage={"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                state_mutations=["equity_changes_statement"],
+                details=f"SOCIE {part_title} ingested deterministically from {parsed['source_filename']} ({len(socie_rows)} rows, Quality Gate PASSED).",
+            ))
+        else:
+            if rerouted and gate_reasons:
+                session.state.agent_traces.append(AgentNodeTrace(
+                    node_id="socie_ingestor_code",
+                    agent_role="DeterministicQualityGate",
+                    status="WARNING",
+                    start_time=now_ts,
+                    end_time=now_ts,
+                    execution_time_ms=0.0,
+                    input_summary={"part": pid, "file": parsed["source_filename"]},
+                    output_summary={"quality_gate_passed": False, "rerouted_to_agent": True, "reasons": gate_reasons},
+                    decisions_count=len(gate_reasons),
+                    token_usage={"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                    state_mutations=[],
+                    details=f"Quality Gate rejected deterministic {parsed['source_type']} parse ({'; '.join(gate_reasons)}) -> auto-rerouted to AI Vision Agent.",
+                ))
+            session.state.agent_traces.append(AgentNodeTrace(
+                node_id="socie_ingestor_agent",
+                agent_role="MultimodalVisionAgent",
+                status="SUCCESS",
+                start_time=now_ts,
+                end_time=now_ts,
+                execution_time_ms=parsed.get("latency_ms", 0.0),
+                input_summary={"part": pid, "file": parsed["source_filename"], "mode": parsed["mode"], "auto_rerouted": rerouted},
+                output_summary={"method": "GEMINI_AI", "model": parsed.get("model_used"), "rows": len(socie_rows)},
+                decisions_count=len(socie_rows),
+                token_usage={
+                    "prompt_tokens": int(tok.get("prompt_tokens", 0)),
+                    "completion_tokens": int(tok.get("completion_tokens", 0)),
+                    "total_tokens": int(tok.get("total_tokens", 0)),
+                },
+                state_mutations=["equity_changes_statement"],
+                details=f"Gemini Multimodal Vision extracted SOCIE {part_title} from {parsed['source_filename']} ({len(socie_rows)} rows).",
+            ))
+            if session.state.token_usage:
+                session.state.token_usage["prompt_tokens"] = session.state.token_usage.get("prompt_tokens", 0) + int(tok.get("prompt_tokens", 0))
+                session.state.token_usage["completion_tokens"] = session.state.token_usage.get("completion_tokens", 0) + int(tok.get("completion_tokens", 0))
+                session.state.token_usage["total_tokens"] = session.state.token_usage.get("total_tokens", 0) + int(tok.get("total_tokens", 0))
+
+        session.state.audit_trail.append({
+            "timestamp": now_str,
+            "node": "SOCIE_INGEST",
+            "part_id": pid,
+            "filename": parsed["source_filename"],
+            "source_type": parsed["source_type"],
+            "handled_by": "CODE_DETERMINISTIC" if parsed["extraction_method"] == "DETERMINISTIC" else "AI_AGENT_GEMINI",
+            "rerouted_from_deterministic": rerouted,
+            "quality_gate_reasons": gate_reasons,
+            "token_usage": tok,
+        })
+
+        if session.active_run_id:
+            run_manager.save_run_state(prof.company_id, session.active_run_id, session.state)
+
+    payload = _build_socie_payload(session.state)
+    payload["available_sheets"] = parsed.get("available_sheets", [])
+    payload["selected_sheet"] = parsed.get("selected_sheet")
+    payload["reasoning"] = parsed.get("reasoning", "")
+    payload["token_usage"] = parsed.get("token_usage", {})
+    payload["rerouted_to_agent"] = bool(parsed.get("rerouted_to_agent", False))
+    payload["quality_gate_reasons"] = list(parsed.get("quality_gate_reasons") or [])
+    payload["ingested_part_id"] = pid
+    return payload
+
+
+@app.get("/api/step7/equity-changes/catalog")
+async def list_socie_copy_catalog():
+    """Lists saved SOCIE Part A / Part B formats across other Company Profiles for cloning."""
+    comp_id = session.active_company_id or (session.state.company_id if session.state else None)
+    items = equity_changes_template_manager.list_all_socie_catalog(exclude_company_id=comp_id)
+    return {"success": True, "catalog": items}
+
+
+@app.post("/api/step7/equity-changes/{part_id}/copy-from-company")
+async def copy_socie_part_from_company(part_id: str, req: CopySociePartRequest):
+    """Clones a saved SOCIE Part A or Part B layout (and its checks) from another Company Profile."""
+    if not session.state:
+        raise HTTPException(status_code=400, detail="No active consolidation run available.")
+    if session.state.is_audit_locked:
+        raise HTTPException(status_code=403, detail="Run is Audit-Locked and permanently sealed.")
+    if session.state.is_finalized:
+        raise HTTPException(status_code=403, detail="Run is finalized and locked.")
+
+    target_pid = _normalize_socie_part_id(part_id)
+    src_pid = _normalize_socie_part_id(req.source_part_id)
+    try:
+        cloned = equity_changes_template_manager.clone_part_from_company(
+            source_company_id=req.source_company_id,
+            source_part_id=src_pid,
+            target_company_id=session.state.company_id,
+            target_part_id=target_pid,
+            include_values=req.include_values,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+    raw_socie = getattr(session.state, "equity_changes_statement", None) or {}
+    socie_state = EquityChangesState(**raw_socie) if raw_socie else EquityChangesState()
+    if target_pid == "PART_A":
+        socie_state.part_a = cloned["part"]
+    else:
+        socie_state.part_b = cloned["part"]
+    # Replace checks belonging to target_pid with cloned checks if source had any
+    if cloned["checks"]:
+        kept = [c for c in (socie_state.checks or []) if (c.part_id or "PART_A") != target_pid]
+        socie_state.checks = kept + cloned["checks"]
+    socie_state.initialized = True
+    socie_state.updated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    bs_data = FinancialStatementBuilder.build_balance_sheet(session.state.consolidated_tb) if session.state.consolidated_tb else None
+    pl_data = FinancialStatementBuilder.build_profit_and_loss(session.state.consolidated_tb) if session.state.consolidated_tb else None
+    raw_cf = getattr(session.state, "cash_flow_statement", None) or {}
+    cf_state = CashFlowStatementState(**raw_cf) if raw_cf else None
+    workbooks = _parse_workbooks_map(session.state)
+    note_grids = _collect_note_grids_map(session.state.company_id, session.state)
+    prior_ctx = _load_prior_baseline_data(session.state.company_id, socie_state.prior_run_id)
+
+    computed = compute_equity_changes_statement(
+        socie_state=socie_state,
+        bs_data=bs_data,
+        pl_data=pl_data,
+        cf_state=cf_state,
+        workbooks=workbooks,
+        note_grids=note_grids,
+        run_denomination=getattr(session.state, "denomination", "units") or "units",
+        prev_bs_data=prior_ctx["prior_bs_data"],
+        prev_pl_data=prior_ctx["prior_pl_data"],
+        prev_cf_state=prior_ctx["prior_cf_state"],
+        prev_socie_state=prior_ctx.get("prior_socie_state"),
+    )
+    session.state.equity_changes_statement = computed.model_dump(mode="json")
+    try:
+        equity_changes_template_manager.save_template(
+            company_id=session.state.company_id,
+            socie_state=computed,
+            source_run_id=session.active_run_id,
+            strip_numbers=True,
+        )
+    except Exception:
+        pass
+    if session.active_run_id:
+        run_manager.save_run_state(session.state.company_id, session.active_run_id, session.state)
+
+    return _build_socie_payload(session.state)
+
+
+@app.post("/api/step7/equity-changes/evaluate-expression")
+async def evaluate_socie_expression_endpoint(req: EvaluateSocieExpressionRequest):
+    """Evaluates a live SOCIE formula or cell-link preview without mutating run state."""
+    comp_id = (session.state.company_id if session.state else None) or session.active_company_id
+    if not comp_id:
+        raise HTTPException(status_code=400, detail="No active company or run selected.")
+
+    cur_bs = FinancialStatementBuilder.build_balance_sheet(session.state.consolidated_tb) if (session.state and session.state.consolidated_tb) else None
+    cur_pl = FinancialStatementBuilder.build_profit_and_loss(session.state.consolidated_tb) if (session.state and session.state.consolidated_tb) else None
+    raw_cf = (getattr(session.state, "cash_flow_statement", None) or {}) if session.state else {}
+    cur_cfs = CashFlowStatementState(**raw_cf) if raw_cf else None
+    workbooks = _parse_workbooks_map(session.state)
+    note_grids = _collect_note_grids_map(comp_id, session.state)
+    run_denom = (getattr(session.state, "denomination", "units") if session.state else "units") or "units"
+
+    raw_socie = (getattr(session.state, "equity_changes_statement", None) or {}) if session.state else {}
+    socie_state = EquityChangesState(**raw_socie) if raw_socie else EquityChangesState()
+    if req.part_a:
+        ra, ma = _parse_socie_grid_payload(req.part_a.rows, req.part_a.merges)
+        socie_state.part_a = SociePartData(part_id="PART_A", title="A. Equity Share Capital", rows=ra, merges=ma)
+    if req.part_b:
+        rb, mb = _parse_socie_grid_payload(req.part_b.rows, req.part_b.merges)
+        socie_state.part_b = SociePartData(part_id="PART_B", title="B. Other Equity", rows=rb, merges=mb)
+
+    prior_id = req.prior_run_id if req.prior_run_id is not None else socie_state.prior_run_id
+    prior_ctx = _load_prior_baseline_data(comp_id, prior_id)
+    if prior_id and prior_ctx["error"]:
+        return {"success": False, "error": prior_ctx["error"]}
+
+    # Pre-resolve Part A & Part B grids so intra/cross-part cell refs resolve accurately
+    computed_socie = compute_equity_changes_statement(
+        socie_state=socie_state,
+        bs_data=cur_bs,
+        pl_data=cur_pl,
+        cf_state=cur_cfs,
+        workbooks=workbooks,
+        note_grids=note_grids,
+        run_denomination=run_denom,
+        prev_bs_data=prior_ctx["prior_bs_data"],
+        prev_pl_data=prior_ctx["prior_pl_data"],
+        prev_cf_state=prior_ctx["prior_cf_state"],
+        prev_socie_state=prior_ctx.get("prior_socie_state"),
+    )
+    active_p = _normalize_socie_part_id(req.active_part)
+    val, err = evaluate_socie_expression(
+        expr=req.formula,
+        active_part=active_p,
+        part_a=computed_socie.part_a,
+        part_b=computed_socie.part_b,
+        cur_bs=cur_bs,
+        cur_pl=cur_pl,
+        cur_cfs=cur_cfs,
+        prev_bs=prior_ctx["prior_bs_data"],
+        prev_pl=prior_ctx["prior_pl_data"],
+        prev_cfs=prior_ctx["prior_cf_state"],
+        prev_socie=prior_ctx.get("prior_socie_state"),
+        workbooks=workbooks,
+        note_grids=note_grids,
+        run_denomination=run_denom,
+    )
+    if err or val is None:
+        return {"success": False, "error": err or "Unable to evaluate formula."}
+    return {"success": True, "value": round(val, 2), "run_denomination": normalize_denomination(run_denom)}
+
+
+@app.post("/api/step7/equity-changes/checks/evaluate")
+async def evaluate_socie_checks_endpoint(req: EvaluateSocieChecksRequest):
+    """Evaluates SOCIE Check rules in real time without blocking or saving."""
+    comp_id = (session.state.company_id if session.state else None) or session.active_company_id
+    if not comp_id:
+        raise HTTPException(status_code=400, detail="No active company or run selected.")
+
+    cur_bs = FinancialStatementBuilder.build_balance_sheet(session.state.consolidated_tb) if (session.state and session.state.consolidated_tb) else None
+    cur_pl = FinancialStatementBuilder.build_profit_and_loss(session.state.consolidated_tb) if (session.state and session.state.consolidated_tb) else None
+    raw_cf = (getattr(session.state, "cash_flow_statement", None) or {}) if session.state else {}
+    cur_cfs = CashFlowStatementState(**raw_cf) if raw_cf else None
+    workbooks = _parse_workbooks_map(session.state)
+    note_grids = _collect_note_grids_map(comp_id, session.state)
+    run_denom = (getattr(session.state, "denomination", "units") if session.state else "units") or "units"
+
+    raw_socie = (getattr(session.state, "equity_changes_statement", None) or {}) if session.state else {}
+    socie_state = EquityChangesState(**raw_socie) if raw_socie else EquityChangesState()
+    if req.part_a:
+        ra, ma = _parse_socie_grid_payload(req.part_a.rows, req.part_a.merges)
+        socie_state.part_a = SociePartData(part_id="PART_A", title="A. Equity Share Capital", rows=ra, merges=ma)
+    if req.part_b:
+        rb, mb = _parse_socie_grid_payload(req.part_b.rows, req.part_b.merges)
+        socie_state.part_b = SociePartData(part_id="PART_B", title="B. Other Equity", rows=rb, merges=mb)
+    socie_state.checks = [StatementCheckRule(**c) for c in (req.checks or [])]
+
+    prior_id = req.prior_run_id if req.prior_run_id is not None else socie_state.prior_run_id
+    prior_ctx = _load_prior_baseline_data(comp_id, prior_id)
+    computed = compute_equity_changes_statement(
+        socie_state=socie_state,
+        bs_data=cur_bs,
+        pl_data=cur_pl,
+        cf_state=cur_cfs,
+        workbooks=workbooks,
+        note_grids=note_grids,
+        run_denomination=run_denom,
+        prev_bs_data=prior_ctx["prior_bs_data"],
+        prev_pl_data=prior_ctx["prior_pl_data"],
+        prev_cf_state=prior_ctx["prior_cf_state"],
+        prev_socie_state=prior_ctx.get("prior_socie_state"),
+    )
+    return {
+        "success": True,
+        "check_results": [r.model_dump(mode="json") for r in computed.check_results],
+    }
+
+
+@app.get("/api/step7/equity-changes/{part_id}/export-xlsx")
+async def export_step7_socie_part_xlsx(part_id: str):
+    """Exports Part A or Part B of SOCIE as a standalone formatted Excel workbook."""
+    import io
+    import openpyxl
+    from fastapi.responses import StreamingResponse
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+    from fs_conso.excel.formula_builder import escape_csv_formula_injection
+
+    pid = _normalize_socie_part_id(part_id)
+    payload = _build_socie_payload(session.state)
+    eq = payload.get("equity_changes") or {}
+    part = eq.get("part_a" if pid == "PART_A" else "part_b") or {}
+    rows = part.get("rows") or []
+    if not rows:
+        raise HTTPException(status_code=404, detail=f"No spreadsheet data available for SOCIE {pid}.")
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Equity_Share_Capital" if pid == "PART_A" else "Other_Equity"
+
+    thin = Border(
+        left=Side(style="thin", color="D1D5DB"),
+        right=Side(style="thin", color="D1D5DB"),
+        top=Side(style="thin", color="D1D5DB"),
+        bottom=Side(style="thin", color="D1D5DB"),
+    )
+    fill_hdr = PatternFill(start_color="00338D", end_color="00338D", fill_type="solid")
+    fill_tot = PatternFill(start_color="EFF6FF", end_color="EFF6FF", fill_type="solid")
+
+    for r_idx, row in enumerate(rows, start=1):
+        for c_idx, cell in enumerate(row, start=1):
+            val = cell.get("value")
+            dtype = cell.get("data_type", "blank")
+            # Emit computed numeric value in standalone export if formula contains cross-sheet CUR[...]/PREV[...] token
+            if dtype == "formula" and isinstance(val, str):
+                if any(tok in val.upper() for tok in ("CUR[", "PREV[", "NOTE[", "NONTB[", "PART_A!", "PART_B!")):
+                    val_out = cell.get("computed_value") if cell.get("computed_value") is not None else 0.0
+                else:
+                    val_out = val
+            elif dtype == "number":
+                val_out = cell.get("computed_value") if cell.get("computed_value") is not None else val
+            elif isinstance(val, str):
+                val_out = escape_csv_formula_injection(val)
+            else:
+                val_out = val
+
+            xc = ws.cell(row=r_idx, column=c_idx, value=val_out)
+            is_hdr = bool(cell.get("is_header"))
+            is_tot = bool(cell.get("is_total"))
+            is_bold = bool(cell.get("bold") or is_hdr or is_tot)
+            xc.font = Font(name="Calibri", size=11, bold=is_bold, color="FFFFFF" if is_hdr else "0F172A")
+            if is_hdr:
+                xc.fill = fill_hdr
+            elif is_tot:
+                xc.fill = fill_tot
+            xc.border = thin
+            xc.alignment = Alignment(horizontal=cell.get("align") or ("center" if is_hdr else "left"), vertical="center", wrap_text=True)
+            if isinstance(val_out, (int, float)) or (isinstance(val_out, str) and val_out.startswith("=")):
+                xc.number_format = cell.get("number_format") or "#,##0.00"
+
+    for m in (part.get("merges") or []):
+        try:
+            ws.merge_cells(
+                start_row=int(m["start_row"]) + 1,
+                start_column=int(m["start_col"]) + 1,
+                end_row=int(m["end_row"]) + 1,
+                end_column=int(m["end_col"]) + 1,
+            )
+        except Exception:
+            continue
+
+    for c_idx, px in enumerate(part.get("col_widths") or [], start=1):
+        ws.column_dimensions[get_column_letter(c_idx)].width = max(12, min(48, round(px / 7.5)))
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    wb.close()
+    buf.seek(0)
+    fname = f"SOCIE_{pid}.xlsx"
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+@app.post("/api/step7/equity-changes/template/save")
+async def save_company_socie_template():
+    """Explicitly saves the active run's SOCIE Part A & Part B layouts and checks to Company Profile."""
+    if not session.state:
+        raise HTTPException(status_code=400, detail="No active consolidation run available.")
+    raw_socie = getattr(session.state, "equity_changes_statement", None) or {}
+    socie_state = EquityChangesState(**raw_socie) if raw_socie else EquityChangesState()
+    if not socie_state.part_a.rows and not socie_state.part_b.rows:
+        raise HTTPException(status_code=400, detail="Create or ingest Part A or Part B before saving as the Company Format.")
+    tpl = equity_changes_template_manager.save_template(
+        company_id=session.state.company_id,
+        socie_state=socie_state,
+        source_run_id=session.active_run_id,
+        strip_numbers=True,
+    )
+    return {"success": True, "company_id": tpl.company_id, "updated_at": tpl.updated_at}
+
+
+@app.post("/api/step7/equity-changes/template/reload")
+async def reload_company_socie_template():
+    """Reloads the Company Profile's saved SOCIE format and checks into the active run."""
+    if not session.state:
+        raise HTTPException(status_code=400, detail="No active consolidation run available.")
+    if session.state.is_audit_locked:
+        raise HTTPException(status_code=403, detail="Run is Audit-Locked and permanently sealed.")
+    if session.state.is_finalized:
+        raise HTTPException(status_code=403, detail="Run is finalized and locked.")
+
+    tpl_state = equity_changes_template_manager.instantiate_run_state(session.state.company_id)
+    if not tpl_state:
+        raise HTTPException(status_code=404, detail="No saved SOCIE format found for this Company Profile.")
+    session.state.equity_changes_statement = tpl_state.model_dump(mode="json")
+    if session.active_run_id:
+        run_manager.save_run_state(session.state.company_id, session.active_run_id, session.state)
+    return _build_socie_payload(session.state, auto_hydrated_now=True)
+
+
+@app.put("/api/companies/{company_id}/statement-formats/equity-changes")
+async def save_company_statement_formats_socie(company_id: str, req: SaveSocieRequest):
+    """Saves/updates the Company Profile's reusable SOCIE format directly from Company Profile."""
+    prof = company_manager.get_company(company_id)
+    if not prof:
+        raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
+
+    rows_a, merges_a = _parse_socie_grid_payload(req.part_a.rows, req.part_a.merges)
+    rows_b, merges_b = _parse_socie_grid_payload(req.part_b.rows, req.part_b.merges)
+    parsed_checks = [StatementCheckRule(**c) for c in (req.checks or [])]
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    socie_state = EquityChangesState(
+        part_a=SociePartData(
+            part_id="PART_A", title="A. Equity Share Capital",
+            rows=rows_a, merges=merges_a, col_widths=req.part_a.col_widths,
+            source_type=req.part_a.source_type, source_filename=req.part_a.source_filename,
+            extraction_method=req.part_a.extraction_method, updated_at=now_str,
+        ),
+        part_b=SociePartData(
+            part_id="PART_B", title="B. Other Equity",
+            rows=rows_b, merges=merges_b, col_widths=req.part_b.col_widths,
+            source_type=req.part_b.source_type, source_filename=req.part_b.source_filename,
+            extraction_method=req.part_b.extraction_method, updated_at=now_str,
+        ),
+        checks=parsed_checks,
+        initialized=True,
+        updated_at=now_str,
+    )
+    equity_changes_template_manager.save_template(
+        company_id=prof.company_id,
+        socie_state=socie_state,
+        source_run_id=None,
+        strip_numbers=True,
+    )
+    return _build_company_statement_formats_payload(prof.company_id)

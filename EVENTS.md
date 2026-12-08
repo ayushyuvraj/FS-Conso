@@ -6,6 +6,27 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-08 21:15] Milestone: Step 7 Consolidated Statement of Changes in Equity (SOCIE), Auto Quality-Gate Reroute & Non-Blocking Checks Engine
+- **Branch**: `feature/profile-v2`
+- **Summary of Implementation (Strictly Additive — Zero Changes to Existing BS/P&L/Cash Flow/Notes/Steps 1–6)**:
+  - **Models (`fs_conso/models/equity_changes.py`, `fs_conso/models/statement_checks.py`, `fs_conso/agent/state.py`)**:
+    - Added `SocieCellLink`, `SocieCell`, `SociePartData` (`PART_A` Equity Share Capital & `PART_B` Other Equity), `EquityChangesState`, `CompanySocieTemplate`, `StatementCheckRule`, and `StatementCheckResult`, plus `ConsolidationState.equity_changes_statement`.
+  - **Ingestion & Quality Gate (`fs_conso/core/note_ingestor.py`)**:
+    - Added opt-in `assess_deterministic_grid_quality()` (`enable_quality_gate=True` for SOCIE only, leaving existing Note Disclosures 100% unchanged). Automatically detects collapsed columns, sparse density, zero numeric body values, or fused multi-numeric cells in `pdfplumber` tables and silently reroutes to Gemini Multimodal Vision without prompting the user.
+  - **Dynamic Cell Linking & Checks Engines (`fs_conso/core/equity_changes_engine.py`, `fs_conso/core/statement_checks_engine.py`, `fs_conso/core/equity_changes_template_manager.py`)**:
+    - Unified Part A & Part B spreadsheet evaluation supporting `CUR[BS:...]`, `CUR[PL:...]`, entity-specific `@ENTITY`, `PREV[...]` Prior Baseline deltas, `NOTE[...]`, `NONTB[...]`, cross-part `PART_A!`/`PART_B!`, Run Denomination scaling, Company Profile template stripping/cloning, and multi-rule non-blocking checks (`==`, `!=`, `>`, `>=`, `<`, `<=`, configurable tolerance).
+  - **APIs, Audit Code-vs-Agent Telemetry & Excel Export (`fs_conso/web/app.py`, `fs_conso/excel/report_writer.py`)**:
+    - Added `/api/step7/equity-changes*` and `/api/companies/{id}/statement-formats/equity-changes` endpoints with `is_finalized` / `is_audit_locked` guards and formula-injection protection.
+    - Updated `get_run_telemetry_details` for Step 7 to log deterministic Code actions (`socie_ingestor_code`, `socie_evaluator`, `socie_checks_engine`) separately from AI Agent actions (`socie_ingestor_agent` with token/cost metrics).
+    - Added `Changes_in_Equity` worksheet to `ExcelReportWriter` with live cross-sheet Excel formulas (`=Balance_Sheet!...`, `=Profit_and_Loss!...`) and red-highlighted check summaries.
+  - **Frontend UI (`fs_conso/web/static/js/socie.js`, `fs_conso/web/static/js/app.js`, `fs_conso/web/templates/index.html`, `fs_conso/web/static/css/style.css`)**:
+    - Added 4th Step 7 tab (`Statement of Changes in Equity`) & Company Profile Statement Formats tab rendering Part A & Part B, Prior Baseline Run bar, Ingest/Copy/Grid controls, `Link Cell Source` picker, `Checks` manager, and non-blocking red cell/ledger highlights.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js` and `node --check fs_conso/web/static/js/socie.js`: Passed (exit code `0`).
+  - `pytest tests/test_step7_equity_changes.py tests/test_statement_checks_engine.py tests/test_step7_note_disclosures.py tests/test_step7_cash_flow.py tests/test_formula_integrity.py tests/test_audit_and_tracing.py -v`: **34 passed** in 8.63s.
+  - Full regression suite `pytest -q`: **203 passed, 1 skipped** in 82.16s (zero failures).
+  - Live Chrome E2E (`http://127.0.0.1:8000/`): Verified Step 7 4-tab bar, SOCIE Part A & Part B cards, Prior Baseline selector, Company Profile Statement Formats 4-tab modal, HTTP 200 on `/static/js/socie.js?v=20261208` & `/api/step7/equity-changes`, and zero application JS console errors.
+
 ### [2026-12-08 20:30] Milestone: Entity Rename & Code Propagation + Self-Healing Run Reconciliation
 - **Branch**: `feature/profile-v2`
 - **Root Cause & Fix (`fs_conso/core/run_manager.py`, `fs_conso/core/company_manager.py`, `fs_conso/web/app.py`)**:

@@ -82,6 +82,7 @@ class ExcelReportWriter:
         note_disclosures: Optional[List[Dict[str, Any]]] = None,
         cash_flow_statement: Optional[Dict[str, Any]] = None,
         non_tb_workbooks: Optional[Dict[str, Any]] = None,
+        equity_changes_statement: Optional[Dict[str, Any]] = None,
     ) -> Path:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         wb = openpyxl.Workbook()
@@ -124,6 +125,21 @@ class ExcelReportWriter:
             pl_net_col=pl_net_col,
             note_sheet_map=note_sheet_map,
         )
+
+        # 8b. Consolidated Statement of Changes in Equity (Part A & Part B + Checks)
+        if equity_changes_statement and (
+            (equity_changes_statement.get("part_a") or {}).get("rows")
+            or (equity_changes_statement.get("part_b") or {}).get("rows")
+        ):
+            self._write_equity_changes_sheet(
+                wb=wb,
+                equity_changes=equity_changes_statement,
+                bs_row_map=bs_row_map,
+                bs_net_col=bs_net_col,
+                pl_row_map=pl_row_map,
+                pl_net_col=pl_net_col,
+                note_sheet_map=note_sheet_map,
+            )
 
         # 9. Attached IND AS Note Disclosure Tabs
         if note_disclosures:
@@ -1281,6 +1297,262 @@ class ExcelReportWriter:
             _fmt_num_cell(rec_cell, is_f=True)
             for col_i in range(1, max_col + 1):
                 ws.cell(row=rec_row, column=col_i).border = self.thin_border
+
+        self._auto_fit_columns(ws)
+
+    def _write_equity_changes_sheet(
+        self,
+        wb: openpyxl.Workbook,
+        equity_changes: Dict[str, Any],
+        bs_row_map: Dict[str, int],
+        bs_net_col: str,
+        pl_row_map: Dict[str, int],
+        pl_net_col: str,
+        note_sheet_map: Optional[Dict[str, str]] = None,
+    ) -> None:
+        """Writes Consolidated Statement of Changes in Equity (Part A & Part B) with live Excel formulas & Checks."""
+        from openpyxl.utils import column_index_from_string
+
+        ws = wb.create_sheet(title="Changes_in_Equity")
+        ws.views.sheetView[0].showGridLines = True
+        note_map = note_sheet_map or {}
+
+        part_a = equity_changes.get("part_a") or {}
+        part_b = equity_changes.get("part_b") or {}
+        rows_a = part_a.get("rows") or []
+        rows_b = part_b.get("rows") or []
+
+        max_cols = max(
+            max((len(r) for r in rows_a), default=1),
+            max((len(r) for r in rows_b), default=1),
+            6,
+        )
+        last_col_letter = get_column_letter(max_cols)
+
+        apply_company_header_banner(
+            ws,
+            title="Consolidated Statement of Changes in Equity (IND AS)",
+            last_col_letter=last_col_letter,
+            company_name=self.company_name,
+            logo_path=self.logo_path,
+        )
+
+        pl_alias_map = {
+            "NET_PROFIT": "PAT",
+            "PROFIT_FOR_PERIOD": "PAT",
+            "REVENUE": "REV_OPS",
+        }
+
+        part_offsets: Dict[str, int] = {}
+        curr_row = 4
+
+        def _translate_socie_formula(raw_f: str, cell_dict: Dict[str, Any], cur_offset: int) -> Any:
+            link = cell_dict.get("link")
+            if isinstance(link, dict):
+                st = str(link.get("source_type") or "").upper()
+                mode = str(link.get("period_comparison") or "CURRENT").upper()
+                tag = str(link.get("statement_tag") or "").strip()
+                if st == "BS" and mode == "CURRENT" and not link.get("entity_code") and tag in bs_row_map:
+                    return f"=Balance_Sheet!{bs_net_col}{bs_row_map[tag]}"
+                if st == "PL" and mode == "CURRENT" and not link.get("entity_code"):
+                    mtag = pl_alias_map.get(tag, tag)
+                    if mtag in pl_row_map:
+                        return f"=Profit_and_Loss!{pl_net_col}{pl_row_map[mtag]}"
+                if st == "NOTE":
+                    stag = str(link.get("schedule_tag") or "").strip()
+                    cf = str(link.get("cell_formula") or "").strip()
+                    target_sheet = note_map.get(stag)
+                    if target_sheet and cf:
+                        shifted = self._shift_formula_rows(cf if cf.startswith("=") else f"={cf}", 2)
+                        return re.sub(
+                            r"(?<![:!A-Za-z0-9_])(\$?[A-Za-z]{1,3}\$?\d{1,5})\b",
+                            rf"'{target_sheet}'!\1",
+                            shifted,
+                        )
+
+            # Inline cross-sheet tokens: CUR[BS:...], CUR[PL:...] or cross-part PART_A! / PART_B!
+            s = raw_f.strip()
+            upper = s.upper()
+            if any(tok in upper for tok in ("PREV[", "NONTB[", "CFS:")):
+                val = cell_dict.get("computed_value")
+                if val is None:
+                    val = cell_dict.get("resolved_from_link")
+                return float(val) if val is not None else 0.0
+
+            if "CUR[" in upper or "NOTE[" in upper:
+                def _repl_cur(m: re.Match) -> str:
+                    sk = m.group(1).upper()
+                    tg = m.group(2).strip().strip("'\"")
+                    if "@" in tg:
+                        return str(cell_dict.get("computed_value") or 0.0)
+                    if sk == "BS" and tg in bs_row_map:
+                        return f"Balance_Sheet!{bs_net_col}{bs_row_map[tg]}"
+                    if sk == "PL":
+                        mtg = pl_alias_map.get(tg, tg)
+                        if mtg in pl_row_map:
+                            return f"Profit_and_Loss!{pl_net_col}{pl_row_map[mtg]}"
+                    return str(cell_dict.get("computed_value") or 0.0)
+
+                s_rep = re.sub(r"\bCUR\s*\[\s*(BS|PL)\s*:\s*([^\]]+?)\s*\]", _repl_cur, s, flags=re.IGNORECASE)
+                if any(tok in s_rep.upper() for tok in ("CUR[", "NOTE[")):
+                    val = cell_dict.get("computed_value")
+                    return float(val) if val is not None else 0.0
+                return s_rep
+
+            # Cross-part refs (PART_A!E8 -> shifted to Changes_in_Equity offset)
+            def _repl_part_ref(m: re.Match) -> str:
+                pk = m.group(1).upper()
+                col_s, row_s = m.group(2), int(m.group(3))
+                off = part_offsets.get(pk, cur_offset)
+                return f"{col_s}{row_s + off}"
+
+            s_cross = re.sub(
+                r"\b(PART_A|PART_B)\s*!\s*\$?([A-Za-z]{1,3})\$?(\d{1,5})\b",
+                _repl_part_ref,
+                s,
+                flags=re.IGNORECASE,
+            )
+            # Only shift local refs that aren't preceded by '!' (not already cross-part shifted)
+            def _shift_local(m: re.Match) -> str:
+                prefix = m.group(1)
+                if prefix == "!":
+                    return m.group(0)
+                col_s = m.group(2)
+                r_num = int(m.group(3))
+                return f"{prefix}{col_s}{r_num + cur_offset}"
+
+            return re.sub(r"(^|[^A-Za-z0-9_!])\$?([A-Za-z]{1,3})\$?(\d{1,5})\b", _shift_local, s_cross)
+
+        def _write_socie_part(part_key: str, heading: str, part_dict: Dict[str, Any]) -> None:
+            nonlocal curr_row
+            p_rows = part_dict.get("rows") or []
+            p_merges = part_dict.get("merges") or []
+
+            hdr_cell = ws.cell(row=curr_row, column=1, value=heading)
+            hdr_cell.font = Font(name="Calibri", size=12, bold=True, color="001D48")
+            hdr_cell.fill = PatternFill(start_color="E0F2FE", end_color="E0F2FE", fill_type="solid")
+            ws.merge_cells(start_row=curr_row, start_column=1, end_row=curr_row, end_column=max_cols)
+            ws.row_dimensions[curr_row].height = 24
+            curr_row += 1
+
+            row_offset = curr_row - 1
+            part_offsets[part_key] = row_offset
+
+            if not p_rows:
+                ws.cell(row=curr_row, column=1, value="No rows configured for this part.").font = Font(name="Calibri", size=10, italic=True, color="64748B")
+                curr_row += 2
+                return
+
+            for r_idx, row in enumerate(p_rows):
+                excel_r = r_idx + 1 + row_offset
+                for c_idx, cell_dict in enumerate(row):
+                    excel_c = c_idx + 1
+                    val = cell_dict.get("value")
+                    dtype = cell_dict.get("data_type", "blank")
+                    is_hdr = bool(cell_dict.get("is_header", False))
+                    is_tot = bool(cell_dict.get("is_total", False))
+                    is_bold = bool(cell_dict.get("bold", is_hdr or is_tot))
+                    align = cell_dict.get("align", "left")
+                    num_fmt = cell_dict.get("number_format") or "#,##0.00"
+
+                    xc = ws.cell(row=excel_r, column=excel_c)
+                    if (dtype == "formula" or cell_dict.get("link")) and isinstance(val, str) and val.strip().startswith("="):
+                        xc.value = _translate_socie_formula(val, cell_dict, row_offset)
+                        xc.number_format = num_fmt
+                        xc.font = self.font_bold if is_tot else self.font_formula
+                        xc.alignment = Alignment(horizontal="right", vertical="center")
+                    elif dtype == "number" and val not in (None, ""):
+                        try:
+                            xc.value = float(val)
+                        except (TypeError, ValueError):
+                            xc.value = escape_csv_formula_injection(str(val))
+                        xc.number_format = num_fmt
+                        xc.font = self.font_bold if is_bold else self.font_regular
+                        xc.alignment = Alignment(horizontal="right" if align == "left" else align, vertical="center")
+                    elif val not in (None, ""):
+                        xc.value = escape_csv_formula_injection(str(val))
+                        xc.font = self.font_header if is_hdr else (self.font_bold if is_bold else self.font_regular)
+                        xc.alignment = Alignment(horizontal=align if align in ("left", "center", "right") else ("center" if is_hdr else "left"), vertical="center", wrap_text=is_hdr)
+
+                    if is_hdr:
+                        xc.fill = self.fill_blue
+                        xc.font = self.font_header
+                    elif is_tot:
+                        xc.fill = self.fill_subtle
+                        xc.border = self.double_bottom_border
+                    else:
+                        xc.border = self.thin_border
+
+            for m in p_merges:
+                try:
+                    sr = int(m["start_row"]) + 1 + row_offset
+                    sc = int(m["start_col"]) + 1
+                    er = int(m["end_row"]) + 1 + row_offset
+                    ec = int(m["end_col"]) + 1
+                    if (er > sr or ec > sc) and sr >= 1 and sc >= 1:
+                        ws.merge_cells(start_row=sr, start_column=sc, end_row=er, end_column=ec)
+                except Exception:
+                    continue
+
+            curr_row = row_offset + len(p_rows) + 2
+
+        _write_socie_part("PART_A", "Part A. Equity Share Capital", part_a)
+        _write_socie_part("PART_B", "Part B. Other Equity", part_b)
+
+        # Checks & Reconciliation Summary Section
+        check_results = equity_changes.get("check_results") or []
+        if check_results:
+            chk_banner = ws.cell(row=curr_row, column=1, value="Statement Checks & Reconciliation Summary (Non-Blocking)")
+            chk_banner.font = self.font_header
+            chk_banner.fill = self.fill_navy
+            ws.merge_cells(start_row=curr_row, start_column=1, end_row=curr_row, end_column=7)
+            ws.row_dimensions[curr_row].height = 24
+            curr_row += 1
+
+            chk_headers = ["Part", "Cell", "Check Label", "Actual", "Expected", "Variance", "Status"]
+            for ci, ch in enumerate(chk_headers, start=1):
+                c = ws.cell(row=curr_row, column=ci, value=ch)
+                c.font = self.font_header
+                c.fill = self.fill_blue
+                c.alignment = Alignment(horizontal="center", vertical="center")
+            curr_row += 1
+
+            for res in check_results:
+                pid = str(res.get("part_id") or "PART_A")
+                cref = str(res.get("target_cell_ref") or "")
+                passed = bool(res.get("passed"))
+                act_v = res.get("actual_value")
+                exp_v = res.get("expected_value")
+
+                # Link Actual directly to the SOCIE cell coordinate inside this worksheet when possible
+                act_out: Any = act_v if act_v is not None else 0.0
+                m_ref = re.match(r"^\$?([A-Za-z]{1,3})\$?(\d{1,5})$", cref.strip())
+                if m_ref and pid in part_offsets:
+                    col_l = m_ref.group(1).upper()
+                    r_num = int(m_ref.group(2)) + part_offsets[pid]
+                    act_out = f"={col_l}{r_num}"
+
+                ws.cell(row=curr_row, column=1, value="Part A" if pid == "PART_A" else "Part B")
+                ws.cell(row=curr_row, column=2, value=cref).alignment = Alignment(horizontal="center")
+                ws.cell(row=curr_row, column=3, value=escape_csv_formula_injection(str(res.get("label") or "")))
+                c_act = ws.cell(row=curr_row, column=4, value=act_out)
+                c_act.number_format = "#,##0.00"
+                c_exp = ws.cell(row=curr_row, column=5, value=float(exp_v) if exp_v is not None else 0.0)
+                c_exp.number_format = "#,##0.00"
+                c_var = ws.cell(row=curr_row, column=6, value=f"=D{curr_row}-E{curr_row}")
+                c_var.number_format = "#,##0.00"
+                c_st = ws.cell(row=curr_row, column=7, value=str(res.get("status") or ("PASS" if passed else "FAIL")))
+                c_st.alignment = Alignment(horizontal="center")
+
+                for ci in range(1, 8):
+                    cell_i = ws.cell(row=curr_row, column=ci)
+                    cell_i.border = self.thin_border
+                    if not passed:
+                        cell_i.fill = self.fill_red
+                        cell_i.font = Font(name="Calibri", size=11, bold=(ci in (2, 7)), color="991B1B")
+                    else:
+                        cell_i.font = self.font_regular
+                curr_row += 1
 
         self._auto_fit_columns(ws)
 

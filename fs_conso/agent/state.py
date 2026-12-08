@@ -35,7 +35,7 @@ class RunComment(BaseModel):
     author: str = "Auditor"
     message: str
     created_at: str
-    context: Literal["AUDIT", "AUDIT_LOCK", "CASH_FLOW"] = "AUDIT"
+    context: Literal["AUDIT", "AUDIT_LOCK", "CASH_FLOW", "SOCIE"] = "AUDIT"
 
 
 class ConsolidationState(BaseModel):
@@ -60,6 +60,7 @@ class ConsolidationState(BaseModel):
     financial_statements: Dict[str, Any] = Field(default_factory=dict)
     note_disclosures: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     cash_flow_statement: Dict[str, Any] = Field(default_factory=dict)
+    equity_changes_statement: Dict[str, Any] = Field(default_factory=dict)
     non_tb_workbooks: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     output_excel_path: Optional[str] = None
 

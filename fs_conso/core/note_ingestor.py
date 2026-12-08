@@ -337,6 +337,54 @@ def _mark_headers_and_totals(rows: List[List[DisclosureCell]]) -> None:
                 c.bold = True
 
 
+def assess_deterministic_grid_quality(
+    rows: List[List[DisclosureCell]],
+    format_only: bool = False,
+) -> Tuple[bool, List[str]]:
+    """Evaluates whether a deterministically extracted PDF grid is structurally sound or requires AI Vision reroute."""
+    reasons: List[str] = []
+    if not rows or len(rows) < 3:
+        reasons.append(f"Insufficient table rows extracted deterministically ({len(rows) if rows else 0} < 3).")
+        return False, reasons
+
+    col_counts = [len(r) for r in rows]
+    max_cols = max(col_counts, default=0)
+    if max_cols < 2:
+        reasons.append(f"Collapsed column layout ({max_cols} column detected).")
+    elif max_cols > 28:
+        reasons.append(f"Excessive fragmented columns detected ({max_cols} > 28).")
+
+    non_empty = 0
+    total_cells = 0
+    fused_numeric_cells = 0
+    numeric_cells = 0
+
+    fused_num_re = re.compile(
+        r"(?:\(?[+-]?\d{1,3}(?:,\d{2,3})+(?:\.\d+)?\)?|\(?[+-]?\d+\.\d{2}\)?)\s+"
+        r"(?:\(?[+-]?\d{1,3}(?:,\d{2,3})+(?:\.\d+)?\)?|\(?[+-]?\d+\.\d{2}\)?)"
+    )
+
+    for r_idx, row in enumerate(rows):
+        total_cells += len(row)
+        for cell in row:
+            val_str = "" if cell.value is None else str(cell.value).strip()
+            if val_str and cell.data_type != "blank":
+                non_empty += 1
+            if cell.data_type == "number":
+                numeric_cells += 1
+            elif val_str and r_idx >= 1 and fused_num_re.search(val_str):
+                fused_numeric_cells += 1
+
+    if total_cells == 0 or (non_empty / total_cells) < 0.25:
+        reasons.append("Sparse or fragmented table density (< 25% populated cells).")
+    if fused_numeric_cells > 0:
+        reasons.append(f"Detected {fused_numeric_cells} cell(s) with multiple numbers fused into one column.")
+    if not format_only and numeric_cells < 1:
+        reasons.append("No numeric schedule values parsed in keep-numbers mode (likely unseparated text blocks).")
+
+    return (len(reasons) == 0), reasons
+
+
 class NoteIngestor:
     """Hybrid Deterministic + Gemini Multimodal Note Disclosure Ingestor."""
 
@@ -349,6 +397,8 @@ class NoteIngestor:
         line_item_title: str = "",
         sheet_name: Optional[str] = None,
         mode: str = "keep_numbers",  # "keep_numbers" | "format_only"
+        enable_quality_gate: bool = False,
+        force_ai_agent: bool = False,
     ) -> Dict[str, Any]:
         """Ingests Excel, CSV, PDF, or Image/Photo into a structured Note Disclosure Grid."""
         t0 = time.perf_counter()
@@ -369,7 +419,15 @@ class NoteIngestor:
         elif ext == ".csv":
             result = cls._ingest_csv(file_bytes, safe_name)
         elif ext == ".pdf":
-            result = cls._ingest_pdf(file_bytes, safe_name, note_number, line_item_title, format_only=format_only)
+            result = cls._ingest_pdf(
+                file_bytes,
+                safe_name,
+                note_number,
+                line_item_title,
+                format_only=format_only,
+                enable_quality_gate=enable_quality_gate,
+                force_ai_agent=force_ai_agent,
+            )
         elif ext in (".png", ".jpg", ".jpeg", ".webp"):
             result = cls._ingest_image(file_bytes, safe_name, ext, note_number, line_item_title, format_only=format_only)
         else:
@@ -404,6 +462,10 @@ class NoteIngestor:
             "latency_ms": elapsed_ms,
             "mode": "format_only" if format_only else "keep_numbers",
             "reasoning": result.get("reasoning", ""),
+            "rerouted_to_agent": bool(result.get("rerouted_to_agent", False)),
+            "quality_gate_reasons": list(result.get("quality_gate_reasons") or []),
+            "deterministic_attempted": bool(result.get("deterministic_attempted", False)),
+            "model_used": result.get("model_used"),
         }
 
     @classmethod
@@ -710,14 +772,41 @@ class NoteIngestor:
         note_number: str,
         line_item_title: str,
         format_only: bool = False,
+        enable_quality_gate: bool = False,
+        force_ai_agent: bool = False,
     ) -> Dict[str, Any]:
         """Hybrid PDF ingestion: deterministic pdfplumber table extraction first, Gemini Multimodal fallback."""
-        deterministic_table = cls._try_pdfplumber_deterministic(file_bytes, note_number, line_item_title)
-        if deterministic_table is not None:
-            return deterministic_table
+        gate_reasons: List[str] = []
+        rerouted = False
+        deterministic_attempted = False
 
-        # Fallback / escalation to Gemini Multimodal Vision (handles scanned PDFs, complex merged headers, multi-page reports)
-        return cls._extract_via_gemini_multimodal(
+        if not force_ai_agent:
+            deterministic_attempted = True
+            deterministic_table = cls._try_pdfplumber_deterministic(file_bytes, note_number, line_item_title)
+            if deterministic_table is not None:
+                if not enable_quality_gate:
+                    return deterministic_table
+                passed, gate_reasons = assess_deterministic_grid_quality(
+                    deterministic_table.get("rows") or [],
+                    format_only=format_only,
+                )
+                if passed:
+                    deterministic_table["deterministic_attempted"] = True
+                    deterministic_table["rerouted_to_agent"] = False
+                    deterministic_table["quality_gate_reasons"] = []
+                    return deterministic_table
+                rerouted = True
+                logger.info(
+                    "Deterministic PDF Quality Gate failed for '%s' (%s); auto-rerouting to Gemini Multimodal Agent.",
+                    filename,
+                    "; ".join(gate_reasons),
+                )
+            elif enable_quality_gate:
+                rerouted = True
+                gate_reasons.append("Deterministic pdfplumber could not extract a valid structured table.")
+
+        # Fallback / automatic Quality-Gate escalation to Gemini Multimodal Vision
+        ai_res = cls._extract_via_gemini_multimodal(
             file_bytes=file_bytes,
             mime_type="application/pdf",
             source_type="PDF",
@@ -726,6 +815,10 @@ class NoteIngestor:
             line_item_title=line_item_title,
             format_only=format_only,
         )
+        ai_res["deterministic_attempted"] = deterministic_attempted
+        ai_res["rerouted_to_agent"] = rerouted
+        ai_res["quality_gate_reasons"] = gate_reasons
+        return ai_res
 
     @classmethod
     def _try_pdfplumber_deterministic(
@@ -1009,5 +1102,6 @@ RULES:
             "merges": merges,
             "total_cell_ref": payload.get("total_cell_ref"),
             "token_usage": token_usage,
+            "model_used": model_name,
             "reasoning": payload.get("reasoning") or f"Reconstructed {source_type} schedule via Gemini Multimodal ({len(grid)} rows x {max_cols} cols).",
         }

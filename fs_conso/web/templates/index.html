@@ -1256,6 +1256,10 @@
                         class="px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile bg-white hover:bg-gray-100 text-kpmg-navy border border-kpmg-border">
                         Cash Flow Statement
                     </button>
+                    <button type="button" id="btn-comp-stmt-tab-SOCIE" onclick="switchCompanyStatementFormatTab('SOCIE')"
+                        class="px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile bg-white hover:bg-gray-100 text-kpmg-navy border border-kpmg-border">
+                        Statement of Changes in Equity
+                    </button>
                 </div>
                 <span id="company-stmt-fmt-meta" class="text-[11px] font-mono text-slate-500">Format View Only &mdash; Run-level numbers populate during consolidation</span>
             </div>
@@ -1270,6 +1274,298 @@
                 <span class="text-slate-500">BS &amp; P&amp;L reflect your Company Profile&rsquo;s Base COA hierarchy (excluding L0 TB accounts). Cash Flow format auto-loads into every new run.</span>
                 <button type="button" onclick="closeCompanyStatementFormatsModal()"
                     class="px-4 h-8 rounded-lg bg-white border border-slate-300 text-slate-700 font-semibold hover:bg-slate-100 transition cursor-pointer">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 6f-1. SOCIE Ingest Modal (Excel / CSV / PDF / Image with Quality Gate -> AI Reroute) -->
+    <div id="modal-socie-ingest"
+        class="hidden fixed inset-0 z-[72] bg-slate-900/65 backdrop-blur-md flex items-center justify-center p-4">
+        <div class="note-workspace-card relative bg-white rounded-2xl border border-slate-200 max-w-2xl w-full overflow-hidden flex flex-col">
+            <div class="px-6 py-3.5 glass-kpmg-drawer-header text-white flex items-center justify-between gap-3">
+                <div>
+                    <h3 id="socie-ingest-title" class="font-bold text-sm text-white">Ingest SOCIE Schedule</h3>
+                    <p class="text-[11px] text-blue-200/85 mt-0.5">Excel/CSV parse deterministically. Digital PDFs run a Quality Gate and auto-reroute to Gemini Vision Agent if complex/garbled.</p>
+                </div>
+                <button type="button" onclick="closeSocieIngestModal()" class="w-8 h-8 rounded-lg hover:bg-white/15 text-white/80 hover:text-white flex items-center justify-center text-xl font-bold transition cursor-pointer">&times;</button>
+            </div>
+            <div class="p-6 space-y-4 text-xs bg-slate-50/50">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label class="flex items-start space-x-2.5 p-3 rounded-xl border border-slate-200 bg-white hover:bg-blue-50/40 cursor-pointer transition">
+                        <input type="radio" name="socie-ingest-mode" value="keep_numbers" checked class="mt-0.5 accent-kpmg-blue">
+                        <div>
+                            <span class="block text-xs font-bold text-kpmg-navy">Keep Format &amp; Numbers</span>
+                            <span class="block text-[11px] text-slate-500 mt-0.5">Imports layout + values into this run, and saves clean template to Company Profile.</span>
+                        </div>
+                    </label>
+                    <label class="flex items-start space-x-2.5 p-3 rounded-xl border border-slate-200 bg-white hover:bg-blue-50/40 cursor-pointer transition">
+                        <input type="radio" name="socie-ingest-mode" value="format_only" class="mt-0.5 accent-kpmg-blue">
+                        <div>
+                            <span class="block text-xs font-bold text-kpmg-navy">Format Only (Prior-Year / Report)</span>
+                            <span class="block text-[11px] text-slate-500 mt-0.5">Extracts headers, particulars &amp; formulas while clearing body figures so numbers can flow.</span>
+                        </div>
+                    </label>
+                </div>
+                <div id="socie-ingest-dropzone" class="luxury-dropzone p-7 text-center cursor-pointer bg-white"
+                    onclick="document.getElementById('socie-ingest-file-input').click()">
+                    <svg class="mx-auto h-9 w-9 text-kpmg-blue" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
+                    </svg>
+                    <p id="socie-ingest-file-label" class="mt-2 text-xs font-semibold text-kpmg-navy">Drop Excel, CSV, PDF, or Image here, or click to browse</p>
+                    <p class="text-[11px] text-slate-500 mt-1">Supports .xlsx, .xls, .csv, .pdf, .png, .jpg, .jpeg, .webp (up to 15 MB)</p>
+                    <input id="socie-ingest-file-input" type="file" accept=".xlsx,.xls,.csv,.pdf,.png,.jpg,.jpeg,.webp" class="hidden"
+                        onclick="event.stopPropagation()" onchange="handleSocieIngestFileSelected(this)">
+                </div>
+                <div id="socie-ingest-sheet-row" class="hidden flex items-center justify-between gap-3 p-3 rounded-lg bg-blue-50/70 border border-blue-200">
+                    <span class="font-semibold text-kpmg-navy">Worksheet:</span>
+                    <select id="socie-ingest-sheet-select" class="h-8 px-2.5 rounded-lg border border-blue-300 bg-white font-mono text-xs text-kpmg-navy"></select>
+                </div>
+                <div id="socie-ingest-status" class="hidden p-3 rounded-lg text-xs"></div>
+            </div>
+            <div class="px-6 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-3 text-xs">
+                <button type="button" onclick="closeSocieIngestModal()" class="px-4 h-8 rounded-lg bg-white border border-slate-300 text-slate-700 font-medium hover:bg-slate-100 cursor-pointer">Cancel</button>
+                <button type="button" id="btn-run-socie-ingest" onclick="submitSocieIngest()" class="h-8 px-5 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white font-semibold transition btn-tactile cursor-pointer disabled:opacity-50">
+                    Ingest &amp; Build Table
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 6f-2. SOCIE Copy From Another Company Modal -->
+    <div id="modal-socie-copy"
+        class="hidden fixed inset-0 z-[72] bg-slate-900/65 backdrop-blur-md flex items-center justify-center p-4">
+        <div class="note-workspace-card relative bg-white rounded-2xl border border-slate-200 max-w-2xl w-full overflow-hidden flex flex-col">
+            <div class="px-6 py-3.5 glass-kpmg-drawer-header text-white flex items-center justify-between gap-3">
+                <div>
+                    <h3 id="socie-copy-title" class="font-bold text-sm text-white">Copy SOCIE Format From Company</h3>
+                    <p class="text-[11px] text-blue-200/85 mt-0.5">Clone Part A or Part B headers, formulas, cell links, and checks from another company profile.</p>
+                </div>
+                <button type="button" onclick="closeSocieCopyModal()" class="w-8 h-8 rounded-lg hover:bg-white/15 text-white/80 hover:text-white flex items-center justify-center text-xl font-bold transition cursor-pointer">&times;</button>
+            </div>
+            <div class="p-5 space-y-3 text-xs bg-slate-50/50">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <input type="text" id="socie-copy-search" oninput="renderSocieCopyCatalog()"
+                        placeholder="Filter by company code, name, or part..."
+                        class="flex-1 min-w-[200px] h-8 px-3 rounded-lg border border-slate-300 bg-white text-xs focus:ring-2 focus:ring-kpmg-electric focus:outline-none">
+                    <label class="inline-flex items-center space-x-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 cursor-pointer">
+                        <input type="checkbox" id="chk-socie-copy-values" class="accent-kpmg-blue">
+                        <span>Also copy filled numbers</span>
+                    </label>
+                </div>
+                <div id="socie-copy-catalog-list" class="space-y-2 max-h-[50vh] overflow-y-auto"></div>
+            </div>
+            <div class="px-6 py-3 bg-slate-50 border-t border-slate-200 flex justify-end text-xs">
+                <button type="button" onclick="closeSocieCopyModal()" class="px-4 h-8 rounded-lg bg-white border border-slate-300 text-slate-700 font-medium hover:bg-slate-100 cursor-pointer">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 6f-3. SOCIE Dynamic Cell Link Picker Modal ("Flowing Numbers") -->
+    <div id="modal-socie-link"
+        class="hidden fixed inset-0 z-[73] bg-slate-900/65 backdrop-blur-md flex items-center justify-center p-4">
+        <div class="note-workspace-card relative bg-white rounded-2xl border border-slate-200 max-w-xl w-full overflow-hidden flex flex-col">
+            <div class="px-6 py-3.5 glass-kpmg-drawer-header text-white flex items-center justify-between gap-3">
+                <div>
+                    <h3 class="font-bold text-sm text-white">Link Cell Source (<span id="socie-link-cell-badge" class="font-mono text-[#ACEAFF]">A1</span>)</h3>
+                    <p class="text-[11px] text-blue-200/85 mt-0.5">Bind this cell so numbers flow dynamically from BS, P&amp;L, Prior Baseline deltas, Notes, or Workbooks.</p>
+                </div>
+                <button type="button" onclick="closeSocieLinkModal()" class="w-8 h-8 rounded-lg hover:bg-white/15 text-white/80 hover:text-white flex items-center justify-center text-xl font-bold transition cursor-pointer">&times;</button>
+            </div>
+            <div class="p-5 space-y-3.5 text-xs bg-white max-h-[72vh] overflow-y-auto">
+                <div>
+                    <label class="block text-[11px] font-bold text-kpmg-navy mb-1">Source Channel</label>
+                    <select id="socie-link-source-type" onchange="onSocieLinkFieldChange()" class="w-full h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs text-kpmg-navy font-semibold">
+                        <option value="BS">Consolidated Balance Sheet (BS)</option>
+                        <option value="PL">Statement of Profit &amp; Loss (P&amp;L)</option>
+                        <option value="CFS">Cash Flow Statement (CFS)</option>
+                        <option value="NOTE">Step 7 Note Disclosure Schedule</option>
+                        <option value="NON_TB">Uploaded Non-TB Excel Workbook</option>
+                        <option value="SOCIE_PART">Other SOCIE Part (Part A / Part B)</option>
+                        <option value="PERIOD_FORMULA">Custom Cross-Period / Multi-Source Formula</option>
+                    </select>
+                </div>
+
+                <div id="socie-link-stmt-fields" class="space-y-3">
+                    <div>
+                        <label class="block text-[11px] font-bold text-slate-700 mb-1">Target Line Item</label>
+                        <select id="socie-link-stmt-tag" onchange="onSocieLinkFieldChange()" class="w-full h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-900"></select>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div id="socie-link-entity-wrap">
+                            <label class="block text-[11px] font-bold text-slate-700 mb-1">Entity Scope</label>
+                            <select id="socie-link-entity" onchange="onSocieLinkFieldChange()" class="w-full h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-900"></select>
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-bold text-slate-700 mb-1">Period / Baseline Mode</label>
+                            <select id="socie-link-period-mode" onchange="onSocieLinkFieldChange()" class="w-full h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-900">
+                                <option value="CURRENT">Current Period</option>
+                                <option value="CURRENT_MINUS_PRIOR">Current &minus; Prior Baseline</option>
+                                <option value="PRIOR_MINUS_CURRENT">Prior Baseline &minus; Current</option>
+                                <option value="PRIOR_ONLY">Prior Baseline Only</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="socie-link-note-fields" class="hidden space-y-3">
+                    <div>
+                        <label class="block text-[11px] font-bold text-slate-700 mb-1">Step 7 Note Schedule</label>
+                        <select id="socie-link-note-tag" onchange="onSocieLinkFieldChange()" class="w-full h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-900"></select>
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold text-slate-700 mb-1">Cell / Formula in Note (e.g. E10 or SUM(B4:B8))</label>
+                        <input id="socie-link-note-cell" type="text" oninput="onSocieLinkFieldChange()" placeholder="E10" class="w-full h-8 px-2.5 rounded-lg border border-slate-300 font-mono text-xs">
+                    </div>
+                </div>
+
+                <div id="socie-link-nontb-fields" class="hidden space-y-3">
+                    <div>
+                        <label class="block text-[11px] font-bold text-slate-700 mb-1">Uploaded Non-TB Workbook</label>
+                        <select id="socie-link-wb-id" onchange="onSocieLinkWorkbookChange()" class="w-full h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-900"></select>
+                    </div>
+                    <div class="grid grid-cols-2 gap-3">
+                        <div>
+                            <label class="block text-[11px] font-bold text-slate-700 mb-1">Sheet Name</label>
+                            <select id="socie-link-wb-sheet" onchange="onSocieLinkFieldChange()" class="w-full h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-900"></select>
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-bold text-slate-700 mb-1">Cell / Formula (e.g. B12)</label>
+                            <input id="socie-link-wb-cell" type="text" oninput="onSocieLinkFieldChange()" placeholder="B12" class="w-full h-8 px-2.5 rounded-lg border border-slate-300 font-mono text-xs">
+                        </div>
+                    </div>
+                </div>
+
+                <div id="socie-link-part-fields" class="hidden space-y-3">
+                    <div class="grid grid-cols-2 gap-3">
+                        <div>
+                            <label class="block text-[11px] font-bold text-slate-700 mb-1">Source SOCIE Part</label>
+                            <select id="socie-link-target-part" onchange="onSocieLinkFieldChange()" class="w-full h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-900">
+                                <option value="PART_A">Part A — Equity Share Capital</option>
+                                <option value="PART_B">Part B — Other Equity</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-bold text-slate-700 mb-1">Cell Coordinate (e.g. E8)</label>
+                            <input id="socie-link-part-cell" type="text" oninput="onSocieLinkFieldChange()" placeholder="E8" class="w-full h-8 px-2.5 rounded-lg border border-slate-300 font-mono text-xs">
+                        </div>
+                    </div>
+                </div>
+
+                <div id="socie-link-formula-fields" class="hidden space-y-2">
+                    <label class="block text-[11px] font-bold text-slate-700">Custom Formula Expression</label>
+                    <input id="socie-link-custom-formula" type="text" oninput="onSocieLinkFieldChange()"
+                        placeholder="=CUR[PL:PAT] + (CUR[BS:FCTR] - PREV[BS:FCTR])"
+                        class="w-full h-8 px-2.5 rounded-lg border border-slate-300 font-mono text-xs">
+                    <p class="text-[11px] text-slate-500">Supports <code class="font-mono text-kpmg-blue">CUR[BS:TAG]</code>, <code class="font-mono text-kpmg-blue">PREV[BS:TAG]</code>, <code class="font-mono text-kpmg-blue">CUR[PL:PAT]</code>, <code class="font-mono text-kpmg-blue">NOTE[TAG!E10]</code>, <code class="font-mono text-kpmg-blue">PART_A!E8</code>.</p>
+                </div>
+
+                <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
+                    <div class="min-w-0">
+                        <div class="text-[10px] uppercase tracking-wider font-bold text-slate-400">Generated Binding Formula</div>
+                        <div id="socie-link-formula-preview" class="font-mono text-xs font-bold text-kpmg-navy truncate mt-0.5">—</div>
+                    </div>
+                    <div class="text-right shrink-0">
+                        <div class="text-[10px] uppercase tracking-wider font-bold text-slate-400">Resolved Preview</div>
+                        <div id="socie-link-value-preview" class="font-mono text-xs font-bold text-kpmg-blue mt-0.5">—</div>
+                    </div>
+                </div>
+            </div>
+            <div class="px-6 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 text-xs">
+                <button type="button" onclick="clearSocieCellLink()" class="px-3 h-8 rounded-lg bg-white border border-rose-200 text-rose-700 font-semibold hover:bg-rose-50 cursor-pointer">Unlink Cell</button>
+                <div class="flex items-center space-x-2">
+                    <button type="button" onclick="closeSocieLinkModal()" class="px-4 h-8 rounded-lg bg-white border border-slate-300 text-slate-700 font-medium hover:bg-slate-100 cursor-pointer">Cancel</button>
+                    <button type="button" onclick="applySocieCellLink()" class="px-4 h-8 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white font-semibold transition btn-tactile cursor-pointer">Apply Link</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 6f-4. SOCIE Multi-Rule Checks Manager Modal (Non-Blocking Red Highlights) -->
+    <div id="modal-socie-checks"
+        class="hidden fixed inset-0 z-[73] bg-slate-900/65 backdrop-blur-md flex items-center justify-center p-4">
+        <div class="note-workspace-card relative bg-white rounded-2xl border border-slate-200 max-w-3xl w-full max-h-[88vh] overflow-hidden flex flex-col">
+            <div class="px-6 py-3.5 glass-kpmg-drawer-header text-white flex items-center justify-between gap-3 flex-shrink-0">
+                <div>
+                    <h3 class="font-bold text-sm text-white">Reconciliation &amp; Validation Checks (<span id="socie-checks-scope-lbl" class="font-mono text-[#ACEAFF]">Part A</span>)</h3>
+                    <p class="text-[11px] text-blue-200/85 mt-0.5">Add one or multiple checks per cell/line item. Unfulfilled checks highlight in red without blocking completion.</p>
+                </div>
+                <button type="button" onclick="closeSocieChecksModal()" class="w-8 h-8 rounded-lg hover:bg-white/15 text-white/80 hover:text-white flex items-center justify-center text-xl font-bold transition cursor-pointer">&times;</button>
+            </div>
+            <div class="p-5 space-y-4 text-xs bg-slate-50/40 overflow-y-auto flex-1 min-h-0">
+                <!-- Add New Check Form -->
+                <div class="bg-white rounded-xl border border-slate-200 p-4 space-y-3 shadow-2xs">
+                    <div class="font-bold text-xs text-kpmg-navy">Add New Check Rule</div>
+                    <div class="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                        <div>
+                            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Target Cell</label>
+                            <input id="socie-chk-cell" type="text" placeholder="E8" class="w-full h-8 px-2.5 rounded-lg border border-slate-300 font-mono text-xs uppercase">
+                        </div>
+                        <div class="sm:col-span-2">
+                            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Check Label</label>
+                            <input id="socie-chk-label" type="text" placeholder="Reconciles with BS Equity Share Capital" class="w-full h-8 px-2.5 rounded-lg border border-slate-300 text-xs">
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Operator</label>
+                            <select id="socie-chk-operator" class="w-full h-8 px-2 rounded-lg border border-slate-300 bg-white font-mono text-xs">
+                                <option value="==">== (Reconciles)</option>
+                                <option value="!=">!= (Not Equal)</option>
+                                <option value=">=">&gt;= (At Least)</option>
+                                <option value="<=">&lt;= (At Most)</option>
+                                <option value=">">&gt; (Greater)</option>
+                                <option value="<">&lt; (Less)</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                        <div>
+                            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Compare Against</label>
+                            <select id="socie-chk-ref-type" onchange="onSocieCheckRefTypeChange()" class="w-full h-8 px-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-kpmg-navy">
+                                <option value="BS">Balance Sheet Line</option>
+                                <option value="PL">P&amp;L Line</option>
+                                <option value="CFS">Cash Flow Line</option>
+                                <option value="SOCIE_CELL">SOCIE Cell</option>
+                                <option value="PRIOR_BASELINE">Prior Baseline Expr</option>
+                                <option value="FORMULA">Custom Formula</option>
+                                <option value="CONSTANT">Fixed Constant</option>
+                            </select>
+                        </div>
+                        <div id="socie-chk-ref-target-wrap" class="sm:col-span-2">
+                            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Target Reference</label>
+                            <select id="socie-chk-ref-tag" class="w-full h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs"></select>
+                            <input id="socie-chk-ref-input" type="text" class="hidden w-full h-8 px-2.5 rounded-lg border border-slate-300 font-mono text-xs" placeholder="e.g. =CUR[BS:OTHER_EQUITY] - PREV[BS:OTHER_EQUITY]">
+                            <div id="socie-chk-ref-socie-wrap" class="hidden grid grid-cols-2 gap-2">
+                                <select id="socie-chk-ref-part" class="h-8 px-2 rounded-lg border border-slate-300 bg-white text-xs">
+                                    <option value="PART_A">Part A</option>
+                                    <option value="PART_B">Part B</option>
+                                </select>
+                                <input id="socie-chk-ref-cell" type="text" placeholder="E10" class="h-8 px-2.5 rounded-lg border border-slate-300 font-mono text-xs uppercase">
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Tolerance (&plusmn;)</label>
+                            <input id="socie-chk-tolerance" type="number" step="0.01" min="0" value="0.05" class="w-full h-8 px-2.5 rounded-lg border border-slate-300 font-mono text-xs">
+                        </div>
+                    </div>
+                    <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <label class="inline-flex items-center space-x-2 text-xs text-slate-700 cursor-pointer">
+                            <input id="socie-chk-persist" type="checkbox" checked class="accent-kpmg-blue">
+                            <span>Persist check rule to Company Profile for future runs</span>
+                        </label>
+                        <button type="button" onclick="addSocieCheckRule()" class="h-8 px-4 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold transition btn-tactile cursor-pointer">+ Add Check</button>
+                    </div>
+                </div>
+
+                <!-- Existing Checks List -->
+                <div class="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-2xs">
+                    <div class="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                        <span class="font-bold text-xs text-kpmg-navy">Configured Checks</span>
+                        <span id="socie-checks-modal-summary" class="text-[11px] font-mono text-slate-500"></span>
+                    </div>
+                    <div id="socie-checks-modal-list" class="divide-y divide-slate-100"></div>
+                </div>
+            </div>
+            <div class="px-6 py-3 bg-slate-50 border-t border-slate-200 flex justify-end space-x-2 text-xs flex-shrink-0">
+                <button type="button" onclick="closeSocieChecksModal()" class="px-4 h-8 rounded-lg bg-kpmg-navy text-white font-semibold hover:bg-kpmg-blue transition cursor-pointer">Done</button>
             </div>
         </div>
     </div>
@@ -1978,6 +2274,7 @@
     <!-- App Scripts -->
     <script src="/static/js/reference_data.js"></script>
     <script src="/static/js/app.js?v=20261208"></script>
+    <script src="/static/js/socie.js?v=20261208"></script>
     <script src="/static/js/multi_period.js?v=20261202b"></script>
 </body>
 
