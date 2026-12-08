@@ -99,6 +99,18 @@ def test_sidebar_consolidation_not_hardcoded_active():
     assert "text-slate-800" in snippet
 
 
+def test_audit_header_hides_period_currency_denomination():
+    js = (Path(__file__).resolve().parents[1] / "fs_conso" / "web" / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    idx = js.index("function renderHeaderStatus()")
+    snippet = js[idx : idx + 1200]
+    assert "activeNavSection === 'AUDIT'" in snippet
+    assert "wrapPeriodCurr" in snippet
+    # Ensure wrapPeriodCurr hides on AUDIT just like hideHeaderCenter
+    wrap_idx = snippet.index("if (wrapPeriodCurr)")
+    wrap_block = snippet[wrap_idx : wrap_idx + 350]
+    assert "activeNavSection === 'AUDIT'" in wrap_block
+
+
 def test_run_name_validation_uniqueness_and_immutability(isolated_env):
     cm, rm, web_app, client, _ = isolated_env
     cm.create_company("alpha", "Alpha Corp", reporting_currency="USD", company_code="ALPHA")

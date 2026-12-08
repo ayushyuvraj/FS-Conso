@@ -6,6 +6,17 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-08 18:19] Milestone: Hide Run Metadata & Denomination in Audit Header
+- **Branch**: `feature/profile-v2`
+- **Root Cause & Fix (`fs_conso/web/static/js/app.js`)**:
+  - In `renderHeaderStatus()`, `#header-period-curr-wrap` (displaying run date `#disp-period`, base currency `#disp-curr`, and `#top-nav-denomination-select`) was hidden for `COMPANIES` and `MULTI_PERIOD` but omitted `activeNavSection === 'AUDIT'`, causing active run metadata to remain visible in the top-right header on the Audit page.
+  - Added `activeNavSection === 'AUDIT'` to the `wrapPeriodCurr` hide condition (matching `hideHeaderCenter`), keeping Consolidation page behavior and `#key-pill` completely unchanged.
+- **Contract Test (`tests/test_run_naming_and_company_logo.py`)**: Added `test_audit_header_hides_period_currency_denomination`.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js`: Passed (exit code `0`, post-final edit).
+  - `pytest tests/test_run_naming_and_company_logo.py tests/test_finalize_lock.py -v`: **8 passed** in 8.29s (post-final edit).
+  - Live Chrome E2E (`http://127.0.0.1:8000/`): Opened `c2_run_120_20250331`, verified `#header-period-curr-wrap` is visible (`display: flex`) in Consolidation, switched to Audit and verified `#header-period-curr-wrap` is hidden (`display: none`, bounding rect `0x0`) while `#key-pill` remains visible (`28x28`), with 27/27 network requests returning `200`/`302` and zero application JS console errors.
+
 ### [2026-12-08 18:07] Milestone: Sidebar Nav Active-State Fix, User-Defined Immutable Run Names & Company Logo System
 - **Branch**: `feature/profile-v2`
 - **Changes**:

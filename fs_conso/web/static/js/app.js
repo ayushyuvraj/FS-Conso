@@ -1253,7 +1253,7 @@ function renderHeaderStatus() {
     const wrapPeriodCurr = document.getElementById("header-period-curr-wrap");
 
     if (wrapPeriodCurr) {
-        if (activeNavSection === 'COMPANIES' || activeNavSection === 'MULTI_PERIOD' || isLauncherActive || !appStatus.active_company_id) {
+        if (activeNavSection === 'AUDIT' || activeNavSection === 'COMPANIES' || activeNavSection === 'MULTI_PERIOD' || isLauncherActive || !appStatus.active_company_id) {
             wrapPeriodCurr.classList.add("hidden");
             wrapPeriodCurr.classList.remove("md:flex", "flex");
         } else {
