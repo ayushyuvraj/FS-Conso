@@ -82,28 +82,29 @@
 
         <!-- Center: Co-Branded Client Lockup (Absolute Center of Screen) -->
         <div id="header-center-title-container"
-            class="hidden sm:flex flex-row items-center justify-center gap-3 absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none max-w-[46vw] leading-tight">
+            class="hidden sm:flex flex-row items-center justify-center gap-3 absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none max-w-[46vw]">
             <img id="header-active-company-logo" src="" alt=""
-                class="hidden h-6 w-auto max-w-[44px] object-contain flex-shrink-0 pointer-events-auto" />
+                class="hidden h-9 w-auto max-w-[60px] object-contain flex-shrink-0 pointer-events-auto" />
             <div id="header-active-company-divider"
-                class="hidden w-[1px] h-7 bg-slate-200 flex-shrink-0"></div>
+                class="hidden w-[1px] h-9 bg-slate-200 flex-shrink-0"></div>
             <div id="header-center-text-stack"
-                class="flex flex-col items-start justify-center min-w-0 text-left pointer-events-auto">
+                class="flex flex-col items-start justify-center min-w-0 text-left pointer-events-auto leading-none space-y-0.5">
                 <span id="header-active-company-name"
-                    class="font-bold text-sm md:text-[15px] tracking-tight text-kpmg-navy truncate max-w-full">No
+                    class="font-bold text-[13px] md:text-sm tracking-tight text-kpmg-navy leading-tight truncate max-w-full">No
                     Active Profile</span>
                 <div id="header-run-meta"
-                    class="hidden items-center justify-start space-x-1.5 mt-0.5 max-w-full">
-                    <span id="header-active-run-name"
-                        class="text-[11px] font-semibold text-slate-600 truncate max-w-[24vw]"></span>
-                    <span id="header-active-run-sep" class="text-slate-300 text-[10px]">·</span>
+                    class="hidden flex-col items-start justify-center space-y-[1px] max-w-full">
+                    <div class="flex items-center space-x-1.5 max-w-full">
+                        <span id="header-active-run-name"
+                            class="text-[11px] font-semibold text-slate-600 leading-tight truncate max-w-[28vw]"></span>
+                        <span id="header-active-lock-pill"
+                            class="hidden inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-medium bg-slate-100 text-slate-600 border border-slate-200 flex-shrink-0">
+                            <svg class="w-2.5 h-2.5 mr-0.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+                            Locked
+                        </span>
+                    </div>
                     <span id="header-active-run-id"
-                        class="text-[10px] font-mono text-slate-400 font-medium truncate"></span>
-                    <span id="header-active-lock-pill"
-                        class="hidden inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-medium bg-slate-100 text-slate-600 border border-slate-200 flex-shrink-0">
-                        <svg class="w-2.5 h-2.5 mr-0.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
-                        Locked
-                    </span>
+                        class="text-[9.5px] font-mono text-slate-400 font-medium leading-tight truncate max-w-[30vw]"></span>
                 </div>
             </div>
         </div>

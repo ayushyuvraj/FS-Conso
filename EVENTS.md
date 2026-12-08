@@ -6,6 +6,16 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-08 19:50] Milestone: Top Header Logo Sizing & 3-Line Run Code Stack
+- **Branch**: `feature/profile-v2`
+- **Changes (`fs_conso/web/templates/index.html`, `fs_conso/web/static/js/app.js`)**:
+  - Increased `#header-active-company-logo` to `h-9 w-auto max-w-[60px]` (`36×36px` square footprint, matching the `60×24px` KPMG mark without exceeding it) paired with `h-9` `#header-active-company-divider`.
+  - Stacked `#header-run-meta` (`flex-col`) so **Company Name** sits on top, **Run Name** (with optional `Locked` badge) sits in the middle, and **Run Code** (`#header-active-run-id`) sits directly below **Run Name** inside the existing `h-16` (`64px`) header strip without increasing header height.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js`: Passed (exit code `0`).
+  - `pytest tests/test_run_naming_and_company_logo.py tests/test_finalize_lock.py -v`: **9 passed** in 10.51s.
+  - Live Chrome E2E (`http://127.0.0.1:8000/`): Opened Google's `QTD Final Run 1` (`test_perimeter_co_run_1_20260331`) and verified `<header>` height remained `64px` (`0..64`), `#header-active-company-logo` rendered at `36×36px` (vs KPMG `60.28×24px`), `#header-active-run-id` rendered strictly below `#header-active-run-name` (`y: 43.94 > 42.94`) inside `7.19..55.81px`, and zero application JS console errors occurred.
+
 ### [2026-12-08 19:41] Milestone: Executive UI Rearrangement (Company Symbol Column, Consolidation Header Lockup & Compact Modal Logo Slot)
 - **Branch**: `feature/profile-v2`
 - **Changes**:

@@ -1355,8 +1355,10 @@ function renderHeaderStatus() {
         headerCenterTextStack.classList.toggle("text-center", !showCompanyLogo);
     }
     if (headerRunMeta) {
-        headerRunMeta.classList.toggle("justify-start", showCompanyLogo);
-        headerRunMeta.classList.toggle("justify-center", !showCompanyLogo);
+        headerRunMeta.classList.toggle("items-start", showCompanyLogo);
+        headerRunMeta.classList.toggle("text-left", showCompanyLogo);
+        headerRunMeta.classList.toggle("items-center", !showCompanyLogo);
+        headerRunMeta.classList.toggle("text-center", !showCompanyLogo);
     }
 
     if (headerCompany) {
