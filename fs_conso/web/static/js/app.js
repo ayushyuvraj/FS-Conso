@@ -11175,7 +11175,7 @@ async function _persistCfsState(seq, reRender = true) {
             if (activeId) {
                 const restored = document.getElementById(activeId);
                 if (restored && typeof restored.focus === "function") {
-                    restored.focus();
+                    try { restored.focus({ preventScroll: true }); } catch (_) { restored.focus(); }
                     if (selStart !== null && typeof restored.setSelectionRange === "function") {
                         try { restored.setSelectionRange(selStart, selStart); } catch (_) {}
                     }
@@ -11217,7 +11217,7 @@ function _cfsBuildMappingControlsHtml(obj, targetKind, isLocked) {
     const _renderPeriodModeSelect = () => {
         const pm = obj.period_comparison || "CURRENT";
         return `
-            <select ${disAttr} title="Period Comparison Rule"
+            <select id="cfs-pmode-${escapeHtml(idKey)}" ${disAttr} title="Period Comparison Rule"
                 onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'period_comparison', this.value)"
                 class="h-7 px-1.5 rounded border border-slate-300 bg-slate-50 text-[11px] font-semibold text-kpmg-navy w-[112px] shrink-0 focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
                 <option value="CURRENT" ${pm === "CURRENT" ? "selected" : ""}>Current Run</option>
@@ -11234,7 +11234,7 @@ function _cfsBuildMappingControlsHtml(obj, targetKind, isLocked) {
         ).join("");
         return `
             <div class="flex items-center gap-1.5 w-full">
-                <select ${disAttr} onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'statement_tag', this.value)"
+                <select id="cfs-stmt-${escapeHtml(idKey)}" ${disAttr} onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'statement_tag', this.value)"
                     class="flex-1 min-w-0 h-7 px-2 rounded border border-slate-300 bg-white text-[11px] text-kpmg-navy focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
                     <option value="">-- Select Balance Sheet Line --</option>
                     ${opts}
@@ -11250,7 +11250,7 @@ function _cfsBuildMappingControlsHtml(obj, targetKind, isLocked) {
         ).join("");
         return `
             <div class="flex items-center gap-1.5 w-full">
-                <select ${disAttr} onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'statement_tag', this.value)"
+                <select id="cfs-stmt-${escapeHtml(idKey)}" ${disAttr} onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'statement_tag', this.value)"
                     class="flex-1 min-w-0 h-7 px-2 rounded border border-slate-300 bg-white text-[11px] text-kpmg-navy focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
                     <option value="">-- Select P&amp;L Line --</option>
                     ${opts}
@@ -11304,7 +11304,7 @@ function _cfsBuildMappingControlsHtml(obj, targetKind, isLocked) {
                             title="Expected cell coordinate or formula"
                             oninput="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'cell_formula', this.value)"
                             class="h-7 px-2 rounded border border-slate-300 bg-white font-mono text-[11px] text-slate-900 w-[108px] focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
-                        <select ${disAttr} title="Source Scale / Denomination" onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'source_denomination', this.value)"
+                        <select id="cfs-wb-denom-${escapeHtml(idKey)}" ${disAttr} title="Source Scale / Denomination" onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'source_denomination', this.value)"
                             class="h-7 px-1.5 rounded border border-slate-300 bg-white text-[11px] text-slate-700 w-[86px] focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
                             ${denomOpts}
                         </select>
@@ -11335,7 +11335,7 @@ function _cfsBuildMappingControlsHtml(obj, targetKind, isLocked) {
         ).join("");
         return `
             <div class="flex items-center gap-1.5 w-full">
-                <select ${disAttr} title="Worksheet" onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'non_tb_sheet', this.value)"
+                <select id="cfs-wb-sheet-${escapeHtml(idKey)}" ${disAttr} title="Worksheet" onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'non_tb_sheet', this.value)"
                     class="h-7 px-1.5 rounded border border-slate-300 bg-white text-[11px] text-kpmg-navy max-w-[110px] truncate focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
                     ${sheetOpts}
                 </select>
@@ -11345,7 +11345,7 @@ function _cfsBuildMappingControlsHtml(obj, targetKind, isLocked) {
                     title="Cell coordinate or arithmetic formula (e.g. B12 or ='Sheet1'!A1-'Sheet2'!B2)"
                     oninput="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'cell_formula', this.value)"
                     class="h-7 px-2 rounded border border-slate-300 bg-white font-mono text-[11px] text-slate-900 w-[108px] focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
-                <select ${disAttr} title="Source Scale / Denomination" onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'source_denomination', this.value)"
+                <select id="cfs-wb-denom-${escapeHtml(idKey)}" ${disAttr} title="Source Scale / Denomination" onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'source_denomination', this.value)"
                     class="h-7 px-1.5 rounded border border-slate-300 bg-white text-[11px] text-slate-700 w-[86px] focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
                     ${denomOpts}
                 </select>
@@ -11367,7 +11367,7 @@ function _cfsBuildMappingControlsHtml(obj, targetKind, isLocked) {
         if (cfsWorkspace.contextMode === "COMPANY_PROFILE") {
             return `
                 <div class="flex items-center gap-1.5 w-full">
-                    <select ${disAttr} onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'schedule_tag', this.value)"
+                    <select id="cfs-sched-${escapeHtml(idKey)}" ${disAttr} onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'schedule_tag', this.value)"
                         class="flex-1 min-w-0 h-7 px-2 rounded border border-slate-300 bg-white text-[11px] text-kpmg-navy focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
                         <option value="">-- Select Step 7 Schedule Note --</option>
                         ${noteOpts}
@@ -11384,7 +11384,7 @@ function _cfsBuildMappingControlsHtml(obj, targetKind, isLocked) {
         const formulaChip = obj.cell_formula ? `<span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 truncate max-w-[90px]" title="${escapeHtml(obj.cell_formula)}">${escapeHtml(obj.cell_formula)}</span>` : "";
         return `
             <div class="flex items-center gap-1.5 w-full">
-                <select ${disAttr} onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'schedule_tag', this.value)"
+                <select id="cfs-sched-${escapeHtml(idKey)}" ${disAttr} onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'schedule_tag', this.value)"
                     class="flex-1 min-w-0 h-7 px-2 rounded border border-slate-300 bg-white text-[11px] text-kpmg-navy focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
                     <option value="">-- Select Step 7 Schedule Note --</option>
                     ${noteOpts}
@@ -11445,8 +11445,30 @@ function _buildCfsPriorBaselineBarHtml() {
     `;
 }
 
-function _paintStep7CashFlowTable(containerEl) {
+function _paintStep7CashFlowTable(containerEl, paintOpts = {}) {
     if (!containerEl) return;
+    const preserveScroll = paintOpts.preserveScroll !== false;
+    const savedWinX = window.scrollX || 0;
+    const savedWinY = window.scrollY || 0;
+    const prevInnerWrap = containerEl.querySelector(".cfs-scroll-wrap");
+    const savedInnerTop = prevInnerWrap ? prevInnerWrap.scrollTop : 0;
+    const savedInnerLeft = prevInnerWrap ? prevInnerWrap.scrollLeft : 0;
+    const savedAncestors = [];
+    if (preserveScroll) {
+        let p = containerEl.parentElement;
+        while (p && p !== document.body && p !== document.documentElement) {
+            if (p.scrollTop > 0 || p.scrollLeft > 0 || p.scrollHeight > p.clientHeight) {
+                savedAncestors.push({ el: p, top: p.scrollTop, left: p.scrollLeft });
+            }
+            p = p.parentElement;
+        }
+        const prevH = containerEl.offsetHeight;
+        if (prevH > 0) containerEl.style.minHeight = `${prevH}px`;
+    }
+    const prevActive = document.activeElement;
+    const prevActiveId = (prevActive && containerEl.contains(prevActive) && prevActive.id) ? prevActive.id : "";
+    const prevSelStart = (prevActive && typeof prevActive.selectionStart === "number") ? prevActive.selectionStart : null;
+
     const cfs = cfsWorkspace.state || { items: [], opening_cash: {}, section_totals: {}, net_cash_flow: 0, closing_cash: 0, bs_cash_balance: 0, cash_variance: 0 };
     const isLocked = cfsWorkspace.isFinalized;
     const isBlankPreview = Boolean(cfsWorkspace.isFormatPreview || cfsWorkspace.contextMode === "COMPANY_PROFILE");
@@ -11486,7 +11508,7 @@ function _paintStep7CashFlowTable(containerEl) {
                <option value="MANUAL" ${st === "MANUAL" ? "selected" : ""}>Manual Input</option>`
             : "";
         return `
-            <select ${disAttr} onchange="onCfsSourceTypeChange('${targetKind}', '${escapeHtml(idKey)}', this.value)"
+            <select id="cfs-src-${escapeHtml(idKey)}" ${disAttr} onchange="onCfsSourceTypeChange('${targetKind}', '${escapeHtml(idKey)}', this.value)"
                 class="w-full h-7 px-2 rounded border border-slate-300 bg-white text-[11px] font-semibold text-kpmg-navy focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
                 <option value="BS" ${st === "BS" ? "selected" : ""}>Balance Sheet</option>
                 <option value="PL" ${st === "PL" ? "selected" : ""}>Profit &amp; Loss</option>
@@ -11770,7 +11792,7 @@ function _paintStep7CashFlowTable(containerEl) {
 
     containerEl.innerHTML = `
         ${_buildCfsPriorBaselineBarHtml()}
-        <div class="overflow-x-auto min-h-[320px] max-h-[calc(100vh-285px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
+        <div class="cfs-scroll-wrap overflow-x-auto min-h-[320px] max-h-[calc(100vh-285px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
             <table class="fin-table">
                 <thead class="bg-slate-100 shadow-xs">
                     <tr>
@@ -11793,6 +11815,37 @@ function _paintStep7CashFlowTable(containerEl) {
             <span class="font-mono text-slate-500 font-bold">${items.length} Line Item${items.length === 1 ? "" : "s"}</span>
         </div>
     `;
+
+    if (preserveScroll) {
+        const applyScrollRestore = () => {
+            const newWrap = containerEl.querySelector(".cfs-scroll-wrap");
+            if (newWrap) {
+                newWrap.scrollTop = savedInnerTop;
+                newWrap.scrollLeft = savedInnerLeft;
+            }
+            for (const rec of savedAncestors) {
+                rec.el.scrollTop = rec.top;
+                rec.el.scrollLeft = rec.left;
+            }
+            window.scrollTo(savedWinX, savedWinY);
+        };
+        applyScrollRestore();
+        if (prevActiveId) {
+            const restoredEl = document.getElementById(prevActiveId);
+            if (restoredEl && typeof restoredEl.focus === "function") {
+                try { restoredEl.focus({ preventScroll: true }); } catch (_) { restoredEl.focus(); }
+                if (prevSelStart !== null && typeof restoredEl.setSelectionRange === "function") {
+                    try { restoredEl.setSelectionRange(prevSelStart, prevSelStart); } catch (_) {}
+                }
+            }
+        }
+        requestAnimationFrame(() => {
+            applyScrollRestore();
+            containerEl.style.minHeight = "";
+        });
+    } else {
+        containerEl.style.minHeight = "";
+    }
 }
 
 // --- Line Item CRUD & Field Handlers ---
@@ -11841,7 +11894,10 @@ function addCfsLineItem(section, parentId = null) {
     cfsWorkspace.state.items = items;
     _paintStep7CashFlowTable(document.getElementById(cfsWorkspace.containerId || "step7-cfs-container"));
     const inp = document.getElementById(`cfs-title-${newItem.id}`);
-    if (inp) inp.focus();
+    if (inp) {
+        try { inp.focus({ preventScroll: true }); } catch (_) { inp.focus(); }
+        try { inp.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch (_) {}
+    }
     _scheduleCfsSave(true);
 }
 

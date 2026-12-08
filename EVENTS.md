@@ -6,6 +6,16 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-08 15:40] Milestone: Cash Flow Scroll & Focus Preservation Across Dropdown Selections
+- **Branch**: `feature/profile-v2`
+- **Root Cause & Fix (`fs_conso/web/static/js/app.js`)**:
+  - Assigned deterministic IDs (`cfs-src-*`, `cfs-stmt-*`, `cfs-pmode-*`, `cfs-sched-*`, `cfs-wb-sheet-*`, `cfs-wb-denom-*`) to all Cash Flow dropdowns and tagged the table scroll wrapper with `.cfs-scroll-wrap`.
+  - Updated `_paintStep7CashFlowTable()` to temporarily hold `containerEl.style.minHeight` during `innerHTML` swap, snapshot/restore `window.scrollX/Y`, scrollable ancestor elements (`#company-stmt-formats-body`), and `.cfs-scroll-wrap` offsets synchronously and on `requestAnimationFrame`, and restore active focus with `{ preventScroll: true }`.
+  - Updated `_persistCfsState()` and `addCfsLineItem()` to pass `{ preventScroll: true }` (with `scrollIntoView({ block: "nearest" })` on newly added rows).
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js`: Passed (`exit code 0`, `13,316` lines).
+  - Live Chrome E2E (`http://127.0.0.1:8000/`, hard reload): Tested 15+ row scrollable tables in both **Step 7 Cash Flow Statement** (`innerScrollTop = 550`, `window.scrollY = 27`) and **Company Statement Formats** modal (`wrap.scrollTop = 350`, `body.scrollTop = 79`) across **Source**, **Statement Line**, and **Period Mode** dropdown selections & async `PUT` auto-saves; verified **`0px` scroll jump** in all cases, zero uncaught application JS errors, and 88/88 HTTP requests returning `200`/`302`.
+
 ### [2026-12-08 14:40] Milestone: Official Audit Lock Seal, Persistent Run Comments & Period-over-Period Cash Flow Statement
 - **Branch**: `feature/profile-v2`
 - **Capabilities Implemented**:
