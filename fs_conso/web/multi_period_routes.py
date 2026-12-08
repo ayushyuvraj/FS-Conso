@@ -498,7 +498,13 @@ async def export_multi_period_excel_endpoint(comparison_id: str, company_id: Opt
     if not out_path.is_relative_to(out_dir):
         raise HTTPException(status_code=403, detail="Access denied: Path traversal detected.")
 
-    writer = MultiPeriodExcelWriter()
+    from fs_conso.core.company_manager import company_manager
+    prof = company_manager.get_company(comp.company_id) if comp.company_id else None
+    logo_path = company_manager.get_logo_path(comp.company_id) if comp.company_id else None
+    writer = MultiPeriodExcelWriter(
+        company_name=prof.company_name if prof else comp.company_name,
+        logo_path=logo_path,
+    )
     writer.write_workbook(out_path, built)
 
     return FileResponse(

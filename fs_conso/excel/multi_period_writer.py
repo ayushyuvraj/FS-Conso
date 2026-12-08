@@ -16,12 +16,15 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from fs_conso.excel.formula_builder import escape_csv_formula_injection
+from fs_conso.excel.logo_helper import apply_company_header_banner
 
 
 class MultiPeriodExcelWriter:
     """Writes formula-linked comparative Balance Sheet and Profit & Loss workbooks."""
 
-    def __init__(self) -> None:
+    def __init__(self, company_name: Optional[str] = None, logo_path: Optional[Path] = None) -> None:
+        self.company_name = company_name
+        self.logo_path = logo_path
         self.kpmg_navy = "001D48"
         self.kpmg_blue = "00338D"
         self.kpmg_light = "F4F5F7"
@@ -110,12 +113,14 @@ class MultiPeriodExcelWriter:
         total_excel_cols = max(total_excel_cols, 3)
         last_col_letter = get_column_letter(total_excel_cols)
 
-        ws.merge_cells(f"A1:{last_col_letter}1")
-        ws["A1"] = escape_csv_formula_injection(f"{banner_title}{denom_suffix}")
-        ws["A1"].font = self.font_title
-        ws["A1"].fill = self.fill_navy
-        ws["A1"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
-        ws.row_dimensions[1].height = 28
+        apply_company_header_banner(
+            ws,
+            title=f"{banner_title}{denom_suffix}",
+            last_col_letter=last_col_letter,
+            company_name=self.company_name or comp.get("company_name"),
+            logo_path=self.logo_path,
+            horizontal_align="left",
+        )
 
         ws.merge_cells(f"A2:{last_col_letter}2")
         ws["A2"] = escape_csv_formula_injection(
@@ -370,12 +375,14 @@ class MultiPeriodExcelWriter:
         ws.views.sheetView[0].showGridLines = True
         comp = built_payload.get("comparison") or {}
 
-        ws.merge_cells("A1:F1")
-        ws["A1"] = "Period Sources, Scale Normalizations & HITL Reconciliation Audit Log"
-        ws["A1"].font = self.font_title
-        ws["A1"].fill = self.fill_navy
-        ws["A1"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
-        ws.row_dimensions[1].height = 28
+        apply_company_header_banner(
+            ws,
+            title="Period Sources, Scale Normalizations & HITL Reconciliation Audit Log",
+            last_col_letter="F",
+            company_name=self.company_name or comp.get("company_name"),
+            logo_path=self.logo_path,
+            horizontal_align="left",
+        )
 
         headers = ["Period Label", "Source Type", "Source File / Run ID", "Scale Normalization", "BS / P&L Status", "Details"]
         for c_i, h in enumerate(headers, start=1):

@@ -707,6 +707,7 @@ body.modal-resizing * {
     box-shadow: 0 4px 12px rgba(0, 51, 141, 0.08);
 }
 
+.sidebar-nav-item:hover:not(.active) .sidebar-icon-box,
 .sidebar-nav-item:hover:not(.active) .nav-icon {
     color: var(--kpmg-blue);
 }
@@ -723,6 +724,7 @@ body.modal-resizing * {
     font-weight: 600;
 }
 
+.sidebar-nav-item.active .sidebar-icon-box,
 .sidebar-nav-item.active .nav-icon {
     color: var(--kpmg-blue);
 }

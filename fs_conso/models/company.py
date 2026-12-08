@@ -34,6 +34,10 @@ class CompanyProfile(BaseModel):
     reporting_currency: str = Field("INR", description="Group reporting currency")
     current_period: Optional[str] = Field(None, description="Optional active reporting period")
     number_of_subsidiaries: int = Field(0, ge=0, description="Declared count of subsidiaries")
+    website_domain: Optional[str] = Field(None, description="Optional official company domain for logo lookup")
+    logo_filename: Optional[str] = Field(None, description="Stored company logo filename (e.g., 'logo.png')")
+    logo_source: Optional[str] = Field(None, description="Origin of stored logo ('upload' | 'online')")
+    logo_updated_at: Optional[str] = Field(None, description="Timestamp when company logo was last updated")
     coa_filename: Optional[str] = Field(None, description="Uploaded base Chart of Accounts filename")
     coa_uploaded_at: Optional[str] = Field(None, description="Timestamp when base COA was uploaded")
     

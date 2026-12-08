@@ -2,6 +2,7 @@
 
 import shutil
 import tempfile
+import uuid
 from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
@@ -34,24 +35,27 @@ def temp_workspace():
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-def test_sequential_run_naming(temp_workspace):
+def test_sequential_run_codes_and_custom_names(temp_workspace):
     cm, rm, tmp_dir = temp_workspace
 
     # First run
-    r1 = rm.create_run("acme", "2024-03-31")
-    assert r1["run_name"] == "Acme Holdings - Run 1 - 2024-03-31"
+    r1 = rm.create_run("acme", "2024-03-31", run_name="FY24 Q4 Group Close")
+    assert r1["run_name"] == "FY24 Q4 Group Close"
+    assert r1["run_id"].startswith("acme_run_1_")
     assert r1["current_step"] == 1
     assert r1["status"] == "IN_PROGRESS"
     assert r1["is_completed"] is False
     assert r1["entity_count"] == 1
 
     # Second run
-    r2 = rm.create_run("acme", "2024-03-31")
-    assert r2["run_name"] == "Acme Holdings - Run 2 - 2024-03-31"
+    r2 = rm.create_run("acme", "2024-03-31", run_name="FY24 Q4 Audit Revision")
+    assert r2["run_name"] == "FY24 Q4 Audit Revision"
+    assert r2["run_id"].startswith("acme_run_2_")
 
     # Third run with different date
-    r3 = rm.create_run("acme", "2024-06-30")
-    assert r3["run_name"] == "Acme Holdings - Run 3 - 2024-06-30"
+    r3 = rm.create_run("acme", "2024-06-30", run_name="FY25 Q1 Flash Close")
+    assert r3["run_name"] == "FY25 Q1 Flash Close"
+    assert r3["run_id"].startswith("acme_run_3_")
 
     runs = rm.list_runs("acme")
     assert len(runs) == 3
@@ -61,7 +65,7 @@ def test_sequential_run_naming(temp_workspace):
 
 def test_run_state_save_and_recovery(temp_workspace):
     cm, rm, tmp_dir = temp_workspace
-    r1 = rm.create_run("acme", "2024-03-31")
+    r1 = rm.create_run("acme", "2024-03-31", run_name="Recovery Test Run")
     run_id = r1["run_id"]
 
     # Simulate advancing the run to step 3 (Translation)
@@ -127,15 +131,17 @@ def test_api_run_create_and_resume():
     target_id = target_comp["company_id"]
 
     # 1. Create a fresh run
+    custom_name = f"Test Run {uuid.uuid4().hex[:8]}"
     create_res = client.post("/api/runs/create", json={
         "company_id": target_id,
-        "run_date": "2024-03-31"
+        "run_date": "2024-03-31",
+        "run_name": custom_name,
     })
     assert create_res.status_code == 200
     cdata = create_res.json()
     assert cdata["success"] is True
     run_rec = cdata["run"]
-    assert "Run" in run_rec["run_name"]
+    assert run_rec["run_name"] == custom_name
     run_id = run_rec["run_id"]
 
     # 2. Check status is now active with this run

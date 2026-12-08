@@ -26,7 +26,8 @@ def test_finalize_rejected_on_empty_or_incomplete_run(client):
     comp_res = client.get("/api/companies").json()
     comp_id = comp_res["companies"][0]["company_id"]
 
-    create_res = client.post("/api/runs/create", json={"company_id": comp_id, "run_date": "2026-03-31"})
+    import uuid
+    create_res = client.post("/api/runs/create", json={"company_id": comp_id, "run_date": "2026-03-31", "run_name": f"Finalize Test {uuid.uuid4().hex[:6]}"})
     assert create_res.status_code == 200
     run_id = create_res.json()["run"]["run_id"]
 
@@ -46,7 +47,8 @@ def test_save_run_state_requires_all_steps_for_completion():
     from fs_conso.core.company_manager import company_manager
     comps = company_manager.list_companies()
     comp_id = comps[0]["company_id"]
-    rec = run_manager.create_run(comp_id, "2026-03-31")
+    import uuid
+    rec = run_manager.create_run(comp_id, "2026-03-31", run_name=f"Partial State {uuid.uuid4().hex[:6]}")
     run_id = rec["run_id"]
 
     partial_state = ConsolidationState(
@@ -68,7 +70,8 @@ def test_telemetry_never_fabricates_mapper_success_for_empty_run(client):
     """GET /api/runs/{run_id}/details must report PENDING for Step 2 when mapping never executed."""
     comps = client.get("/api/companies").json()["companies"]
     comp_id = comps[0]["company_id"]
-    run_id = client.post("/api/runs/create", json={"company_id": comp_id, "run_date": "2026-03-31"}).json()["run"]["run_id"]
+    import uuid
+    run_id = client.post("/api/runs/create", json={"company_id": comp_id, "run_date": "2026-03-31", "run_name": f"Telemetry Test {uuid.uuid4().hex[:6]}"}).json()["run"]["run_id"]
 
     details = client.get(f"/api/runs/{run_id}/details").json()
     assert details["success"] is True
@@ -81,7 +84,8 @@ def test_resume_normalizes_corrupt_step_and_backfills_period(client):
     """Resuming a run with empty state.period and out-of-sync current_step=6 normalizes back to Step 1."""
     comps = client.get("/api/companies").json()["companies"]
     comp_id = comps[0]["company_id"]
-    rec = run_manager.create_run(comp_id, "2025-03-31")
+    import uuid
+    rec = run_manager.create_run(comp_id, "2025-03-31", run_name=f"Corrupt Resume {uuid.uuid4().hex[:6]}")
     run_id = rec["run_id"]
 
     # Corrupt run record on disk (missing raw_tbs, empty period, completed_steps=[5], current_step=6)
@@ -110,7 +114,8 @@ def test_export_excel_does_not_leak_when_active_run_has_no_statements(client):
     """GET /api/export-excel must return HTTP 400 when the active run has no consolidated_tb."""
     comps = client.get("/api/companies").json()["companies"]
     comp_id = comps[0]["company_id"]
-    client.post("/api/runs/create", json={"company_id": comp_id, "run_date": "2026-03-31"})
+    import uuid
+    client.post("/api/runs/create", json={"company_id": comp_id, "run_date": "2026-03-31", "run_name": f"Excel Guard {uuid.uuid4().hex[:6]}"})
 
     resp = client.get("/api/export-excel")
     assert resp.status_code == 400

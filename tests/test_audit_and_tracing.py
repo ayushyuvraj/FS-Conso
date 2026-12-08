@@ -326,7 +326,8 @@ def test_run_branching_and_versioned_lineage(client):
         pytest.skip("No test companies available")
     comp_id = companies[0]["company_id"]
 
-    create_res = client.post("/api/runs/create", json={"company_id": comp_id, "run_date": "2026-11-30"})
+    import uuid
+    create_res = client.post("/api/runs/create", json={"company_id": comp_id, "run_date": "2026-11-30", "run_name": f"Branch Test {uuid.uuid4().hex[:6]}"})
     assert create_res.status_code == 200
     original_run_id = create_res.json()["run"]["run_id"]
     assert session.active_run_id == original_run_id
@@ -420,7 +421,8 @@ def test_run_details_telemetry_endpoint(client):
     runs = client.get(f"/api/runs?company_id={comp_id}").json().get("runs", [])
     if not runs:
         # Create a run if needed
-        create_res = client.post("/api/runs/create", json={"company_id": comp_id, "run_date": "2024-03-31"})
+        import uuid
+        create_res = client.post("/api/runs/create", json={"company_id": comp_id, "run_date": "2024-03-31", "run_name": f"Telemetry Test {uuid.uuid4().hex[:6]}"})
         run_id = create_res.json()["run"]["run_id"]
     else:
         run_id = runs[0]["run_id"]

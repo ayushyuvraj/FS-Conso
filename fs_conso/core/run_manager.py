@@ -63,25 +63,89 @@ class RunManager:
         runs_dir.mkdir(parents=True, exist_ok=True)
         return runs_dir
 
+    RUN_NAME_MIN_LEN = 3
+    RUN_NAME_MAX_LEN = 80
+    RUN_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.\-&/()]*$")
+    DISALLOWED_RUN_NAME_CHARS = set('<>:"\\|?*\t\r\n')
+
+    @classmethod
+    def normalize_run_name(cls, raw_name: Optional[str]) -> str:
+        """Trims leading/trailing whitespace and collapses internal runs of spaces."""
+        return re.sub(r"\s+", " ", str(raw_name or "").strip())
+
+    def validate_and_normalize_run_name(self, company_id: str, raw_name: Optional[str]) -> str:
+        """Validates user-defined Run Name rules and enforces per-company uniqueness."""
+        raw_str = str(raw_name or "")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_str):
+            raise ValueError("Run name cannot contain control characters or line breaks.")
+
+        normalized = self.normalize_run_name(raw_str)
+        if not normalized:
+            raise ValueError("Run name is required.")
+        if len(normalized) < self.RUN_NAME_MIN_LEN:
+            raise ValueError(f"Run name must be at least {self.RUN_NAME_MIN_LEN} characters long.")
+        if len(normalized) > self.RUN_NAME_MAX_LEN:
+            raise ValueError(f"Run name cannot exceed {self.RUN_NAME_MAX_LEN} characters.")
+
+        if normalized[0] in ("=", "+", "@", "-"):
+            raise ValueError("Run name cannot start with a formula or symbol character (=, +, @, -).")
+
+        if any(ch in self.DISALLOWED_RUN_NAME_CHARS for ch in normalized):
+            raise ValueError('Run name cannot contain < > : " \\ | ? * characters.')
+
+        if not self.RUN_NAME_PATTERN.fullmatch(normalized):
+            raise ValueError(
+                "Run name must start with a letter or number and may only contain letters, numbers, spaces, and - _ . & / ( )."
+            )
+
+        runs_dir = self._runs_dir(company_id)
+        norm_lower = normalized.lower()
+        for f in runs_dir.glob("*.json"):
+            try:
+                data = json.loads(f.read_text(encoding="utf-8"))
+                existing = self.normalize_run_name(data.get("run_name", ""))
+                if existing and existing.lower() == norm_lower:
+                    raise ValueError(
+                        f"A consolidation run named '{normalized}' already exists for this company. Run names must be unique."
+                    )
+            except ValueError:
+                raise
+            except Exception:
+                continue
+
+        return normalized
+
     def _get_next_run_number(self, company_id: str) -> int:
         runs_dir = self._runs_dir(company_id)
         max_num = 0
         for f in runs_dir.glob("*.json"):
             try:
                 data = json.loads(f.read_text(encoding="utf-8"))
+                rid = str(data.get("run_id") or f.stem)
+                id_match = re.search(r"_run_(\d+)_", rid, re.IGNORECASE)
+                if id_match:
+                    max_num = max(max_num, int(id_match.group(1)))
                 name = data.get("run_name", "")
-                match = re.search(r"-\s*Run\s+(\d+)\s*-", name, re.IGNORECASE)
-                if match:
-                    max_num = max(max_num, int(match.group(1)))
+                name_match = re.search(r"-\s*Run\s+(\d+)\s*-", name, re.IGNORECASE)
+                if name_match:
+                    max_num = max(max_num, int(name_match.group(1)))
             except Exception:
                 continue
         return max_num + 1
 
-    def create_run(self, company_id: str, run_date: str, denomination: Optional[str] = "units") -> Dict[str, Any]:
-        """Creates a fresh consolidation run record with sequential naming and initialized state."""
+    def create_run(
+        self,
+        company_id: str,
+        run_date: str,
+        denomination: Optional[str] = "units",
+        run_name: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Creates a fresh consolidation run record with a user-defined immutable name and unique run_id code."""
         prof = self.company_manager.get_company(company_id)
         if not prof:
             raise ValueError(f"Company profile '{company_id}' not found.")
+
+        validated_run_name = self.validate_and_normalize_run_name(prof.company_id, run_name)
 
         clean_date = str(run_date).strip()
         if not clean_date:
@@ -91,12 +155,15 @@ class RunManager:
         denom_factor = get_denomination_factor(norm_denom)
         denom_label = get_denomination_label(norm_denom)
 
+        runs_dir = self._runs_dir(prof.company_id)
         run_num = self._get_next_run_number(prof.company_id)
-        run_name = f"{prof.company_name} - Run {run_num} - {clean_date}"
-        
-        # Clean slug for filename
-        date_slug = re.sub(r"[^0-9a-zA-Z]+", "", clean_date)
+        date_slug = re.sub(r"[^0-9a-zA-Z]+", "", clean_date) or datetime.now().strftime("%Y%m%d")
         run_id = f"{prof.company_id}_run_{run_num}_{date_slug}"
+        while (runs_dir / f"{run_id}.json").exists():
+            run_num += 1
+            run_id = f"{prof.company_id}_run_{run_num}_{date_slug}"
+
+        run_name = validated_run_name
 
         hierarchy = prof.entity_hierarchy
         entity_count = len(hierarchy.entities) if (hierarchy and hierarchy.entities) else 1

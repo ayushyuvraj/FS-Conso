@@ -207,6 +207,8 @@ async def get_status():
             "active_company_id": None,
             "active_company_code": None,
             "active_company_name": None,
+            "active_company_has_logo": False,
+            "active_company_logo_updated_at": None,
             "active_run_id": None,
             "active_run_name": None,
             "is_launcher_active": True,
@@ -320,12 +322,16 @@ async def get_status():
                 session.state.halted_node = None
                 session.state.error_message = None
 
+    active_logo_exists = company_manager.get_logo_path(prof.company_id) is not None
+
     return {
         "has_active_api_key": has_key,
         "masked_api_key": config.get_masked_api_key(),
         "active_company_id": session.active_company_id,
         "active_company_code": prof.company_code or prof.company_id.upper(),
         "active_company_name": prof.company_name,
+        "active_company_has_logo": active_logo_exists,
+        "active_company_logo_updated_at": prof.logo_updated_at if active_logo_exists else None,
         "active_run_id": session.active_run_id,
         "active_run_name": session.active_run_name,
         "is_launcher_active": False,
@@ -559,6 +565,14 @@ class CompanyProfilePayload(BaseModel):
     reporting_currency: str
     number_of_subsidiaries: int = Field(0, ge=0, le=100)
     subsidiaries: List[SubsidiaryPayload] = Field(default_factory=list)
+    website_domain: Optional[str] = None
+    auto_fetch_logo: bool = True
+    remove_logo: bool = False
+    logo_data_url: Optional[str] = None
+
+class LogoSearchRequest(BaseModel):
+    company_name: str = ""
+    website_domain: Optional[str] = None
 
 class CompanySwitchRequest(BaseModel):
     company_id: str
@@ -566,6 +580,7 @@ class CompanySwitchRequest(BaseModel):
 class CreateRunRequest(BaseModel):
     company_id: str
     run_date: str
+    run_name: str
     denomination: Optional[str] = "units"
 
 class ResumeRunRequest(BaseModel):
@@ -609,13 +624,21 @@ async def list_consolidation_runs(company_id: Optional[str] = None):
 
 @app.post("/api/runs/create")
 async def create_new_run(req: CreateRunRequest):
-    """Creates a fresh consolidation run record with sequential naming and initialized state."""
+    """Creates a fresh consolidation run record with user-defined immutable naming and unique run_id code."""
     prof = company_manager.get_company(req.company_id)
     if not prof:
         raise HTTPException(status_code=404, detail=f"Company profile '{req.company_id}' not found.")
     norm_denom = normalize_denomination(req.denomination or "units")
     async with pipeline_lock:
-        rec = run_manager.create_run(prof.company_id, req.run_date, denomination=norm_denom)
+        try:
+            rec = run_manager.create_run(
+                prof.company_id,
+                req.run_date,
+                denomination=norm_denom,
+                run_name=req.run_name,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         session.active_company_id = prof.company_id
         session.active_run_id = rec["run_id"]
         session.active_run_name = rec["run_name"]
@@ -1047,12 +1070,113 @@ def _read_and_parse_coa_upload(file_bytes: bytes, raw_filename: str):
         raise HTTPException(status_code=422, detail=f"Failed to parse Chart of Accounts: {sanitize_error_message(str(exc))}")
     return coa, safe_name
 
+async def _apply_profile_logo_changes(
+    summary: Dict[str, Any],
+    payload: CompanyProfilePayload,
+    logo_file: Optional[UploadFile],
+    is_create: bool,
+) -> Dict[str, Any]:
+    """Applies manual upload, selected online candidate, removal, or default auto-fetch for a company logo."""
+    from fs_conso.core.logo_manager import decode_logo_data_url, search_online_logos
+
+    comp_id = summary["company_id"]
+    if payload.remove_logo:
+        return company_manager.delete_company_logo(comp_id)
+
+    if logo_file is not None and logo_file.filename:
+        logo_bytes = await logo_file.read()
+        if len(logo_bytes) > 0:
+            return company_manager.save_company_logo(
+                comp_id,
+                logo_bytes,
+                source="upload",
+                website_domain=payload.website_domain,
+            )
+
+    if payload.logo_data_url:
+        png_bytes = decode_logo_data_url(payload.logo_data_url)
+        return company_manager.save_company_logo(
+            comp_id,
+            png_bytes,
+            source="online",
+            website_domain=payload.website_domain,
+        )
+
+    should_autofetch = payload.auto_fetch_logo and (is_create or not summary.get("has_logo"))
+    if should_autofetch and (payload.company_name.strip() or (payload.website_domain or "").strip()):
+        try:
+            candidates = await asyncio.to_thread(
+                search_online_logos,
+                payload.company_name,
+                payload.website_domain,
+                1,
+            )
+            if candidates:
+                top = candidates[0]
+                png_bytes = decode_logo_data_url(top["preview_data_url"])
+                resolved_dom = payload.website_domain or top.get("domain")
+                return company_manager.save_company_logo(
+                    comp_id,
+                    png_bytes,
+                    source="online",
+                    website_domain=resolved_dom if resolved_dom and resolved_dom != "wikipedia.org" else payload.website_domain,
+                )
+        except Exception:
+            pass
+
+    return summary
+
+@app.post("/api/companies/logo-search")
+async def search_company_logos_online(req: LogoSearchRequest):
+    """Searches public online brand/logo sources and returns validated candidates for disambiguation."""
+    from fs_conso.core.logo_manager import search_online_logos
+
+    if not req.company_name.strip() and not (req.website_domain or "").strip():
+        raise HTTPException(status_code=400, detail="Enter a Company Name or Website Domain to search for a logo.")
+    try:
+        candidates = await asyncio.to_thread(search_online_logos, req.company_name, req.website_domain, 5)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"success": True, "candidates": candidates}
+
+@app.get("/api/companies/{company_id}/logo")
+async def get_company_logo(company_id: str):
+    """Streams the stored company logo PNG with strict workspace containment."""
+    logo_path = company_manager.get_logo_path(company_id)
+    if not logo_path:
+        raise HTTPException(status_code=404, detail="Company logo not found.")
+    return FileResponse(
+        path=str(logo_path),
+        media_type="image/png",
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )
+
+@app.post("/api/companies/{company_id}/logo")
+async def upload_company_logo(company_id: str, logo_file: UploadFile = File(...)):
+    """Uploads or replaces a company's logo manually."""
+    content = await logo_file.read()
+    try:
+        summary = company_manager.save_company_logo(company_id, content, source="upload")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"success": True, "company": summary}
+
+@app.delete("/api/companies/{company_id}/logo")
+async def delete_company_logo_endpoint(company_id: str):
+    """Deletes a company's stored logo."""
+    try:
+        summary = company_manager.delete_company_logo(company_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return {"success": True, "company": summary}
+
 @app.post("/api/companies/create")
 async def create_company(
     profile_json: str = Form(...),
     coa_file: UploadFile = File(...),
+    logo_file: Optional[UploadFile] = File(None),
 ):
-    """Creates a new company profile with parent metadata, N subsidiaries, and mandatory Base COA."""
+    """Creates a new company profile with parent metadata, N subsidiaries, mandatory Base COA, and optional logo."""
     try:
         payload = CompanyProfilePayload(**json.loads(profile_json))
     except Exception as exc:
@@ -1075,7 +1199,9 @@ async def create_company(
             subsidiaries=[s.model_dump() for s in payload.subsidiaries],
             coa=coa,
             coa_filename=safe_coa_name,
+            website_domain=payload.website_domain,
         )
+        summary = await _apply_profile_logo_changes(summary, payload, logo_file, is_create=True)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -1088,8 +1214,9 @@ async def update_company(
     company_id: str,
     profile_json: str = Form(...),
     coa_file: Optional[UploadFile] = File(None),
+    logo_file: Optional[UploadFile] = File(None),
 ):
-    """Updates an existing company profile, subsidiaries, and optionally replaces its Base COA."""
+    """Updates an existing company profile, subsidiaries, logo, and optionally replaces its Base COA."""
     try:
         payload = CompanyProfilePayload(**json.loads(profile_json))
     except Exception as exc:
@@ -1117,7 +1244,9 @@ async def update_company(
             coa=coa,
             coa_filename=safe_coa_name,
             existing_company_id=company_id,
+            website_domain=payload.website_domain,
         )
+        summary = await _apply_profile_logo_changes(summary, payload, logo_file, is_create=False)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -2269,6 +2398,7 @@ async def download_ic_exception_report():
     denom_factor = getattr(session.state, "denomination_factor", 1.0) or 1.0
     denom_label = get_denomination_label(denom_key)
 
+    logo_path = company_manager.get_logo_path(prof.company_id) if prof else None
     xlsx_bytes = ICExceptionReportWriter.build_bytes(
         elimination_result=session.state.elimination_result,
         hierarchy=hierarchy,
@@ -2277,6 +2407,7 @@ async def download_ic_exception_report():
         reporting_currency=rep_curr,
         denomination_label=denom_label,
         denomination_factor=denom_factor,
+        logo_path=logo_path,
     )
     safe_period = re.sub(r"[^a-zA-Z0-9_-]", "_", str(period))
     fname = f"Intercompany_Elimination_Exception_Report_{safe_period}.xlsx"
@@ -3130,7 +3261,15 @@ async def export_excel():
             coa = load_coa_for_company(session.state.company_id)
             hierarchy = load_entity_hierarchy_for_company(session.state.company_id)
             fx_table = load_fx_rates_for_company(session.state.company_id, session.state.period)
-            writer = ExcelReportWriter(coa, hierarchy, fx_table)
+            prof = company_manager.get_company(session.state.company_id)
+            logo_path = company_manager.get_logo_path(session.state.company_id)
+            writer = ExcelReportWriter(
+                coa,
+                hierarchy,
+                fx_table,
+                company_name=prof.company_name if prof else None,
+                logo_path=logo_path,
+            )
             merged_disclosures = _collect_merged_disclosures(session.state)
             cf_payload = _resolve_cash_flow_for_export(session.state)
             writer.write_workbook(
@@ -3701,7 +3840,15 @@ async def export_single_note_xlsx(line_item_tag: str, company_id: Optional[str] 
     coa = load_coa_for_company(target_company_id)
     hierarchy = load_entity_hierarchy_for_company(target_company_id)
     fx_table = load_fx_rates_for_company(target_company_id, state_for_company.period if state_for_company else None)
-    writer = ExcelReportWriter(coa, hierarchy, fx_table)
+    prof = company_manager.get_company(target_company_id)
+    logo_path = company_manager.get_logo_path(target_company_id)
+    writer = ExcelReportWriter(
+        coa,
+        hierarchy,
+        fx_table,
+        company_name=prof.company_name if prof else None,
+        logo_path=logo_path,
+    )
 
     safe_nomenclature = re.sub(r"[^A-Za-z0-9_.-]+", "_", payload["nomenclature"]).strip("_") or f"Note_{payload['note_number']}"
     tmp_path = (config.outputs_dir / f"{safe_nomenclature}.xlsx").resolve()

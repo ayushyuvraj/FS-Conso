@@ -13,6 +13,7 @@ Generates a matrix-layout Excel workbook matching the institutional format:
 """
 
 import io
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -20,6 +21,7 @@ from openpyxl.utils import get_column_letter
 
 from fs_conso.core.elimination_engine import IntercompanyEliminationEngine
 from fs_conso.excel.formula_builder import escape_csv_formula_injection
+from fs_conso.excel.logo_helper import apply_company_header_banner
 from fs_conso.models.elimination import EliminationStatus, IntercompanyEliminationResult
 from fs_conso.models.entity import EntityHierarchy
 
@@ -57,6 +59,7 @@ class ICExceptionReportWriter:
         reporting_currency: str = "INR",
         denomination_label: str = "Units",
         denomination_factor: float = 1.0,
+        logo_path: Optional[Path] = None,
     ) -> bytes:
         wb = openpyxl.Workbook()
         ws = wb.active
@@ -87,12 +90,15 @@ class ICExceptionReportWriter:
         denom = denomination_factor if denomination_factor and denomination_factor > 0 else 1.0
 
         # Title & Metadata rows
-        ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=total_cols)
-        t_cell = ws.cell(1, 1, "Intercompany Elimination Exception Report")
-        t_cell.font = cls.FONT_TITLE
-        t_cell.fill = cls.HEADER_FILL
-        t_cell.alignment = Alignment(horizontal="left", vertical="center", indent=1)
-        ws.row_dimensions[1].height = 24
+        last_col_letter = get_column_letter(total_cols)
+        apply_company_header_banner(
+            ws,
+            title="Intercompany Elimination Exception Report",
+            last_col_letter=last_col_letter,
+            company_name=company_name,
+            logo_path=logo_path,
+            horizontal_align="left",
+        )
 
         ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=total_cols)
         meta_txt = f"Entity Group: {company_name}  |  Period: {period}  |  Base Currency: {reporting_currency}  |  Scale: {denomination_label}"

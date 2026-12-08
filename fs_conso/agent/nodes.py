@@ -905,10 +905,19 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
     t0 = time.perf_counter()
     start_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
+    from fs_conso.core.company_manager import company_manager as _cm
     coa = load_coa_for_company(state.company_id)
     hierarchy = load_entity_hierarchy_for_company(state.company_id)
     fx_table = load_fx_rates_for_company(state.company_id, state.period)
-    writer = ExcelReportWriter(coa, hierarchy, fx_table)
+    _prof = _cm.get_company(state.company_id) if state.company_id else None
+    _logo_path = _cm.get_logo_path(state.company_id) if state.company_id else None
+    writer = ExcelReportWriter(
+        coa,
+        hierarchy,
+        fx_table,
+        company_name=_prof.company_name if _prof else None,
+        logo_path=_logo_path,
+    )
 
     # Merge Company Profile reusable Note templates with run-level filled Note data
     from fs_conso.core.disclosure_manager import disclosure_manager

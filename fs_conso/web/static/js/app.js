@@ -195,6 +195,12 @@ async function syncCachedApiKeyIfAvailable() {
 // -------------------------------------------------------------
 let selectedCOAFile = null;
 let editingProfileHasExistingCOA = false;
+let selectedLogoFile = null;
+let selectedLogoPreviewUrl = null;
+let selectedLogoDataUrl = null;
+let removeExistingLogo = false;
+let editingProfileLogoUrl = null;
+let onlineLogoCandidates = [];
 let subsidiaryDrafts = [];
 let pendingDeleteCompanyId = null;
 
@@ -729,6 +735,204 @@ function initCOADropZone() {
     });
 }
 
+function resetProfileLogoState(existingLogoUrl = null, autoFetchDefault = true) {
+    if (selectedLogoPreviewUrl && selectedLogoPreviewUrl.startsWith("blob:")) {
+        try { URL.revokeObjectURL(selectedLogoPreviewUrl); } catch (_) { }
+    }
+    selectedLogoFile = null;
+    selectedLogoPreviewUrl = null;
+    selectedLogoDataUrl = null;
+    removeExistingLogo = false;
+    editingProfileLogoUrl = existingLogoUrl || null;
+    onlineLogoCandidates = [];
+
+    const fileInput = document.getElementById("profile-logo-input");
+    if (fileInput) fileInput.value = "";
+    const autoCheck = document.getElementById("profile-logo-autofetch");
+    if (autoCheck) autoCheck.checked = Boolean(autoFetchDefault);
+    hideLogoCandidates();
+    renderProfileLogoPreview();
+}
+
+function renderProfileLogoPreview() {
+    const imgEl = document.getElementById("profile-logo-preview-img");
+    const fallbackEl = document.getElementById("profile-logo-fallback");
+    const statusEl = document.getElementById("profile-logo-status");
+    const removeBtn = document.getElementById("btn-remove-profile-logo");
+    const uploadLabel = document.getElementById("btn-upload-logo-label");
+    const autoCheck = document.getElementById("profile-logo-autofetch");
+
+    const activeSrc = selectedLogoPreviewUrl || selectedLogoDataUrl || (!removeExistingLogo ? editingProfileLogoUrl : null);
+
+    if (imgEl && fallbackEl) {
+        if (activeSrc) {
+            imgEl.src = activeSrc;
+            imgEl.classList.remove("hidden");
+            fallbackEl.classList.add("hidden");
+        } else {
+            imgEl.classList.add("hidden");
+            imgEl.removeAttribute("src");
+            const codeVal = (document.getElementById("profile-company-code")?.value || "").trim().toUpperCase();
+            fallbackEl.textContent = codeVal ? codeVal.slice(0, 4) : "LOGO";
+            fallbackEl.classList.remove("hidden");
+        }
+    }
+
+    if (removeBtn) {
+        removeBtn.classList.toggle("hidden", !activeSrc);
+    }
+    if (uploadLabel) {
+        uploadLabel.textContent = activeSrc ? "Replace Photo" : "Upload Photo";
+    }
+    if (statusEl) {
+        if (selectedLogoFile) {
+            statusEl.textContent = `Uploaded photo ready: ${selectedLogoFile.name}`;
+        } else if (selectedLogoDataUrl) {
+            statusEl.textContent = "Online logo selected (will save with profile)";
+        } else if (!removeExistingLogo && editingProfileLogoUrl) {
+            statusEl.textContent = "Current company logo saved";
+        } else if (autoCheck && autoCheck.checked) {
+            statusEl.textContent = "Auto-fetch online enabled by default";
+        } else {
+            statusEl.textContent = "No logo set (manual or online optional)";
+        }
+    }
+}
+
+function onLogoAutoFetchToggle() {
+    renderProfileLogoPreview();
+}
+
+function handleLogoFileSelected(input) {
+    if (!input || !input.files || input.files.length === 0) return;
+    const file = input.files[0];
+    const allowedExt = /\.(png|jpe?g|webp)$/i;
+    if (!allowedExt.test(file.name || "")) {
+        showToast("Unsupported Image", "Please upload a PNG, JPG, or WEBP logo image.", "warning");
+        input.value = "";
+        return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+        showToast("Image Too Large", "Company logo must be 2 MB or smaller.", "warning");
+        input.value = "";
+        return;
+    }
+    if (selectedLogoPreviewUrl && selectedLogoPreviewUrl.startsWith("blob:")) {
+        try { URL.revokeObjectURL(selectedLogoPreviewUrl); } catch (_) { }
+    }
+    selectedLogoFile = file;
+    selectedLogoPreviewUrl = URL.createObjectURL(file);
+    selectedLogoDataUrl = null;
+    removeExistingLogo = false;
+    hideLogoCandidates();
+    renderProfileLogoPreview();
+}
+
+function clearSelectedCompanyLogo() {
+    if (selectedLogoPreviewUrl && selectedLogoPreviewUrl.startsWith("blob:")) {
+        try { URL.revokeObjectURL(selectedLogoPreviewUrl); } catch (_) { }
+    }
+    selectedLogoFile = null;
+    selectedLogoPreviewUrl = null;
+    selectedLogoDataUrl = null;
+    removeExistingLogo = Boolean(editingProfileLogoUrl);
+    editingProfileLogoUrl = null;
+    const fileInput = document.getElementById("profile-logo-input");
+    if (fileInput) fileInput.value = "";
+    const autoCheck = document.getElementById("profile-logo-autofetch");
+    if (autoCheck) autoCheck.checked = false;
+    hideLogoCandidates();
+    renderProfileLogoPreview();
+}
+
+function hideLogoCandidates() {
+    const wrap = document.getElementById("profile-logo-candidates");
+    const list = document.getElementById("profile-logo-candidates-list");
+    if (wrap) wrap.classList.add("hidden");
+    if (list) list.innerHTML = "";
+}
+
+async function searchCompanyLogoOnline() {
+    const nameVal = (document.getElementById("profile-company-name")?.value || "").trim();
+    const domainVal = (document.getElementById("profile-company-domain")?.value || "").trim();
+    const btn = document.getElementById("btn-search-logo-online");
+    const wrap = document.getElementById("profile-logo-candidates");
+    const list = document.getElementById("profile-logo-candidates-list");
+
+    if (!nameVal && !domainVal) {
+        showToast("Company Name Required", "Enter a Company Name or Website Domain before searching online.", "warning");
+        document.getElementById("profile-company-name")?.focus();
+        return;
+    }
+
+    const origHtml = btn ? btn.innerHTML : "";
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<span class="animate-pulse">Searching...</span>`;
+    }
+
+    try {
+        const res = await fetch("/api/companies/logo-search", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ company_name: nameVal, website_domain: domainVal || null })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+            showToast("Logo Search Error", data.detail || "Unable to search logos online.", "warning");
+            return;
+        }
+        onlineLogoCandidates = data.candidates || [];
+        if (!wrap || !list) return;
+
+        if (onlineLogoCandidates.length === 0) {
+            list.innerHTML = `<div class="col-span-full text-[11px] text-slate-500 py-1.5">No online logo matches found. Try adding the official Website/Domain or upload a photo manually.</div>`;
+            wrap.classList.remove("hidden");
+            return;
+        }
+
+        list.innerHTML = onlineLogoCandidates.map((cand, idx) => `
+            <button type="button" onclick="selectOnlineLogoCandidate(${idx})"
+                class="flex items-center space-x-2 p-2 rounded-lg bg-white hover:bg-blue-50/70 border border-slate-200 hover:border-kpmg-blue text-left transition cursor-pointer btn-tactile">
+                <img src="${escapeHtml(cand.preview_data_url)}" alt="${escapeHtml(cand.name)}"
+                    class="w-8 h-8 rounded object-contain bg-white border border-slate-100 p-0.5 flex-shrink-0" />
+                <div class="min-w-0 flex-1">
+                    <div class="font-semibold text-[11px] text-kpmg-navy truncate">${escapeHtml(cand.name)}</div>
+                    <div class="text-[10px] font-mono text-slate-400 truncate">${escapeHtml(cand.domain || cand.source)}</div>
+                </div>
+            </button>
+        `).join("");
+        wrap.classList.remove("hidden");
+    } catch (err) {
+        showToast("Offline / Network Error", "Online logo lookup failed; you can upload a photo manually.", "warning");
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = origHtml;
+        }
+    }
+}
+
+function selectOnlineLogoCandidate(index) {
+    const cand = onlineLogoCandidates[index];
+    if (!cand || !cand.preview_data_url) return;
+    if (selectedLogoPreviewUrl && selectedLogoPreviewUrl.startsWith("blob:")) {
+        try { URL.revokeObjectURL(selectedLogoPreviewUrl); } catch (_) { }
+    }
+    selectedLogoFile = null;
+    selectedLogoPreviewUrl = null;
+    selectedLogoDataUrl = cand.preview_data_url;
+    removeExistingLogo = false;
+    const domainInput = document.getElementById("profile-company-domain");
+    if (domainInput && !domainInput.value.trim() && cand.domain && cand.domain !== "wikipedia.org") {
+        domainInput.value = cand.domain;
+    }
+    const fileInput = document.getElementById("profile-logo-input");
+    if (fileInput) fileInput.value = "";
+    hideLogoCandidates();
+    renderProfileLogoPreview();
+}
+
 function openCreateProfileModal() {
     const modal = document.getElementById("modal-company-profile");
     if (!modal) return;
@@ -739,6 +943,8 @@ function openCreateProfileModal() {
 
     const codeInput = document.getElementById("profile-company-code");
     if (codeInput) codeInput.readOnly = false;
+    const domInput = document.getElementById("profile-company-domain");
+    if (domInput) domInput.value = "";
 
     populateProfileCurrencySelects();
     document.getElementById("profile-subsidiary-count").value = "0";
@@ -751,6 +957,7 @@ function openCreateProfileModal() {
     if (coaInput) coaInput.value = "";
     updateCOADropZoneLabel();
     resetCOAError();
+    resetProfileLogoState(null, true);
 
     modal.querySelectorAll(".input-invalid, .shake-error").forEach(el => clearFieldError(el));
     modal.classList.remove("hidden");
@@ -776,6 +983,8 @@ function openEditProfileModal(companyId) {
     const codeInput = document.getElementById("profile-company-code");
     codeInput.value = comp.company_code || "";
     codeInput.readOnly = false;
+    const domInput = document.getElementById("profile-company-domain");
+    if (domInput) domInput.value = comp.website_domain || "";
 
     const repSel = document.getElementById("profile-reporting-currency");
     repSel.innerHTML = buildCurrencyOptionsHtml(comp.reporting_currency || "");
@@ -800,6 +1009,11 @@ function openEditProfileModal(companyId) {
     if (coaInput) coaInput.value = "";
     updateCOADropZoneLabel(comp.coa_filename || "Base Chart of Accounts", comp.coa_account_count || 0);
     resetCOAError();
+
+    const existingLogoUrl = comp.has_logo
+        ? `/api/companies/${encodeURIComponent(comp.company_id)}/logo?v=${encodeURIComponent(comp.logo_updated_at || "1")}`
+        : null;
+    resetProfileLogoState(existingLogoUrl, !comp.has_logo);
 
     modal.querySelectorAll(".input-invalid, .shake-error").forEach(el => clearFieldError(el));
     modal.classList.remove("hidden");
@@ -869,18 +1083,28 @@ async function submitCompanyProfile(e) {
         return;
     }
 
+    const domEl = document.getElementById("profile-company-domain");
+    const autoFetchEl = document.getElementById("profile-logo-autofetch");
+
     const payload = {
         company_name: nameEl.value.trim(),
         company_code: codeEl.value.trim().toUpperCase(),
         reporting_currency: currEl.value.trim().toUpperCase(),
         number_of_subsidiaries: Number.isInteger(subCount) ? subCount : 0,
-        subsidiaries: subsidiariesPayload
+        subsidiaries: subsidiariesPayload,
+        website_domain: domEl ? (domEl.value.trim() || null) : null,
+        auto_fetch_logo: autoFetchEl ? Boolean(autoFetchEl.checked) : true,
+        remove_logo: Boolean(removeExistingLogo),
+        logo_data_url: selectedLogoDataUrl || null
     };
 
     const formData = new FormData();
     formData.append("profile_json", JSON.stringify(payload));
     if (selectedCOAFile) {
         formData.append("coa_file", selectedCOAFile);
+    }
+    if (selectedLogoFile) {
+        formData.append("logo_file", selectedLogoFile);
     }
 
     const saveBtn = document.getElementById("btn-save-profile");
@@ -1055,15 +1279,20 @@ function renderHeaderStatus() {
 
     // Active Company Titles & Badges
     const headerCenterContainer = document.getElementById("header-center-title-container");
+    const headerCompanyLogo = document.getElementById("header-active-company-logo");
     const headerCompany = document.getElementById("header-active-company-name");
     const headerRunMeta = document.getElementById("header-run-meta");
+    const headerRunName = document.getElementById("header-active-run-name");
+    const headerRunSep = document.getElementById("header-active-run-sep");
     const headerRunId = document.getElementById("header-active-run-id");
     const headerLockPill = document.getElementById("header-active-lock-pill");
     const sidebarEntityBadge = document.getElementById("sidebar-entity-badge");
     const miniCompanyCode = document.getElementById("sidebar-mini-company-code");
 
+    const hideHeaderCenter = (activeNavSection === 'AUDIT' || activeNavSection === 'COMPANIES' || activeNavSection === 'MULTI_PERIOD' || isLauncherActive || !appStatus.active_company_id);
+
     if (headerCenterContainer) {
-        if (activeNavSection === 'AUDIT' || activeNavSection === 'COMPANIES' || activeNavSection === 'MULTI_PERIOD' || isLauncherActive || !appStatus.active_company_id) {
+        if (hideHeaderCenter) {
             headerCenterContainer.classList.add("hidden");
             headerCenterContainer.classList.remove("sm:flex");
         } else {
@@ -1072,22 +1301,44 @@ function renderHeaderStatus() {
         }
     }
 
+    if (headerCompanyLogo) {
+        if (!hideHeaderCenter && appStatus.active_company_has_logo && appStatus.active_company_id) {
+            const ver = encodeURIComponent(appStatus.active_company_logo_updated_at || "1");
+            headerCompanyLogo.src = `/api/companies/${encodeURIComponent(appStatus.active_company_id)}/logo?v=${ver}`;
+            headerCompanyLogo.alt = appStatus.active_company_name || "Company Logo";
+            headerCompanyLogo.classList.remove("hidden");
+        } else {
+            headerCompanyLogo.classList.add("hidden");
+            headerCompanyLogo.removeAttribute("src");
+        }
+    }
+
     if (headerCompany) {
-        if (activeNavSection === 'AUDIT' || activeNavSection === 'COMPANIES' || activeNavSection === 'MULTI_PERIOD' || isLauncherActive || !appStatus.active_company_id) {
+        if (hideHeaderCenter) {
             headerCompany.textContent = "";
         } else {
-            headerCompany.textContent = appStatus.active_company_name || activeRunName || "No Active Profile";
+            headerCompany.textContent = appStatus.active_company_name || "No Active Profile";
         }
     }
     if (headerRunMeta && headerRunId) {
-        if (activeNavSection === 'AUDIT' || activeNavSection === 'COMPANIES' || activeNavSection === 'MULTI_PERIOD' || isLauncherActive || !appStatus.active_company_id || !appStatus.active_run_id) {
+        if (hideHeaderCenter || !appStatus.active_run_id) {
             headerRunMeta.classList.add("hidden");
             headerRunMeta.classList.remove("flex");
+            if (headerRunName) headerRunName.textContent = "";
             headerRunId.textContent = "";
         } else {
             headerRunMeta.classList.remove("hidden");
             headerRunMeta.classList.add("flex");
+            const resolvedRunName = appStatus.active_run_name || activeRunName || appStatus.active_run_id;
+            if (headerRunName) {
+                headerRunName.textContent = resolvedRunName;
+                headerRunName.title = `${resolvedRunName} (${appStatus.active_run_id})`;
+            }
             headerRunId.textContent = appStatus.active_run_id;
+            headerRunId.title = `Unique Run Code: ${appStatus.active_run_id}`;
+            if (headerRunSep) {
+                headerRunSep.classList.toggle("hidden", !resolvedRunName || resolvedRunName === appStatus.active_run_id);
+            }
             if (headerLockPill) {
                 if (Boolean(appStatus.is_finalized)) {
                     headerLockPill.classList.remove("hidden");
@@ -1914,7 +2165,12 @@ function renderCompanyTableBody() {
 
                 <!-- Company Name -->
                 <td class="px-3 py-2">
-                    <span class="text-xs text-slate-700 group-hover:text-kpmg-navy transition">${escapeHtml(comp.company_name)}</span>
+                    <div class="flex items-center space-x-2">
+                        ${comp.has_logo
+                            ? `<img src="/api/companies/${encodeURIComponent(comp.company_id)}/logo?v=${encodeURIComponent(comp.logo_updated_at || '1')}" alt="${escapeHtml(comp.company_name)}" class="w-6 h-6 rounded object-contain bg-white border border-slate-200/80 p-0.5 flex-shrink-0" />`
+                            : `<span class="w-6 h-6 rounded bg-slate-100 border border-slate-200/80 text-[9px] font-mono font-bold text-slate-500 flex items-center justify-center flex-shrink-0">${escapeHtml((comp.company_code || comp.company_name || 'C').slice(0, 2).toUpperCase())}</span>`}
+                        <span class="text-xs text-slate-700 group-hover:text-kpmg-navy transition">${escapeHtml(comp.company_name)}</span>
+                    </div>
                 </td>
 
                 <!-- Reporting Currency -->
@@ -8511,7 +8767,78 @@ async function populateLauncherCompanies() {
         const today = new Date().toISOString().split("T")[0];
         dateInput.value = today;
     }
+    const runNameInput = document.getElementById("launcher-run-name");
+    if (runNameInput && isLauncherActive) {
+        runNameInput.value = "";
+        onLauncherRunNameInput("", { skipState: true });
+    }
     updateLauncherState();
+}
+
+function normalizeRunNameInput(raw) {
+    return String(raw || "").trim().replace(/\s+/g, " ");
+}
+
+function checkRunNameValidity(raw) {
+    const rawStr = String(raw || "");
+    if (/[\x00-\x1F\x7F]/.test(rawStr)) {
+        return { valid: false, message: "Control characters or line breaks are not allowed." };
+    }
+    const norm = normalizeRunNameInput(rawStr);
+    if (!norm) {
+        return { valid: false, message: "Run name is required." };
+    }
+    if (norm.length < 3) {
+        return { valid: false, message: "Run name must be at least 3 characters." };
+    }
+    if (norm.length > 80) {
+        return { valid: false, message: "Run name cannot exceed 80 characters." };
+    }
+    if (/^[=+@-]/.test(norm)) {
+        return { valid: false, message: "Run name cannot start with =, +, @, or -." };
+    }
+    if (/[<>:"\\|?*]/.test(norm)) {
+        return { valid: false, message: 'Cannot contain < > : " \\ | ? * characters.' };
+    }
+    if (!/^[A-Za-z0-9][A-Za-z0-9 _.\-&/()]*$/.test(norm)) {
+        return { valid: false, message: "Start with a letter or number; use only letters, numbers, spaces, and - _ . & / ( )." };
+    }
+    return { valid: true, normalized: norm };
+}
+
+function validateLauncherRunName(showErrorState = false) {
+    const input = document.getElementById("launcher-run-name");
+    const hint = document.getElementById("launcher-run-name-hint");
+    const countEl = document.getElementById("launcher-run-name-count");
+    if (!input) return { valid: false };
+
+    const res = checkRunNameValidity(input.value);
+    const normLen = normalizeRunNameInput(input.value).length;
+    if (countEl) {
+        countEl.textContent = `${normLen} / 80`;
+        countEl.className = normLen > 80 ? "text-[10px] font-mono text-rose-600 font-semibold" : "text-[10px] font-mono text-slate-400";
+    }
+
+    const defaultHint = '3–80 chars; letters, numbers, spaces, and <code class="font-mono text-[10px]">- _ . &amp; / ( )</code>. Cannot be changed after creation.';
+    if (res.valid || (!showErrorState && !input.value.trim())) {
+        input.classList.remove("border-rose-400", "ring-2", "ring-rose-200");
+        if (hint) {
+            hint.innerHTML = defaultHint;
+            hint.className = "text-[11px] text-slate-500";
+        }
+    } else if (showErrorState || input.value.trim().length > 0) {
+        input.classList.add("border-rose-400", "ring-2", "ring-rose-200");
+        if (hint) {
+            hint.textContent = res.message;
+            hint.className = "text-[11px] text-rose-600 font-medium";
+        }
+    }
+    return res;
+}
+
+function onLauncherRunNameInput(val, opts = {}) {
+    validateLauncherRunName(false);
+    if (!opts.skipState) updateLauncherState();
 }
 
 function onLauncherCompanyChange(companyId) {
@@ -8525,21 +8852,34 @@ function onLauncherDateChange(dateVal) {
 function updateLauncherState() {
     const compSelect = document.getElementById("launcher-company-select");
     const dateInput = document.getElementById("launcher-run-date");
+    const nameInput = document.getElementById("launcher-run-name");
     const snapshotEl = document.getElementById("launcher-company-snapshot");
     const startBtn = document.getElementById("btn-start-run");
 
     const compId = compSelect ? compSelect.value : "";
     const runDate = dateInput ? dateInput.value : "";
+    const nameCheck = nameInput ? checkRunNameValidity(nameInput.value) : { valid: true };
 
     const comps = availableCompanies || [];
     const selectedComp = comps.find(c => (c.company_id || "").toLowerCase() === compId.toLowerCase());
 
     if (selectedComp && snapshotEl) {
+        const logoEl = document.getElementById("snapshot-company-logo");
         const codeEl = document.getElementById("snapshot-company-code");
         const currEl = document.getElementById("snapshot-reporting-curr");
         const subsEl = document.getElementById("snapshot-subs-count");
         const coaEl = document.getElementById("snapshot-coa-status");
 
+        if (logoEl) {
+            if (selectedComp.has_logo) {
+                logoEl.src = `/api/companies/${encodeURIComponent(selectedComp.company_id)}/logo?v=${encodeURIComponent(selectedComp.logo_updated_at || "1")}`;
+                logoEl.alt = selectedComp.company_name || "Company Logo";
+                logoEl.classList.remove("hidden");
+            } else {
+                logoEl.classList.add("hidden");
+                logoEl.removeAttribute("src");
+            }
+        }
         if (codeEl) codeEl.textContent = selectedComp.company_code || selectedComp.company_id.toUpperCase();
         if (currEl) currEl.textContent = selectedComp.reporting_currency || "INR";
         const subCount = selectedComp.subsidiaries ? selectedComp.subsidiaries.length : (selectedComp.number_of_subsidiaries || 0);
@@ -8556,20 +8896,32 @@ function updateLauncherState() {
     }
 
     if (startBtn) {
-        startBtn.disabled = !(compId && runDate);
+        startBtn.disabled = !(compId && runDate && nameCheck.valid);
     }
 }
 
 async function triggerStartFreshRun() {
     const compSelect = document.getElementById("launcher-company-select");
     const dateInput = document.getElementById("launcher-run-date");
+    const nameInput = document.getElementById("launcher-run-name");
     const denomSelect = document.getElementById("launcher-denomination-select");
     const startBtn = document.getElementById("btn-start-run");
 
     const compId = compSelect ? compSelect.value : "";
     const runDate = dateInput ? dateInput.value : "";
     const denomVal = denomSelect ? denomSelect.value : "units";
+    const nameCheck = nameInput ? validateLauncherRunName(true) : { valid: false, message: "Run name is required." };
 
+    if (!nameCheck.valid) {
+        if (nameInput) {
+            nameInput.classList.remove("shake-error");
+            void nameInput.offsetWidth;
+            nameInput.classList.add("shake-error");
+            nameInput.focus();
+        }
+        showToast("Invalid Run Name", nameCheck.message || "Please enter a valid Run Name.", "warning");
+        return;
+    }
     if (!compId) {
         showToast("Company Required", "Please select a client company from the dropdown.", "warning");
         return;
@@ -8588,11 +8940,29 @@ async function triggerStartFreshRun() {
         const res = await fetch("/api/runs/create", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ company_id: compId, run_date: runDate, denomination: denomVal })
+            body: JSON.stringify({
+                company_id: compId,
+                run_date: runDate,
+                run_name: nameCheck.normalized,
+                denomination: denomVal
+            })
         });
         const data = await res.json();
         if (!res.ok || !data.success) {
-            showToast("Run Creation Error", data.detail || "Failed to create fresh consolidation run.", "error");
+            const errMsg = data.detail || "Failed to create fresh consolidation run.";
+            if (nameInput && /run name/i.test(errMsg)) {
+                const hint = document.getElementById("launcher-run-name-hint");
+                nameInput.classList.add("border-rose-400", "ring-2", "ring-rose-200");
+                nameInput.classList.remove("shake-error");
+                void nameInput.offsetWidth;
+                nameInput.classList.add("shake-error");
+                if (hint) {
+                    hint.textContent = errMsg;
+                    hint.className = "text-[11px] text-rose-600 font-medium";
+                }
+                nameInput.focus();
+            }
+            showToast("Run Creation Error", errMsg, "error");
             if (startBtn) {
                 startBtn.disabled = false;
                 startBtn.innerHTML = `<span>Start Consolidation</span><svg class="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3"/></svg>`;

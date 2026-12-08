@@ -6,6 +6,25 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-08 18:07] Milestone: Sidebar Nav Active-State Fix, User-Defined Immutable Run Names & Company Logo System
+- **Branch**: `feature/profile-v2`
+- **Changes**:
+  1. **Left Sidebar Consolidation Active-State Fix (`fs_conso/web/templates/index.html`, `fs_conso/web/static/css/style.css`)**:
+     - Removed hardcoded `active` and `text-kpmg-blue` classes from `#nav-item-pipeline` icon and label in `index.html` so it uses the identical neutral slate classes (`text-slate-400` / `text-slate-800`) as Company Profile, Audit, and Multi-Period, and extended `.sidebar-nav-item.active .sidebar-icon-box` / `:hover:not(.active) .sidebar-icon-box` in `style.css`.
+  2. **User-Defined Immutable Run Names (`fs_conso/core/run_manager.py`, `fs_conso/web/app.py`, `fs_conso/web/templates/index.html`, `fs_conso/web/static/js/app.js`)**:
+     - Added `RunManager.validate_and_normalize_run_name()` enforcing mandatory user-defined Run Names (`3–80` chars, single collapsed spaces, starting with alphanumeric, allowing `[A-Za-z0-9 _.-&/()]`, blocking control chars, filesystem-unsafe symbols `< > : " \ | ? *`, and leading formula triggers `= + @ -`), plus case-insensitive per-company uniqueness while preserving unique `run_id` codes and `(vN)` revision suffixes.
+     - Added `#launcher-run-name` with live validation and `0 / 80` counter in `#view-conso-launcher`, required `run_name` in `CreateRunRequest` / `POST /api/runs/create`, and updated `#header-center-title-container` (`renderHeaderStatus()`) to display the user-defined Run Name alongside the Run Code.
+  3. **Company Logo Management, Online Auto-Fetch & Excel Embedding (`fs_conso/core/logo_manager.py`, `fs_conso/models/company.py`, `fs_conso/core/company_manager.py`, `fs_conso/excel/logo_helper.py`, `fs_conso/excel/report_writer.py`, `fs_conso/excel/multi_period_writer.py`, `fs_conso/excel/ic_exception_report.py`, `fs_conso/agent/nodes.py`, `fs_conso/web/app.py`, `fs_conso/web/multi_period_routes.py`, `fs_conso/web/templates/index.html`, `fs_conso/web/static/js/app.js`)**:
+     - Implemented `logo_manager.py` with Pillow PNG canonicalization (`<=512px`, `<=2 MB`, EXIF stripping, SVG/HTML rejection) and SSRF-guarded online logo search (`search_online_logos` across domain hint, Clearbit Autocomplete, Google S2 Favicon, and Wikipedia fallback) returning multi-company candidates for disambiguation.
+     - Added `POST /api/companies/logo-search`, `GET /api/companies/{company_id}/logo`, `POST /api/companies/{company_id}/logo`, `DELETE /api/companies/{company_id}/logo`, plus integrated create/edit logo handling (`logo_file`, `logo_data_url`, `remove_logo`, `auto_fetch_logo`, `website_domain`), preserving logos across profile edits/renames.
+     - Added Company Logo UI in `#modal-company-profile` (live preview, online candidate picker, manual upload/replace, delete), Company Profile directory table, Consolidation top-center header, and New Run snapshot pill.
+     - Created `apply_company_header_banner()` in `fs_conso/excel/logo_helper.py` to embed company logos in a crisp white Row 1 header strip across `ExcelReportWriter`, `MultiPeriodExcelWriter`, and `ICExceptionReportWriter` without shifting any formula coordinates.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js`: Passed (exit code 0, post-final edit).
+  - `pytest tests/test_run_naming_and_company_logo.py tests/test_run_manager.py tests/test_formula_integrity.py tests/test_company_profile.py -v`: **14 passed** in 7.44s (post-final edit).
+  - `pytest tests/ -q`: **190 passed, 1 skipped**; 1 pre-existing live-LLM test failure in `tests/test_generalization.py::test_batch_file_classifier_multi_file` (Gemini returned `UNKNOWN` with `0.99` confidence -> `needs_review=False`, unrelated to this milestone).
+  - Live Chrome E2E (`http://127.0.0.1:8000/`): Verified sidebar active blue switching across all 4 tabs (`rgb(0, 51, 141)` active vs `rgb(148, 163, 184)` / `rgb(30, 41, 59)` inactive), Run Name validation (`=BadName` blocked, `FY25 Q4 Group Close` enabled), live online logo search for `Tata` returning 5 candidates (`POST /api/companies/logo-search [200]`), 27/27 HTTP requests succeeding, and zero application JS console errors.
+
 ### [2026-12-08 17:25] Milestone: Isolate Sticky Table Stacking Below Drawer Backdrop
 - **Branch**: `feature/profile-v2`
 - **Root Cause & Fix (`fs_conso/web/static/css/style.css`, `fs_conso/web/templates/index.html`)**:

@@ -152,7 +152,7 @@ def test_audit_lock_comments_revision_and_period_cash_flow_e2e(tmp_path: Path):
         client = TestClient(web_app.app)
 
         # --- RUN 1: Draft/Incomplete cannot be Audit-Locked ---
-        r1 = rm.create_run("pcomp", "2025-03-31", denomination="lakh")
+        r1 = rm.create_run("pcomp", "2025-03-31", denomination="lakh", run_name="FY25 Draft Run")
         r1_id = r1["run_id"]
         bad_lock = client.post(f"/api/runs/{r1_id}/audit-lock", json={"auditor_name": "CA Sharma", "comment": "Try early"})
         assert bad_lock.status_code == 400
@@ -216,7 +216,7 @@ def test_audit_lock_comments_revision_and_period_cash_flow_e2e(tmp_path: Path):
         assert any(b["run_id"] == r1_id and b["is_audit_locked"] is True for b in res_base.json()["runs"])
 
         # --- RUN 2: Current FY26 (in Crores! Cash=250, Receivables=140, Payables=-90, PAT_Rev=-500, Dep=30) ---
-        r2 = rm.create_run("pcomp", "2026-03-31", denomination="crore")
+        r2 = rm.create_run("pcomp", "2026-03-31", denomination="crore", run_name="FY26 Crores Run")
         r2_id = r2["run_id"]
         st2 = ConsolidationState(
             company_id="pcomp",
@@ -302,7 +302,7 @@ def test_audit_lock_comments_revision_and_period_cash_flow_e2e(tmp_path: Path):
         assert tpl.items[2].period_formula == "=(CUR[BS:PAYABLES] - PREV[BS:PAYABLES]) * 0.5"
         assert tpl.items[1].prior_amount is None
 
-        r3 = rm.create_run("pcomp", "2027-03-31", denomination="units")
+        r3 = rm.create_run("pcomp", "2027-03-31", denomination="units", run_name="FY27 Units Run")
         r3_id = r3["run_id"]
         st3 = ConsolidationState(
             company_id="pcomp",

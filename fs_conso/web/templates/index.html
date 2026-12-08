@@ -80,15 +80,21 @@
             </div>
         </div>
 
-        <!-- Center: Company Name & Run ID (Absolute Center of Screen) -->
+        <!-- Center: Company Logo, Company Name, Run Name & Code (Absolute Center of Screen) -->
         <div id="header-center-title-container"
-            class="hidden sm:flex flex-col items-center justify-center absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none max-w-[45vw] text-center leading-tight">
-            <span id="header-active-company-name"
-                class="font-bold text-sm md:text-base tracking-tight text-kpmg-navy truncate pointer-events-auto">No
-                Active Profile</span>
-            <div id="header-run-meta" class="hidden items-center justify-center space-x-1.5 mt-0.5 pointer-events-auto">
-                <span id="header-active-run-id" class="text-[10px] font-mono text-slate-500 font-medium"></span>
-                <span id="header-active-lock-pill" class="hidden inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-medium bg-slate-100 text-slate-600 border border-slate-200">
+            class="hidden sm:flex flex-col items-center justify-center absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none max-w-[46vw] text-center leading-tight">
+            <div class="flex items-center justify-center space-x-2 max-w-full pointer-events-auto">
+                <img id="header-active-company-logo" src="" alt=""
+                    class="hidden w-6 h-6 rounded object-contain bg-white border border-slate-200/80 p-0.5 flex-shrink-0 shadow-2xs" />
+                <span id="header-active-company-name"
+                    class="font-bold text-sm md:text-base tracking-tight text-kpmg-navy truncate">No
+                    Active Profile</span>
+            </div>
+            <div id="header-run-meta" class="hidden items-center justify-center space-x-1.5 mt-0.5 pointer-events-auto max-w-full">
+                <span id="header-active-run-name" class="text-[11px] font-semibold text-slate-700 truncate max-w-[26vw]"></span>
+                <span id="header-active-run-sep" class="text-slate-300 text-[10px]">·</span>
+                <span id="header-active-run-id" class="text-[10px] font-mono text-slate-400 font-medium truncate"></span>
+                <span id="header-active-lock-pill" class="hidden inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-medium bg-slate-100 text-slate-600 border border-slate-200 flex-shrink-0">
                     <svg class="w-2.5 h-2.5 mr-0.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
                     Locked
                 </span>
@@ -162,16 +168,16 @@
 
             <!-- Option 2: Consolidation -->
             <button id="nav-item-pipeline" onclick="switchNavSection('PIPELINE')" data-tooltip="Consolidation"
-                class="sidebar-nav-item active w-full h-11 px-3 rounded-lg text-xs font-medium flex items-center text-slate-700 transition">
+                class="sidebar-nav-item w-full h-11 px-3 rounded-lg text-xs font-medium flex items-center text-slate-700 transition">
                 <div
-                    class="sidebar-icon-box flex-shrink-0 w-6 h-6 flex items-center justify-center text-kpmg-blue mr-3">
+                    class="sidebar-icon-box flex-shrink-0 w-6 h-6 flex items-center justify-center text-slate-400 mr-3">
                     <svg class="w-5 h-5 nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                             d="M13 10V3L4 14h7v7l9-11h-7z" />
                     </svg>
                 </div>
                 <div class="sidebar-label flex-1 flex items-center justify-between text-left">
-                    <span class="font-semibold text-kpmg-blue text-sm">Consolidation</span>
+                    <span class="font-semibold text-slate-800 text-sm">Consolidation</span>
                 </div>
             </button>
 
@@ -328,6 +334,26 @@
                         <h2 class="text-lg font-bold text-kpmg-navy tracking-tight">New Consolidation Run</h2>
                     </div>
 
+                    <!-- User-Defined Run Name (Mandatory, Immutable Once Created) -->
+                    <div class="space-y-1.5">
+                        <div class="flex items-center justify-between">
+                            <label for="launcher-run-name" class="block text-xs font-semibold text-slate-700">
+                                Run Name <span class="text-rose-600">*</span>
+                            </label>
+                            <span id="launcher-run-name-count" class="text-[10px] font-mono text-slate-400">0 / 80</span>
+                        </div>
+                        <input type="text" id="launcher-run-name" maxlength="80"
+                            placeholder="e.g. FY25 Q4 Group Close (Audited)"
+                            oninput="onLauncherRunNameInput(this.value)"
+                            onblur="validateLauncherRunName(true)"
+                            class="w-full h-10 px-3 rounded-lg bg-slate-50 hover:bg-slate-100/70 focus:bg-white border border-slate-200 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-kpmg-blue focus:ring-2 focus:ring-kpmg-blue/15 focus:outline-none transition">
+                        <div class="flex items-center justify-between gap-2">
+                            <p id="launcher-run-name-hint" class="text-[11px] text-slate-500">
+                                3–80 chars; letters, numbers, spaces, and <code class="font-mono text-[10px]">- _ . &amp; / ( )</code>. Cannot be changed after creation.
+                            </p>
+                        </div>
+                    </div>
+
                     <!-- Input Grid -->
                     <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
                         <!-- 1. Client Company Dropdown -->
@@ -392,6 +418,8 @@
                     <div id="launcher-company-snapshot"
                         class="hidden flex items-center justify-between px-3.5 py-2 rounded-lg bg-slate-50 border border-slate-200/80 text-xs transition-all duration-200">
                         <div class="flex items-center space-x-2">
+                            <img id="snapshot-company-logo" src="" alt=""
+                                class="hidden w-5 h-5 rounded object-contain bg-white border border-slate-200/80 p-0.5 flex-shrink-0" />
                             <span id="snapshot-company-code" class="font-mono font-bold text-kpmg-navy">—</span>
                             <span class="text-slate-300 font-normal">|</span>
                             <span id="snapshot-reporting-curr" class="font-mono text-slate-700 font-medium">—</span>
@@ -1735,6 +1763,78 @@
                                     oninput="handleSubsidiaryCountChange(this.value)" onblur="validateFieldOnBlur(this)"
                                     class="w-full h-9 px-3 rounded-lg border border-slate-300 font-mono text-xs text-slate-900 focus:ring-2 focus:ring-kpmg-electric focus:border-kpmg-blue focus:outline-none transition">
                                 <div class="field-error-hint hidden"></div>
+                            </div>
+                        </div>
+
+                        <!-- Company Website Domain & Logo Management -->
+                        <div class="pt-2 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                            <div class="lg:col-span-4">
+                                <label for="profile-company-domain"
+                                    class="font-semibold text-slate-700 block mb-1">Official Website / Domain <span class="text-slate-400 font-normal">(Optional)</span></label>
+                                <input id="profile-company-domain" type="text" placeholder="e.g. acme.com"
+                                    oninput="clearFieldError(this)"
+                                    class="w-full h-9 px-3 rounded-lg border border-slate-300 font-mono text-xs text-slate-900 focus:ring-2 focus:ring-kpmg-electric focus:border-kpmg-blue focus:outline-none transition">
+                                <p class="text-[10px] text-slate-500 mt-1">Helps disambiguate similar company names during online logo lookup.</p>
+                            </div>
+
+                            <div class="lg:col-span-8 rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                    <div class="flex items-center space-x-3">
+                                        <div class="w-14 h-14 rounded-lg bg-white border border-slate-200 shadow-2xs flex items-center justify-center overflow-hidden flex-shrink-0 p-1">
+                                            <img id="profile-logo-preview-img" src="" alt="Company Logo"
+                                                class="hidden w-full h-full object-contain" />
+                                            <span id="profile-logo-fallback"
+                                                class="text-xs font-bold font-mono text-slate-400 tracking-tight select-none">LOGO</span>
+                                        </div>
+                                        <div class="space-y-0.5 min-w-0">
+                                            <div class="font-semibold text-xs text-kpmg-navy">Company Logo</div>
+                                            <div id="profile-logo-status" class="text-[11px] text-slate-500 truncate max-w-[260px]">
+                                                Auto-fetch online enabled by default
+                                            </div>
+                                            <label class="inline-flex items-center space-x-1.5 text-[11px] text-slate-700 cursor-pointer pt-0.5 select-none">
+                                                <input id="profile-logo-autofetch" type="checkbox" checked
+                                                    onchange="onLogoAutoFetchToggle()"
+                                                    class="rounded border-slate-300 text-kpmg-blue focus:ring-kpmg-blue cursor-pointer">
+                                                <span>Auto-fetch logo online by default</span>
+                                            </label>
+                                        </div>
+                                    </div>
+
+                                    <div class="flex flex-wrap items-center gap-1.5">
+                                        <button type="button" id="btn-search-logo-online" onclick="searchCompanyLogoOnline()"
+                                            class="h-8 px-2.5 rounded-lg bg-white hover:bg-blue-50 border border-slate-300 hover:border-kpmg-blue text-[11px] font-semibold text-kpmg-blue transition flex items-center space-x-1 cursor-pointer btn-tactile">
+                                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                    d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                                            </svg>
+                                            <span>Search Online</span>
+                                        </button>
+                                        <button type="button" onclick="document.getElementById('profile-logo-input').click()"
+                                            class="h-8 px-2.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-[11px] font-semibold text-slate-700 transition flex items-center space-x-1 cursor-pointer btn-tactile">
+                                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                    d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+                                            </svg>
+                                            <span id="btn-upload-logo-label">Upload Photo</span>
+                                        </button>
+                                        <button type="button" id="btn-remove-profile-logo" onclick="clearSelectedCompanyLogo()"
+                                            class="hidden h-8 px-2.5 rounded-lg bg-white hover:bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-600 transition cursor-pointer btn-tactile">
+                                            Delete
+                                        </button>
+                                        <input id="profile-logo-input" type="file" accept=".png,.jpg,.jpeg,.webp" class="hidden"
+                                            onclick="event.stopPropagation()" onchange="handleLogoFileSelected(this)">
+                                    </div>
+                                </div>
+
+                                <!-- Online Candidate Picker (Disambiguation for Similar Company Names) -->
+                                <div id="profile-logo-candidates" class="hidden pt-2 border-t border-slate-200/80 space-y-1.5">
+                                    <div class="flex items-center justify-between">
+                                        <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Select Matching Company Logo</span>
+                                        <button type="button" onclick="hideLogoCandidates()"
+                                            class="text-[10px] text-slate-400 hover:text-slate-600 cursor-pointer">Dismiss</button>
+                                    </div>
+                                    <div id="profile-logo-candidates-list" class="grid grid-cols-1 sm:grid-cols-3 gap-2"></div>
+                                </div>
                             </div>
                         </div>
                     </div>

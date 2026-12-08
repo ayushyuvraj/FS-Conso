@@ -85,9 +85,11 @@ def test_api_active_run_period_propagation(test_client):
         comp_id = companies[0]["company_id"]
 
     # Create run with specific cutoff date
+    import uuid
     create_res = test_client.post("/api/runs/create", json={
         "company_id": comp_id,
-        "run_date": "2024-03-31"
+        "run_date": "2024-03-31",
+        "run_name": f"Ingestion Gate {uuid.uuid4().hex[:6]}"
     })
     assert create_res.status_code == 200
     create_data = create_res.json()

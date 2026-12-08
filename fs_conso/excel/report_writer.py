@@ -22,14 +22,24 @@ from fs_conso.models.entity import EntityHierarchy
 from fs_conso.models.fx import FXRateTable
 from fs_conso.models.trial_balance import RawTrialBalance
 from fs_conso.excel.formula_builder import escape_csv_formula_injection
+from fs_conso.excel.logo_helper import apply_company_header_banner
 
 class ExcelReportWriter:
     """Generates Consolidated_Financial_Statements.xlsx with 100% formula provenance."""
 
-    def __init__(self, coa: ChartOfAccounts, hierarchy: EntityHierarchy, fx_table: FXRateTable):
+    def __init__(
+        self,
+        coa: ChartOfAccounts,
+        hierarchy: EntityHierarchy,
+        fx_table: FXRateTable,
+        company_name: Optional[str] = None,
+        logo_path: Optional[Path] = None,
+    ):
         self.coa = coa
         self.hierarchy = hierarchy
         self.fx_table = fx_table
+        self.company_name = company_name
+        self.logo_path = logo_path
 
         # KPMG Styling Palette
         self.kpmg_navy = "001D48"
@@ -130,12 +140,13 @@ class ExcelReportWriter:
         ws = wb.create_sheet(title="Entity_Structure")
         ws.views.sheetView[0].showGridLines = True
 
-        ws.merge_cells("A1:E1")
-        ws["A1"] = "Group Entity Hierarchy & Ownership Structure"
-        ws["A1"].font = self.font_title
-        ws["A1"].fill = self.fill_navy
-        ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
-        ws.row_dimensions[1].height = 30
+        apply_company_header_banner(
+            ws,
+            title="Group Entity Hierarchy & Ownership Structure",
+            last_col_letter="E",
+            company_name=self.company_name,
+            logo_path=self.logo_path,
+        )
 
         headers = ["Entity Code", "Entity Legal Name", "Input Currency", "Parent Ownership %", "NCI %"]
         for col_idx, h in enumerate(headers, start=1):
@@ -171,12 +182,13 @@ class ExcelReportWriter:
         ws = wb.create_sheet(title="FX_Rates")
         ws.views.sheetView[0].showGridLines = True
 
-        ws.merge_cells("A1:F1")
-        ws["A1"] = "Foreign Currency Exchange Rates Table"
-        ws["A1"].font = self.font_title
-        ws["A1"].fill = self.fill_navy
-        ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
-        ws.row_dimensions[1].height = 30
+        apply_company_header_banner(
+            ws,
+            title="Foreign Currency Exchange Rates Table",
+            last_col_letter="F",
+            company_name=self.company_name,
+            logo_path=self.logo_path,
+        )
 
         headers = ["From Currency", "To Currency", "As On Date", "Closing Rate (BS)", "Average Rate (PL)", "Historical Rate (Equity)"]
         for col_idx, h in enumerate(headers, start=1):
@@ -210,12 +222,13 @@ class ExcelReportWriter:
         ws = wb.create_sheet(title=sheet_name)
         ws.views.sheetView[0].showGridLines = True
 
-        ws.merge_cells("A1:E1")
-        ws["A1"] = f"Standalone Trial Balance: {raw_tb.entity_code} ({raw_tb.currency}) - {raw_tb.period}"
-        ws["A1"].font = self.font_title
-        ws["A1"].fill = self.fill_navy
-        ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
-        ws.row_dimensions[1].height = 30
+        apply_company_header_banner(
+            ws,
+            title=f"Standalone Trial Balance: {raw_tb.entity_code} ({raw_tb.currency}) - {raw_tb.period}",
+            last_col_letter="E",
+            company_name=self.company_name,
+            logo_path=self.logo_path,
+        )
 
         headers = ["Account Code", "Account Description", "Debit", "Credit", "Signed Amount"]
         for col_idx, h in enumerate(headers, start=1):
@@ -265,12 +278,13 @@ class ExcelReportWriter:
         ws = wb.create_sheet(title="Translated_TB")
         ws.views.sheetView[0].showGridLines = True
 
-        ws.merge_cells("A1:G1")
-        ws["A1"] = "Consolidated Translation Schedule (Ind AS 21 - In Parent Currency INR)"
-        ws["A1"].font = self.font_title
-        ws["A1"].fill = self.fill_navy
-        ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
-        ws.row_dimensions[1].height = 30
+        apply_company_header_banner(
+            ws,
+            title="Consolidated Translation Schedule (Ind AS 21 - In Parent Currency INR)",
+            last_col_letter="G",
+            company_name=self.company_name,
+            logo_path=self.logo_path,
+        )
 
         headers = ["Entity", "Account Code", "Account Description", "Source Currency", "Source Amount", "FX Rate Applied", "Translated Amount (INR)"]
         for col_idx, h in enumerate(headers, start=1):
@@ -336,12 +350,13 @@ class ExcelReportWriter:
         ws = wb.create_sheet(title="IC_Eliminations")
         ws.views.sheetView[0].showGridLines = True
 
-        ws.merge_cells("A1:H1")
-        ws["A1"] = "Intercompany Matching & Elimination Ledger"
-        ws["A1"].font = self.font_title
-        ws["A1"].fill = self.fill_navy
-        ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
-        ws.row_dimensions[1].height = 30
+        apply_company_header_banner(
+            ws,
+            title="Intercompany Matching & Elimination Ledger",
+            last_col_letter="H",
+            company_name=self.company_name,
+            logo_path=self.logo_path,
+        )
 
         headers = ["Voucher ID", "Entity", "Counterparty", "Account Code", "Entity Amount", "Counterparty Amount", "Variance", "Status"]
         for col_idx, h in enumerate(headers, start=1):
@@ -419,12 +434,13 @@ class ExcelReportWriter:
         total_cols = 2 + n_ents + n_elims + 3
         last_col_letter = get_column_letter(total_cols)
 
-        ws.merge_cells(f"A1:{last_col_letter}1")
-        ws["A1"] = f"Consolidated Trial Balance ({consolidated_tb.currency}) - As of {consolidated_tb.period}"
-        ws["A1"].font = self.font_title
-        ws["A1"].fill = self.fill_navy
-        ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
-        ws.row_dimensions[1].height = 30
+        apply_company_header_banner(
+            ws,
+            title=f"Consolidated Trial Balance ({consolidated_tb.currency}) - As of {consolidated_tb.period}",
+            last_col_letter=last_col_letter,
+            company_name=self.company_name,
+            logo_path=self.logo_path,
+        )
 
         # Exact headers mirroring Conso.xlsx: [Entity 1 ... Entity N, Parent, Entity 1 Elim ... Entity N Elim, Elim Total, Consolidation, Net Total]
         headers = ["Account Code", "Account Description"] + \
@@ -576,12 +592,13 @@ class ExcelReportWriter:
         total_cols = 2 + n_ents + n_elims + 3
         last_col_letter = get_column_letter(total_cols)
 
-        ws.merge_cells(f"A1:{last_col_letter}1")
-        ws["A1"] = f"CONSOLIDATED BALANCE SHEET (IND AS) - As at {consolidated_tb.period}"
-        ws["A1"].font = self.font_title
-        ws["A1"].fill = self.fill_navy
-        ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
-        ws.row_dimensions[1].height = 30
+        apply_company_header_banner(
+            ws,
+            title=f"CONSOLIDATED BALANCE SHEET (IND AS) - As at {consolidated_tb.period}",
+            last_col_letter=last_col_letter,
+            company_name=self.company_name,
+            logo_path=self.logo_path,
+        )
 
         # Exact headers mirroring Conso.xlsx: [Entity 1 ... Entity N, Parent, Entity 1 Elim ... Entity N Elim, Elim Total, Consolidation, Net Total]
         headers = ["Balance Sheet", "Note"] + \
@@ -780,12 +797,13 @@ class ExcelReportWriter:
         total_cols = 2 + n_ents + n_elims + 3
         last_col_letter = get_column_letter(total_cols)
 
-        ws.merge_cells(f"A1:{last_col_letter}1")
-        ws["A1"] = f"CONSOLIDATED STATEMENT OF PROFIT AND LOSS (IND AS) - For Year Ended {consolidated_tb.period}"
-        ws["A1"].font = self.font_title
-        ws["A1"].fill = self.fill_navy
-        ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
-        ws.row_dimensions[1].height = 30
+        apply_company_header_banner(
+            ws,
+            title=f"CONSOLIDATED STATEMENT OF PROFIT AND LOSS (IND AS) - For Year Ended {consolidated_tb.period}",
+            last_col_letter=last_col_letter,
+            company_name=self.company_name,
+            logo_path=self.logo_path,
+        )
 
         # Exact headers mirroring Conso.xlsx: [Entity 1 ... Entity N, Parent, Entity 1 Elim ... Entity N Elim, Elim Total, Consolidation, Net Total]
         headers = ["Statement of Profit and Loss", "Note"] + \
@@ -943,12 +961,13 @@ class ExcelReportWriter:
         last_col_letter = "G" if has_period else "E"
         prior_period_lbl = str(cash_flow_statement.get("prior_run_period") or "Prior").strip()
 
-        ws.merge_cells(f"A1:{last_col_letter}1")
-        ws["A1"] = f"CONSOLIDATED CASH FLOW STATEMENT (IND AS 7) - For Year Ended {consolidated_tb.period}"
-        ws["A1"].font = self.font_title
-        ws["A1"].fill = self.fill_navy
-        ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
-        ws.row_dimensions[1].height = 30
+        apply_company_header_banner(
+            ws,
+            title=f"CONSOLIDATED CASH FLOW STATEMENT (IND AS 7) - For Year Ended {consolidated_tb.period}",
+            last_col_letter=last_col_letter,
+            company_name=self.company_name,
+            logo_path=self.logo_path,
+        )
 
         headers = (
             [
@@ -1269,12 +1288,13 @@ class ExcelReportWriter:
         ws = wb.create_sheet(title="Audit_and_Traceability")
         ws.views.sheetView[0].showGridLines = True
 
-        ws.merge_cells("A1:F1")
-        ws["A1"] = "Consolidation Engine Audit & Agent Traceability Ledger"
-        ws["A1"].font = self.font_title
-        ws["A1"].fill = self.fill_navy
-        ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
-        ws.row_dimensions[1].height = 30
+        apply_company_header_banner(
+            ws,
+            title="Consolidation Engine Audit & Agent Traceability Ledger",
+            last_col_letter="F",
+            company_name=self.company_name,
+            logo_path=self.logo_path,
+        )
 
         headers = ["Timestamp", "Pipeline Stage", "Agent Name", "Action Taken", "Validation Status", "Details / Provenance"]
         for col_idx, h in enumerate(headers, start=1):
@@ -1325,12 +1345,14 @@ class ExcelReportWriter:
 
         if row_offset >= 2:
             last_col_letter = get_column_letter(max(1, max_cols))
-            ws.merge_cells(f"A1:{last_col_letter}1")
-            ws["A1"] = escape_csv_formula_injection(nomenclature)
-            ws["A1"].font = self.font_title
-            ws["A1"].fill = self.fill_navy
-            ws["A1"].alignment = Alignment(horizontal="left", vertical="center")
-            ws.row_dimensions[1].height = 28
+            apply_company_header_banner(
+                ws,
+                title=nomenclature,
+                last_col_letter=last_col_letter,
+                company_name=self.company_name,
+                logo_path=self.logo_path,
+                horizontal_align="left",
+            )
 
         for r_idx, row in enumerate(rows):
             excel_r = r_idx + 1 + row_offset

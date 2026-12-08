@@ -75,6 +75,11 @@ class CompanyManager:
         if ddir.exists() and ddir.is_dir():
             disclosure_count = len(list(ddir.glob("*.json")))
 
+        logo_fn = pdata.get("logo_filename")
+        logo_exists = bool(logo_fn and (cdir / logo_fn).exists()) or (cdir / "logo.png").exists()
+        if not logo_fn and (cdir / "logo.png").exists():
+            logo_fn = "logo.png"
+
         comp_id = str(pdata.get("company_id", cdir.name)).strip().lower()
         return {
             "company_id": comp_id,
@@ -82,6 +87,11 @@ class CompanyManager:
             "company_name": pdata.get("company_name"),
             "reporting_currency": pdata.get("reporting_currency", "INR"),
             "current_period": pdata.get("current_period"),
+            "website_domain": pdata.get("website_domain"),
+            "has_logo": logo_exists,
+            "logo_filename": logo_fn if logo_exists else None,
+            "logo_source": pdata.get("logo_source") if logo_exists else None,
+            "logo_updated_at": pdata.get("logo_updated_at") if logo_exists else None,
             "number_of_subsidiaries": pdata.get("number_of_subsidiaries", len(subsidiaries)),
             "entity_count": len(entities_dict) if entities_dict else (1 + len(subsidiaries)),
             "coa_account_count": coa_count,
@@ -337,6 +347,7 @@ class CompanyManager:
         coa: Optional[ChartOfAccounts] = None,
         coa_filename: Optional[str] = None,
         existing_company_id: Optional[str] = None,
+        website_domain: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Creates a new CompanyProfile or updates an existing one with parent, N subsidiaries, and Base COA."""
         clean_name = company_name.strip()
@@ -441,6 +452,15 @@ class CompanyManager:
             )
 
         now_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        clean_domain: Optional[str] = None
+        if website_domain is not None:
+            dom_raw = str(website_domain).strip()
+            if dom_raw:
+                from fs_conso.core.logo_manager import normalize_domain
+                clean_domain = normalize_domain(dom_raw)
+        elif existing is not None:
+            clean_domain = existing.website_domain
+
         if existing:
             resolved_coa = coa if coa is not None else existing.group_coa
             resolved_coa_fn = coa_filename if coa is not None else existing.coa_filename
@@ -452,6 +472,10 @@ class CompanyManager:
                 reporting_currency=clean_curr,
                 current_period=existing.current_period,
                 number_of_subsidiaries=len(subsidiaries),
+                website_domain=clean_domain,
+                logo_filename=existing.logo_filename,
+                logo_source=existing.logo_source,
+                logo_updated_at=existing.logo_updated_at,
                 coa_filename=resolved_coa_fn,
                 coa_uploaded_at=resolved_coa_ts,
                 group_coa=resolved_coa,
@@ -472,6 +496,7 @@ class CompanyManager:
                 reporting_currency=clean_curr,
                 current_period=None,
                 number_of_subsidiaries=len(subsidiaries),
+                website_domain=clean_domain,
                 coa_filename=coa_filename,
                 coa_uploaded_at=now_ts,
                 group_coa=coa,
@@ -505,6 +530,77 @@ class CompanyManager:
             return False
         shutil.rmtree(target_dir, ignore_errors=True)
         return True
+
+    def get_logo_path(self, company_id: str) -> Optional[Path]:
+        """Resolves the stored company logo PNG path with strict workspace containment."""
+        prof = self.get_company(company_id)
+        if not prof:
+            return None
+        cdir = self._company_dir(prof.company_id)
+        fn = prof.logo_filename or "logo.png"
+        if "/" in fn or "\\" in fn or ".." in fn:
+            return None
+        candidate = (cdir / fn).resolve()
+        if not candidate.is_relative_to(cdir.resolve()):
+            return None
+        return candidate if candidate.exists() and candidate.is_file() else None
+
+    def save_company_logo(
+        self,
+        company_id: str,
+        raw_bytes: bytes,
+        source: str = "upload",
+        website_domain: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Validates, canonicalizes to PNG, and saves a company logo inside its workspace."""
+        from fs_conso.core.logo_manager import normalize_domain, process_logo_bytes
+
+        prof = self.get_company(company_id)
+        if not prof:
+            raise ValueError(f"Company profile '{company_id}' not found.")
+
+        png_bytes, _, _ = process_logo_bytes(raw_bytes)
+        cdir = self._company_dir(prof.company_id)
+        cdir.mkdir(parents=True, exist_ok=True)
+        logo_path = (cdir / "logo.png").resolve()
+        if not logo_path.is_relative_to(cdir.resolve()):
+            raise ValueError("Invalid logo destination path.")
+        logo_path.write_bytes(png_bytes)
+
+        now_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:23]
+        prof.logo_filename = "logo.png"
+        prof.logo_source = source if source in ("upload", "online") else "upload"
+        prof.logo_updated_at = now_ts
+        if website_domain is not None:
+            dom_raw = str(website_domain).strip()
+            prof.website_domain = normalize_domain(dom_raw) if dom_raw else None
+        prof.updated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        self.save_company(prof)
+        pdata = json.loads((cdir / "profile.json").read_text(encoding="utf-8"))
+        return self._build_company_summary(cdir, pdata)
+
+    def delete_company_logo(self, company_id: str) -> Dict[str, Any]:
+        """Deletes a company's stored logo and clears logo metadata."""
+        prof = self.get_company(company_id)
+        if not prof:
+            raise ValueError(f"Company profile '{company_id}' not found.")
+        cdir = self._company_dir(prof.company_id)
+        for fname in {prof.logo_filename, "logo.png"}:
+            if not fname or "/" in fname or "\\" in fname or ".." in fname:
+                continue
+            cand = (cdir / fname).resolve()
+            if cand.is_relative_to(cdir.resolve()) and cand.exists() and cand.is_file():
+                try:
+                    cand.unlink()
+                except Exception:
+                    pass
+        prof.logo_filename = None
+        prof.logo_source = None
+        prof.logo_updated_at = None
+        prof.updated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        self.save_company(prof)
+        pdata = json.loads((cdir / "profile.json").read_text(encoding="utf-8"))
+        return self._build_company_summary(cdir, pdata)
 
     def import_master_workbook(
         self,

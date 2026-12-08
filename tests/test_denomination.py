@@ -79,9 +79,11 @@ def test_run_creation_with_denomination(client):
     comp_id = companies[0]["company_id"]
 
     # 1. Create run with 'million'
+    import uuid
     res = client.post("/api/runs/create", json={
         "company_id": comp_id,
         "run_date": "2025-03-31",
+        "run_name": f"Denom Million {uuid.uuid4().hex[:6]}",
         "denomination": "million"
     })
     assert res.status_code == 200
