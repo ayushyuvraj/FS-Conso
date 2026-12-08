@@ -642,11 +642,11 @@
 
     <!-- Shared Drawer Backdrop Overlay -->
     <div id="drawer-backdrop" onclick="closeAllDrawers()"
-        class="hidden fixed inset-0 z-40 drawer-backdrop transition-opacity duration-300"></div>
+        class="hidden fixed inset-0 z-[60] drawer-backdrop transition-opacity duration-300"></div>
 
     <!-- 5. Settings Drawer (Configurable AI Threshold, Tolerances, API Key) -->
     <div id="settings-drawer"
-        class="fixed inset-y-0 right-0 w-96 bg-white shadow-2xl border-l border-kpmg-border z-50 transform translate-x-full transition-transform duration-300 flex flex-col">
+        class="fixed inset-y-0 right-0 w-96 bg-white shadow-2xl border-l border-kpmg-border z-[62] transform translate-x-full transition-transform duration-300 flex flex-col">
         <div class="h-16 px-6 glass-kpmg-drawer-header text-white flex items-center justify-between">
             <div class="font-bold text-sm text-white">Consolidation Settings</div>
             <button onclick="toggleSettingsDrawer()"
@@ -733,7 +733,7 @@
 
     <!-- 6. Interactive Human-in-the-Loop (HITL) Review Drawer -->
     <div id="hitl-drawer"
-        class="fixed inset-y-0 right-0 w-[440px] bg-white shadow-2xl border-l border-kpmg-border z-50 transform translate-x-full transition-transform duration-300 flex flex-col">
+        class="fixed inset-y-0 right-0 w-[440px] bg-white shadow-2xl border-l border-kpmg-border z-[62] transform translate-x-full transition-transform duration-300 flex flex-col">
         <div class="h-16 px-6 glass-kpmg-drawer-header text-white flex items-center justify-between">
             <div class="flex items-center space-x-2">
                 <span class="w-2.5 h-2.5 rounded-full bg-amber-400"></span>
@@ -761,7 +761,7 @@
 
     <!-- 6b. Run Telemetry & Execution Audit Drawer -->
     <div id="telemetry-drawer"
-        class="fixed inset-y-0 right-0 w-[540px] max-w-[95vw] bg-white shadow-2xl border-l border-kpmg-border z-50 transform translate-x-full transition-transform duration-300 flex flex-col">
+        class="fixed inset-y-0 right-0 w-[540px] max-w-[95vw] bg-white shadow-2xl border-l border-kpmg-border z-[62] transform translate-x-full transition-transform duration-300 flex flex-col">
         <div class="h-16 px-6 glass-kpmg-drawer-header text-white flex items-center justify-between flex-shrink-0">
             <div class="flex items-center space-x-2.5 min-w-0">
                 <div class="w-8 h-8 rounded bg-blue-500/20 flex items-center justify-center border border-blue-400/30 flex-shrink-0">
@@ -791,7 +791,7 @@
 
     <!-- 6c. Company Profile Report Formats / Disclosures Drawer -->
     <div id="company-disclosures-drawer"
-        class="fixed inset-y-0 right-0 w-[640px] max-w-[96vw] bg-white shadow-2xl border-l border-kpmg-border z-50 transform translate-x-full transition-transform duration-300 flex flex-col">
+        class="fixed inset-y-0 right-0 w-[640px] max-w-[96vw] bg-white shadow-2xl border-l border-kpmg-border z-[62] transform translate-x-full transition-transform duration-300 flex flex-col">
         <div class="h-16 px-6 glass-kpmg-drawer-header text-white flex items-center justify-between flex-shrink-0">
             <div class="flex items-center space-x-2.5 min-w-0">
                 <div class="w-8 h-8 rounded-lg bg-blue-500/20 flex items-center justify-center border border-blue-400/30 flex-shrink-0">

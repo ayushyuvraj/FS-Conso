@@ -134,6 +134,7 @@ body {
     border-collapse: collapse;
     font-size: 12px;
     table-layout: auto;
+    isolation: isolate;
 }
 
 /* High-Density Perimeter Review Ledger Table */

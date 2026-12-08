@@ -6,6 +6,16 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-08 17:25] Milestone: Isolate Sticky Table Stacking Below Drawer Backdrop
+- **Branch**: `feature/profile-v2`
+- **Root Cause & Fix (`fs_conso/web/static/css/style.css`, `fs_conso/web/templates/index.html`)**:
+  - Sticky `Line Item` / `Note` `<th>` cells (`z-index: 55`) in `.fin-table` previously sat above `#drawer-backdrop` (`z-40`) and `z-50` drawers, causing them to render unblurred above the backdrop when drawers opened.
+  - Added `isolation: isolate` to `.fin-table` in `style.css` so sticky cell z-indices remain scoped within each table, and raised `#drawer-backdrop` to `z-[60]` and `#settings-drawer`, `#hitl-drawer`, `#telemetry-drawer`, and `#company-disclosures-drawer` to `z-[62]` in `index.html`.
+- **Contract Tests (`tests/test_finalize_lock.py`)**: Extended `test_ui_unification_morph_and_finalize_lock_contracts` to verify `.fin-table` `isolation: isolate` and `z-[60] drawer-backdrop`.
+- **Verification**:
+  - `python -m pytest tests/test_finalize_lock.py tests/test_audit_lock_and_period_cash_flow.py -v`: **5 passed** in 8.55s.
+  - Live Chrome E2E (`http://127.0.0.1:8000/`): Verified `document.elementFromPoint(...)` at Step 7 BS `Line Item` & `Note` header centers and CFS `Line Item` & `Source` header centers returns `drawer-backdrop` (`z-index: 60`) with `#run-comments-drawer` (`z-index: 78`) and `#settings-drawer` (`z-index: 62`) open, sticky scrolling stays pinned when closed, clicking the blurred header area dismisses the active drawer cleanly, and zero application JS errors occur.
+
 ### [2026-12-08 17:19] Milestone: Run Comments Drawer Backdrop, Outside-Click Dismissal & Popover Layering Fix
 - **Branch**: `feature/profile-v2`
 - **Root Cause & Fix (`fs_conso/web/static/js/app.js`)**:

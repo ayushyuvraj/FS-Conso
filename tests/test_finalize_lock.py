@@ -174,3 +174,8 @@ def test_ui_unification_morph_and_finalize_lock_contracts():
     close_all_fn = js.split("function closeAllDrawers()")[1].split("function updateThresholdDisplay(")[0]
     assert "run-comments-drawer" in close_all_fn
     assert "closeStep7Popovers" in close_all_fn
+
+    # Sticky table headers stay isolated inside .fin-table and below drawer backdrop/drawers
+    assert "isolation: isolate" in css
+    assert 'id="drawer-backdrop" onclick="closeAllDrawers()"' in html
+    assert "z-[60] drawer-backdrop" in html
