@@ -6,6 +6,18 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-08 19:00] Milestone: Convert Company Logo Action Buttons to Ghost Icon Buttons
+- **Branch**: `feature/profile-v2`
+- **Changes (`fs_conso/web/templates/index.html`, `fs_conso/web/static/js/app.js`)**:
+  - Replaced boxed text buttons in `#modal-company-profile`'s Company Logo panel with `w-8 h-8` (`32x32px`) borderless transparent ghost icon buttons matching the portal's Step 1/2/7 and Company Profile action conventions:
+    - `#btn-search-logo-online` (magnifying glass SVG, `title="Search Logo Online"`, `animate-spin` spinner during fetch)
+    - `#btn-upload-logo` (upload tray SVG, dynamic `title="Upload Photo"` / `"Replace Photo"`)
+    - `#btn-remove-profile-logo` (trash SVG, `hover:text-rose-600 hover:bg-rose-50`, `title="Delete Logo"`, clean `hidden`/`flex` toggle)
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js`: Passed (exit code `0`).
+  - `pytest tests/test_run_naming_and_company_logo.py -v`: **6 passed** in 6.27s.
+  - Live Chrome E2E (`http://127.0.0.1:8000/`): Verified all 3 buttons measure `32x32px` with transparent background, zero border, zero box-shadow, dynamic `"Replace Photo"` tooltip after selecting `OpenAI` online candidate, clean clearing & hiding via `#btn-remove-profile-logo`, and zero application JS console errors.
+
 ### [2026-12-08 18:19] Milestone: Hide Run Metadata & Denomination in Audit Header
 - **Branch**: `feature/profile-v2`
 - **Root Cause & Fix (`fs_conso/web/static/js/app.js`)**:

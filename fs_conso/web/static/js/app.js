@@ -759,7 +759,7 @@ function renderProfileLogoPreview() {
     const fallbackEl = document.getElementById("profile-logo-fallback");
     const statusEl = document.getElementById("profile-logo-status");
     const removeBtn = document.getElementById("btn-remove-profile-logo");
-    const uploadLabel = document.getElementById("btn-upload-logo-label");
+    const uploadBtn = document.getElementById("btn-upload-logo");
     const autoCheck = document.getElementById("profile-logo-autofetch");
 
     const activeSrc = selectedLogoPreviewUrl || selectedLogoDataUrl || (!removeExistingLogo ? editingProfileLogoUrl : null);
@@ -779,10 +779,18 @@ function renderProfileLogoPreview() {
     }
 
     if (removeBtn) {
-        removeBtn.classList.toggle("hidden", !activeSrc);
+        if (activeSrc) {
+            removeBtn.classList.remove("hidden");
+            removeBtn.classList.add("flex");
+        } else {
+            removeBtn.classList.add("hidden");
+            removeBtn.classList.remove("flex");
+        }
     }
-    if (uploadLabel) {
-        uploadLabel.textContent = activeSrc ? "Replace Photo" : "Upload Photo";
+    if (uploadBtn) {
+        const lbl = activeSrc ? "Replace Photo" : "Upload Photo";
+        uploadBtn.title = lbl;
+        uploadBtn.setAttribute("aria-label", lbl);
     }
     if (statusEl) {
         if (selectedLogoFile) {
@@ -868,7 +876,7 @@ async function searchCompanyLogoOnline() {
     const origHtml = btn ? btn.innerHTML : "";
     if (btn) {
         btn.disabled = true;
-        btn.innerHTML = `<span class="animate-pulse">Searching...</span>`;
+        btn.innerHTML = `<svg class="w-4 h-4 animate-spin text-kpmg-blue" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path></svg>`;
     }
 
     try {

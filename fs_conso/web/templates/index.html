@@ -1800,26 +1800,30 @@
                                         </div>
                                     </div>
 
-                                    <div class="flex flex-wrap items-center gap-1.5">
+                                    <div class="flex items-center space-x-1">
                                         <button type="button" id="btn-search-logo-online" onclick="searchCompanyLogoOnline()"
-                                            class="h-8 px-2.5 rounded-lg bg-white hover:bg-blue-50 border border-slate-300 hover:border-kpmg-blue text-[11px] font-semibold text-kpmg-blue transition flex items-center space-x-1 cursor-pointer btn-tactile">
-                                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            class="w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none disabled:opacity-40 disabled:cursor-not-allowed"
+                                            title="Search Logo Online" aria-label="Search Logo Online">
+                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                                                     d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                                             </svg>
-                                            <span>Search Online</span>
                                         </button>
-                                        <button type="button" onclick="document.getElementById('profile-logo-input').click()"
-                                            class="h-8 px-2.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-[11px] font-semibold text-slate-700 transition flex items-center space-x-1 cursor-pointer btn-tactile">
-                                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <button type="button" id="btn-upload-logo" onclick="document.getElementById('profile-logo-input').click()"
+                                            class="w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none"
+                                            title="Upload Photo" aria-label="Upload Photo">
+                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                                                     d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
                                             </svg>
-                                            <span id="btn-upload-logo-label">Upload Photo</span>
                                         </button>
                                         <button type="button" id="btn-remove-profile-logo" onclick="clearSelectedCompanyLogo()"
-                                            class="hidden h-8 px-2.5 rounded-lg bg-white hover:bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-600 transition cursor-pointer btn-tactile">
-                                            Delete
+                                            class="hidden w-8 h-8 rounded text-slate-500 hover:text-rose-600 hover:bg-rose-50 transition items-center justify-center cursor-pointer btn-tactile relative select-none"
+                                            title="Delete Logo" aria-label="Delete Logo">
+                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                    d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                                            </svg>
                                         </button>
                                         <input id="profile-logo-input" type="file" accept=".png,.jpg,.jpeg,.webp" class="hidden"
                                             onclick="event.stopPropagation()" onchange="handleLogoFileSelected(this)">
