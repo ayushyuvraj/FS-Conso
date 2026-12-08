@@ -461,7 +461,31 @@ class CompanyManager:
         elif existing is not None:
             clean_domain = existing.website_domain
 
+        code_rename_map: Dict[str, str] = {}
         if existing:
+            old_parent_code = (
+                (existing.entity_hierarchy.parent_code if existing.entity_hierarchy and existing.entity_hierarchy.parent_code else None)
+                or existing.company_code
+            )
+            if old_parent_code and old_parent_code.strip().upper() != clean_code.upper():
+                code_rename_map[old_parent_code.strip()] = clean_code
+
+            old_sub_codes = []
+            if existing.entity_hierarchy and existing.entity_hierarchy.entities:
+                for ec, ent in existing.entity_hierarchy.entities.items():
+                    if getattr(ent, "consolidation_method", "") != "Parent" and getattr(ent, "parent_entity_code", None) is not None:
+                        old_sub_codes.append(str(ent.entity_code or ec).strip())
+            new_sub_codes = [
+                str(ent.entity_code).strip()
+                for ent in hierarchy.entities.values()
+                if ent.consolidation_method != "Parent" and ent.parent_entity_code is not None
+            ]
+            for idx_s, sub_payload in enumerate(subsidiaries):
+                prev_code = str(sub_payload.get("entity_code") or "").strip().upper()
+                if prev_code and idx_s < len(new_sub_codes) and new_sub_codes[idx_s].upper() != prev_code:
+                    code_rename_map[prev_code] = new_sub_codes[idx_s]
+
+            resolved_mappings = self._rewrite_historical_mappings(existing.historical_mappings, code_rename_map)
             resolved_coa = coa if coa is not None else existing.group_coa
             resolved_coa_fn = coa_filename if coa is not None else existing.coa_filename
             resolved_coa_ts = now_ts if coa is not None else existing.coa_uploaded_at
@@ -481,7 +505,7 @@ class CompanyManager:
                 group_coa=resolved_coa,
                 entity_hierarchy=hierarchy,
                 fx_tables_by_date=existing.fx_tables_by_date,
-                historical_mappings=existing.historical_mappings,
+                historical_mappings=resolved_mappings,
                 period_statuses=existing.period_statuses,
                 created_at=existing.created_at,
                 updated_at=now_ts,
@@ -509,8 +533,102 @@ class CompanyManager:
 
         self.save_company(profile)
         cdir = self._company_dir(target_id)
+        if existing:
+            try:
+                from fs_conso.core.run_manager import RunManager
+                RunManager(company_mgr=self).propagate_company_changes(
+                    profile,
+                    code_rename_map=code_rename_map or None,
+                )
+            except Exception:
+                pass
+            self._propagate_multi_period_changes(cdir, profile, code_rename_map)
+
         pdata = json.loads((cdir / "profile.json").read_text(encoding="utf-8"))
         return self._build_company_summary(cdir, pdata)
+
+    @staticmethod
+    def _rewrite_historical_mappings(
+        mappings: List[Dict[str, str]],
+        code_rename_map: Dict[str, str],
+    ) -> List[Dict[str, str]]:
+        if not mappings or not code_rename_map:
+            return mappings
+        upper_map = {k.strip().upper(): v.strip() for k, v in code_rename_map.items() if k and v}
+        out: List[Dict[str, str]] = []
+        seen = set()
+        for m in mappings:
+            if not isinstance(m, dict):
+                continue
+            item = dict(m)
+            ent = str(item.get("entity") or "").strip()
+            if ent.upper() in upper_map:
+                item["entity"] = upper_map[ent.upper()]
+            key = (item.get("entity", ""), item.get("local_code", ""))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(item)
+        return out
+
+    def reconcile_historical_mappings(self, company_id: str, code_rename_map: Optional[Dict[str, str]] = None) -> bool:
+        """Aligns historical_mappings entity codes with the current CompanyProfile hierarchy."""
+        prof = self.get_company(company_id)
+        if not prof or not prof.historical_mappings:
+            return False
+        hierarchy = prof.entity_hierarchy
+        parent_code = (
+            (hierarchy.parent_code if hierarchy and hierarchy.parent_code else None)
+            or prof.company_code
+            or prof.company_id
+        ).strip()
+        hierarchy_upper = {c.upper() for c in (hierarchy.entities.keys() if hierarchy else [])}
+        effective_map = dict(code_rename_map or {})
+        if not effective_map and parent_code:
+            mapped_entities = {str(m.get("entity") or "").strip() for m in prof.historical_mappings if m.get("entity")}
+            orphans = [e for e in mapped_entities if e and e.upper() not in hierarchy_upper]
+            if parent_code.upper() not in {e.upper() for e in mapped_entities} and len(orphans) == 1:
+                effective_map[orphans[0]] = parent_code
+        if not effective_map:
+            return False
+        rewritten = self._rewrite_historical_mappings(prof.historical_mappings, effective_map)
+        if rewritten != prof.historical_mappings:
+            prof.historical_mappings = rewritten
+            self.save_company(prof)
+            return True
+        return False
+
+    @staticmethod
+    def _propagate_multi_period_changes(
+        cdir: Path,
+        profile: CompanyProfile,
+        code_rename_map: Dict[str, str],
+    ) -> None:
+        mp_dir = cdir / "multi_period"
+        if not mp_dir.exists() or not mp_dir.is_dir():
+            return
+        upper_map = {k.strip().upper(): v.strip() for k, v in (code_rename_map or {}).items() if k and v}
+        for f in mp_dir.glob("*.json"):
+            try:
+                data = json.loads(f.read_text(encoding="utf-8"))
+                changed = False
+                if profile.company_name and data.get("company_name") != profile.company_name:
+                    data["company_name"] = profile.company_name
+                    changed = True
+                if profile.company_code and data.get("company_code") != profile.company_code:
+                    data["company_code"] = profile.company_code
+                    changed = True
+                if upper_map:
+                    for p in (data.get("periods") or []):
+                        if isinstance(p, dict) and p.get("entity_scope"):
+                            sc = str(p["entity_scope"]).strip()
+                            if sc.upper() in upper_map:
+                                p["entity_scope"] = upper_map[sc.upper()]
+                                changed = True
+                if changed:
+                    f.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                continue
 
     def delete_company(self, company_id: str) -> bool:
         """Deletes a company workspace directory cleanly with case-insensitive and code-aware lookup."""

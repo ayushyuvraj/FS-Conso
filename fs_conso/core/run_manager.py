@@ -519,6 +519,388 @@ class RunManager:
         run_file.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
         return comment_obj, data
 
+    @staticmethod
+    def _remap_dict_keys(mapping: Any, map_code) -> Tuple[Any, bool]:
+        if not isinstance(mapping, dict):
+            return mapping, False
+        changed = False
+        out: Dict[str, Any] = {}
+        for k, v in mapping.items():
+            nk = map_code(k)
+            if nk != k:
+                changed = True
+            if nk in out and isinstance(v, (int, float)) and isinstance(out[nk], (int, float)) and v == 0.0:
+                continue
+            out[nk] = v
+        return out, changed
+
+    @staticmethod
+    def _remap_list_codes(items: Any, map_code) -> Tuple[Any, bool]:
+        if not isinstance(items, list):
+            return items, False
+        changed = False
+        out: List[str] = []
+        seen = set()
+        for item in items:
+            ni = map_code(item)
+            if ni != item:
+                changed = True
+            if ni not in seen:
+                seen.add(ni)
+                out.append(ni)
+        return out, changed
+
+    def reconcile_run_with_company(
+        self,
+        record: Dict[str, Any],
+        profile: Any,
+        code_rename_map: Optional[Dict[str, str]] = None,
+        persist: bool = True,
+    ) -> Tuple[Dict[str, Any], bool]:
+        """Reconciles a run's entity codes and names against the active CompanyProfile without altering numbers or run_name."""
+        if not record or not profile:
+            return record, False
+
+        hierarchy = getattr(profile, "entity_hierarchy", None)
+        parent_code = (
+            (hierarchy.parent_code if hierarchy and getattr(hierarchy, "parent_code", None) else None)
+            or getattr(profile, "company_code", None)
+            or getattr(profile, "company_id", None)
+            or ""
+        ).strip()
+        parent_name = (getattr(profile, "company_name", None) or parent_code).strip()
+
+        hierarchy_codes: List[str] = []
+        name_map: Dict[str, str] = {}
+        if hierarchy and getattr(hierarchy, "entities", None):
+            for ent in hierarchy.entities.values():
+                ec = str(ent.entity_code).strip()
+                hierarchy_codes.append(ec)
+                is_parent = getattr(ent, "consolidation_method", "") == "Parent" or getattr(ent, "parent_entity_code", None) is None
+                name_map[ec.upper()] = parent_name if is_parent else (ent.entity_name or ec)
+        if parent_code:
+            name_map[parent_code.upper()] = parent_name
+            if parent_code not in hierarchy_codes:
+                hierarchy_codes.insert(0, parent_code)
+
+        hierarchy_upper = {c.upper() for c in hierarchy_codes}
+        canonical_by_upper = {c.upper(): c for c in hierarchy_codes}
+
+        state = record.get("state")
+        if not isinstance(state, dict):
+            state = {}
+
+        raw_tbs = state.get("raw_tbs") or []
+        tb_codes = [str(tb.get("entity_code") or "").strip() for tb in raw_tbs if isinstance(tb, dict) and tb.get("entity_code")]
+        tb_codes_upper = {c.upper() for c in tb_codes}
+
+        # Build effective upper->target rename map
+        upper_map: Dict[str, str] = {}
+        if code_rename_map:
+            for old_c, new_c in code_rename_map.items():
+                oc = str(old_c or "").strip()
+                nc = str(new_c or "").strip()
+                if oc and nc and oc.upper() != nc.upper():
+                    upper_map[oc.upper()] = nc
+
+        # Auto-detect drifted legacy parent code when no explicit map covers it
+        if parent_code and parent_code.upper() not in tb_codes_upper:
+            gw_parent = str((state.get("goodwill_schedule") or {}).get("parent_entity_code") or "").strip()
+            ctb_parent = str((state.get("consolidated_tb") or {}).get("parent_entity_code") or "").strip()
+            run_cc = str(record.get("company_code") or "").strip()
+            for cand in (run_cc, gw_parent, ctb_parent):
+                if cand and cand.upper() != parent_code.upper() and cand.upper() not in hierarchy_upper:
+                    if cand.upper() not in upper_map:
+                        upper_map[cand.upper()] = parent_code
+
+            if not upper_map and tb_codes:
+                orphans = [c for c in tb_codes if c.upper() not in hierarchy_upper]
+                if len(orphans) == 1:
+                    upper_map[orphans[0].upper()] = parent_code
+
+        def map_code(val: Any) -> Any:
+            if val is None:
+                return None
+            s = str(val).strip()
+            if not s:
+                return val
+            u = s.upper()
+            if u in upper_map:
+                return upper_map[u]
+            if u in canonical_by_upper:
+                return canonical_by_upper[u]
+            return s
+
+        changed = False
+
+        # 1. Top-level metadata (preserve run_name strictly!)
+        if parent_name and record.get("company_name") != parent_name:
+            record["company_name"] = parent_name
+            changed = True
+        if parent_code and record.get("company_code") != parent_code:
+            record["company_code"] = parent_code
+            changed = True
+        expected_ent_count = len(hierarchy.entities) if (hierarchy and getattr(hierarchy, "entities", None)) else 1
+        if record.get("entity_count") != expected_ent_count:
+            record["entity_count"] = expected_ent_count
+            changed = True
+
+        # 2. Raw TBs, Validation Results, Standardized TBs, Mapping Decisions, Translated TBs
+        for tb in raw_tbs:
+            if not isinstance(tb, dict):
+                continue
+            new_ec = map_code(tb.get("entity_code"))
+            if new_ec != tb.get("entity_code"):
+                tb["entity_code"] = new_ec
+                changed = True
+            target_name = name_map.get(str(new_ec or "").upper())
+            if target_name and tb.get("entity_name") != target_name:
+                tb["entity_name"] = target_name
+                changed = True
+            for row in (tb.get("rows") or []):
+                if not isinstance(row, dict):
+                    continue
+                for cp_field in ("ic_counterparty_code", "ic_counterparty"):
+                    cp_val = row.get(cp_field)
+                    if cp_val and str(cp_val).strip().upper() in upper_map:
+                        row[cp_field] = upper_map[str(cp_val).strip().upper()]
+                        changed = True
+
+        for lst_key in ("validation_results", "standardized_tbs", "mapping_decisions", "translated_tbs", "hitl_pending_reviews"):
+            for item in (state.get(lst_key) or []):
+                if not isinstance(item, dict):
+                    continue
+                if "entity_code" in item:
+                    new_ec = map_code(item.get("entity_code"))
+                    if new_ec != item.get("entity_code"):
+                        item["entity_code"] = new_ec
+                        changed = True
+                    if "entity_name" in item and new_ec:
+                        target_name = name_map.get(str(new_ec).upper())
+                        if target_name and item.get("entity_name") != target_name:
+                            item["entity_name"] = target_name
+                            changed = True
+                for sub_row in (item.get("rows") or []):
+                    if not isinstance(sub_row, dict):
+                        continue
+                    if "entity_code" in sub_row:
+                        nr_ec = map_code(sub_row.get("entity_code"))
+                        if nr_ec != sub_row.get("entity_code"):
+                            sub_row["entity_code"] = nr_ec
+                            changed = True
+                    for cp_field in ("ic_counterparty_code", "ic_counterparty"):
+                        cp_val = sub_row.get(cp_field)
+                        if cp_val and str(cp_val).strip().upper() in upper_map:
+                            sub_row[cp_field] = upper_map[str(cp_val).strip().upper()]
+                            changed = True
+
+        # 3. Elimination Result
+        elim = state.get("elimination_result")
+        if isinstance(elim, dict):
+            for p in (elim.get("pairs") or []):
+                if isinstance(p, dict):
+                    for k in ("entity_code", "counterparty_code"):
+                        nv = map_code(p.get(k))
+                        if nv != p.get(k):
+                            p[k] = nv
+                            changed = True
+                    for cand in (p.get("candidates") or []):
+                        if isinstance(cand, dict) and "entity_code" in cand:
+                            nv = map_code(cand.get("entity_code"))
+                            if nv != cand.get("entity_code"):
+                                cand["entity_code"] = nv
+                                changed = True
+            for v in (elim.get("vouchers") or []):
+                if isinstance(v, dict):
+                    for k in ("entity_code", "counterparty_code"):
+                        nv = map_code(v.get(k))
+                        if nv != v.get(k):
+                            v[k] = nv
+                            changed = True
+                    if isinstance(v.get("entity_allocations"), dict):
+                        new_alloc, c1 = self._remap_dict_keys(v["entity_allocations"], map_code)
+                        if c1:
+                            v["entity_allocations"] = new_alloc
+                            changed = True
+            if isinstance(elim.get("matrix"), dict):
+                new_mat: Dict[str, Any] = {}
+                mat_changed = False
+                for ok, inner in elim["matrix"].items():
+                    nok = map_code(ok)
+                    if nok != ok:
+                        mat_changed = True
+                    if isinstance(inner, dict):
+                        n_inner, c_in = self._remap_dict_keys(inner, map_code)
+                        if c_in:
+                            mat_changed = True
+                        new_mat[nok] = n_inner
+                    else:
+                        new_mat[nok] = inner
+                if mat_changed:
+                    elim["matrix"] = new_mat
+                    changed = True
+            for emr in (elim.get("exception_matrix_rows") or []):
+                if isinstance(emr, dict):
+                    for k in ("entity_code", "counterparty_code"):
+                        nv = map_code(emr.get(k))
+                        if nv != emr.get(k):
+                            emr[k] = nv
+                            changed = True
+
+        for uic in (state.get("uploaded_ic_pairs") or []):
+            if isinstance(uic, dict):
+                for k in ("entity_code", "counterparty_code"):
+                    if k in uic:
+                        nv = map_code(uic.get(k))
+                        if nv != uic.get(k):
+                            uic[k] = nv
+                            changed = True
+
+        # 4. Goodwill Schedule
+        gw = state.get("goodwill_schedule")
+        if isinstance(gw, dict):
+            if "parent_entity_code" in gw:
+                np = map_code(gw.get("parent_entity_code"))
+                if np != gw.get("parent_entity_code"):
+                    gw["parent_entity_code"] = np
+                    changed = True
+            if isinstance(gw.get("entities"), list):
+                n_ents, c_e = self._remap_list_codes(gw["entities"], map_code)
+                if c_e:
+                    gw["entities"] = n_ents
+                    changed = True
+            for adj in (gw.get("adjustments") or []):
+                if isinstance(adj, dict) and isinstance(adj.get("amounts_by_entity"), dict):
+                    n_amt, c_a = self._remap_dict_keys(adj["amounts_by_entity"], map_code)
+                    if c_a:
+                        adj["amounts_by_entity"] = n_amt
+                        changed = True
+            if isinstance(gw.get("data_by_entity"), dict):
+                new_dbe: Dict[str, Any] = {}
+                dbe_changed = False
+                for ek, edata in gw["data_by_entity"].items():
+                    nek = map_code(ek)
+                    if nek != ek:
+                        dbe_changed = True
+                    if isinstance(edata, dict):
+                        if edata.get("entity_code") != nek:
+                            edata["entity_code"] = nek
+                            dbe_changed = True
+                        target_name = name_map.get(str(nek).upper())
+                        if target_name and edata.get("entity_name") != target_name:
+                            edata["entity_name"] = target_name
+                            dbe_changed = True
+                    new_dbe[nek] = edata
+                if dbe_changed:
+                    gw["data_by_entity"] = new_dbe
+                    changed = True
+
+        # 5. Consolidated TB
+        ctb = state.get("consolidated_tb")
+        if isinstance(ctb, dict):
+            if ctb.get("parent_entity_code"):
+                np = map_code(ctb.get("parent_entity_code"))
+                if np != ctb.get("parent_entity_code"):
+                    ctb["parent_entity_code"] = np
+                    changed = True
+            elif parent_code:
+                ctb["parent_entity_code"] = parent_code
+                changed = True
+            for lk in ("entity_codes", "subsidiary_codes"):
+                if isinstance(ctb.get(lk), list):
+                    nl, cl = self._remap_list_codes(ctb[lk], map_code)
+                    if cl:
+                        ctb[lk] = nl
+                        changed = True
+            for row in (ctb.get("rows") or []):
+                if not isinstance(row, dict):
+                    continue
+                for dk in ("entity_balances", "entity_eliminations", "entity_translated_amounts", "eliminations_by_entity"):
+                    if isinstance(row.get(dk), dict):
+                        nd, cd = self._remap_dict_keys(row[dk], map_code)
+                        if cd:
+                            row[dk] = nd
+                            changed = True
+
+        # 6. Financial Statements cached value dicts (BS / P&L)
+        fs_dict = state.get("financial_statements")
+        if isinstance(fs_dict, dict) and upper_map:
+            def _map_fs_val_key(k: Any) -> Any:
+                ks = str(k)
+                for old_u, new_c in upper_map.items():
+                    if ks.upper() == old_u:
+                        return new_c
+                    if ks.upper() == f"{old_u} ELIM":
+                        return f"{new_c} Elim"
+                    if ks.upper() == f"{old_u}_ELIM":
+                        return f"{new_c}_elim"
+                    if ks.upper() == f"{old_u}_NET":
+                        return f"{new_c}_net"
+                return k
+
+            for stmt_key in ("balance_sheet", "profit_and_loss"):
+                stmt = fs_dict.get(stmt_key)
+                if isinstance(stmt, dict):
+                    for r in (stmt.get("rows") or []):
+                        if isinstance(r, dict) and isinstance(r.get("values"), dict):
+                            nv, cv = self._remap_dict_keys(r["values"], _map_fs_val_key)
+                            if cv:
+                                r["values"] = nv
+                                changed = True
+
+        # 7. Recompute missing_prerequisites & clear stale missing-TB blockers when resolved
+        updated_tb_upper = {str(tb.get("entity_code") or "").strip().upper() for tb in raw_tbs if isinstance(tb, dict) and tb.get("entity_code")}
+        missing_ents = [c for c in hierarchy_codes if c.upper() not in updated_tb_upper]
+        if not missing_ents:
+            old_mp = state.get("missing_prerequisites") or []
+            new_mp = [m for m in old_mp if not str(m).startswith("Missing Trial Balance for")]
+            if new_mp != old_mp:
+                state["missing_prerequisites"] = new_mp
+                changed = True
+            old_rem = state.get("remediation_items") or []
+            new_rem = [r for r in old_rem if "missing trial balance" not in str(r).lower()]
+            if new_rem != old_rem:
+                state["remediation_items"] = new_rem
+                changed = True
+            if state.get("halted_node") == "validator" and state.get("error_message") and "missing" in str(state.get("error_message")).lower():
+                state["is_blocked"] = False
+                state["halted_node"] = None
+                state["error_message"] = None
+                changed = True
+
+        if changed:
+            record["state"] = state
+            if persist and record.get("run_id"):
+                run_file = self._resolve_run_file(record["run_id"], profile.company_id)
+                if run_file and run_file.exists():
+                    try:
+                        run_file.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
+                    except Exception:
+                        pass
+
+        return record, changed
+
+    def propagate_company_changes(self, profile: Any, code_rename_map: Optional[Dict[str, str]] = None) -> int:
+        """Propagates CompanyProfile entity code and name updates across all persisted runs for that company."""
+        if not profile:
+            return 0
+        runs_dir = self._runs_dir(profile.company_id)
+        updated_count = 0
+        for f in runs_dir.glob("*.json"):
+            try:
+                rec = json.loads(f.read_text(encoding="utf-8"))
+                _, changed = self.reconcile_run_with_company(
+                    rec,
+                    profile,
+                    code_rename_map=code_rename_map,
+                    persist=True,
+                )
+                if changed:
+                    updated_count += 1
+            except Exception:
+                continue
+        return updated_count
+
     def get_run(self, run_id: str, company_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Retrieves a full run record by run_id."""
         run_file = self._resolve_run_file(run_id, company_id)
@@ -530,7 +912,7 @@ class RunManager:
         return None
 
     def list_runs(self, company_id: Optional[str] = None) -> List[Dict[str, Any]]:
-        """Lists all consolidation runs sorted chronologically (newest first)."""
+        """Lists all consolidation runs sorted chronologically (newest first), reconciling drifted profiles."""
         runs: List[Dict[str, Any]] = []
 
         dirs_to_scan = []
@@ -544,10 +926,20 @@ class RunManager:
                 if cdir.is_dir() and (cdir / "runs").is_dir():
                     dirs_to_scan.append(cdir / "runs")
 
+        prof_cache: Dict[str, Any] = {}
         for rdir in dirs_to_scan:
             for f in rdir.glob("*.json"):
                 try:
                     data = json.loads(f.read_text(encoding="utf-8"))
+                    cid = str(data.get("company_id") or rdir.parent.name).strip()
+                    if cid and cid not in prof_cache:
+                        prof_cache[cid] = self.company_manager.get_company(cid)
+                    prof = prof_cache.get(cid)
+                    if prof and (
+                        data.get("company_code") != prof.company_code
+                        or data.get("company_name") != prof.company_name
+                    ):
+                        data, _ = self.reconcile_run_with_company(data, prof, persist=True)
                     comp_steps = data.get("completed_steps", []) or []
                     strictly_done = step_registry.is_pipeline_complete(comp_steps)
                     raw_finalized = bool(data.get("is_finalized", False))

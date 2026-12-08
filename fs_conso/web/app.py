@@ -790,6 +790,13 @@ async def resume_consolidation_run(req: ResumeRunRequest):
         prof = company_manager.get_company(company_id)
         if not prof:
             raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
+        old_run_cc = str(rec.get("company_code") or "").strip()
+        rec, rec_changed = run_manager.reconcile_run_with_company(rec, prof, persist=True)
+        if rec_changed:
+            rmap = {old_run_cc: prof.company_code} if (old_run_cc and prof.company_code and old_run_cc.upper() != prof.company_code.upper()) else None
+            company_manager.reconcile_historical_mappings(prof.company_id, code_rename_map=rmap)
+        else:
+            company_manager.reconcile_historical_mappings(prof.company_id)
         session.active_company_id = prof.company_id
         session.active_run_id = rec["run_id"]
         session.active_run_name = rec["run_name"]
@@ -1252,7 +1259,20 @@ async def update_company(
 
     if session.active_company_id and session.active_company_id.lower() in (company_id.lower(), summary["company_id"].lower()):
         async with pipeline_lock:
+            active_run_id_prev = session.active_run_id
+            active_run_name_prev = session.active_run_name
+            was_launcher = session.is_launcher_active
             session.initialize_company(summary["company_id"], load_samples=False)
+            if active_run_id_prev and not was_launcher:
+                rec = run_manager.get_run(active_run_id_prev, summary["company_id"])
+                if rec and rec.get("state"):
+                    try:
+                        session.active_run_id = rec["run_id"]
+                        session.active_run_name = rec.get("run_name") or active_run_name_prev
+                        session.is_launcher_active = False
+                        session.state = _normalize_resumed_state(ConsolidationState(**rec["state"]), rec)
+                    except Exception:
+                        pass
     return {"success": True, "company": summary}
 
 @app.delete("/api/companies/{company_id}")

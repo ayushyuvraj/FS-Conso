@@ -6,6 +6,17 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-08 20:30] Milestone: Entity Rename & Code Propagation + Self-Healing Run Reconciliation
+- **Branch**: `feature/profile-v2`
+- **Root Cause & Fix (`fs_conso/core/run_manager.py`, `fs_conso/core/company_manager.py`, `fs_conso/web/app.py`)**:
+  - Editing a Company Profile's parent name/code (`Client_2 / C2 -> Apollo Hospitals / APOLLO`, `Client_1 / P -> Audi / CLAUDE`) or subsidiary names/codes previously left existing runs, `historical_mappings`, and multi-period comparisons holding legacy `entity_code` / `entity_name` values, causing Step 1 to flag the renamed parent as `Pending Upload`, render the legacy entity as an orphaned row, and lock Steps 2–6.
+  - Added `RunManager.reconcile_run_with_company()` and `RunManager.propagate_company_changes()` to atomically rewrite entity codes and display names across all `ConsolidationState` structures (`raw_tbs`, `validation_results`, `standardized_tbs`, `mapping_decisions`, `translated_tbs`, `elimination_result`, `goodwill_schedule`, `consolidated_tb`, `financial_statements`, `hitl_pending_reviews`, `uploaded_ic_pairs`, `missing_prerequisites`, `remediation_items`) and top-level run metadata across all runs (including Finalized and Audit-Locked runs, preserving 100% of numbers, lock seals, and immutable `run_name`s).
+  - Wired forward propagation into `CompanyManager.create_or_update_profile()` (including `_rewrite_historical_mappings()` and `_propagate_multi_period_changes()`) and automatic self-healing reconciliation into `RunManager.list_runs()`, `POST /api/runs/resume`, and active session reload on `PUT /api/companies/{company_id}`.
+- **Tests (`tests/test_entity_rename_propagation.py`)**: Added `test_forward_propagation_across_unlocked_and_audit_locked_runs` and `test_self_healing_reconciliation_on_resume_of_drifted_run`.
+- **Verification**:
+  - `pytest tests/test_entity_rename_propagation.py tests/test_robust_company_updates.py tests/test_audit_run_resumption_and_integrity.py tests/test_audit_lock_and_period_cash_flow.py tests/test_run_manager.py tests/test_company_profile.py -v`: **23 passed** in 15.54s.
+  - Live Chrome E2E (`http://127.0.0.1:8000/`): Resumed `c2_run_122_20250331` (`Apollo Hospitals / APOLLO`) and `c1_run_70_20240331` (`Audi / CLAUDE`); confirmed legacy `Client_2` (`C2`) and `P` rows were cleanly reconciled into the active parent entities (`Tallied (0.00)`, zero `Pending Upload`), all Steps 1–7 opened without lock errors, and zero application JS console errors occurred.
+
 ### [2026-12-08 19:50] Milestone: Top Header Logo Sizing & 3-Line Run Code Stack
 - **Branch**: `feature/profile-v2`
 - **Changes (`fs_conso/web/templates/index.html`, `fs_conso/web/static/js/app.js`)**:
