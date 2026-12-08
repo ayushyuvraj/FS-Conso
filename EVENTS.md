@@ -6,6 +6,25 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-08 14:40] Milestone: Official Audit Lock Seal, Persistent Run Comments & Period-over-Period Cash Flow Statement
+- **Branch**: `feature/profile-v2`
+- **Capabilities Implemented**:
+  1. **Official Audit Lock Seal & Review Comments (`fs_conso/agent/state.py`, `fs_conso/core/run_manager.py`, `fs_conso/web/app.py`)**:
+     - Added `RunComment` model and `is_audit_locked`, `audit_locked_by`, `audit_locked_at`, `audit_lock_comment`, and `audit_comments` onto `ConsolidationState` and `RunSummary`.
+     - Added `RunManager.audit_lock_run()`, `RunManager.add_run_comment()`, and safe `_resolve_run_file()` containment helper, plus `POST /api/runs/{run_id}/audit-lock`, `GET/POST /api/runs/{run_id}/comments`, and `GET /api/companies/{company_id}/baseline-runs`.
+     - Enforced strict immutability (`403`) on Audit-Locked runs (preserving original untouched even when branching a draft `v2` revision, while allowing append-only review comments anytime).
+  2. **Period-over-Period Cash Flow Engine & Template Persistence (`fs_conso/models/cash_flow.py`, `fs_conso/core/cash_flow_engine.py`, `fs_conso/core/cash_flow_template_manager.py`)**:
+     - Added `CashFlowComparisonMode` (`CURRENT`, `CURRENT_MINUS_PRIOR`, `PRIOR_MINUS_CURRENT`, `PRIOR_ONLY`), `PERIOD_FORMULA`, `PRIOR_CLOSING_CASH`, `prior_run_id`, and `prior_amount`/`current_amount` tracking in base units across cross-denomination runs (e.g. Lakhs vs Crores).
+     - Added shared AST sandbox `evaluate_cross_period_formula()` (`CUR[BS|PL:TAG]` and `PREV[BS|PL:TAG]`, zero `eval()`) and preserved comparison rules in `strip_cash_flow_for_template()` with automatic selection of the latest Audit-Locked run on fresh runs.
+  3. **7-Column Excel Cash Flow Export (`fs_conso/excel/report_writer.py`)**:
+     - When `has_period_comparison` or `prior_run_id` is active, exports `Prior Period`, `Current Period`, and formula-linked `Cash Movement` (`=F-E`, `=E-F`, `=E`, `=SUM(...)`) while leaving single-period Cash Flow exports untouched.
+  4. **Operate-Mode UI (`index.html`, `app.js`)**:
+     - Added `#modal-audit-lock`, `#run-comments-drawer`, `#modal-cfs-period-formula`, plain-text `Audit Sealed` status typography in the Audit Ledger (`AGENTS.md` Rule 9 compliant), top Prior Baseline Run selector, per-row comparison modes, and `Prior | Current | Cash Flow` columns while keeping BS and P&L untouched.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js`: Passed (`exit code 0`, `13,260` lines / `686,186` bytes).
+  - `pytest tests/test_audit_lock_and_period_cash_flow.py tests/test_statement_formats_and_preview.py tests/test_step7_cash_flow_templates.py tests/test_step7_cash_flow.py tests/test_step7_note_disclosures.py tests/test_step_registry.py tests/test_formula_integrity.py tests/test_audit_run_resumption_and_integrity.py -v`: **34 passed** in 11.42s.
+  - Live Chrome E2E Verification (`http://127.0.0.1:8000/`): Verified `#modal-audit-lock` validation & seal, `#step7-audit-seal-banner`, frozen controls, `Audit Sealed (v2)` plain-text status in Audit Ledger, posting Review Comments while Audit-Locked (`#run-comments-drawer`), `Branch Revision`, `#cfs-prior-baseline-select`, 1-click `Prior - Cur`, `#modal-cfs-period-formula` cross-period formula evaluation, `Prior Closing Cash`, 7-column rendering, untouched BS/P&L tabs, zero uncaught application JS errors, and zero `4xx`/`5xx` HTTP responses (all 105 requests `200`).
+
 ### [2026-12-08 13:15] Milestone: Company Statement Formats Modal & Unlocked Step 7 Format Preview
 - **Branch**: `feature/profile-v2`
 - **Capabilities Implemented**:

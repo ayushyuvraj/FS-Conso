@@ -43,6 +43,7 @@ from fs_conso.models.disclosure import DisclosureCell, MergedRange, NoteDisclosu
 from fs_conso.core.cash_flow_engine import (
     analyze_non_tb_with_gemini,
     compute_cash_flow_statement,
+    evaluate_cross_period_formula,
     evaluate_workbook_expression,
     parse_non_tb_workbook,
 )
@@ -225,6 +226,11 @@ async def get_status():
             "completed_steps": [],
             "is_blocked": False,
             "is_finalized": session.state.is_finalized if session.state else False,
+            "is_audit_locked": getattr(session.state, "is_audit_locked", False) if session.state else False,
+            "audit_locked_by": getattr(session.state, "audit_locked_by", None) if session.state else None,
+            "audit_locked_at": getattr(session.state, "audit_locked_at", None) if session.state else None,
+            "audit_lock_comment": getattr(session.state, "audit_lock_comment", None) if session.state else None,
+            "comment_count": len(getattr(session.state, "audit_comments", []) or []) if session.state else 0,
             "error_message": None,
             "teacher_score": 0.0,
             "total_agent_traces": 0,
@@ -340,6 +346,11 @@ async def get_status():
         "completed_steps": session.state.completed_steps if session.state else [],
         "is_blocked": session.state.is_blocked if session.state else False,
         "is_finalized": session.state.is_finalized if session.state else False,
+        "is_audit_locked": getattr(session.state, "is_audit_locked", False) if session.state else False,
+        "audit_locked_by": getattr(session.state, "audit_locked_by", None) if session.state else None,
+        "audit_locked_at": getattr(session.state, "audit_locked_at", None) if session.state else None,
+        "audit_lock_comment": getattr(session.state, "audit_lock_comment", None) if session.state else None,
+        "comment_count": len(getattr(session.state, "audit_comments", []) or []) if session.state else 0,
         "error_message": sanitize_error_message(session.state.error_message) if session.state and session.state.error_message else None,
         "teacher_score": session.state.teacher_score if session.state else 0.0,
         "total_agent_traces": len(session.state.agent_traces) if session.state else 0,
@@ -469,7 +480,12 @@ def _invalidate_downstream_steps(state: ConsolidationState, from_step: int) -> N
 
 
 def _assert_run_not_finalized() -> None:
-    """Blocks mutations when the active consolidation run is finalized and locked."""
+    """Blocks mutations when the active consolidation run is finalized or Audit-Locked."""
+    if session.state and getattr(session.state, "is_audit_locked", False):
+        raise HTTPException(
+            status_code=403,
+            detail="Run is permanently Audit-Locked. Financial figures cannot be modified; use Comments to record notes or Branch as New Revision for a separate draft."
+        )
     if session.state and getattr(session.state, "is_finalized", False):
         raise HTTPException(
             status_code=400,
@@ -795,6 +811,11 @@ async def resume_consolidation_run(req: ResumeRunRequest):
             "completed_steps": session.state.completed_steps,
             "is_completed": is_done,
             "is_finalized": is_fin,
+            "is_audit_locked": bool(getattr(session.state, "is_audit_locked", False)) and is_done,
+            "audit_locked_by": getattr(session.state, "audit_locked_by", None),
+            "audit_locked_at": getattr(session.state, "audit_locked_at", None),
+            "audit_lock_comment": getattr(session.state, "audit_lock_comment", None),
+            "comment_count": len(getattr(session.state, "audit_comments", []) or []),
         }
 
 @app.post("/api/runs/launcher-mode")
@@ -981,6 +1002,7 @@ async def get_run_telemetry_details(run_id: str, company_id: Optional[str] = Non
 
     is_strictly_complete = step_registry.is_pipeline_complete(comp_steps)
     effective_finalized = bool(rec.get("is_finalized", False)) and is_strictly_complete
+    effective_audit_locked = bool(rec.get("is_audit_locked", False) or state_dict.get("is_audit_locked", False)) and is_strictly_complete
     effective_status = "FINALIZED" if effective_finalized else ("COMPLETED" if is_strictly_complete else rec.get("status"))
 
     return {
@@ -993,6 +1015,12 @@ async def get_run_telemetry_details(run_id: str, company_id: Optional[str] = Non
         "status": effective_status,
         "is_completed": is_strictly_complete,
         "is_finalized": effective_finalized,
+        "is_audit_locked": effective_audit_locked,
+        "audit_locked_by": rec.get("audit_locked_by") or state_dict.get("audit_locked_by"),
+        "audit_locked_at": rec.get("audit_locked_at") or state_dict.get("audit_locked_at"),
+        "audit_lock_comment": rec.get("audit_lock_comment") or state_dict.get("audit_lock_comment"),
+        "comment_count": len(state_dict.get("audit_comments", []) or []),
+        "audit_comments": state_dict.get("audit_comments", []) or [],
         "current_step": rec.get("current_step", 1),
         "completed_steps": comp_steps,
         "model": active_model,
@@ -2318,6 +2346,8 @@ async def unlock_pipeline():
                     "message": f"Created revision {rev['run_id']} (v{rev['version']}). Consolidation run is now open for editing."
                 }
             except Exception as e:
+                if getattr(session.state, "is_audit_locked", False):
+                    raise HTTPException(status_code=403, detail=f"Cannot unlock Audit-Locked run in place: {str(e)}")
                 session.state.is_finalized = False
                 session.state.audit_trail.append({
                     "timestamp": datetime.now().isoformat(),
@@ -2332,12 +2362,169 @@ async def unlock_pipeline():
                     "message": "Consolidation run has been unlocked for editing."
                 }
         else:
+            if getattr(session.state, "is_audit_locked", False):
+                raise HTTPException(status_code=403, detail="Audit-Locked runs cannot be unlocked in place.")
             session.state.is_finalized = False
             return {
                 "success": True,
                 "is_finalized": False,
                 "message": "Consolidation run has been unlocked for editing."
             }
+
+
+class AuditLockRunRequest(BaseModel):
+    auditor_name: str
+    comment: str
+
+
+class AddRunCommentRequest(BaseModel):
+    author: str = "Auditor"
+    message: str
+    context: str = "AUDIT"
+
+
+@app.post("/api/runs/{run_id}/audit-lock")
+async def audit_lock_run_endpoint(run_id: str, req: AuditLockRunRequest):
+    """Applies permanent Audit Lock sign-off seal on a completed run as an official period baseline."""
+    async with pipeline_lock:
+        comp_id = session.active_company_id if session.active_run_id == run_id else None
+        try:
+            updated_rec = run_manager.audit_lock_run(
+                run_id=run_id,
+                auditor_name=req.auditor_name,
+                comment=req.comment,
+                company_id=comp_id,
+            )
+        except ValueError as exc:
+            msg = str(exc)
+            code = 404 if "not found" in msg.lower() else 400
+            raise HTTPException(status_code=code, detail=msg)
+
+        if session.active_run_id == run_id and session.state:
+            st = updated_rec.get("state") or {}
+            session.state.is_finalized = True
+            session.state.is_audit_locked = True
+            session.state.audit_locked_by = updated_rec.get("audit_locked_by")
+            session.state.audit_locked_at = updated_rec.get("audit_locked_at")
+            session.state.audit_lock_comment = updated_rec.get("audit_lock_comment")
+            session.state.audit_comments = st.get("audit_comments", [])
+            session.state.audit_trail = st.get("audit_trail", session.state.audit_trail)
+
+        return {
+            "success": True,
+            "run_id": run_id,
+            "is_finalized": True,
+            "is_audit_locked": True,
+            "audit_locked_by": updated_rec.get("audit_locked_by"),
+            "audit_locked_at": updated_rec.get("audit_locked_at"),
+            "audit_lock_comment": updated_rec.get("audit_lock_comment"),
+            "comment_count": updated_rec.get("comment_count", 0),
+        }
+
+
+@app.get("/api/runs/{run_id}/comments")
+async def get_run_comments_endpoint(run_id: str):
+    """Returns review comments & Audit Lock metadata for any consolidation run."""
+    rec = run_manager.get_run(run_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail=f"Consolidation run '{run_id}' not found.")
+    st = rec.get("state") or {}
+    return {
+        "success": True,
+        "run_id": rec.get("run_id", run_id),
+        "run_name": rec.get("run_name", run_id),
+        "run_date": rec.get("run_date", ""),
+        "is_finalized": bool(rec.get("is_finalized", False)),
+        "is_audit_locked": bool(rec.get("is_audit_locked", False) or st.get("is_audit_locked", False)),
+        "audit_locked_by": rec.get("audit_locked_by") or st.get("audit_locked_by"),
+        "audit_locked_at": rec.get("audit_locked_at") or st.get("audit_locked_at"),
+        "audit_lock_comment": rec.get("audit_lock_comment") or st.get("audit_lock_comment"),
+        "comments": st.get("audit_comments", []) or [],
+    }
+
+
+@app.post("/api/runs/{run_id}/comments")
+async def add_run_comment_endpoint(run_id: str, req: AddRunCommentRequest):
+    """Appends an immutable review comment to any run (including finalized and Audit-Locked runs)."""
+    async with pipeline_lock:
+        comp_id = session.active_company_id if session.active_run_id == run_id else None
+        try:
+            comment_obj, updated_rec = run_manager.add_run_comment(
+                run_id=run_id,
+                author=req.author,
+                message=req.message,
+                context=req.context,
+                company_id=comp_id,
+            )
+        except ValueError as exc:
+            msg = str(exc)
+            code = 404 if "not found" in msg.lower() else 400
+            raise HTTPException(status_code=code, detail=msg)
+
+        if session.active_run_id == run_id and session.state:
+            st = updated_rec.get("state") or {}
+            session.state.audit_comments = st.get("audit_comments", [])
+
+        return {
+            "success": True,
+            "run_id": run_id,
+            "comment": comment_obj,
+            "comments": (updated_rec.get("state") or {}).get("audit_comments", []),
+            "comment_count": updated_rec.get("comment_count", 0),
+        }
+
+
+def _list_company_baseline_runs(
+    company_id: str,
+    exclude_run_id: Optional[str] = None,
+    include_non_sealed: bool = True,
+) -> List[Dict[str, Any]]:
+    """Lists same-company completed runs eligible as Prior Baselines, Audit-Locked runs first."""
+    all_runs = run_manager.list_runs(company_id)
+    out: List[Dict[str, Any]] = []
+    for r in all_runs:
+        rid = r.get("run_id")
+        if exclude_run_id and rid == exclude_run_id:
+            continue
+        if not r.get("is_completed"):
+            continue
+        is_sealed = bool(r.get("is_audit_locked"))
+        if not include_non_sealed and not is_sealed:
+            continue
+        out.append({
+            "run_id": rid,
+            "run_name": r.get("run_name"),
+            "run_date": r.get("run_date"),
+            "reporting_currency": r.get("reporting_currency", "INR"),
+            "denomination": r.get("denomination", "units"),
+            "is_audit_locked": is_sealed,
+            "is_finalized": bool(r.get("is_finalized")),
+            "audit_locked_by": r.get("audit_locked_by"),
+            "audit_locked_at": r.get("audit_locked_at"),
+            "audit_lock_comment": r.get("audit_lock_comment"),
+            "created_at": r.get("created_at", ""),
+        })
+    # Sort Audit-Locked baselines first, then chronologically newest first
+    out.sort(key=lambda x: (1 if x["is_audit_locked"] else 0, x.get("run_date") or "", x.get("created_at") or ""), reverse=True)
+    return out
+
+
+@app.get("/api/companies/{company_id}/baseline-runs")
+async def get_company_baseline_runs(
+    company_id: str,
+    exclude_run_id: Optional[str] = None,
+    include_non_sealed: bool = False,
+):
+    """Returns prior completed runs for a company (Audit-Locked first) for Cash Flow period comparisons."""
+    prof = company_manager.get_company(company_id)
+    if not prof:
+        raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
+    runs = _list_company_baseline_runs(
+        prof.company_id,
+        exclude_run_id=exclude_run_id,
+        include_non_sealed=include_non_sealed,
+    )
+    return {"success": True, "company_id": prof.company_id, "runs": runs}
 
 @app.get("/api/pipeline-data")
 async def get_pipeline_data():
@@ -3681,6 +3868,12 @@ app.include_router(multi_period_router)
 class SaveCashFlowRequest(BaseModel):
     items: List[Dict[str, Any]] = Field(default_factory=list)
     opening_cash: Dict[str, Any] = Field(default_factory=dict)
+    prior_run_id: Optional[str] = None
+
+
+class EvaluatePeriodFormulaRequest(BaseModel):
+    prior_run_id: Optional[str] = None
+    formula: str = ""
 
 
 class EvaluateCashFlowFormulaRequest(BaseModel):
@@ -3718,9 +3911,113 @@ def _parse_workbooks_map(state: Optional[ConsolidationState]) -> Dict[str, NonTB
     return out
 
 
+def _template_uses_period_rules(cf_state: CashFlowStatementState) -> bool:
+    for it in (cf_state.items or []):
+        if (it.period_comparison or "CURRENT") != "CURRENT" or it.source_type in ("PERIOD_FORMULA", "PRIOR_CLOSING_CASH"):
+            return True
+    op = cf_state.opening_cash
+    if op and ((op.period_comparison or "CURRENT") != "CURRENT" or op.source_type in ("PERIOD_FORMULA", "PRIOR_CLOSING_CASH")):
+        return True
+    return False
+
+
+def _load_prior_baseline_data(
+    company_id: str,
+    prior_run_id: Optional[str],
+) -> Dict[str, Any]:
+    """Loads consolidated statements & Cash Flow closing state for a prior baseline run in the same company."""
+    empty = {
+        "prior_bs_data": None,
+        "prior_pl_data": None,
+        "prior_cf_state": None,
+        "prior_run_id": None,
+        "prior_run_name": None,
+        "prior_run_period": None,
+        "prior_run_locked": False,
+        "prior_bs_items": [],
+        "prior_pl_items": [],
+        "error": None,
+    }
+    pid = (prior_run_id or "").strip()
+    if not pid:
+        return empty
+
+    rec = run_manager.get_run(pid, company_id)
+    if not rec:
+        empty["error"] = f"Prior baseline run '{pid}' not found."
+        empty["prior_run_id"] = pid
+        return empty
+
+    if str(rec.get("company_id") or "").lower() != str(company_id or "").lower():
+        empty["error"] = "Cross-company prior baseline access denied."
+        empty["prior_run_id"] = pid
+        return empty
+
+    st_dict = rec.get("state") or {}
+    raw_tb = st_dict.get("consolidated_tb")
+    if not raw_tb:
+        empty["error"] = f"Prior run '{rec.get('run_name', pid)}' has no Consolidated Trial Balance yet."
+        empty["prior_run_id"] = pid
+        empty["prior_run_name"] = rec.get("run_name")
+        empty["prior_run_period"] = rec.get("run_date")
+        empty["prior_run_locked"] = bool(rec.get("is_audit_locked") or st_dict.get("is_audit_locked"))
+        return empty
+
+    try:
+        from fs_conso.core.aggregator import ConsolidatedTrialBalance
+        conso_tb = ConsolidatedTrialBalance(**raw_tb) if isinstance(raw_tb, dict) else raw_tb
+        p_bs = FinancialStatementBuilder.build_balance_sheet(conso_tb)
+        p_pl = FinancialStatementBuilder.build_profit_and_loss(conso_tb)
+    except Exception as exc:
+        empty["error"] = f"Unable to load statements from prior run '{pid}': {str(exc)}"
+        empty["prior_run_id"] = pid
+        return empty
+
+    p_cf_raw = st_dict.get("cash_flow_statement") or {}
+    p_cf_state: Optional[CashFlowStatementState] = None
+    if p_cf_raw:
+        try:
+            p_cf_state = CashFlowStatementState(**p_cf_raw)
+        except Exception:
+            p_cf_state = None
+
+    p_bs_items = _extract_live_statement_selector_items(p_bs)
+    p_pl_items = _extract_live_statement_selector_items(p_pl)
+
+    return {
+        "prior_bs_data": p_bs,
+        "prior_pl_data": p_pl,
+        "prior_cf_state": p_cf_state,
+        "prior_run_id": rec.get("run_id", pid),
+        "prior_run_name": rec.get("run_name", pid),
+        "prior_run_period": rec.get("run_date") or st_dict.get("period") or "",
+        "prior_run_locked": bool(rec.get("is_audit_locked") or st_dict.get("is_audit_locked")),
+        "prior_bs_items": p_bs_items,
+        "prior_pl_items": p_pl_items,
+        "error": None,
+    }
+
+
+def _extract_live_statement_selector_items(stmt_data: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    if not stmt_data:
+        return []
+    return [
+        {
+            "tag": r["tag"],
+            "title": r["title"],
+            "note": r.get("note") or "",
+            "is_total": bool(r.get("is_total")),
+            "value": float((r.get("values") or {}).get("consolidated_net", 0.0)),
+        }
+        for r in (stmt_data.get("rows") or [])
+        if r.get("tag") and (not r.get("is_header") or r.get("is_total"))
+    ]
+
+
 def _ensure_cash_flow_initialized(state: Optional[ConsolidationState], persist: bool = True) -> bool:
     """Auto-instantiates the company's saved Cash Flow format into an uninitialized non-finalized run.
 
+    When the saved template contains period-over-period rules, auto-selects the latest Audit-Locked run.
     Returns True if a template was newly instantiated during this call.
     """
     if not state:
@@ -3728,12 +4025,24 @@ def _ensure_cash_flow_initialized(state: Optional[ConsolidationState], persist: 
     raw_cf = getattr(state, "cash_flow_statement", None) or {}
     if raw_cf.get("initialized") or raw_cf.get("items"):
         return False
-    if getattr(state, "is_finalized", False):
+    if getattr(state, "is_finalized", False) or getattr(state, "is_audit_locked", False):
         return False
 
     tpl_state = cash_flow_template_manager.instantiate_run_state(state.company_id)
     if not tpl_state:
         return False
+
+    if not tpl_state.prior_run_id and _template_uses_period_rules(tpl_state):
+        locked_baselines = _list_company_baseline_runs(
+            state.company_id,
+            exclude_run_id=session.active_run_id,
+            include_non_sealed=False,
+        )
+        if locked_baselines:
+            tpl_state.prior_run_id = locked_baselines[0]["run_id"]
+            tpl_state.prior_run_name = locked_baselines[0]["run_name"]
+            tpl_state.prior_run_period = locked_baselines[0]["run_date"]
+            tpl_state.prior_run_locked = True
 
     state.cash_flow_statement = tpl_state.model_dump(mode="json")
     if persist and session.active_run_id:
@@ -3742,7 +4051,7 @@ def _ensure_cash_flow_initialized(state: Optional[ConsolidationState], persist: 
 
 
 def _resolve_cash_flow_for_export(state: ConsolidationState) -> Dict[str, Any]:
-    """Resolves Cash Flow state (auto-hydrating company template if uninitialized) for Excel export."""
+    """Resolves Cash Flow state (auto-hydrating company template & prior baseline if present) for Excel export."""
     bs_data = FinancialStatementBuilder.build_balance_sheet(state.consolidated_tb)
     pl_data = FinancialStatementBuilder.build_profit_and_loss(state.consolidated_tb)
     workbooks = _parse_workbooks_map(state)
@@ -3753,8 +4062,18 @@ def _resolve_cash_flow_for_export(state: ConsolidationState) -> Dict[str, Any]:
     if not raw_cf.get("initialized") and not raw_cf.get("items"):
         tpl_state = cash_flow_template_manager.instantiate_run_state(state.company_id)
         cf_state = tpl_state or CashFlowStatementState()
+        if not cf_state.prior_run_id and _template_uses_period_rules(cf_state):
+            locked_baselines = _list_company_baseline_runs(state.company_id, include_non_sealed=False)
+            if locked_baselines:
+                cf_state.prior_run_id = locked_baselines[0]["run_id"]
     else:
         cf_state = CashFlowStatementState(**raw_cf)
+
+    prior_ctx = _load_prior_baseline_data(state.company_id, cf_state.prior_run_id)
+    if prior_ctx["prior_run_id"]:
+        cf_state.prior_run_name = prior_ctx["prior_run_name"]
+        cf_state.prior_run_period = prior_ctx["prior_run_period"]
+        cf_state.prior_run_locked = prior_ctx["prior_run_locked"]
 
     computed = compute_cash_flow_statement(
         cf_state=cf_state,
@@ -3763,6 +4082,9 @@ def _resolve_cash_flow_for_export(state: ConsolidationState) -> Dict[str, Any]:
         workbooks=workbooks,
         note_grids=note_grids,
         run_denomination=run_denom,
+        prev_bs_data=prior_ctx["prior_bs_data"],
+        prev_pl_data=prior_ctx["prior_pl_data"],
+        prev_cash_flow_state=prior_ctx["prior_cf_state"],
     )
     return computed.model_dump(mode="json")
 
@@ -3808,28 +4130,8 @@ def _build_cash_flow_payload(
     if not is_preview:
         bs_data = FinancialStatementBuilder.build_balance_sheet(state.consolidated_tb)
         pl_data = FinancialStatementBuilder.build_profit_and_loss(state.consolidated_tb)
-        bs_items = [
-            {
-                "tag": r["tag"],
-                "title": r["title"],
-                "note": r.get("note") or "",
-                "is_total": bool(r.get("is_total")),
-                "value": float((r.get("values") or {}).get("consolidated_net", 0.0)),
-            }
-            for r in (bs_data.get("rows") or [])
-            if r.get("tag") and (not r.get("is_header") or r.get("is_total"))
-        ]
-        pl_items = [
-            {
-                "tag": r["tag"],
-                "title": r["title"],
-                "note": r.get("note") or "",
-                "is_total": bool(r.get("is_total")),
-                "value": float((r.get("values") or {}).get("consolidated_net", 0.0)),
-            }
-            for r in (pl_data.get("rows") or [])
-            if r.get("tag") and (not r.get("is_header") or r.get("is_total"))
-        ]
+        bs_items = _extract_live_statement_selector_items(bs_data)
+        pl_items = _extract_live_statement_selector_items(pl_data)
     else:
         bs_data = None
         pl_data = None
@@ -3848,6 +4150,13 @@ def _build_cash_flow_payload(
         cf_state = cash_flow_template_manager.instantiate_run_state(comp_id) or CashFlowStatementState()
     else:
         cf_state = CashFlowStatementState()
+
+    prior_ctx = _load_prior_baseline_data(comp_id, cf_state.prior_run_id)
+    if prior_ctx["prior_run_id"]:
+        cf_state.prior_run_name = prior_ctx["prior_run_name"]
+        cf_state.prior_run_period = prior_ctx["prior_run_period"]
+        cf_state.prior_run_locked = prior_ctx["prior_run_locked"]
+
     run_denom = (getattr(state, "denomination", "units") if state else "units") or "units"
     computed_cf = compute_cash_flow_statement(
         cf_state=cf_state,
@@ -3856,8 +4165,16 @@ def _build_cash_flow_payload(
         workbooks=workbooks,
         note_grids=note_grids,
         run_denomination=run_denom,
+        prev_bs_data=prior_ctx["prior_bs_data"],
+        prev_pl_data=prior_ctx["prior_pl_data"],
+        prev_cash_flow_state=prior_ctx["prior_cf_state"],
     )
     company_tpl = cash_flow_template_manager.get_template(comp_id)
+    baseline_runs = _list_company_baseline_runs(
+        comp_id,
+        exclude_run_id=session.active_run_id,
+        include_non_sealed=True,
+    )
 
     wb_summaries = [
         {
@@ -3875,9 +4192,18 @@ def _build_cash_flow_payload(
         "cash_flow": computed_cf.model_dump(mode="json"),
         "bs_items": bs_items,
         "pl_items": pl_items,
+        "prior_bs_items": prior_ctx["prior_bs_items"],
+        "prior_pl_items": prior_ctx["prior_pl_items"],
+        "prior_run_error": prior_ctx["error"],
+        "baseline_runs": baseline_runs,
         "workbooks": wb_summaries,
         "run_denomination": normalize_denomination(run_denom),
         "is_finalized": bool(getattr(state, "is_finalized", False)) if state else False,
+        "is_audit_locked": bool(getattr(state, "is_audit_locked", False)) if state else False,
+        "audit_locked_by": getattr(state, "audit_locked_by", None) if state else None,
+        "audit_locked_at": getattr(state, "audit_locked_at", None) if state else None,
+        "audit_lock_comment": getattr(state, "audit_lock_comment", None) if state else None,
+        "comment_count": len(getattr(state, "audit_comments", []) or []) if state else 0,
         "has_company_template": company_tpl is not None,
         "company_template_updated_at": company_tpl.updated_at if company_tpl else None,
         "auto_hydrated_now": auto_hydrated_now,
@@ -3897,6 +4223,8 @@ async def save_step7_cash_flow(req: SaveCashFlowRequest):
     """Persists Cash Flow Statement line hierarchy, source links, drag-and-drop order, and opening cash."""
     if not session.state:
         raise HTTPException(status_code=400, detail="No active consolidation run available.")
+    if session.state.is_audit_locked:
+        raise HTTPException(status_code=403, detail="Run is Audit-Locked and permanently sealed. Branch as New Revision to edit Cash Flow.")
     if session.state.is_finalized:
         raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock a revision version to edit Cash Flow.")
 
@@ -3907,10 +4235,19 @@ async def save_step7_cash_flow(req: SaveCashFlowRequest):
         items.append(CashFlowLineItem(**d))
 
     prev_cf = getattr(session.state, "cash_flow_statement", None) or {}
+    selected_prior_id = req.prior_run_id if req.prior_run_id is not None else prev_cf.get("prior_run_id")
+    prior_ctx = _load_prior_baseline_data(session.state.company_id, selected_prior_id)
+    if selected_prior_id and prior_ctx["error"]:
+        raise HTTPException(status_code=400, detail=prior_ctx["error"])
+
     opening_cfg = CashFlowOpeningConfig(**(req.opening_cash or {}))
     cf_state = CashFlowStatementState(
         items=items,
         opening_cash=opening_cfg,
+        prior_run_id=prior_ctx["prior_run_id"],
+        prior_run_name=prior_ctx["prior_run_name"],
+        prior_run_period=prior_ctx["prior_run_period"],
+        prior_run_locked=prior_ctx["prior_run_locked"],
         initialized=True,
         loaded_from_template=bool(prev_cf.get("loaded_from_template", False)),
         updated_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -3929,6 +4266,9 @@ async def save_step7_cash_flow(req: SaveCashFlowRequest):
         workbooks=workbooks,
         note_grids=note_grids,
         run_denomination=run_denom,
+        prev_bs_data=prior_ctx["prior_bs_data"],
+        prev_pl_data=prior_ctx["prior_pl_data"],
+        prev_cash_flow_state=prior_ctx["prior_cf_state"],
     )
     session.state.cash_flow_statement = computed_cf.model_dump(mode="json")
 
@@ -3950,6 +4290,44 @@ async def save_step7_cash_flow(req: SaveCashFlowRequest):
             auto_saved_tpl = False
 
     return _build_cash_flow_payload(session.state, auto_saved_company_template=auto_saved_tpl)
+
+
+@app.post("/api/step7/cash-flow/evaluate-period-formula")
+async def evaluate_step7_period_formula(req: EvaluatePeriodFormulaRequest):
+    """Safely evaluates a cross-period arithmetic formula against the active run and selected Prior Baseline run."""
+    comp_id = (session.state.company_id if session.state else None) or session.active_company_id
+    if not comp_id:
+        raise HTTPException(status_code=400, detail="No active company or run selected.")
+
+    cur_bs = FinancialStatementBuilder.build_balance_sheet(session.state.consolidated_tb) if (session.state and session.state.consolidated_tb) else None
+    cur_pl = FinancialStatementBuilder.build_profit_and_loss(session.state.consolidated_tb) if (session.state and session.state.consolidated_tb) else None
+
+    if cur_bs is None and cur_pl is None:
+        return {"success": False, "is_preview": True, "error": "Formula syntax looks ready; numeric evaluation will run once consolidated statements are generated."}
+
+    prior_ctx = _load_prior_baseline_data(comp_id, req.prior_run_id)
+    if req.prior_run_id and prior_ctx["error"]:
+        return {"success": False, "error": prior_ctx["error"]}
+
+    val, err = evaluate_cross_period_formula(
+        expr=req.formula,
+        cur_bs=cur_bs,
+        cur_pl=cur_pl,
+        prev_bs=prior_ctx["prior_bs_data"],
+        prev_pl=prior_ctx["prior_pl_data"],
+    )
+    if err or val is None:
+        return {"success": False, "error": err or "Invalid period formula."}
+
+    run_denom = normalize_denomination(getattr(session.state, "denomination", "units") if session.state else "units")
+    run_factor = get_denomination_factor(run_denom)
+    display_val = round(val / run_factor, 2) if run_factor else val
+    return {
+        "success": True,
+        "base_value": round(val, 2),
+        "display_value": display_val,
+        "run_denomination": run_denom,
+    }
 
 
 @app.post("/api/step7/cash-flow/template/save")

@@ -24,6 +24,8 @@ def strip_cash_flow_for_template(
         item_copy.order = idx
         item_copy.non_tb_workbook_id = None
         item_copy.manual_amount = None
+        item_copy.prior_amount = None
+        item_copy.current_amount = None
         item_copy.raw_extracted_amount = None
         item_copy.resolved_amount = 0.0
         item_copy.resolution_error = None
@@ -34,6 +36,8 @@ def strip_cash_flow_for_template(
     op_copy = (cf_state.opening_cash or CashFlowOpeningConfig()).model_copy(deep=True)
     op_copy.non_tb_workbook_id = None
     op_copy.manual_amount = 0.0
+    op_copy.prior_amount = None
+    op_copy.current_amount = None
     op_copy.raw_extracted_amount = None
     op_copy.resolved_amount = 0.0
     op_copy.resolution_error = None

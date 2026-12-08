@@ -936,19 +936,38 @@ class ExcelReportWriter:
         ws = wb.create_sheet(title="Cash_Flow_Statement")
         ws.views.sheetView[0].showGridLines = True
 
-        ws.merge_cells("A1:E1")
+        has_period = bool(cash_flow_statement.get("has_period_comparison") or cash_flow_statement.get("prior_run_id"))
+        max_col = 7 if has_period else 5
+        amt_col_idx = 7 if has_period else 5
+        amt_col_letter = "G" if has_period else "E"
+        last_col_letter = "G" if has_period else "E"
+        prior_period_lbl = str(cash_flow_statement.get("prior_run_period") or "Prior").strip()
+
+        ws.merge_cells(f"A1:{last_col_letter}1")
         ws["A1"] = f"CONSOLIDATED CASH FLOW STATEMENT (IND AS 7) - For Year Ended {consolidated_tb.period}"
         ws["A1"].font = self.font_title
         ws["A1"].fill = self.fill_navy
         ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
         ws.row_dimensions[1].height = 30
 
-        headers = ["Line Item", "Source", "Reference / Formula", "Remarks", f"Consolidated ({consolidated_tb.currency})"]
+        headers = (
+            [
+                "Line Item",
+                "Source",
+                "Reference / Formula",
+                "Remarks",
+                f"Prior Period ({prior_period_lbl})",
+                f"Current Period ({consolidated_tb.period})",
+                f"Cash Movement ({consolidated_tb.currency})",
+            ]
+            if has_period
+            else ["Line Item", "Source", "Reference / Formula", "Remarks", f"Consolidated ({consolidated_tb.currency})"]
+        )
         for col_idx, h in enumerate(headers, start=1):
             c = ws.cell(row=3, column=col_idx, value=h)
             c.font = self.font_header
             c.fill = self.fill_blue
-            c.alignment = Alignment(horizontal="center" if col_idx in (2, 5) else "left", vertical="center")
+            c.alignment = Alignment(horizontal="center" if col_idx in (2, 5, 6, 7) else "left", vertical="center")
         ws.row_dimensions[3].height = 24
 
         pl_alias_map = {
@@ -976,21 +995,67 @@ class ExcelReportWriter:
                 sec = it.get("section", "CFO")
                 parents_by_sec.setdefault(sec, []).append(it)
 
-        def _build_leaf_excel_value(src_dict: Dict[str, Any]) -> Tuple[str, str, Any, bool]:
+        def _build_leaf_excel_value(src_dict: Dict[str, Any], row_num: int) -> Tuple[str, str, Any, Any, Any, bool]:
             stype = str(src_dict.get("source_type") or "MANUAL").upper()
+            p_mode = str(src_dict.get("period_comparison") or "CURRENT").upper()
+            raw_prior = src_dict.get("prior_amount")
+            raw_curr = src_dict.get("current_amount")
+            prior_cell_val = float(raw_prior) if raw_prior is not None else None
+            curr_cell_val: Any = float(raw_curr) if raw_curr is not None else None
+
+            if stype == "PRIOR_CLOSING_CASH":
+                val = float(src_dict.get("resolved_amount") or 0.0)
+                ref = f"Prior Baseline Closing Cash ({prior_period_lbl})"
+                if has_period:
+                    return ("Prior Closing Cash", ref, prior_cell_val if prior_cell_val is not None else val, None, f"=E{row_num}", True)
+                return ("Prior Closing Cash", ref, None, None, val, False)
+
+            if stype == "PERIOD_FORMULA":
+                pf = (src_dict.get("period_formula") or "").strip()
+                val = float(src_dict.get("resolved_amount") or 0.0)
+                return ("Period Formula", pf or "Cross-Period Formula", None, None, val, False)
+
             if stype == "BS":
                 tag = src_dict.get("statement_tag") or ""
                 r_num = bs_row_map.get(tag)
+                cur_expr: Any = f"=Balance_Sheet!{bs_net_col}{r_num}" if r_num else float(src_dict.get("resolved_amount") or 0.0)
+                if has_period and p_mode != "CURRENT":
+                    mode_lbl = {"CURRENT_MINUS_PRIOR": "Cur - Prior", "PRIOR_MINUS_CURRENT": "Prior - Cur", "PRIOR_ONLY": "Prior Only"}.get(p_mode, p_mode)
+                    ref = f"Balance_Sheet!{bs_net_col}{r_num} [{mode_lbl}]" if r_num else f"{tag} [{mode_lbl}]"
+                    c_out = cur_expr if p_mode != "PRIOR_ONLY" else None
+                    if p_mode == "CURRENT_MINUS_PRIOR":
+                        mov = f"=F{row_num}-E{row_num}"
+                    elif p_mode == "PRIOR_MINUS_CURRENT":
+                        mov = f"=E{row_num}-F{row_num}"
+                    else:
+                        mov = f"=E{row_num}"
+                    return ("Balance Sheet", ref, prior_cell_val, c_out, mov, True)
                 if r_num:
-                    return ("Balance Sheet", f"Balance_Sheet!{bs_net_col}{r_num}", f"=Balance_Sheet!{bs_net_col}{r_num}", True)
-                return ("Balance Sheet", tag, float(src_dict.get("resolved_amount") or 0.0), False)
+                    return ("Balance Sheet", f"Balance_Sheet!{bs_net_col}{r_num}", None, cur_expr if has_period else None, f"=F{row_num}" if has_period else cur_expr, True)
+                val = float(src_dict.get("resolved_amount") or 0.0)
+                return ("Balance Sheet", tag, None, val if has_period else None, f"=F{row_num}" if has_period else val, has_period)
+
             if stype == "PL":
                 tag = src_dict.get("statement_tag") or ""
                 mapped_tag = pl_alias_map.get(tag, tag)
                 r_num = pl_row_map.get(mapped_tag)
+                cur_expr = f"=Profit_and_Loss!{pl_net_col}{r_num}" if r_num else float(src_dict.get("resolved_amount") or 0.0)
+                if has_period and p_mode != "CURRENT":
+                    mode_lbl = {"CURRENT_MINUS_PRIOR": "Cur - Prior", "PRIOR_MINUS_CURRENT": "Prior - Cur", "PRIOR_ONLY": "Prior Only"}.get(p_mode, p_mode)
+                    ref = f"Profit_and_Loss!{pl_net_col}{r_num} [{mode_lbl}]" if r_num else f"{tag} [{mode_lbl}]"
+                    c_out = cur_expr if p_mode != "PRIOR_ONLY" else None
+                    if p_mode == "CURRENT_MINUS_PRIOR":
+                        mov = f"=F{row_num}-E{row_num}"
+                    elif p_mode == "PRIOR_MINUS_CURRENT":
+                        mov = f"=E{row_num}-F{row_num}"
+                    else:
+                        mov = f"=E{row_num}"
+                    return ("Profit & Loss", ref, prior_cell_val, c_out, mov, True)
                 if r_num:
-                    return ("Profit & Loss", f"Profit_and_Loss!{pl_net_col}{r_num}", f"=Profit_and_Loss!{pl_net_col}{r_num}", True)
-                return ("Profit & Loss", tag, float(src_dict.get("resolved_amount") or 0.0), False)
+                    return ("Profit & Loss", f"Profit_and_Loss!{pl_net_col}{r_num}", None, cur_expr if has_period else None, f"=F{row_num}" if has_period else cur_expr, True)
+                val = float(src_dict.get("resolved_amount") or 0.0)
+                return ("Profit & Loss", tag, None, val if has_period else None, f"=F{row_num}" if has_period else val, has_period)
+
             if stype == "SCHEDULE":
                 stag = src_dict.get("schedule_tag") or ""
                 cf = (src_dict.get("cell_formula") or "").strip()
@@ -1002,15 +1067,20 @@ class ExcelReportWriter:
                     src_factor = get_denomination_factor(src_dict.get("source_denomination"))
                     if abs(src_factor - 1.0) > 1e-6:
                         qualified = f"=({qualified[1:]})*{int(src_factor) if src_factor == int(src_factor) else src_factor}"
-                    return ("Schedule", f"{stag} ({cf})", qualified, True)
-                return ("Schedule", f"{stag} {cf}".strip(), float(src_dict.get("resolved_amount") or 0.0), False)
+                    return ("Schedule", f"{stag} ({cf})", None, qualified if has_period else None, f"=F{row_num}" if has_period else qualified, True)
+                val = float(src_dict.get("resolved_amount") or 0.0)
+                return ("Schedule", f"{stag} {cf}".strip(), None, val if has_period else None, f"=F{row_num}" if has_period else val, has_period)
+
             if stype == "NON_TB":
                 sh = src_dict.get("non_tb_sheet") or ""
                 cf = src_dict.get("cell_formula") or ""
                 den = src_dict.get("source_denomination") or ""
                 ref_lbl = " | ".join(p for p in [sh, cf, den] if p)
-                return ("Non-TB Excel", ref_lbl, float(src_dict.get("resolved_amount") or 0.0), False)
-            return ("Manual", "Direct Input", float(src_dict.get("resolved_amount") or 0.0), False)
+                val = float(src_dict.get("resolved_amount") or 0.0)
+                return ("Non-TB Excel", ref_lbl, None, val if has_period else None, f"=F{row_num}" if has_period else val, has_period)
+
+            val = float(src_dict.get("resolved_amount") or 0.0)
+            return ("Manual", "Direct Input", None, val if has_period else None, f"=F{row_num}" if has_period else val, has_period)
 
         sections_meta = [
             ("CFO", "I. Cash Flow from Operating Activities (CFO)", "Net Cash Flow from Operating Activities (A)"),
@@ -1021,12 +1091,17 @@ class ExcelReportWriter:
         curr_row = 4
         section_total_rows: Dict[str, int] = {}
 
+        def _fmt_num_cell(cell, is_f: bool = False, bold: bool = False):
+            cell.number_format = "#,##0.00"
+            cell.font = self.font_bold if bold else (self.font_formula if is_f else self.font_regular)
+            cell.alignment = Alignment(horizontal="right", vertical="center")
+
         for sec_id, sec_title, sec_subtotal_label in sections_meta:
-            ws.merge_cells(f"A{curr_row}:E{curr_row}")
+            ws.merge_cells(f"A{curr_row}:{last_col_letter}{curr_row}")
             sec_hdr = ws.cell(row=curr_row, column=1, value=sec_title)
             sec_hdr.font = self.font_bold
             sec_hdr.fill = self.fill_subtle
-            for col_i in range(1, 6):
+            for col_i in range(1, max_col + 1):
                 ws.cell(row=curr_row, column=col_i).border = self.thin_border
                 ws.cell(row=curr_row, column=col_i).fill = self.fill_subtle
             curr_row += 1
@@ -1039,9 +1114,8 @@ class ExcelReportWriter:
 
                 ws.cell(row=p_row, column=1, value=escape_csv_formula_injection(str(p_item.get("title") or "Untitled Line"))).font = self.font_bold
                 ws.cell(row=p_row, column=4, value=escape_csv_formula_injection(str(p_item.get("remarks") or "")))
-                amt_cell = ws.cell(row=p_row, column=5)
-                amt_cell.number_format = "#,##0.00"
-                amt_cell.alignment = Alignment(horizontal="right", vertical="center")
+                amt_cell = ws.cell(row=p_row, column=amt_col_idx)
+                _fmt_num_cell(amt_cell, bold=bool(kids))
 
                 if kids:
                     ws.cell(row=p_row, column=2, value="Group Sum").alignment = Alignment(horizontal="center")
@@ -1050,46 +1124,48 @@ class ExcelReportWriter:
                     first_kid_row = curr_row
                     for kid in kids:
                         ws.cell(row=curr_row, column=1, value=f"    {escape_csv_formula_injection(str(kid.get('title') or 'Child Line'))}").font = self.font_regular
-                        src_lbl, ref_lbl, cell_val, is_f = _build_leaf_excel_value(kid)
+                        src_lbl, ref_lbl, p_val, c_val, cell_val, is_f = _build_leaf_excel_value(kid, curr_row)
                         ws.cell(row=curr_row, column=2, value=src_lbl).alignment = Alignment(horizontal="center")
                         ws.cell(row=curr_row, column=3, value=escape_csv_formula_injection(ref_lbl))
                         ws.cell(row=curr_row, column=4, value=escape_csv_formula_injection(str(kid.get("remarks") or "")))
-                        kc = ws.cell(row=curr_row, column=5, value=cell_val)
-                        kc.number_format = "#,##0.00"
-                        kc.font = self.font_formula if is_f else self.font_regular
-                        kc.alignment = Alignment(horizontal="right", vertical="center")
-                        for col_i in range(1, 6):
+                        if has_period:
+                            _fmt_num_cell(ws.cell(row=curr_row, column=5, value=p_val))
+                            _fmt_num_cell(ws.cell(row=curr_row, column=6, value=c_val), is_f=isinstance(c_val, str) and c_val.startswith("="))
+                        _fmt_num_cell(ws.cell(row=curr_row, column=amt_col_idx, value=cell_val), is_f=is_f)
+                        for col_i in range(1, max_col + 1):
                             ws.cell(row=curr_row, column=col_i).border = self.thin_border
                         curr_row += 1
                     last_kid_row = curr_row - 1
-                    amt_cell.value = f"=SUM(E{first_kid_row}:E{last_kid_row})"
-                    amt_cell.font = self.font_bold
+                    if has_period:
+                        _fmt_num_cell(ws.cell(row=p_row, column=5, value=f"=SUM(E{first_kid_row}:E{last_kid_row})"), bold=True)
+                        _fmt_num_cell(ws.cell(row=p_row, column=6, value=f"=SUM(F{first_kid_row}:F{last_kid_row})"), bold=True)
+                    amt_cell.value = f"=SUM({amt_col_letter}{first_kid_row}:{amt_col_letter}{last_kid_row})"
                 else:
-                    src_lbl, ref_lbl, cell_val, is_f = _build_leaf_excel_value(p_item)
+                    src_lbl, ref_lbl, p_val, c_val, cell_val, is_f = _build_leaf_excel_value(p_item, p_row)
                     ws.cell(row=p_row, column=2, value=src_lbl).alignment = Alignment(horizontal="center")
                     ws.cell(row=p_row, column=3, value=escape_csv_formula_injection(ref_lbl))
+                    if has_period:
+                        _fmt_num_cell(ws.cell(row=p_row, column=5, value=p_val))
+                        _fmt_num_cell(ws.cell(row=p_row, column=6, value=c_val), is_f=isinstance(c_val, str) and c_val.startswith("="))
                     amt_cell.value = cell_val
-                    amt_cell.font = self.font_formula if is_f else self.font_regular
+                    _fmt_num_cell(amt_cell, is_f=is_f)
                     curr_row += 1
 
-                for col_i in range(1, 6):
+                for col_i in range(1, max_col + 1):
                     ws.cell(row=p_row, column=col_i).border = self.thin_border
 
             # Section Subtotal row
             sub_row = curr_row
             section_total_rows[sec_id] = sub_row
             ws.cell(row=sub_row, column=1, value=sec_subtotal_label).font = self.font_bold
-            ws.cell(row=sub_row, column=1).fill = self.fill_subtle
-            sub_cell = ws.cell(row=sub_row, column=5)
-            sub_cell.number_format = "#,##0.00"
-            sub_cell.font = self.font_bold
-            sub_cell.alignment = Alignment(horizontal="right", vertical="center")
-            if parent_rows_for_sum:
-                refs = "+".join(f"E{r}" for r in parent_rows_for_sum)
-                sub_cell.value = f"={refs}"
-            else:
-                sub_cell.value = 0.0
-            for col_i in range(1, 6):
+            if has_period:
+                for col_l, col_idx_s in (("E", 5), ("F", 6)):
+                    sc = ws.cell(row=sub_row, column=col_idx_s, value=f"={'+'.join(f'{col_l}{r}' for r in parent_rows_for_sum)}" if parent_rows_for_sum else 0.0)
+                    _fmt_num_cell(sc, bold=True)
+            sub_cell = ws.cell(row=sub_row, column=amt_col_idx)
+            _fmt_num_cell(sub_cell, bold=True)
+            sub_cell.value = f"={'+'.join(f'{amt_col_letter}{r}' for r in parent_rows_for_sum)}" if parent_rows_for_sum else 0.0
+            for col_i in range(1, max_col + 1):
                 ws.cell(row=sub_row, column=col_i).fill = self.fill_subtle
                 ws.cell(row=sub_row, column=col_i).border = self.thin_border
             curr_row += 1
@@ -1097,41 +1173,46 @@ class ExcelReportWriter:
         # Bottom 3 Summary Rows + Reconciliation
         net_row = curr_row
         ws.cell(row=net_row, column=1, value="Net Increase / (Decrease) in Cash & Cash Equivalents (A + B + C)").font = self.font_bold
+        if has_period:
+            for col_l, col_idx_s in (("E", 5), ("F", 6)):
+                nc = ws.cell(row=net_row, column=col_idx_s, value=f"={col_l}{section_total_rows['CFO']}+{col_l}{section_total_rows['CFI']}+{col_l}{section_total_rows['CFF']}")
+                _fmt_num_cell(nc, bold=True)
         net_cell = ws.cell(
             row=net_row,
-            column=5,
-            value=f"=E{section_total_rows['CFO']}+E{section_total_rows['CFI']}+E{section_total_rows['CFF']}",
+            column=amt_col_idx,
+            value=f"={amt_col_letter}{section_total_rows['CFO']}+{amt_col_letter}{section_total_rows['CFI']}+{amt_col_letter}{section_total_rows['CFF']}",
         )
-        net_cell.number_format = "#,##0.00"
-        net_cell.font = self.font_bold
-        net_cell.alignment = Alignment(horizontal="right", vertical="center")
-        for col_i in range(1, 6):
+        _fmt_num_cell(net_cell, bold=True)
+        for col_i in range(1, max_col + 1):
             ws.cell(row=net_row, column=col_i).fill = self.fill_subtle
             ws.cell(row=net_row, column=col_i).border = self.thin_border
         curr_row += 1
 
         open_row = curr_row
         opening_cfg = cash_flow_statement.get("opening_cash") or {}
-        op_src_lbl, op_ref_lbl, op_val, op_is_f = _build_leaf_excel_value(opening_cfg)
+        op_src_lbl, op_ref_lbl, op_p, op_c, op_val, op_is_f = _build_leaf_excel_value(opening_cfg, open_row)
         ws.cell(row=open_row, column=1, value="Opening Cash & Cash Equivalents").font = self.font_bold
         ws.cell(row=open_row, column=2, value=op_src_lbl).alignment = Alignment(horizontal="center")
         ws.cell(row=open_row, column=3, value=escape_csv_formula_injection(op_ref_lbl))
         ws.cell(row=open_row, column=4, value=escape_csv_formula_injection(str(opening_cfg.get("remarks") or "")))
-        open_cell = ws.cell(row=open_row, column=5, value=op_val)
-        open_cell.number_format = "#,##0.00"
-        open_cell.font = self.font_formula if op_is_f else self.font_regular
-        open_cell.alignment = Alignment(horizontal="right", vertical="center")
-        for col_i in range(1, 6):
+        if has_period:
+            _fmt_num_cell(ws.cell(row=open_row, column=5, value=op_p))
+            _fmt_num_cell(ws.cell(row=open_row, column=6, value=op_c), is_f=isinstance(op_c, str) and op_c.startswith("="))
+        open_cell = ws.cell(row=open_row, column=amt_col_idx, value=op_val)
+        _fmt_num_cell(open_cell, is_f=op_is_f)
+        for col_i in range(1, max_col + 1):
             ws.cell(row=open_row, column=col_i).border = self.thin_border
         curr_row += 1
 
         close_row = curr_row
         ws.cell(row=close_row, column=1, value="Closing Cash & Cash Equivalents").font = self.font_bold
-        close_cell = ws.cell(row=close_row, column=5, value=f"=E{net_row}+E{open_row}")
-        close_cell.number_format = "#,##0.00"
-        close_cell.font = self.font_bold
-        close_cell.alignment = Alignment(horizontal="right", vertical="center")
-        for col_i in range(1, 6):
+        if has_period:
+            for col_l, col_idx_s in (("E", 5), ("F", 6)):
+                cc = ws.cell(row=close_row, column=col_idx_s, value=f"={col_l}{net_row}+{col_l}{open_row}")
+                _fmt_num_cell(cc, bold=True)
+        close_cell = ws.cell(row=close_row, column=amt_col_idx, value=f"={amt_col_letter}{net_row}+{amt_col_letter}{open_row}")
+        _fmt_num_cell(close_cell, bold=True)
+        for col_i in range(1, max_col + 1):
             ws.cell(row=close_row, column=col_i).fill = self.fill_subtle
             ws.cell(row=close_row, column=col_i).border = self.double_bottom_border
         curr_row += 1
@@ -1141,11 +1222,9 @@ class ExcelReportWriter:
             rec_row = curr_row + 1
             ws.cell(row=rec_row, column=1, value="Reconciliation Variance vs Balance Sheet Cash (Note 8)").font = self.font_bold
             ws.cell(row=rec_row, column=3, value=f"Balance_Sheet!{bs_net_col}{bs_cash_row}")
-            rec_cell = ws.cell(row=rec_row, column=5, value=f"=E{close_row}-Balance_Sheet!{bs_net_col}{bs_cash_row}")
-            rec_cell.number_format = "#,##0.00"
-            rec_cell.font = self.font_formula
-            rec_cell.alignment = Alignment(horizontal="right", vertical="center")
-            for col_i in range(1, 6):
+            rec_cell = ws.cell(row=rec_row, column=amt_col_idx, value=f"={amt_col_letter}{close_row}-Balance_Sheet!{bs_net_col}{bs_cash_row}")
+            _fmt_num_cell(rec_cell, is_f=True)
+            for col_i in range(1, max_col + 1):
                 ws.cell(row=rec_row, column=col_i).border = self.thin_border
 
         self._auto_fit_columns(ws)

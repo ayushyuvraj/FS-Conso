@@ -1,6 +1,6 @@
 """LangGraph state schema for consolidation pipeline with deep agent tracing."""
 
-from typing import Annotated, Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
 from fs_conso.core.aggregator import ConsolidatedTrialBalance
@@ -27,6 +27,15 @@ class AgentNodeTrace(BaseModel):
     ai_calls: List[Dict[str, Any]] = Field(default_factory=list)
     state_mutations: List[str] = Field(default_factory=list)
     details: Optional[str] = None
+
+
+class RunComment(BaseModel):
+    """Append-only review or auditor sign-off comment attached to a consolidation run."""
+    id: str
+    author: str = "Auditor"
+    message: str
+    created_at: str
+    context: Literal["AUDIT", "AUDIT_LOCK", "CASH_FLOW"] = "AUDIT"
 
 
 class ConsolidationState(BaseModel):
@@ -59,6 +68,11 @@ class ConsolidationState(BaseModel):
     completed_steps: List[int] = Field(default_factory=list)
     is_blocked: bool = False
     is_finalized: bool = False
+    is_audit_locked: bool = False
+    audit_locked_by: Optional[str] = None
+    audit_locked_at: Optional[str] = None
+    audit_lock_comment: Optional[str] = None
+    audit_comments: List[RunComment] = Field(default_factory=list)
     proceed_despite_exceptions: bool = False
     denomination: str = "units"
     denomination_factor: float = 1.0

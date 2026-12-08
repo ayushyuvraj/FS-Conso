@@ -2,13 +2,14 @@
 
 import json
 import re
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel, Field
 
-from fs_conso.agent.state import ConsolidationState
+from fs_conso.agent.state import ConsolidationState, RunComment
 from fs_conso.config import config
 from fs_conso.core.company_manager import CompanyManager, company_manager as default_company_manager
 from fs_conso.core.step_registry import step_registry
@@ -37,6 +38,11 @@ class RunSummary(BaseModel):
     status: str = "IN_PROGRESS"  # "IN_PROGRESS", "HALTED", "COMPLETED", "FINALIZED"
     is_completed: bool = False
     is_finalized: bool = False
+    is_audit_locked: bool = False
+    audit_locked_by: Optional[str] = None
+    audit_locked_at: Optional[str] = None
+    audit_lock_comment: Optional[str] = None
+    comment_count: int = 0
     version: int = 1
     parent_run_id: Optional[str] = None
     entity_count: int = 0
@@ -124,6 +130,11 @@ class RunManager:
             "status": "IN_PROGRESS",
             "is_completed": False,
             "is_finalized": False,
+            "is_audit_locked": False,
+            "audit_locked_by": None,
+            "audit_locked_at": None,
+            "audit_lock_comment": None,
+            "comment_count": 0,
             "version": 1,
             "parent_run_id": None,
             "entity_count": entity_count,
@@ -137,20 +148,33 @@ class RunManager:
         run_file.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
         return record
 
+    def _resolve_run_file(self, run_id: str, company_id: Optional[str] = None) -> Optional[Path]:
+        """Safely locates a run JSON file on disk while enforcing workspace containment."""
+        safe_id = str(run_id or "").strip()
+        if not safe_id or "/" in safe_id or "\\" in safe_id or ".." in safe_id:
+            return None
+        if company_id:
+            runs_dir = self._runs_dir(company_id)
+            candidate = (runs_dir / f"{safe_id}.json").resolve()
+            if not candidate.is_relative_to(runs_dir.resolve()):
+                return None
+            if candidate.exists():
+                return candidate
+        if self.workspaces_dir.exists():
+            root_resolved = self.workspaces_dir.resolve()
+            for cdir in self.workspaces_dir.iterdir():
+                if cdir.is_dir():
+                    rdir = (cdir / "runs").resolve()
+                    candidate = (rdir / f"{safe_id}.json").resolve()
+                    if candidate.is_relative_to(root_resolved) and candidate.exists():
+                        return candidate
+        return None
+
     def save_run_state(self, company_id: str, run_id: str, state: ConsolidationState) -> None:
         """Saves current state and updates execution status for a run."""
-        runs_dir = self._runs_dir(company_id)
-        run_file = runs_dir / f"{run_id}.json"
-        if not run_file.exists():
-            # If not found directly, attempt search across workspaces
-            found = False
-            for cdir in self.workspaces_dir.iterdir():
-                if cdir.is_dir() and (cdir / "runs" / f"{run_id}.json").exists():
-                    run_file = cdir / "runs" / f"{run_id}.json"
-                    found = True
-                    break
-            if not found:
-                return
+        run_file = self._resolve_run_file(run_id, company_id)
+        if not run_file or not run_file.exists():
+            return
 
         try:
             data = json.loads(run_file.read_text(encoding="utf-8"))
@@ -161,13 +185,28 @@ class RunManager:
                 data["denomination_factor"] = getattr(state, "denomination_factor", 1.0)
                 data["denomination_label"] = get_denomination_label(state.denomination)
             is_finalized = bool(getattr(state, "is_finalized", False))
+            is_audit_locked = bool(getattr(state, "is_audit_locked", False))
             is_done = step_registry.is_pipeline_complete(state.completed_steps)
-            if is_finalized and not is_done:
-                is_finalized = False
-                state.is_finalized = False
+            if not is_done:
+                if is_finalized:
+                    is_finalized = False
+                    state.is_finalized = False
+                if is_audit_locked:
+                    is_audit_locked = False
+                    state.is_audit_locked = False
+            if is_audit_locked and not is_finalized:
+                is_finalized = True
+                state.is_finalized = True
             data["is_finalized"] = is_finalized
+            data["is_audit_locked"] = is_audit_locked
+            data["audit_locked_by"] = getattr(state, "audit_locked_by", None)
+            data["audit_locked_at"] = getattr(state, "audit_locked_at", None)
+            data["audit_lock_comment"] = getattr(state, "audit_lock_comment", None)
+            data["comment_count"] = len(getattr(state, "audit_comments", None) or [])
             data["is_completed"] = is_done
-            if is_finalized and is_done:
+            if is_audit_locked and is_done:
+                data["status"] = "FINALIZED"
+            elif is_finalized and is_done:
                 data["status"] = "FINALIZED"
             elif is_done:
                 data["status"] = "COMPLETED"
@@ -242,6 +281,10 @@ class RunManager:
         state_dict = dict(parent_rec.get("state", {}))
         if state_dict:
             state_dict["is_finalized"] = False
+            state_dict["is_audit_locked"] = False
+            state_dict["audit_locked_by"] = None
+            state_dict["audit_locked_at"] = None
+            state_dict["audit_lock_comment"] = None
             audit = list(state_dict.get("audit_trail", []))
             now_iso = datetime.now().isoformat()
             audit.append({
@@ -270,6 +313,11 @@ class RunManager:
             "status": "IN_PROGRESS",
             "is_completed": False,
             "is_finalized": False,
+            "is_audit_locked": False,
+            "audit_locked_by": None,
+            "audit_locked_at": None,
+            "audit_lock_comment": None,
+            "comment_count": len(state_dict.get("audit_comments", []) or []),
             "version": next_ver,
             "parent_run_id": root_parent_id,
             "entity_count": parent_rec.get("entity_count", 1),
@@ -295,27 +343,123 @@ class RunManager:
 
         return child_record
 
+    def audit_lock_run(
+        self,
+        run_id: str,
+        auditor_name: str,
+        comment: str,
+        company_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Applies an official Audit Lock seal to a completed run, permanently freezing numbers as a period baseline."""
+        run_file = self._resolve_run_file(run_id, company_id)
+        if not run_file or not run_file.exists():
+            raise ValueError(f"Consolidation run '{run_id}' not found.")
+
+        data = json.loads(run_file.read_text(encoding="utf-8"))
+        state_dict = dict(data.get("state") or {})
+        comp_steps = data.get("completed_steps", []) or state_dict.get("completed_steps", []) or []
+        if not step_registry.is_pipeline_complete(comp_steps) or not state_dict.get("consolidated_tb"):
+            raise ValueError(
+                "Only a completed consolidation run with generated financial statements can receive the Audit Lock seal."
+            )
+        if data.get("is_audit_locked") or state_dict.get("is_audit_locked"):
+            raise ValueError(f"Run '{run_id}' is already Audit-Locked.")
+
+        clean_auditor = str(auditor_name or "").strip()
+        clean_comment = str(comment or "").strip()
+        if not clean_auditor:
+            raise ValueError("Auditor / Sign-off name is required to apply the Audit Lock seal.")
+        if not clean_comment:
+            raise ValueError("Sign-off note is required to apply the Audit Lock seal.")
+
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_iso = datetime.now().isoformat()
+
+        data["is_finalized"] = True
+        data["is_completed"] = True
+        data["is_audit_locked"] = True
+        data["audit_locked_by"] = clean_auditor
+        data["audit_locked_at"] = now_str
+        data["audit_lock_comment"] = clean_comment
+        data["status"] = "FINALIZED"
+        data["updated_at"] = now_str
+
+        comments_list = list(state_dict.get("audit_comments") or [])
+        seal_comment = RunComment(
+            id=f"cmt_{uuid.uuid4().hex[:10]}",
+            author=clean_auditor,
+            message=f"[Audit Lock Seal] {clean_comment}",
+            created_at=now_str,
+            context="AUDIT_LOCK",
+        ).model_dump()
+        comments_list.append(seal_comment)
+
+        audit_trail = list(state_dict.get("audit_trail") or [])
+        audit_trail.append({
+            "timestamp": now_iso,
+            "action": "AUDIT_LOCK_RUN",
+            "details": f"Run permanently Audit-Locked by {clean_auditor}: {clean_comment}",
+        })
+
+        state_dict["is_finalized"] = True
+        state_dict["is_audit_locked"] = True
+        state_dict["audit_locked_by"] = clean_auditor
+        state_dict["audit_locked_at"] = now_str
+        state_dict["audit_lock_comment"] = clean_comment
+        state_dict["audit_comments"] = comments_list
+        state_dict["audit_trail"] = audit_trail
+        data["comment_count"] = len(comments_list)
+        data["state"] = state_dict
+
+        run_file.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        return data
+
+    def add_run_comment(
+        self,
+        run_id: str,
+        author: str,
+        message: str,
+        context: str = "AUDIT",
+        company_id: Optional[str] = None,
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """Appends a non-mutating review comment to any run (including finalized & Audit-Locked runs)."""
+        run_file = self._resolve_run_file(run_id, company_id)
+        if not run_file or not run_file.exists():
+            raise ValueError(f"Consolidation run '{run_id}' not found.")
+
+        clean_author = str(author or "").strip() or "Reviewer"
+        clean_msg = str(message or "").strip()
+        if not clean_msg:
+            raise ValueError("Comment message cannot be empty.")
+
+        data = json.loads(run_file.read_text(encoding="utf-8"))
+        state_dict = dict(data.get("state") or {})
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        valid_ctx = context if context in ("AUDIT", "AUDIT_LOCK", "CASH_FLOW") else "AUDIT"
+        comment_obj = RunComment(
+            id=f"cmt_{uuid.uuid4().hex[:10]}",
+            author=clean_author,
+            message=clean_msg,
+            created_at=now_str,
+            context=valid_ctx,
+        ).model_dump()
+
+        comments_list = list(state_dict.get("audit_comments") or [])
+        comments_list.append(comment_obj)
+        state_dict["audit_comments"] = comments_list
+        data["comment_count"] = len(comments_list)
+        data["state"] = state_dict
+        run_file.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        return comment_obj, data
+
     def get_run(self, run_id: str, company_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Retrieves a full run record by run_id."""
-        if company_id:
-            runs_dir = self._runs_dir(company_id)
-            run_file = runs_dir / f"{run_id}.json"
-            if run_file.exists():
-                try:
-                    return json.loads(run_file.read_text(encoding="utf-8"))
-                except Exception:
-                    return None
-
-        # Search all workspaces if company_id is omitted or not found
-        if self.workspaces_dir.exists():
-            for cdir in self.workspaces_dir.iterdir():
-                if cdir.is_dir():
-                    candidate = cdir / "runs" / f"{run_id}.json"
-                    if candidate.exists():
-                        try:
-                            return json.loads(candidate.read_text(encoding="utf-8"))
-                        except Exception:
-                            return None
+        run_file = self._resolve_run_file(run_id, company_id)
+        if run_file and run_file.exists():
+            try:
+                return json.loads(run_file.read_text(encoding="utf-8"))
+            except Exception:
+                return None
         return None
 
     def list_runs(self, company_id: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -340,14 +484,17 @@ class RunManager:
                     comp_steps = data.get("completed_steps", []) or []
                     strictly_done = step_registry.is_pipeline_complete(comp_steps)
                     raw_finalized = bool(data.get("is_finalized", False))
-                    effective_finalized = raw_finalized and strictly_done
+                    st = data.get("state") or {}
+                    raw_audit_locked = bool(data.get("is_audit_locked", False) or st.get("is_audit_locked", False))
+                    effective_finalized = (raw_finalized or raw_audit_locked) and strictly_done
+                    effective_audit_locked = raw_audit_locked and strictly_done
                     raw_status = data.get("status", "IN_PROGRESS")
                     if effective_finalized:
                         effective_status = "FINALIZED"
                     elif strictly_done:
                         effective_status = "COMPLETED"
                     elif raw_status in ("FINALIZED", "COMPLETED"):
-                        effective_status = "HALTED" if (data.get("state") or {}).get("is_blocked") else "IN_PROGRESS"
+                        effective_status = "HALTED" if st.get("is_blocked") else "IN_PROGRESS"
                     else:
                         effective_status = raw_status
                     runs.append({
@@ -366,6 +513,11 @@ class RunManager:
                         "status": effective_status,
                         "is_completed": strictly_done,
                         "is_finalized": effective_finalized,
+                        "is_audit_locked": effective_audit_locked,
+                        "audit_locked_by": data.get("audit_locked_by") or st.get("audit_locked_by"),
+                        "audit_locked_at": data.get("audit_locked_at") or st.get("audit_locked_at"),
+                        "audit_lock_comment": data.get("audit_lock_comment") or st.get("audit_lock_comment"),
+                        "comment_count": int(data.get("comment_count", len(st.get("audit_comments", []) or []))),
                         "version": data.get("version", 1),
                         "parent_run_id": data.get("parent_run_id", None),
                         "entity_count": data.get("entity_count", 0),

@@ -7265,17 +7265,41 @@ async function renderStep7(el) {
     const isPL = currentStatementTab === 'PL';
     const isCFS = currentStatementTab === 'CFS';
     const isFinalized = isRunFinalized();
+    const isAuditLocked = isRunAuditLocked();
     const isPreview = Boolean(statementsData.is_format_preview);
+    const activeRunIdCur = appStatus && appStatus.active_run_id;
+    const commentCnt = Number((appStatus && appStatus.comment_count) || 0);
+
+    const commentsGhostBtnHtml = activeRunIdCur
+        ? `<button type="button" id="btn-step7-comments" onclick="openRunCommentsDrawer('${escapeHtml(activeRunIdCur)}')"
+               class="h-7 px-2.5 rounded bg-white hover:bg-slate-50 text-kpmg-navy text-[11px] font-semibold border border-slate-200 shadow-2xs transition inline-flex items-center space-x-1 btn-tactile cursor-pointer"
+               title="View or Add Audit & Review Comments">
+               <svg class="w-3.5 h-3.5 text-kpmg-blue" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"/></svg>
+               <span>Comments${commentCnt > 0 ? ` (${commentCnt})` : ''}</span>
+           </button>`
+        : "";
+
+    const auditLockBtnHtml = (!isPreview && activeRunIdCur && !isAuditLocked)
+        ? `<button type="button" id="btn-step7-audit-lock" onclick="openAuditLockModal('${escapeHtml(activeRunIdCur)}', '${escapeHtml(appStatus?.active_run_name || activeRunIdCur)}')"
+               class="h-7 px-2.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-semibold border border-amber-300 shadow-2xs transition inline-flex items-center space-x-1 btn-tactile cursor-pointer"
+               title="Apply Official Audit Lock Seal (marks run as permanent period baseline)">
+               <svg class="w-3.5 h-3.5 text-[#D4AF37]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+               <span>Audit Lock</span>
+           </button>`
+        : "";
 
     const finishButtonHtml = isFinalized
-        ? `<button id="btn-finish-pipeline" onclick="handleUnlockPrompt()"
-               class="h-7 px-3 rounded bg-white hover:bg-slate-50 text-slate-700 hover:text-kpmg-navy text-[11px] font-semibold border border-slate-200 shadow-2xs transition flex items-center space-x-1.5 btn-tactile cursor-pointer"
-               title="Consolidation Finalized & Locked (Click to Unlock & Create Revision)">
-               <svg class="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z" />
-               </svg>
-               <span>Unlock as New Version</span>
-           </button>`
+        ? `<div class="inline-flex items-center space-x-1.5">
+               ${auditLockBtnHtml}
+               <button id="btn-finish-pipeline" onclick="handleUnlockPrompt()"
+                   class="h-7 px-3 rounded bg-white hover:bg-slate-50 text-slate-700 hover:text-kpmg-navy text-[11px] font-semibold border border-slate-200 shadow-2xs transition flex items-center space-x-1.5 btn-tactile cursor-pointer"
+                   title="${isAuditLocked ? 'Audit-Locked Run is permanently preserved. Click to Branch a separate editable Draft Revision.' : 'Consolidation Finalized & Locked (Click to Unlock & Create Revision)'}">
+                   <svg class="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                       <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z" />
+                   </svg>
+                   <span>${isAuditLocked ? 'Branch Revision' : 'Unlock as New Version'}</span>
+               </button>
+           </div>`
         : (isPreview
             ? `<button onclick="triggerRunPipeline()"
                    class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
@@ -7283,14 +7307,17 @@ async function renderStep7(el) {
                    <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"></path></svg>
                    <span>Consolidate</span>
                </button>`
-            : `<button id="btn-finish-pipeline" onclick="handleFinishPipeline()"
-                   class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
-                   title="Finalize and Lock Consolidation">
-                   <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                       <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
-                   </svg>
-                   <span>Finish</span>
-               </button>`);
+            : `<div class="inline-flex items-center space-x-1.5">
+                   ${auditLockBtnHtml}
+                   <button id="btn-finish-pipeline" onclick="handleFinishPipeline()"
+                       class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
+                       title="Finalize and Lock Consolidation">
+                       <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
+                       </svg>
+                       <span>Finish</span>
+                   </button>
+               </div>`);
 
     const excelGhostButtonHtml = isPreview
         ? `<button type="button" disabled
@@ -7308,6 +7335,17 @@ async function renderStep7(el) {
                </svg>
            </a>`;
 
+    const auditSealedBannerHtml = isAuditLocked
+        ? `<div id="step7-audit-seal-banner" class="px-3.5 py-2 rounded-lg bg-teal-50/90 border border-teal-200 flex flex-wrap items-center justify-between gap-2 text-xs text-teal-900">
+               <div class="flex items-center space-x-2">
+                   <svg class="w-4 h-4 text-[#0D9488] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+                   <span class="font-bold">Audit Sealed Baseline</span>
+                   <span>by <strong>${escapeHtml(appStatus?.audit_locked_by || 'Auditor')}</strong> (${escapeHtml(appStatus?.audit_locked_at || '')}): &ldquo;${escapeHtml(appStatus?.audit_lock_comment || '')}&rdquo;</span>
+               </div>
+               <span class="text-[11px] font-mono text-teal-700">Financials permanently frozen</span>
+           </div>`
+        : "";
+
     const previewBannerHtml = isPreview
         ? `<div class="px-3.5 py-2 rounded-lg bg-blue-50/80 border border-blue-200 flex flex-wrap items-center justify-between gap-2 text-xs text-kpmg-navy">
                <div class="flex items-center space-x-2">
@@ -7316,7 +7354,7 @@ async function renderStep7(el) {
                </div>
                <span class="text-[11px] font-mono text-slate-500">Numbers populate after Step 6</span>
            </div>`
-        : "";
+        : auditSealedBannerHtml;
 
     const tabBarHtml = `
         <div class="flex items-center space-x-2">
@@ -7355,6 +7393,7 @@ async function renderStep7(el) {
                             <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
                             <span>Saved</span>
                         </span>
+                        ${commentsGhostBtnHtml}
                         ${excelGhostButtonHtml}
                         ${finishButtonHtml}
                     </div>
@@ -7377,6 +7416,7 @@ async function renderStep7(el) {
                 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-kpmg-border pb-3">
                     ${tabBarHtml}
                     <div class="flex items-center space-x-2">
+                        ${commentsGhostBtnHtml}
                         ${excelGhostButtonHtml}
                         ${finishButtonHtml}
                     </div>
@@ -7547,6 +7587,7 @@ async function renderStep7(el) {
 
     el.innerHTML = `
         <div class="space-y-3 w-full">
+            ${auditSealedBannerHtml}
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-kpmg-border pb-3">
                 ${tabBarHtml}
                 <div class="flex items-center space-x-2">
@@ -7557,6 +7598,7 @@ async function renderStep7(el) {
                         <option value="ALL" ${step7SelectedEntity === 'ALL' ? 'selected' : ''}>Consolidated Group (All Entities)</option>
                         ${entityOptionsHtml}
                     </select>
+                    ${commentsGhostBtnHtml}
                     ${excelGhostButtonHtml}
                     ${finishButtonHtml}
                 </div>
@@ -7580,7 +7622,11 @@ async function renderStep7(el) {
 }
 
 function isRunFinalized() {
-    return Boolean(appStatus && appStatus.is_finalized);
+    return Boolean(appStatus && (appStatus.is_finalized || appStatus.is_audit_locked));
+}
+
+function isRunAuditLocked() {
+    return Boolean(appStatus && appStatus.is_audit_locked);
 }
 
 async function handleFinishPipeline() {
@@ -7604,7 +7650,10 @@ async function handleFinishPipeline() {
 }
 
 async function handleUnlockPrompt() {
-    if (!confirm("This consolidation run is currently finalized and locked. Do you want to unlock it and create a new revision version for editing?")) {
+    const promptMsg = isRunAuditLocked()
+        ? "This run carries an Official Audit Lock seal and will remain permanently frozen as your audited baseline. Branching creates a brand-new separate draft revision (without touching this sealed run). Continue?"
+        : "This consolidation run is currently finalized and locked. Do you want to unlock it and create a new revision version for editing?";
+    if (!confirm(promptMsg)) {
         return;
     }
     try {
@@ -8550,8 +8599,14 @@ function renderAuditRunsTable() {
         const stepNum = run.current_step || 1;
         const stepTitle = getStepTitle(stepNum);
 
+        const isAuditLockedRow = Boolean(run.is_audit_locked) && isDone;
+        const rowCommentCnt = Number(run.comment_count || 0);
+
+        // Plain-text Status Typography Invariant (no pill boxes/borders in Audit status column)
         let statusText = "";
-        if (isFinalized && isDone) {
+        if (isAuditLockedRow) {
+            statusText = isChild ? `Audit Sealed (v${run.version || 2})` : `Audit Sealed (Original)`;
+        } else if (isFinalized && isDone) {
             statusText = isChild ? `Finalized (v${run.version || 2})` : `Finalized (Original)`;
         } else if (isDone) {
             statusText = isChild ? `${terminalTitle} (Draft Revision)` : `Step ${totalSteps}: ${terminalTitle} (Completed)`;
@@ -8561,14 +8616,35 @@ function renderAuditRunsTable() {
                 : `Step ${stepNum}: ${escapeHtml(stepTitle)} (In Progress)`;
         }
 
+        const commentRowBtn = `
+            <button onclick="event.stopPropagation(); openRunCommentsDrawer('${escapeHtml(run.run_id)}')"
+                class="h-7 px-2 rounded text-slate-500 hover:text-kpmg-blue hover:bg-blue-50 transition flex items-center space-x-1 cursor-pointer btn-tactile"
+                title="View or Add Audit Comments (${rowCommentCnt})">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z" />
+                </svg>
+                ${rowCommentCnt > 0 ? `<span class="font-mono text-[10px] font-bold">${rowCommentCnt}</span>` : ''}
+            </button>
+        `;
+
+        const sealRowBtn = (isDone && !isAuditLockedRow)
+            ? `<button onclick="event.stopPropagation(); openAuditLockModal('${escapeHtml(run.run_id)}', '${escapeHtml(run.run_name || run.run_id)}')"
+                   class="w-7 h-7 rounded text-amber-600 hover:text-amber-800 hover:bg-amber-50 transition flex items-center justify-center cursor-pointer btn-tactile"
+                   title="Apply Permanent Audit Lock Seal">
+                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+               </button>`
+            : "";
+
         const inspectBtn = `
             <button onclick="event.stopPropagation(); openRunTelemetryDrawer('${escapeHtml(run.run_id)}', event)"
-                class="w-7 h-7 rounded text-slate-400 hover:text-kpmg-blue hover:bg-blue-50 transition flex items-center justify-center mr-1 cursor-pointer btn-tactile"
+                class="w-7 h-7 rounded text-slate-400 hover:text-kpmg-blue hover:bg-blue-50 transition flex items-center justify-center cursor-pointer btn-tactile"
                 title="Inspect Step Telemetry & Token Cost">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
                 </svg>
             </button>
+            ${commentRowBtn}
+            ${sealRowBtn}
         `;
 
         let actionButton = "";
@@ -10845,6 +10921,10 @@ let cfsWorkspace = {
     state: null,        // CashFlowStatementState from backend
     bsItems: [],
     plItems: [],
+    priorBsItems: [],
+    priorPlItems: [],
+    baselineRuns: [],
+    includeNonSealedBaselines: false,
     workbooks: [],      // summary list
     workbookCache: {},  // workbook_id -> full NonTBWorkbook
     noteGridCache: {},  // tag -> note payload
@@ -11000,9 +11080,12 @@ async function renderStep7CashFlow(containerEl) {
         cfsWorkspace.state = data.cash_flow;
         cfsWorkspace.bsItems = data.bs_items || [];
         cfsWorkspace.plItems = data.pl_items || [];
+        cfsWorkspace.priorBsItems = data.prior_bs_items || [];
+        cfsWorkspace.priorPlItems = data.prior_pl_items || [];
+        cfsWorkspace.baselineRuns = data.baseline_runs || [];
         cfsWorkspace.workbooks = data.workbooks || [];
         cfsWorkspace.runDenomination = data.run_denomination || activeDenomination || "units";
-        cfsWorkspace.isFinalized = Boolean(data.is_finalized || isRunFinalized());
+        cfsWorkspace.isFinalized = Boolean(data.is_finalized || data.is_audit_locked || isRunFinalized());
         cfsWorkspace.hasCompanyTemplate = Boolean(data.has_company_template);
         cfsWorkspace.companyTemplateUpdatedAt = data.company_template_updated_at || null;
 
@@ -11040,6 +11123,7 @@ async function _persistCfsState(seq, reRender = true) {
             body: JSON.stringify({
                 items: cfsWorkspace.state.items || [],
                 opening_cash: cfsWorkspace.state.opening_cash || {},
+                prior_run_id: cfsWorkspace.state.prior_run_id || null,
             }),
         });
         const data = await res.json();
@@ -11059,6 +11143,11 @@ async function _persistCfsState(seq, reRender = true) {
             cfsWorkspace.companyTemplateUpdatedAt = data.cash_flow_updated_at || null;
         } else {
             cashFlowData = data;
+            cfsWorkspace.bsItems = data.bs_items || cfsWorkspace.bsItems;
+            cfsWorkspace.plItems = data.pl_items || cfsWorkspace.plItems;
+            cfsWorkspace.priorBsItems = data.prior_bs_items || [];
+            cfsWorkspace.priorPlItems = data.prior_pl_items || [];
+            cfsWorkspace.baselineRuns = data.baseline_runs || cfsWorkspace.baselineRuns || [];
             cfsWorkspace.workbooks = data.workbooks || cfsWorkspace.workbooks;
             if (data.has_company_template !== undefined) {
                 cfsWorkspace.hasCompanyTemplate = Boolean(data.has_company_template);
@@ -11125,16 +11214,33 @@ function _cfsBuildMappingControlsHtml(obj, targetKind, isLocked) {
     const notesSorted = _cfsSortedNotesList();
     const isTemplatePreview = Boolean(cfsWorkspace.isFormatPreview || cfsWorkspace.contextMode === "COMPANY_PROFILE");
 
+    const _renderPeriodModeSelect = () => {
+        const pm = obj.period_comparison || "CURRENT";
+        return `
+            <select ${disAttr} title="Period Comparison Rule"
+                onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'period_comparison', this.value)"
+                class="h-7 px-1.5 rounded border border-slate-300 bg-slate-50 text-[11px] font-semibold text-kpmg-navy w-[112px] shrink-0 focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
+                <option value="CURRENT" ${pm === "CURRENT" ? "selected" : ""}>Current Run</option>
+                <option value="CURRENT_MINUS_PRIOR" ${pm === "CURRENT_MINUS_PRIOR" ? "selected" : ""}>Cur &minus; Prior</option>
+                <option value="PRIOR_MINUS_CURRENT" ${pm === "PRIOR_MINUS_CURRENT" ? "selected" : ""}>Prior &minus; Cur</option>
+                <option value="PRIOR_ONLY" ${pm === "PRIOR_ONLY" ? "selected" : ""}>Prior Only</option>
+            </select>
+        `;
+    };
+
     if (stype === "BS") {
         const opts = (cfsWorkspace.bsItems || []).map(b =>
             `<option value="${escapeHtml(b.tag)}" ${obj.statement_tag === b.tag ? "selected" : ""}>${escapeHtml(b.title)}${isTemplatePreview ? (b.is_total ? " [Total]" : "") : ` (${formatNum(b.value)})`}</option>`
         ).join("");
         return `
-            <select ${disAttr} onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'statement_tag', this.value)"
-                class="w-full h-7 px-2 rounded border border-slate-300 bg-white text-[11px] text-kpmg-navy focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
-                <option value="">-- Select Balance Sheet Line --</option>
-                ${opts}
-            </select>
+            <div class="flex items-center gap-1.5 w-full">
+                <select ${disAttr} onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'statement_tag', this.value)"
+                    class="flex-1 min-w-0 h-7 px-2 rounded border border-slate-300 bg-white text-[11px] text-kpmg-navy focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
+                    <option value="">-- Select Balance Sheet Line --</option>
+                    ${opts}
+                </select>
+                ${_renderPeriodModeSelect()}
+            </div>
         `;
     }
 
@@ -11143,12 +11249,37 @@ function _cfsBuildMappingControlsHtml(obj, targetKind, isLocked) {
             `<option value="${escapeHtml(p.tag)}" ${obj.statement_tag === p.tag ? "selected" : ""}>${escapeHtml(p.title)}${isTemplatePreview ? (p.is_total ? " [Total]" : "") : ` (${formatNum(p.value)})`}</option>`
         ).join("");
         return `
-            <select ${disAttr} onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'statement_tag', this.value)"
-                class="w-full h-7 px-2 rounded border border-slate-300 bg-white text-[11px] text-kpmg-navy focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
-                <option value="">-- Select P&amp;L Line --</option>
-                ${opts}
-            </select>
+            <div class="flex items-center gap-1.5 w-full">
+                <select ${disAttr} onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'statement_tag', this.value)"
+                    class="flex-1 min-w-0 h-7 px-2 rounded border border-slate-300 bg-white text-[11px] text-kpmg-navy focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
+                    <option value="">-- Select P&amp;L Line --</option>
+                    ${opts}
+                </select>
+                ${_renderPeriodModeSelect()}
+            </div>
         `;
+    }
+
+    if (stype === "PERIOD_FORMULA") {
+        const pf = (obj.period_formula || "").trim();
+        const chip = pf
+            ? `<span class="flex-1 min-w-0 px-2 py-1 rounded bg-blue-50/70 border border-blue-200 font-mono text-[10px] text-kpmg-navy truncate" title="${escapeHtml(pf)}">${escapeHtml(pf)}</span>`
+            : `<span class="flex-1 min-w-0 text-[11px] text-slate-400 italic truncate">No cross-period formula built yet</span>`;
+        return `
+            <div class="flex items-center gap-1.5 w-full">
+                ${chip}
+                <button type="button" ${disAttr} onclick="openCfsPeriodFormulaModal('${targetKind}', '${escapeHtml(idKey)}')"
+                    class="h-7 px-2.5 rounded border border-slate-300 bg-white hover:bg-blue-50 hover:border-kpmg-blue text-kpmg-blue text-[11px] font-semibold inline-flex items-center space-x-1 transition cursor-pointer shrink-0 btn-tactile disabled:opacity-50">
+                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 7h6m0 10v-3m-3 3h.01M9 17h.01M9 14h.01M12 14h.01M15 11h.01M12 11h.01M9 11h.01M7 21h10a2 2 0 002-2V5a2 2 0 00-2-2H7a2 2 0 00-2 2v14a2 2 0 002 2z"/></svg>
+                    <span>${pf ? "Edit Formula" : "Build Formula"}</span>
+                </button>
+            </div>
+        `;
+    }
+
+    if (stype === "PRIOR_CLOSING_CASH") {
+        const pName = cfsWorkspace.state?.prior_run_period || cfsWorkspace.state?.prior_run_name;
+        return `<span class="text-[11px] text-[#0D9488] font-medium">${pName ? `Auto-linked to Closing Cash of ${escapeHtml(pName)}` : "Select a Prior Baseline Run above to pull Closing Cash"}</span>`;
     }
 
     if (stype === "NON_TB") {
@@ -11273,6 +11404,47 @@ function _cfsBuildMappingControlsHtml(obj, targetKind, isLocked) {
     return `<span class="text-[11px] text-slate-500 italic">Direct numeric input in ${escapeHtml(activeDenominationLabel || "active scale")}</span>`;
 }
 
+function _buildCfsPriorBaselineBarHtml() {
+    if (cfsWorkspace.contextMode === "COMPANY_PROFILE") {
+        return "";
+    }
+    const cfs = cfsWorkspace.state || {};
+    const selPriorId = cfs.prior_run_id || "";
+    const allRuns = cfsWorkspace.baselineRuns || [];
+    const showAll = Boolean(cfsWorkspace.includeNonSealedBaselines);
+    const filteredRuns = allRuns.filter(r => r.is_audit_locked || showAll || r.run_id === selPriorId);
+    const disAttr = cfsWorkspace.isFinalized ? "disabled" : "";
+
+    const optsHtml = filteredRuns.map(r => {
+        const tag = r.is_audit_locked ? "[Audit Sealed]" : (r.is_finalized ? "[Finalized]" : "[Completed]");
+        const lbl = `${tag} ${r.run_name || r.run_id} (${r.run_date || ""})`;
+        return `<option value="${escapeHtml(r.run_id)}" ${selPriorId === r.run_id ? "selected" : ""}>${escapeHtml(lbl)}</option>`;
+    }).join("");
+
+    const errBanner = (cashFlowData && cashFlowData.prior_run_error)
+        ? `<span class="text-[11px] text-rose-700 font-medium">${escapeHtml(cashFlowData.prior_run_error)}</span>`
+        : "";
+
+    return `
+        <div class="mb-2.5 px-3.5 py-2 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="flex flex-wrap items-center gap-2.5">
+                <label for="cfs-prior-baseline-select" class="text-[11px] font-bold text-kpmg-navy uppercase tracking-wide whitespace-nowrap">Prior Baseline Run:</label>
+                <select id="cfs-prior-baseline-select" ${disAttr} onchange="_onCfsPriorBaselineChange(this.value)"
+                    class="h-7 px-2.5 rounded border border-slate-300 bg-white text-[11px] font-semibold text-kpmg-navy min-w-[260px] max-w-[420px] focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
+                    <option value="">-- None (Current Period Only) --</option>
+                    ${optsHtml}
+                </select>
+                <label class="inline-flex items-center space-x-1.5 text-[11px] text-slate-600 cursor-pointer select-none">
+                    <input type="checkbox" ${showAll ? "checked" : ""} onchange="_onCfsBaselineScopeToggle(this.checked)"
+                        class="rounded border-slate-300 text-kpmg-blue focus:ring-kpmg-blue cursor-pointer">
+                    <span>Include non-sealed runs</span>
+                </label>
+            </div>
+            ${errBanner}
+        </div>
+    `;
+}
+
 function _paintStep7CashFlowTable(containerEl) {
     if (!containerEl) return;
     const cfs = cfsWorkspace.state || { items: [], opening_cash: {}, section_totals: {}, net_cash_flow: 0, closing_cash: 0, bs_cash_balance: 0, cash_variance: 0 };
@@ -11280,6 +11452,10 @@ function _paintStep7CashFlowTable(containerEl) {
     const isBlankPreview = Boolean(cfsWorkspace.isFormatPreview || cfsWorkspace.contextMode === "COMPANY_PROFILE");
     const disAttr = isLocked ? "disabled" : "";
     const items = cfs.items || [];
+    const showPeriodCols = Boolean(cfs.has_period_comparison || cfs.prior_run_id);
+    const totalColCount = showPeriodCols ? 7 : 5;
+    const priorLblShort = cfs.prior_run_period || "Prior";
+    const curLblShort = (appStatus && appStatus.current_period) || "Current";
 
     const sections = [
         { id: "CFO", title: "I. Cash Flow from Operating Activities", subtotalLabel: "Net Cash Flow from Operating Activities (A)" },
@@ -11305,28 +11481,48 @@ function _paintStep7CashFlowTable(containerEl) {
         }
         const idKey = targetKind === "OPENING" ? "OPENING" : obj.id;
         const st = obj.source_type || "BS";
-        const manualOpt = targetKind === "OPENING" ? `<option value="MANUAL" ${st === "MANUAL" ? "selected" : ""}>Manual Input</option>` : "";
+        const openingOpts = targetKind === "OPENING"
+            ? `<option value="PRIOR_CLOSING_CASH" ${st === "PRIOR_CLOSING_CASH" ? "selected" : ""}>Prior Closing Cash</option>
+               <option value="MANUAL" ${st === "MANUAL" ? "selected" : ""}>Manual Input</option>`
+            : "";
         return `
             <select ${disAttr} onchange="onCfsSourceTypeChange('${targetKind}', '${escapeHtml(idKey)}', this.value)"
                 class="w-full h-7 px-2 rounded border border-slate-300 bg-white text-[11px] font-semibold text-kpmg-navy focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
                 <option value="BS" ${st === "BS" ? "selected" : ""}>Balance Sheet</option>
                 <option value="PL" ${st === "PL" ? "selected" : ""}>Profit &amp; Loss</option>
+                <option value="PERIOD_FORMULA" ${st === "PERIOD_FORMULA" ? "selected" : ""}>Period Formula</option>
                 <option value="NON_TB" ${st === "NON_TB" ? "selected" : ""}>Non-TB</option>
                 <option value="SCHEDULE" ${st === "SCHEDULE" ? "selected" : ""}>Schedule</option>
-                ${manualOpt}
+                ${openingOpts}
             </select>
         `;
     };
 
+    const renderPriorCurrentCells = (obj, hasChildren) => {
+        if (!showPeriodCols) return "";
+        if (isBlankPreview) {
+            return `<td class="num-cell py-2 px-3 font-mono text-xs text-slate-400">&mdash;</td>
+                    <td class="num-cell py-2 px-3 font-mono text-xs text-slate-400">&mdash;</td>`;
+        }
+        const pAmt = obj.prior_amount !== null && obj.prior_amount !== undefined ? formatNum(Number(obj.prior_amount)) : "&mdash;";
+        const cAmt = obj.current_amount !== null && obj.current_amount !== undefined ? formatNum(Number(obj.current_amount)) : "&mdash;";
+        const weightCls = hasChildren ? "font-semibold text-slate-700" : "text-slate-600";
+        return `
+            <td class="num-cell py-2 px-3 font-mono text-xs ${weightCls} border-l border-slate-100">${pAmt}</td>
+            <td class="num-cell py-2 px-3 font-mono text-xs ${weightCls} border-l border-slate-100">${cAmt}</td>
+        `;
+    };
+
     const renderAmountCell = (obj, targetKind, hasChildren) => {
+        const refPairHtml = renderPriorCurrentCells(obj, hasChildren);
         if (targetKind === "OPENING" && (obj.source_type || "MANUAL") === "MANUAL") {
             if (isBlankPreview) {
-                return `
+                return refPairHtml + `
                     <td class="num-cell py-2 px-3 font-mono text-xs text-slate-400" title="Opening balance populates during consolidation runs">&mdash;</td>
                 `;
             }
             const rawVal = obj.manual_amount != null ? obj.manual_amount : 0;
-            return `
+            return refPairHtml + `
                 <td class="num-cell py-1.5 px-3">
                     <input id="cfs-opening-manual-input" type="number" step="any" ${disAttr}
                         value="${rawVal}"
@@ -11336,7 +11532,7 @@ function _paintStep7CashFlowTable(containerEl) {
             `;
         }
         if (isBlankPreview) {
-            return `
+            return refPairHtml + `
                 <td class="num-cell py-2 px-3 font-mono text-xs text-slate-400" title="Populates dynamically from run consolidated statements">&mdash;</td>
             `;
         }
@@ -11345,7 +11541,7 @@ function _paintStep7CashFlowTable(containerEl) {
             ? `<div class="text-[10px] text-rose-600 font-sans truncate max-w-[140px]" title="${escapeHtml(obj.resolution_error)}">${escapeHtml(obj.resolution_error)}</div>`
             : "";
         const valColor = amt < 0 ? "text-rose-700" : (hasChildren ? "text-kpmg-navy font-bold" : "text-slate-900 font-semibold");
-        return `
+        return refPairHtml + `
             <td class="num-cell py-2 px-3 font-mono text-xs ${valColor}">
                 <div>${formatNum(amt)}</div>
                 ${errHtml}
@@ -11437,13 +11633,20 @@ function _paintStep7CashFlowTable(containerEl) {
         const parents = parentsBySec[sec.id] || [];
         const secVal = Number((cfs.section_totals && cfs.section_totals[sec.id]) || 0);
 
+        const pSecVal = Number((cfs.prior_section_totals && cfs.prior_section_totals[sec.id]) || 0);
+        const cSecVal = Number((cfs.current_section_totals && cfs.current_section_totals[sec.id]) || 0);
+        const subRefCells = showPeriodCols
+            ? `<td class="num-cell py-2 px-3 text-xs font-mono text-slate-600">${isBlankPreview ? '&mdash;' : formatNum(pSecVal)}</td>
+               <td class="num-cell py-2 px-3 text-xs font-mono text-slate-600">${isBlankPreview ? '&mdash;' : formatNum(cSecVal)}</td>`
+            : "";
+
         bodyHtml += `
             <tr data-cfs-section-header="${sec.id}"
                 class="bg-slate-50 border-t border-b border-slate-200"
                 ondragover="cfsOnSectionDragOver(event, '${sec.id}')"
                 ondragleave="cfsOnSectionDragLeave(event)"
                 ondrop="cfsOnSectionDrop(event, '${sec.id}')">
-                <td colspan="5" class="py-2 px-3 border-l-4 border-kpmg-blue">
+                <td colspan="${totalColCount}" class="py-2 px-3 border-l-4 border-kpmg-blue">
                     <div class="flex items-center justify-between gap-3">
                         <span class="text-xs font-bold uppercase tracking-wider text-kpmg-navy">${escapeHtml(sec.title)}</span>
                         <button type="button" ${disAttr} onclick="addCfsLineItem('${sec.id}', null)"
@@ -11462,8 +11665,8 @@ function _paintStep7CashFlowTable(containerEl) {
                     ondragover="cfsOnSectionDragOver(event, '${sec.id}')"
                     ondragleave="cfsOnSectionDragLeave(event)"
                     ondrop="cfsOnSectionDrop(event, '${sec.id}')">
-                    <td colspan="5" class="py-3 px-6 text-xs text-slate-400">
-                        No cash flow lines in this section yet &mdash; click <strong class="text-kpmg-blue">+ Add Line</strong> above to link Balance Sheet, P&amp;L, Non-TB Excel, or Schedule items (or drag a line here).
+                    <td colspan="${totalColCount}" class="py-3 px-6 text-xs text-slate-400">
+                        No cash flow lines in this section yet &mdash; click <strong class="text-kpmg-blue">+ Add Line</strong> above to link Balance Sheet, P&amp;L, Period Formula, Non-TB Excel, or Schedule items (or drag a line here).
                     </td>
                 </tr>
             `;
@@ -11479,6 +11682,7 @@ function _paintStep7CashFlowTable(containerEl) {
         bodyHtml += `
             <tr class="bg-slate-100/80 font-bold border-t border-b border-slate-300">
                 <td colspan="4" class="py-2 px-3 text-xs text-kpmg-navy">${escapeHtml(sec.subtotalLabel)}</td>
+                ${subRefCells}
                 <td class="num-cell py-2 px-3 text-xs font-mono ${isBlankPreview ? 'text-slate-400 font-normal' : (secVal < 0 ? 'text-rose-700' : 'text-kpmg-navy')}">${isBlankPreview ? '&mdash;' : formatNum(secVal)}</td>
             </tr>
         `;
@@ -11503,9 +11707,23 @@ function _paintStep7CashFlowTable(containerEl) {
                    <span>BS Cash (Note 8): ${formatNum(bsCash)} &bull; Variance: ${formatNum(variance)}</span>
                </span>`);
 
+    const pNetCf = Number(cfs.prior_net_cash_flow || 0);
+    const cNetCf = Number(cfs.current_net_cash_flow || 0);
+    const pCloseCf = Number(cfs.prior_closing_cash || 0);
+    const cCloseCf = Number(cfs.current_closing_cash || 0);
+    const netRefCells = showPeriodCols
+        ? `<td class="num-cell py-2.5 px-3 text-xs font-mono text-slate-600">${isBlankPreview ? '&mdash;' : formatNum(pNetCf)}</td>
+           <td class="num-cell py-2.5 px-3 text-xs font-mono text-slate-600">${isBlankPreview ? '&mdash;' : formatNum(cNetCf)}</td>`
+        : "";
+    const closeRefCells = showPeriodCols
+        ? `<td class="num-cell py-2.5 px-3 text-xs font-mono text-slate-600">${isBlankPreview ? '&mdash;' : formatNum(pCloseCf)}</td>
+           <td class="num-cell py-2.5 px-3 text-xs font-mono text-slate-600">${isBlankPreview ? '&mdash;' : formatNum(cCloseCf)}</td>`
+        : "";
+
     bodyHtml += `
         <tr class="bg-blue-50/40 font-bold border-t-2 border-slate-300 border-b border-slate-200">
             <td colspan="4" class="py-2.5 px-3 text-xs text-kpmg-navy">Net Increase / (Decrease) in Cash &amp; Cash Equivalents (A + B + C)</td>
+            ${netRefCells}
             <td class="num-cell py-2.5 px-3 text-xs font-mono ${isBlankPreview ? 'text-slate-400 font-normal' : (netCf < 0 ? 'text-rose-700' : 'text-kpmg-blue')}">${isBlankPreview ? '&mdash;' : formatNum(netCf)}</td>
         </tr>
         <tr class="bg-white border-b border-slate-200">
@@ -11534,21 +11752,35 @@ function _paintStep7CashFlowTable(containerEl) {
                     ${reconBadgeHtml}
                 </div>
             </td>
+            ${closeRefCells}
             <td class="num-cell py-2.5 px-3 text-xs font-mono ${isBlankPreview ? 'text-slate-400 font-normal' : (closing < 0 ? 'text-rose-700' : 'text-kpmg-navy')}">${isBlankPreview ? '&mdash;' : formatNum(closing)}</td>
         </tr>
     `;
 
+    const periodHdrCols = showPeriodCols
+        ? `<th class="num-cell px-3 py-2 text-xs font-bold text-slate-700 bg-slate-100 border-r border-slate-200 min-w-[125px]">
+               <div>Prior</div>
+               <div class="text-[10px] font-normal text-slate-500">${escapeHtml(priorLblShort)}</div>
+           </th>
+           <th class="num-cell px-3 py-2 text-xs font-bold text-slate-700 bg-slate-100 border-r border-slate-200 min-w-[125px]">
+               <div>Current</div>
+               <div class="text-[10px] font-normal text-slate-500">${escapeHtml(curLblShort)}</div>
+           </th>`
+        : "";
+
     containerEl.innerHTML = `
-        <div class="overflow-x-auto min-h-[320px] max-h-[calc(100vh-265px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
+        ${_buildCfsPriorBaselineBarHtml()}
+        <div class="overflow-x-auto min-h-[320px] max-h-[calc(100vh-285px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
             <table class="fin-table">
                 <thead class="bg-slate-100 shadow-xs">
                     <tr>
                         <th class="col-pinned-line-item text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200" style="position: sticky; left: 0px; top: 0px; width: 310px; min-width: 310px; max-width: 310px; z-index: 55;">Line Item</th>
                         <th class="text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200 w-[130px] min-w-[130px]">Source</th>
-                        <th class="text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200 min-w-[300px]">Reference / Mapping</th>
+                        <th class="text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200 min-w-[340px]">Reference / Mapping</th>
                         <th class="text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200 w-[180px] min-w-[160px]">Remarks</th>
+                        ${periodHdrCols}
                         <th class="num-cell px-3 py-2 bg-slate-900 text-[#ACEAFF] font-bold min-w-[140px]">
-                            <div>Amount</div>
+                            <div>${showPeriodCols ? "Cash Flow" : "Amount"}</div>
                             ${getDenominationHeaderSuffix()}
                         </th>
                     </tr>
@@ -11581,6 +11813,10 @@ function addCfsLineItem(section, parentId = null) {
         cell_formula: null,
         source_denomination: cfsWorkspace.runDenomination || "units",
         manual_amount: null,
+        period_comparison: "CURRENT",
+        period_formula: null,
+        prior_amount: null,
+        current_amount: null,
         raw_extracted_amount: null,
         resolved_amount: 0.0,
         has_children: false,
@@ -12651,4 +12887,374 @@ function closeCompanyStatementFormatsModal() {
         const sc = document.getElementById("step-content");
         if (sc) renderStep7(sc);
     }
+}
+
+
+// ============================================================================
+// AUDIT LOCK SEAL, PERSISTENT RUN COMMENTS & PERIOD-OVER-PERIOD CASH FLOW UI
+// ============================================================================
+
+let activeAuditLockRunId = null;
+let activeCommentsRunId = null;
+
+function openAuditLockModal(runId, runName) {
+    const modal = document.getElementById("modal-audit-lock");
+    if (!modal || !runId) return;
+    activeAuditLockRunId = runId;
+    const lbl = document.getElementById("audit-lock-run-label");
+    const aud = document.getElementById("audit-lock-auditor-input");
+    const cmt = document.getElementById("audit-lock-comment-input");
+    const err = document.getElementById("audit-lock-error");
+    if (lbl) lbl.textContent = runName || runId;
+    if (aud) aud.value = "";
+    if (cmt) cmt.value = "";
+    if (err) err.classList.add("hidden");
+    modal.classList.remove("hidden");
+    setTimeout(() => { if (aud) aud.focus(); }, 60);
+}
+
+function closeAuditLockModal() {
+    const modal = document.getElementById("modal-audit-lock");
+    if (modal) modal.classList.add("hidden");
+    activeAuditLockRunId = null;
+}
+
+async function submitAuditLockRun() {
+    if (!activeAuditLockRunId) return;
+    const aud = (document.getElementById("audit-lock-auditor-input")?.value || "").trim();
+    const cmt = (document.getElementById("audit-lock-comment-input")?.value || "").trim();
+    const errEl = document.getElementById("audit-lock-error");
+    const btn = document.getElementById("btn-confirm-audit-lock");
+    if (!aud || !cmt) {
+        if (errEl) {
+            errEl.textContent = "Please enter both an Auditor / Sign-Off name and a short Sign-Off Note.";
+            errEl.classList.remove("hidden");
+        }
+        return;
+    }
+    if (errEl) errEl.classList.add("hidden");
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch(`/api/runs/${encodeURIComponent(activeAuditLockRunId)}/audit-lock`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ auditor_name: aud, comment: cmt }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.detail || "Audit Lock failed.");
+        const sealedId = activeAuditLockRunId;
+        closeAuditLockModal();
+        showToast("Audit Sealed", "Run permanently Audit-Locked as an official period baseline.", "success");
+        await fetchStatus();
+        if (activeStep === 7 && appStatus && appStatus.active_run_id === sealedId) {
+            const sc = document.getElementById("step-content");
+            if (sc) renderStep7(sc);
+            renderStepperState();
+        }
+        if (typeof fetchAndRenderAuditRuns === "function") {
+            fetchAndRenderAuditRuns();
+        }
+    } catch (err) {
+        if (errEl) {
+            errEl.textContent = err.message || String(err);
+            errEl.classList.remove("hidden");
+        }
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function openRunCommentsDrawer(runId) {
+    if (!runId) return;
+    activeCommentsRunId = runId;
+    const drawer = document.getElementById("run-comments-drawer");
+    const listEl = document.getElementById("run-comments-list");
+    if (!drawer || !listEl) return;
+    drawer.classList.remove("translate-x-full");
+    listEl.innerHTML = `<div class="text-xs text-slate-500 p-4 text-center">Loading comments...</div>`;
+    try {
+        const res = await fetch(`/api/runs/${encodeURIComponent(runId)}/comments`);
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.detail || "Unable to load comments.");
+        _renderRunCommentsDrawerPayload(data);
+    } catch (err) {
+        listEl.innerHTML = `<div class="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">${escapeHtml(err.message || String(err))}</div>`;
+    }
+}
+
+function closeRunCommentsDrawer() {
+    const drawer = document.getElementById("run-comments-drawer");
+    if (drawer) drawer.classList.add("translate-x-full");
+    activeCommentsRunId = null;
+}
+
+function _renderRunCommentsDrawerPayload(data) {
+    const subEl = document.getElementById("run-comments-subtitle");
+    const sealEl = document.getElementById("run-comments-seal-banner");
+    const listEl = document.getElementById("run-comments-list");
+    if (subEl) subEl.textContent = `${data.run_name || data.run_id} (${data.run_date || ""})`;
+    if (sealEl) {
+        if (data.is_audit_locked) {
+            sealEl.classList.remove("hidden");
+            sealEl.innerHTML = `<strong>Audit Sealed</strong> by ${escapeHtml(data.audit_locked_by || "Auditor")} on ${escapeHtml(data.audit_locked_at || "")}`;
+        } else {
+            sealEl.classList.add("hidden");
+        }
+    }
+    if (!listEl) return;
+    const cmts = data.comments || [];
+    if (cmts.length === 0) {
+        listEl.innerHTML = `<div class="p-8 text-center text-xs text-slate-400 bg-white rounded-xl border border-dashed border-slate-200">No review comments recorded yet. Add an audit note below anytime.</div>`;
+        return;
+    }
+    listEl.innerHTML = cmts.slice().reverse().map(c => {
+        const ctxLbl = c.context === "AUDIT_LOCK" ? "Audit Seal" : (c.context === "CASH_FLOW" ? "Cash Flow" : "Audit Review");
+        const ctxCls = c.context === "AUDIT_LOCK"
+            ? "bg-teal-50 text-[#0D9488] border-teal-200"
+            : "bg-blue-50 text-kpmg-blue border-blue-200";
+        return `
+            <div class="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-xs font-bold text-kpmg-navy">${escapeHtml(c.author || "Reviewer")}</span>
+                    <span class="px-2 py-0.5 rounded border text-[10px] font-semibold ${ctxCls}">${escapeHtml(ctxLbl)}</span>
+                </div>
+                <p class="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed">${escapeHtml(c.message || "")}</p>
+                <div class="text-[10px] font-mono text-slate-400">${escapeHtml(c.created_at || "")}</div>
+            </div>
+        `;
+    }).join("");
+}
+
+async function submitRunComment() {
+    if (!activeCommentsRunId) return;
+    const msgInput = document.getElementById("run-comment-message");
+    const authorInput = document.getElementById("run-comment-author");
+    const ctxSel = document.getElementById("run-comment-context");
+    const btn = document.getElementById("btn-post-run-comment");
+    const msg = (msgInput?.value || "").trim();
+    if (!msg) return;
+    const author = (authorInput?.value || "").trim() || "Auditor";
+    const ctx = (ctxSel?.value || "AUDIT");
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch(`/api/runs/${encodeURIComponent(activeCommentsRunId)}/comments`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ author, message: msg, context: ctx }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.detail || "Failed to post comment.");
+        if (msgInput) msgInput.value = "";
+        await openRunCommentsDrawer(activeCommentsRunId);
+        await fetchStatus();
+        if (activeStep === 7 && appStatus && appStatus.active_run_id === activeCommentsRunId) {
+            const cBtn = document.getElementById("btn-step7-comments");
+            const cSpan = cBtn ? cBtn.querySelector("span") : null;
+            if (cSpan) cSpan.textContent = `Comments (${data.comment_count || 0})`;
+        }
+        if (typeof fetchAndRenderAuditRuns === "function") {
+            fetchAndRenderAuditRuns();
+        }
+    } catch (err) {
+        showToast("Comment Failed", err.message || String(err), "error");
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+function _onCfsPriorBaselineChange(priorRunId) {
+    if (!cfsWorkspace.state || cfsWorkspace.isFinalized) return;
+    cfsWorkspace.state.prior_run_id = priorRunId || null;
+    _paintStep7CashFlowTable(document.getElementById(cfsWorkspace.containerId || "step7-cfs-container"));
+    _scheduleCfsSave(true);
+}
+
+function _onCfsBaselineScopeToggle(checked) {
+    cfsWorkspace.includeNonSealedBaselines = Boolean(checked);
+    _paintStep7CashFlowTable(document.getElementById(cfsWorkspace.containerId || "step7-cfs-container"));
+}
+
+// --- Multi-Period Cross-Statement Formula Builder Modal ---
+let cfsPeriodFormulaState = {
+    targetKind: "ITEM",
+    itemId: null,
+    formula: "",
+    evalTimer: null,
+    lastSingleInsert: false,
+};
+
+function openCfsPeriodFormulaModal(targetKind, idKey) {
+    const modal = document.getElementById("modal-cfs-period-formula");
+    const obj = _getCfsTargetObj(targetKind, idKey);
+    if (!modal || !obj) return;
+
+    cfsPeriodFormulaState.targetKind = targetKind;
+    cfsPeriodFormulaState.itemId = idKey;
+    cfsPeriodFormulaState.formula = obj.period_formula || "";
+    cfsPeriodFormulaState.lastSingleInsert = false;
+
+    const titleEl = document.getElementById("cfs-pf-line-title");
+    const fInput = document.getElementById("cfs-pf-formula-input");
+    const priorHdr = document.getElementById("cfs-pf-prior-hdr");
+    const searchCur = document.getElementById("cfs-pf-search-cur");
+    const searchPrev = document.getElementById("cfs-pf-search-prev");
+    if (titleEl) titleEl.textContent = targetKind === "OPENING" ? "Opening Cash — Cross-Period Formula" : (obj.title || "Line Item — Cross-Period Formula");
+    if (fInput) fInput.value = cfsPeriodFormulaState.formula;
+    if (searchCur) searchCur.value = "";
+    if (searchPrev) searchPrev.value = "";
+    if (priorHdr) {
+        const pName = cfsWorkspace.state?.prior_run_period || cfsWorkspace.state?.prior_run_name;
+        priorHdr.textContent = pName ? `Prior Baseline (${pName})` : "Prior Baseline (Select above first)";
+    }
+
+    modal.classList.remove("hidden");
+    renderCfsPeriodFormulaLists();
+    _evaluateCfsPeriodFormulaNow();
+}
+
+function closeCfsPeriodFormulaModal() {
+    const modal = document.getElementById("modal-cfs-period-formula");
+    if (modal) modal.classList.add("hidden");
+}
+
+function renderCfsPeriodFormulaLists() {
+    const curEl = document.getElementById("cfs-pf-list-cur");
+    const prevEl = document.getElementById("cfs-pf-list-prev");
+    const qCur = (document.getElementById("cfs-pf-search-cur")?.value || "").trim().toLowerCase();
+    const qPrev = (document.getElementById("cfs-pf-search-prev")?.value || "").trim().toLowerCase();
+    const isPrevBlank = Boolean(cfsWorkspace.isFormatPreview || cfsWorkspace.contextMode === "COMPANY_PROFILE");
+
+    const buildButtons = (scope, bsPool, plPool, q, showZeroAsDash) => {
+        const rows = [];
+        const appendPool = (stmtKind, label, pool) => {
+            const matched = (pool || []).filter(x => !q || String(x.title || "").toLowerCase().includes(q) || String(x.tag || "").toLowerCase().includes(q));
+            if (!matched.length) return;
+            rows.push(`<div class="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1 pt-1.5">${label}</div>`);
+            matched.forEach(item => {
+                const valTxt = showZeroAsDash ? "&mdash;" : formatNum(Number(item.value || 0));
+                rows.push(`
+                    <button type="button" onclick="insertCfsPfLineRef('${scope}', '${stmtKind}', '${escapeHtml(item.tag)}')"
+                        class="w-full text-left px-2.5 py-1.5 rounded-lg border border-slate-200 hover:border-kpmg-blue hover:bg-blue-50/50 transition flex items-center justify-between gap-2 cursor-pointer">
+                        <span class="text-[11px] ${item.is_total ? 'font-bold text-kpmg-navy' : 'font-medium text-slate-700'} truncate">${escapeHtml(item.title)}</span>
+                        <span class="font-mono text-[10px] text-slate-500 shrink-0">${valTxt}</span>
+                    </button>
+                `);
+            });
+        };
+        appendPool("BS", "Balance Sheet", bsPool);
+        appendPool("PL", "Profit &amp; Loss", plPool);
+        if (!rows.length) {
+            return `<div class="p-6 text-center text-xs text-slate-400">${scope === "PREV" && !cfsWorkspace.state?.prior_run_id ? "Select a Prior Baseline Run in the Cash Flow toolbar (or pick from Current lines and assign Prior later)." : "No matching lines."}</div>`;
+        }
+        return rows.join("");
+    };
+
+    if (curEl) {
+        curEl.innerHTML = buildButtons("CUR", cfsWorkspace.bsItems, cfsWorkspace.plItems, qCur, isPrevBlank);
+    }
+    if (prevEl) {
+        const prevBs = (cfsWorkspace.priorBsItems && cfsWorkspace.priorBsItems.length) ? cfsWorkspace.priorBsItems : cfsWorkspace.bsItems;
+        const prevPl = (cfsWorkspace.priorPlItems && cfsWorkspace.priorPlItems.length) ? cfsWorkspace.priorPlItems : cfsWorkspace.plItems;
+        const noPrevSelected = !cfsWorkspace.state?.prior_run_id;
+        prevEl.innerHTML = buildButtons("PREV", prevBs, prevPl, qPrev, noPrevSelected);
+    }
+}
+
+function insertCfsPfLineRef(scope, stmtKind, tag) {
+    const token = `${scope}[${stmtKind}:${tag}]`;
+    const input = document.getElementById("cfs-pf-formula-input");
+    if (!input) return;
+    const cur = (input.value || "").trim();
+    if (!cur) {
+        input.value = `=${token}`;
+        cfsPeriodFormulaState.lastSingleInsert = true;
+    } else {
+        const pos = typeof input.selectionStart === "number" ? input.selectionStart : input.value.length;
+        const end = typeof input.selectionEnd === "number" ? input.selectionEnd : pos;
+        const left = input.value.slice(0, pos);
+        const right = input.value.slice(end);
+        const needsOp = left.trim() !== "" && !/[+\-*/(,=]\s*$/.test(left);
+        input.value = left + (needsOp ? ` - ${token}` : token) + right;
+        cfsPeriodFormulaState.lastSingleInsert = false;
+    }
+    cfsPeriodFormulaState.formula = input.value;
+    _evaluateCfsPeriodFormulaNow();
+}
+
+function insertCfsPfToken(tok) {
+    const input = document.getElementById("cfs-pf-formula-input");
+    if (!input) return;
+    if (!input.value.trim()) input.value = "=";
+    else if (!input.value.trim().startsWith("=")) input.value = "=" + input.value.trim();
+    const pos = typeof input.selectionStart === "number" ? input.selectionStart : input.value.length;
+    const end = typeof input.selectionEnd === "number" ? input.selectionEnd : pos;
+    input.value = input.value.slice(0, pos) + tok + input.value.slice(end);
+    input.focus();
+    cfsPeriodFormulaState.formula = input.value;
+    _evaluateCfsPeriodFormulaNow();
+}
+
+function clearCfsPfInput() {
+    const input = document.getElementById("cfs-pf-formula-input");
+    if (input) input.value = "";
+    cfsPeriodFormulaState.formula = "";
+    _evaluateCfsPeriodFormulaNow();
+}
+
+function onCfsPeriodFormulaInput(val) {
+    cfsPeriodFormulaState.formula = val;
+    if (cfsPeriodFormulaState.evalTimer) clearTimeout(cfsPeriodFormulaState.evalTimer);
+    cfsPeriodFormulaState.evalTimer = setTimeout(() => _evaluateCfsPeriodFormulaNow(), 150);
+}
+
+async function _evaluateCfsPeriodFormulaNow() {
+    const errEl = document.getElementById("cfs-pf-error");
+    const valEl = document.getElementById("cfs-pf-preview-val");
+    const expr = (cfsPeriodFormulaState.formula || "").trim();
+    if (!expr) {
+        if (errEl) errEl.classList.add("hidden");
+        if (valEl) valEl.innerHTML = "&mdash;";
+        return;
+    }
+    if (cfsWorkspace.contextMode === "COMPANY_PROFILE") {
+        if (errEl) errEl.classList.add("hidden");
+        if (valEl) valEl.textContent = "Ready (Format Rule)";
+        return;
+    }
+    try {
+        const res = await fetch("/api/step7/cash-flow/evaluate-period-formula", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                prior_run_id: cfsWorkspace.state?.prior_run_id || null,
+                formula: expr,
+            }),
+        });
+        const data = await res.json();
+        if (!data.success) {
+            if (errEl) {
+                errEl.textContent = data.error || "Invalid period formula.";
+                errEl.classList.remove("hidden");
+            }
+            if (valEl) valEl.textContent = data.is_preview ? "Preview Mode" : "Err";
+            return;
+        }
+        if (errEl) errEl.classList.add("hidden");
+        if (valEl) valEl.textContent = formatRawAbsolute(data.display_value);
+    } catch (err) {
+        if (errEl) {
+            errEl.textContent = String(err);
+            errEl.classList.remove("hidden");
+        }
+    }
+}
+
+function applyCfsPeriodFormulaModal() {
+    const obj = _getCfsTargetObj(cfsPeriodFormulaState.targetKind, cfsPeriodFormulaState.itemId);
+    if (!obj) return;
+    obj.source_type = "PERIOD_FORMULA";
+    obj.period_formula = (cfsPeriodFormulaState.formula || "").trim();
+    closeCfsPeriodFormulaModal();
+    _paintStep7CashFlowTable(document.getElementById(cfsWorkspace.containerId || "step7-cfs-container"));
+    _scheduleCfsSave(true);
 }

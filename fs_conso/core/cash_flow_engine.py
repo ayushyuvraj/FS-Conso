@@ -28,6 +28,7 @@ from fs_conso.core.note_ingestor import (
 )
 from fs_conso.models.cash_flow import (
     CashFlowAISuggestion,
+    CashFlowComparisonMode,
     CashFlowLineItem,
     CashFlowOpeningConfig,
     CashFlowStatementState,
@@ -253,15 +254,7 @@ def evaluate_workbook_expression(
         if err_holder:
             return None, err_holder[0]
 
-        if not re.match(r"^[0-9eE\.\+\-\*\/\(\)\s]+$", resolved):
-            return None, f"Invalid arithmetic syntax near '{sub_expr}'."
-        try:
-            tree = ast.parse(resolved, mode="eval")
-            return float(eval_ast(tree)), None
-        except ZeroDivisionError as exc:
-            return None, str(exc)
-        except Exception:
-            return None, f"Could not parse formula '{raw}'."
+        return _eval_numeric_ast(resolved, raw)
 
     def _eval_expr(sub_expr: str, cur_sheet: str) -> Tuple[Optional[float], Optional[str]]:
         working = sub_expr.strip()
@@ -292,24 +285,7 @@ def evaluate_workbook_expression(
                         return None, sub_err
                     if sub_v is not None:
                         vals.append(sub_v)
-            res = 0.0
-            if fn_name == "SUM":
-                res = sum(vals)
-            elif fn_name in ("AVERAGE", "AVG"):
-                res = (sum(vals) / len(vals)) if vals else 0.0
-            elif fn_name == "MIN":
-                res = min(vals) if vals else 0.0
-            elif fn_name == "MAX":
-                res = max(vals) if vals else 0.0
-            elif fn_name in ("COUNT", "COUNTA"):
-                res = float(len(vals))
-            elif fn_name == "ABS":
-                res = abs(vals[0]) if vals else 0.0
-            elif fn_name == "ROUND":
-                if len(vals) >= 2:
-                    res = round(vals[0], int(vals[1]))
-                elif vals:
-                    res = round(vals[0], 2)
+            res = _apply_allowed_agg_func(fn_name, vals)
             working = working[:m.start()] + f"({res})" + working[m.end():]
 
         return _eval_arithmetic(working, cur_sheet)
@@ -752,17 +728,206 @@ Return strictly valid JSON (no markdown fences):
         )
 
 
+def _eval_numeric_ast_node(node: ast.AST) -> float:
+    """Safely evaluates an AST restricted to numeric constants and arithmetic (+, -, *, /, unary +/-)."""
+    if isinstance(node, ast.Expression):
+        return _eval_numeric_ast_node(node.body)
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            return float(node.value)
+        raise ValueError("Unsupported literal")
+    if isinstance(node, ast.UnaryOp):
+        operand = _eval_numeric_ast_node(node.operand)
+        if isinstance(node.op, ast.USub):
+            return -operand
+        if isinstance(node.op, ast.UAdd):
+            return +operand
+        raise ValueError("Unsupported unary operator")
+    if isinstance(node, ast.BinOp):
+        left = _eval_numeric_ast_node(node.left)
+        right = _eval_numeric_ast_node(node.right)
+        if isinstance(node.op, ast.Add):
+            return left + right
+        if isinstance(node.op, ast.Sub):
+            return left - right
+        if isinstance(node.op, ast.Mult):
+            return left * right
+        if isinstance(node.op, ast.Div):
+            if abs(right) <= 1e-12:
+                raise ZeroDivisionError("Division by zero in formula.")
+            return left / right
+        raise ValueError("Unsupported binary operator")
+    raise ValueError("Unsupported expression syntax")
+
+
+def _eval_numeric_ast(resolved_expr: str, raw_for_err: str = "") -> Tuple[Optional[float], Optional[str]]:
+    """Parses and evaluates a pure arithmetic string after all cell/line references are substituted."""
+    if not re.match(r"^[0-9eE\.\+\-\*\/\(\)\s]+$", resolved_expr):
+        return None, f"Invalid arithmetic syntax near '{raw_for_err or resolved_expr}'."
+    try:
+        tree = ast.parse(resolved_expr, mode="eval")
+        return float(_eval_numeric_ast_node(tree)), None
+    except ZeroDivisionError as exc:
+        return None, str(exc)
+    except Exception:
+        return None, f"Could not parse formula '{raw_for_err or resolved_expr}'."
+
+
+def _apply_allowed_agg_func(fn_name: str, vals: List[float]) -> float:
+    """Evaluates whitelisted Excel scalar/aggregation functions cleanly."""
+    if fn_name == "SUM":
+        return sum(vals)
+    if fn_name in ("AVERAGE", "AVG"):
+        return (sum(vals) / len(vals)) if vals else 0.0
+    if fn_name == "MIN":
+        return min(vals) if vals else 0.0
+    if fn_name == "MAX":
+        return max(vals) if vals else 0.0
+    if fn_name in ("COUNT", "COUNTA"):
+        return float(len(vals))
+    if fn_name == "ABS":
+        return abs(vals[0]) if vals else 0.0
+    if fn_name == "ROUND":
+        if len(vals) >= 2:
+            return round(vals[0], int(vals[1]))
+        return round(vals[0], 2) if vals else 0.0
+    return 0.0
+
+
 def _lookup_statement_value(statement_data: Optional[Dict[str, Any]], tag: Optional[str]) -> Optional[float]:
     if not statement_data or not tag:
         return None
-    for row in (statement_data.get("rows") or []):
-        if row.get("tag") == tag:
-            vals = row.get("values") or {}
-            if "consolidated_net" in vals:
-                return float(vals["consolidated_net"])
-            if "Consolidated Net" in vals:
-                return float(vals["Consolidated Net"])
+    target = str(tag).strip()
+    target_lower = target.lower()
+    rows = statement_data.get("rows") or []
+
+    def _extract_val(row: Dict[str, Any]) -> Optional[float]:
+        vals = row.get("values") or {}
+        if "consolidated_net" in vals:
+            return float(vals["consolidated_net"])
+        if "Consolidated Net" in vals:
+            return float(vals["Consolidated Net"])
+        return None
+
+    for row in rows:
+        if row.get("tag") == target:
+            v = _extract_val(row)
+            if v is not None:
+                return v
+    for row in rows:
+        rtag = str(row.get("tag") or "").strip().lower()
+        rcoa_tag = str(row.get("coa_tag") or "").strip().lower()
+        rcoa_code = f"coa_{str(row.get('coa_code') or '').strip().lower()}" if row.get("coa_code") else ""
+        if target_lower and target_lower in (rtag, rcoa_tag, rcoa_code):
+            v = _extract_val(row)
+            if v is not None:
+                return v
+    norm_target = re.sub(r"\s+", " ", target_lower)
+    for row in rows:
+        rtitle = re.sub(r"\s+", " ", str(row.get("title") or "").strip().lower())
+        if rtitle and rtitle == norm_target and (not row.get("is_header") or row.get("is_total")):
+            v = _extract_val(row)
+            if v is not None:
+                return v
     return None
+
+
+_PERIOD_TOKEN_RE = re.compile(
+    r"\b(CUR|PREV)\s*\[\s*(BS|PL)\s*:\s*([^\]]+?)\s*\]",
+    re.IGNORECASE,
+)
+
+
+def is_safe_period_formula(expr: str) -> bool:
+    """Validates a cross-period arithmetic formula against formula injection and dangerous calls."""
+    if not isinstance(expr, str) or not expr.strip():
+        return False
+    stripped_refs = _PERIOD_TOKEN_RE.sub("0", expr.strip())
+    upper = stripped_refs.upper()
+    for bad in DANGEROUS_FORMULA_TOKENS:
+        if bad in upper:
+            return False
+    return True
+
+
+def evaluate_cross_period_formula(
+    expr: str,
+    cur_bs: Optional[Dict[str, Any]],
+    cur_pl: Optional[Dict[str, Any]],
+    prev_bs: Optional[Dict[str, Any]],
+    prev_pl: Optional[Dict[str, Any]],
+) -> Tuple[Optional[float], Optional[str]]:
+    """Evaluates cross-period formulas like `=(CUR[BS:TRADE_REC] - PREV[BS:TRADE_REC]) + CUR[PL:PAT]` in base units."""
+    raw = str(expr or "").strip()
+    if not raw:
+        return None, "Empty formula."
+    if not is_safe_period_formula(raw):
+        return None, "Formula contains unsupported or restricted tokens."
+
+    working = raw[1:].strip() if raw.startswith("=") else raw
+    if not working:
+        return None, "Empty formula."
+
+    # Guard against unclosed/malformed CUR[...] or PREV[...] tokens
+    err_holder: List[str] = []
+
+    def _subst_tokens(sub: str) -> Tuple[Optional[float], Optional[str]]:
+        def _repl(m: re.Match) -> str:
+            scope = m.group(1).upper()
+            stmt_kind = m.group(2).upper()
+            tag = m.group(3).strip().strip("'\"")
+            if scope == "PREV":
+                target_stmt = prev_bs if stmt_kind == "BS" else prev_pl
+                if target_stmt is None:
+                    err_holder.append("Select a Prior Baseline Run to resolve PREV[...] references.")
+                    return "0"
+                val = _lookup_statement_value(target_stmt, tag)
+                if val is None:
+                    err_holder.append(f"Prior {stmt_kind} line '{tag}' not found in baseline run.")
+                    return "0"
+                return f"({val})"
+            else:
+                target_stmt = cur_bs if stmt_kind == "BS" else cur_pl
+                if target_stmt is None:
+                    err_holder.append("Current run financial statements not yet computed.")
+                    return "0"
+                val = _lookup_statement_value(target_stmt, tag)
+                if val is None:
+                    err_holder.append(f"Current {stmt_kind} line '{tag}' not found.")
+                    return "0"
+                return f"({val})"
+
+        err_holder.clear()
+        resolved = _PERIOD_TOKEN_RE.sub(_repl, sub)
+        if err_holder:
+            return None, err_holder[0]
+        return _eval_numeric_ast(resolved, raw)
+
+    func_pattern = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\(([^()]*)\)")
+    for _ in range(30):
+        m = func_pattern.search(working)
+        if not m:
+            break
+        fn_name = m.group(1).upper()
+        if fn_name not in ALLOWED_EXCEL_FUNCS:
+            return None, f"Function '{fn_name}' is not supported."
+        args_raw = m.group(2)
+        vals: List[float] = []
+        for arg in args_raw.split(","):
+            a = arg.strip()
+            if not a:
+                continue
+            v, err = _subst_tokens(a)
+            if err or v is None:
+                return None, err or "Invalid function argument."
+            vals.append(v)
+        res = _apply_allowed_agg_func(fn_name, vals)
+        working = working[:m.start()] + f"({res})" + working[m.end():]
+
+    val, err = _subst_tokens(working)
+    if err or val is None:
+        return None, err or "Could not evaluate period formula."
+    return round(val, 2), None
 
 
 def _resolve_leaf_source(
@@ -779,61 +944,114 @@ def _resolve_leaf_source(
     workbooks: Dict[str, NonTBWorkbook],
     note_grids: Dict[str, List[List[DisclosureCell]]],
     run_denomination: str,
-) -> Tuple[Optional[float], float, Optional[str]]:
-    """Resolves a single Cash Flow leaf source into (raw_extracted_amount, base_units_amount, error)."""
+    period_comparison: CashFlowComparisonMode = "CURRENT",
+    period_formula: Optional[str] = None,
+    prev_bs_data: Optional[Dict[str, Any]] = None,
+    prev_pl_data: Optional[Dict[str, Any]] = None,
+    prev_cash_flow_state: Optional[CashFlowStatementState] = None,
+) -> Tuple[Optional[float], float, Optional[float], Optional[float], Optional[str]]:
+    """Resolves a single Cash Flow leaf source into (raw_amount, resolved_base, prior_base, current_base, error)."""
     run_denom = normalize_denomination(run_denomination)
     run_factor = get_denomination_factor(run_denom)
+    mode = (period_comparison or "CURRENT").upper()
+    is_preview = bs_data is None and pl_data is None
 
-    if source_type == "BS":
-        if not statement_tag:
-            return None, 0.0, None
-        val = _lookup_statement_value(bs_data, statement_tag)
-        if val is None:
-            return None, 0.0, f"Balance Sheet line '{statement_tag}' not found."
-        return val, round(val, 2), None
+    if source_type == "PRIOR_CLOSING_CASH":
+        if is_preview:
+            return None, 0.0, None, None, None
+        if prev_cash_flow_state is None and prev_bs_data is None:
+            return None, 0.0, None, None, "Select a Prior Baseline Run to pull Closing Cash."
+        if prev_cash_flow_state is not None and (prev_cash_flow_state.initialized or prev_cash_flow_state.items):
+            p_close = round(float(prev_cash_flow_state.closing_cash or 0.0), 2)
+            return p_close, p_close, p_close, None, None
+        p_bs_cash = _lookup_statement_value(prev_bs_data, "CASH")
+        if p_bs_cash is None:
+            return None, 0.0, None, None, "Prior run has no Closing Cash or Cash Balance (Note 8)."
+        p_val = round(float(p_bs_cash), 2)
+        return p_val, p_val, p_val, None, None
 
-    if source_type == "PL":
+    if source_type == "PERIOD_FORMULA":
+        if is_preview:
+            return None, 0.0, None, None, None
+        if not (period_formula or "").strip():
+            return None, 0.0, None, None, None
+        val, err = evaluate_cross_period_formula(
+            period_formula, bs_data, pl_data, prev_bs_data, prev_pl_data
+        )
+        if err or val is None:
+            return None, 0.0, None, None, err
+        return val, round(val, 2), None, None, None
+
+    if source_type in ("BS", "PL"):
         if not statement_tag:
-            return None, 0.0, None
-        val = _lookup_statement_value(pl_data, statement_tag)
-        if val is None:
-            return None, 0.0, f"P&L line '{statement_tag}' not found."
-        return val, round(val, 2), None
+            return None, 0.0, None, None, None
+        if is_preview:
+            return None, 0.0, None, None, None
+        cur_stmt = bs_data if source_type == "BS" else pl_data
+        prev_stmt = prev_bs_data if source_type == "BS" else prev_pl_data
+        stmt_lbl = "Balance Sheet" if source_type == "BS" else "P&L"
+
+        cur_val: Optional[float] = None
+        if mode != "PRIOR_ONLY":
+            cur_val = _lookup_statement_value(cur_stmt, statement_tag)
+            if cur_val is None:
+                return None, 0.0, None, None, f"{stmt_lbl} line '{statement_tag}' not found."
+            cur_val = round(cur_val, 2)
+
+        if mode == "CURRENT":
+            return cur_val, round(cur_val or 0.0, 2), None, cur_val, None
+
+        if prev_stmt is None:
+            return None, 0.0, None, cur_val, "Select a Prior Baseline Run for period comparison."
+        prev_val = _lookup_statement_value(prev_stmt, statement_tag)
+        if prev_val is None:
+            return None, 0.0, None, cur_val, f"Prior {stmt_lbl} line '{statement_tag}' not found in baseline run."
+        prev_val = round(prev_val, 2)
+
+        if mode == "PRIOR_ONLY":
+            return prev_val, prev_val, prev_val, cur_val, None
+        if mode == "CURRENT_MINUS_PRIOR":
+            delta = round((cur_val or 0.0) - prev_val, 2)
+            return delta, delta, prev_val, cur_val, None
+        if mode == "PRIOR_MINUS_CURRENT":
+            delta = round(prev_val - (cur_val or 0.0), 2)
+            return delta, delta, prev_val, cur_val, None
 
     if source_type == "NON_TB":
         if not non_tb_workbook_id:
-            return None, 0.0, None
+            return None, 0.0, None, None, None
         wb = workbooks.get(non_tb_workbook_id)
         if not wb:
-            return None, 0.0, "Uploaded Non-TB workbook not found."
+            return None, 0.0, None, None, "Uploaded Non-TB workbook not found."
         if not (cell_formula or "").strip():
-            return None, 0.0, None
+            return None, 0.0, None, None, None
         sheet_grids = {s: sh.rows for s, sh in wb.sheets.items()}
         raw_val, err = evaluate_workbook_expression(sheet_grids, cell_formula, default_sheet=non_tb_sheet)
         if err or raw_val is None:
-            return None, 0.0, err or "Unable to evaluate cell expression."
+            return None, 0.0, None, None, err or "Unable to evaluate cell expression."
         src_factor = get_denomination_factor(source_denomination or run_denom)
         base_val = round(raw_val * src_factor, 2)
-        return round(raw_val, 4), base_val, None
+        return round(raw_val, 4), base_val, None, base_val, None
 
     if source_type == "SCHEDULE":
         if not schedule_tag:
-            return None, 0.0, None
+            return None, 0.0, None, None, None
         rows = note_grids.get(schedule_tag)
         if not rows:
-            return None, 0.0, "No saved grid available for this Schedule."
+            return None, 0.0, None, None, "No saved grid available for this Schedule."
         if not (cell_formula or "").strip():
-            return None, 0.0, None
+            return None, 0.0, None, None, None
         raw_val, err = evaluate_workbook_expression({schedule_tag: rows}, cell_formula, default_sheet=schedule_tag)
         if err or raw_val is None:
-            return None, 0.0, err or "Unable to evaluate schedule formula."
+            return None, 0.0, None, None, err or "Unable to evaluate schedule formula."
         src_factor = get_denomination_factor(source_denomination or run_denom)
         base_val = round(raw_val * src_factor, 2)
-        return round(raw_val, 4), base_val, None
+        return round(raw_val, 4), base_val, None, base_val, None
 
     # MANUAL fallback (input is interpreted in the active Run Denomination)
     raw_m = float(manual_amount or 0.0)
-    return raw_m, round(raw_m * run_factor, 2), None
+    base_m = round(raw_m * run_factor, 2)
+    return raw_m, base_m, None, base_m, None
 
 
 def compute_cash_flow_statement(
@@ -843,8 +1061,11 @@ def compute_cash_flow_statement(
     workbooks: Dict[str, NonTBWorkbook],
     note_grids: Dict[str, List[List[DisclosureCell]]],
     run_denomination: str = "units",
+    prev_bs_data: Optional[Dict[str, Any]] = None,
+    prev_pl_data: Optional[Dict[str, Any]] = None,
+    prev_cash_flow_state: Optional[CashFlowStatementState] = None,
 ) -> CashFlowStatementState:
-    """Enforces 2-layer Parent/Child hierarchy, resolves all sources, and calculates section & closing totals."""
+    """Enforces 2-layer Parent/Child hierarchy, resolves current & prior-period sources, and calculates section & closing totals."""
     items = [item.model_copy(deep=True) for item in cf_state.items]
 
     # Identify valid Parent IDs per section (2-layer invariant)
@@ -854,25 +1075,26 @@ def compute_cash_flow_statement(
     for it in items:
         if it.parent_id:
             if it.parent_id in parent_ids_by_id:
-                # Child always inherits its Parent's section
                 it.section = parent_ids_by_id[it.parent_id].section
                 it.has_children = False
                 children_by_parent[it.parent_id].append(it)
             else:
-                # Orphan safety: promote to Parent
                 it.parent_id = None
                 parent_ids_by_id[it.id] = it
                 children_by_parent[it.id] = []
 
     # 1. Resolve all leaf rows (children and childless parents)
+    uses_period_feature = bool(cf_state.prior_run_id)
     for it in items:
+        if (it.period_comparison or "CURRENT") != "CURRENT" or it.source_type in ("PERIOD_FORMULA", "PRIOR_CLOSING_CASH"):
+            uses_period_feature = True
         is_parent_with_kids = (it.parent_id is None) and len(children_by_parent.get(it.id, [])) > 0
         if is_parent_with_kids:
             it.has_children = True
             it.resolution_error = None
             continue
         it.has_children = False
-        raw_val, base_val, err = _resolve_leaf_source(
+        raw_val, base_val, p_val, c_val, err = _resolve_leaf_source(
             source_type=it.source_type,
             statement_tag=it.statement_tag,
             non_tb_workbook_id=it.non_tb_workbook_id,
@@ -886,30 +1108,51 @@ def compute_cash_flow_statement(
             workbooks=workbooks,
             note_grids=note_grids,
             run_denomination=run_denomination,
+            period_comparison=it.period_comparison,
+            period_formula=it.period_formula,
+            prev_bs_data=prev_bs_data,
+            prev_pl_data=prev_pl_data,
+            prev_cash_flow_state=prev_cash_flow_state,
         )
         it.raw_extracted_amount = raw_val
         it.resolved_amount = base_val
+        it.prior_amount = p_val
+        it.current_amount = c_val
         it.resolution_error = err
 
-    # 2. Sum Children into Parents
+    # 2. Sum Children into Parents (including prior & current reference amounts)
     for pid, parent in parent_ids_by_id.items():
         kids = children_by_parent.get(pid, [])
         if kids:
             parent.has_children = True
             parent.resolved_amount = round(sum(k.resolved_amount for k in kids), 2)
             parent.raw_extracted_amount = parent.resolved_amount
+            p_kids = [k.prior_amount for k in kids if k.prior_amount is not None]
+            c_kids = [k.current_amount for k in kids if k.current_amount is not None]
+            parent.prior_amount = round(sum(p_kids), 2) if p_kids else None
+            parent.current_amount = round(sum(c_kids), 2) if c_kids else None
 
     # 3. Section totals (sum top-level Parents in each section)
     sec_totals: Dict[str, float] = {"CFO": 0.0, "CFI": 0.0, "CFF": 0.0}
+    prior_sec_totals: Dict[str, float] = {"CFO": 0.0, "CFI": 0.0, "CFF": 0.0}
+    cur_sec_totals: Dict[str, float] = {"CFO": 0.0, "CFI": 0.0, "CFF": 0.0}
     for it in items:
         if it.parent_id is None and it.section in sec_totals:
             sec_totals[it.section] = round(sec_totals[it.section] + it.resolved_amount, 2)
+            if it.prior_amount is not None:
+                prior_sec_totals[it.section] = round(prior_sec_totals[it.section] + it.prior_amount, 2)
+            if it.current_amount is not None:
+                cur_sec_totals[it.section] = round(cur_sec_totals[it.section] + it.current_amount, 2)
 
     net_cf = round(sec_totals["CFO"] + sec_totals["CFI"] + sec_totals["CFF"], 2)
+    prior_net_cf = round(prior_sec_totals["CFO"] + prior_sec_totals["CFI"] + prior_sec_totals["CFF"], 2)
+    cur_net_cf = round(cur_sec_totals["CFO"] + cur_sec_totals["CFI"] + cur_sec_totals["CFF"], 2)
 
     # 4. Opening Cash
     op = cf_state.opening_cash.model_copy(deep=True)
-    op_raw, op_base, op_err = _resolve_leaf_source(
+    if (op.period_comparison or "CURRENT") != "CURRENT" or op.source_type in ("PERIOD_FORMULA", "PRIOR_CLOSING_CASH"):
+        uses_period_feature = True
+    op_raw, op_base, op_p, op_c, op_err = _resolve_leaf_source(
         source_type=op.source_type,
         statement_tag=op.statement_tag,
         non_tb_workbook_id=op.non_tb_workbook_id,
@@ -923,12 +1166,21 @@ def compute_cash_flow_statement(
         workbooks=workbooks,
         note_grids=note_grids,
         run_denomination=run_denomination,
+        period_comparison=op.period_comparison,
+        period_formula=op.period_formula,
+        prev_bs_data=prev_bs_data,
+        prev_pl_data=prev_pl_data,
+        prev_cash_flow_state=prev_cash_flow_state,
     )
     op.raw_extracted_amount = op_raw
     op.resolved_amount = op_base
+    op.prior_amount = op_p
+    op.current_amount = op_c
     op.resolution_error = op_err
 
     closing_cash = round(net_cf + op.resolved_amount, 2)
+    prior_closing_cash = round(prior_net_cf + (op.prior_amount or 0.0), 2)
+    cur_closing_cash = round(cur_net_cf + (op.current_amount or 0.0), 2)
     bs_cash = round(_lookup_statement_value(bs_data, "CASH") or 0.0, 2)
     variance = round(closing_cash - bs_cash, 2)
 
@@ -940,6 +1192,17 @@ def compute_cash_flow_statement(
         closing_cash=closing_cash,
         bs_cash_balance=bs_cash,
         cash_variance=variance,
+        prior_run_id=cf_state.prior_run_id,
+        prior_run_name=cf_state.prior_run_name,
+        prior_run_period=cf_state.prior_run_period,
+        prior_run_locked=cf_state.prior_run_locked,
+        has_period_comparison=uses_period_feature,
+        prior_section_totals=prior_sec_totals,
+        prior_net_cash_flow=prior_net_cf,
+        prior_closing_cash=prior_closing_cash,
+        current_section_totals=cur_sec_totals,
+        current_net_cash_flow=cur_net_cf,
+        current_closing_cash=cur_closing_cash,
         initialized=cf_state.initialized,
         loaded_from_template=cf_state.loaded_from_template,
         updated_at=cf_state.updated_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),

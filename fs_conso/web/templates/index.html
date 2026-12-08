@@ -1261,6 +1261,169 @@
         </div>
     </div>
 
+    <!-- 6g. Official Audit Lock Sign-Off Modal -->
+    <div id="modal-audit-lock"
+        class="hidden fixed inset-0 z-[75] bg-slate-900/65 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="modal-dialog-card relative bg-white rounded-2xl shadow-2xl border border-kpmg-border max-w-lg w-full overflow-hidden flex flex-col">
+            <div class="px-6 py-3.5 glass-kpmg-drawer-header text-white flex items-center justify-between gap-3 flex-shrink-0">
+                <div class="flex items-center space-x-2.5">
+                    <div class="w-8 h-8 rounded-lg bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+                        <svg class="w-4 h-4 text-[#D4AF37]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                        </svg>
+                    </div>
+                    <div>
+                        <h3 class="font-bold text-sm text-white">Apply Official Audit Lock Seal</h3>
+                        <p id="audit-lock-run-label" class="text-[11px] font-mono text-blue-200/90 truncate"></p>
+                    </div>
+                </div>
+                <button type="button" onclick="closeAuditLockModal()" aria-label="Close Audit Lock Modal"
+                    class="w-7 h-7 rounded-lg hover:bg-white/15 text-white/80 hover:text-white flex items-center justify-center transition cursor-pointer">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+            <div class="p-6 space-y-4">
+                <div class="p-3 rounded-lg bg-amber-50/80 border border-amber-200 text-xs text-amber-900 space-y-1">
+                    <p class="font-semibold">Permanent Audit Baseline Lock</p>
+                    <p>This permanently freezes all trial balances, mappings, and financial statements so future runs can safely reference this run for period-over-period Cash Flow deltas. You can still post Review Comments anytime or branch a separate new draft revision later without altering this sealed run.</p>
+                </div>
+                <div>
+                    <label for="audit-lock-auditor-input" class="block text-xs font-semibold text-kpmg-navy mb-1">Auditor / Sign-Off Name <span class="text-rose-600">*</span></label>
+                    <input id="audit-lock-auditor-input" type="text" placeholder="e.g. Statutory Audit Partner / CFO Sign-off"
+                        class="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-kpmg-blue/30 focus:border-kpmg-blue">
+                </div>
+                <div>
+                    <label for="audit-lock-comment-input" class="block text-xs font-semibold text-kpmg-navy mb-1">Sign-Off Note / Audit Reference <span class="text-rose-600">*</span></label>
+                    <textarea id="audit-lock-comment-input" rows="3" placeholder="e.g. Signed off post statutory audit adjustments for FY25."
+                        class="w-full p-3 rounded-lg border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-kpmg-blue/30 focus:border-kpmg-blue resize-none"></textarea>
+                </div>
+                <div id="audit-lock-error" class="hidden p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700"></div>
+            </div>
+            <div class="px-6 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end space-x-2">
+                <button type="button" onclick="closeAuditLockModal()"
+                    class="h-8 px-4 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition cursor-pointer">Cancel</button>
+                <button type="button" id="btn-confirm-audit-lock" onclick="submitAuditLockRun()"
+                    class="h-8 px-4 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold transition shadow-xs btn-tactile cursor-pointer inline-flex items-center space-x-1.5">
+                    <svg class="w-3.5 h-3.5 text-[#D4AF37]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+                    <span>Seal &amp; Audit Lock</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 6h. Persistent Run Review Comments Drawer -->
+    <div id="run-comments-drawer"
+        class="fixed top-0 right-0 h-full w-full max-w-md bg-white shadow-2xl border-l border-kpmg-border z-[78] transform translate-x-full transition-transform duration-300 flex flex-col">
+        <div class="px-5 py-3.5 glass-kpmg-drawer-header text-white flex items-center justify-between gap-3 flex-shrink-0">
+            <div class="min-w-0">
+                <h3 class="font-bold text-sm text-white">Run Review &amp; Audit Comments</h3>
+                <p id="run-comments-subtitle" class="text-[11px] font-mono text-blue-200/90 truncate"></p>
+            </div>
+            <button type="button" onclick="closeRunCommentsDrawer()" aria-label="Close Comments Drawer"
+                class="w-7 h-7 rounded-lg hover:bg-white/15 text-white/80 hover:text-white flex items-center justify-center transition cursor-pointer">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+            </button>
+        </div>
+        <div id="run-comments-seal-banner" class="hidden px-5 py-2.5 bg-teal-50/90 border-b border-teal-200 text-xs text-teal-900 flex-shrink-0"></div>
+        <div id="run-comments-list" class="flex-1 overflow-y-auto p-5 space-y-3 bg-slate-50/60"></div>
+        <div class="p-4 bg-white border-t border-slate-200 space-y-2.5 flex-shrink-0">
+            <div class="flex items-center space-x-2">
+                <input id="run-comment-author" type="text" placeholder="Your Name / Role (e.g. Audit Reviewer)"
+                    class="flex-1 h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
+                <select id="run-comment-context" class="h-8 px-2 rounded-lg border border-slate-300 bg-white text-[11px] text-kpmg-navy focus:outline-none">
+                    <option value="AUDIT">General Audit</option>
+                    <option value="CASH_FLOW">Cash Flow</option>
+                </select>
+            </div>
+            <textarea id="run-comment-message" rows="2" placeholder="Add review comment or reconciliation note..."
+                class="w-full p-2.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-kpmg-blue resize-none"></textarea>
+            <div class="flex items-center justify-between">
+                <span class="text-[11px] text-slate-400">Append-only; never alters run numbers</span>
+                <button type="button" id="btn-post-run-comment" onclick="submitRunComment()"
+                    class="h-8 px-4 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold transition btn-tactile cursor-pointer">
+                    Post Comment
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 6i. Multi-Period Cash Flow Formula Builder Modal -->
+    <div id="modal-cfs-period-formula"
+        class="hidden fixed inset-0 z-[72] bg-slate-900/65 backdrop-blur-md flex items-center justify-center p-3 sm:p-5">
+        <div class="cfs-picker-card relative bg-white rounded-2xl border border-slate-200/90 w-full max-w-[1160px] h-[86vh] flex flex-col overflow-hidden">
+            <div class="px-6 py-3.5 glass-kpmg-drawer-header text-white flex items-center justify-between gap-4 flex-shrink-0">
+                <div class="min-w-0">
+                    <div class="flex items-center space-x-2">
+                        <span class="px-2 py-0.5 rounded bg-white/15 border border-white/25 font-mono text-[10px] font-bold text-[#ACEAFF]">CROSS-PERIOD FORMULA</span>
+                        <h3 id="cfs-pf-line-title" class="font-bold text-sm text-white truncate">Build Period-over-Period Formula</h3>
+                    </div>
+                    <p id="cfs-pf-subtitle" class="text-[11px] font-mono text-blue-200/90 truncate">Click any Balance Sheet or P&amp;L line from Current Run or Prior Baseline to insert</p>
+                </div>
+                <button type="button" onclick="closeCfsPeriodFormulaModal()" aria-label="Close Period Formula Builder"
+                    class="w-8 h-8 rounded-lg hover:bg-white/15 text-white/80 hover:text-white flex items-center justify-center transition cursor-pointer">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+
+            <!-- Formula Bar & Operator Keypad -->
+            <div class="px-6 py-3 bg-slate-50 border-b border-slate-200 space-y-2.5 flex-shrink-0">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-xs font-bold text-kpmg-navy font-mono">fx</span>
+                    <input id="cfs-pf-formula-input" type="text"
+                        oninput="onCfsPeriodFormulaInput(this.value)"
+                        placeholder="e.g. =(CUR[BS:TRADE_REC] - PREV[BS:TRADE_REC])"
+                        class="flex-1 min-w-[260px] h-9 px-3 rounded-lg border border-slate-300 bg-white font-mono text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-kpmg-blue/30 focus:border-kpmg-blue">
+                    <div class="flex items-center space-x-1">
+                        <button type="button" onclick="insertCfsPfToken(' + ')" class="w-8 h-8 rounded bg-white border border-slate-300 hover:border-kpmg-blue font-mono text-xs font-bold text-kpmg-navy cursor-pointer">+</button>
+                        <button type="button" onclick="insertCfsPfToken(' - ')" class="w-8 h-8 rounded bg-white border border-slate-300 hover:border-kpmg-blue font-mono text-xs font-bold text-kpmg-navy cursor-pointer">-</button>
+                        <button type="button" onclick="insertCfsPfToken(' * ')" class="w-8 h-8 rounded bg-white border border-slate-300 hover:border-kpmg-blue font-mono text-xs font-bold text-kpmg-navy cursor-pointer">*</button>
+                        <button type="button" onclick="insertCfsPfToken(' / ')" class="w-8 h-8 rounded bg-white border border-slate-300 hover:border-kpmg-blue font-mono text-xs font-bold text-kpmg-navy cursor-pointer">/</button>
+                        <button type="button" onclick="insertCfsPfToken('(')" class="w-8 h-8 rounded bg-white border border-slate-300 hover:border-kpmg-blue font-mono text-xs font-bold text-kpmg-navy cursor-pointer">(</button>
+                        <button type="button" onclick="insertCfsPfToken(')')" class="w-8 h-8 rounded bg-white border border-slate-300 hover:border-kpmg-blue font-mono text-xs font-bold text-kpmg-navy cursor-pointer">)</button>
+                        <button type="button" onclick="clearCfsPfInput()" class="px-2.5 h-8 rounded bg-white border border-slate-300 hover:border-rose-400 text-[11px] font-semibold text-slate-600 hover:text-rose-700 cursor-pointer">Clear</button>
+                    </div>
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div id="cfs-pf-error" class="hidden text-rose-700 font-medium"></div>
+                    <div class="ml-auto flex items-center space-x-2">
+                        <span class="text-slate-500">Evaluated Amount:</span>
+                        <span id="cfs-pf-preview-val" class="px-2.5 py-0.5 rounded bg-blue-50 border border-blue-200 font-mono font-bold text-kpmg-navy">&mdash;</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Dual Pickers: Current Run vs Prior Baseline -->
+            <div class="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-200 overflow-hidden">
+                <div class="flex flex-col min-h-0 bg-white">
+                    <div class="px-4 py-2.5 bg-slate-50/70 border-b border-slate-200 flex items-center justify-between gap-2 flex-shrink-0">
+                        <span class="text-xs font-bold text-kpmg-navy uppercase tracking-wider">This Run (Current)</span>
+                        <input id="cfs-pf-search-cur" type="text" oninput="renderCfsPeriodFormulaLists()" placeholder="Filter lines..."
+                            class="h-7 px-2.5 rounded border border-slate-300 bg-white text-[11px] w-44 focus:outline-none focus:border-kpmg-blue">
+                    </div>
+                    <div id="cfs-pf-list-cur" class="flex-1 overflow-y-auto p-3 space-y-1.5"></div>
+                </div>
+                <div class="flex flex-col min-h-0 bg-white">
+                    <div class="px-4 py-2.5 bg-slate-50/70 border-b border-slate-200 flex items-center justify-between gap-2 flex-shrink-0">
+                        <span id="cfs-pf-prior-hdr" class="text-xs font-bold text-[#0D9488] uppercase tracking-wider">Prior Baseline Run</span>
+                        <input id="cfs-pf-search-prev" type="text" oninput="renderCfsPeriodFormulaLists()" placeholder="Filter lines..."
+                            class="h-7 px-2.5 rounded border border-slate-300 bg-white text-[11px] w-44 focus:outline-none focus:border-kpmg-blue">
+                    </div>
+                    <div id="cfs-pf-list-prev" class="flex-1 overflow-y-auto p-3 space-y-1.5"></div>
+                </div>
+            </div>
+
+            <div class="px-6 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-3 flex-shrink-0 text-xs">
+                <span class="text-slate-500">Arithmetic uses normalized base currency units so runs prepared in different scales (Lakhs vs Crores) compare accurately.</span>
+                <div class="flex items-center space-x-2">
+                    <button type="button" onclick="closeCfsPeriodFormulaModal()"
+                        class="h-8 px-4 rounded-lg bg-white border border-slate-300 text-slate-700 font-semibold hover:bg-slate-100 transition cursor-pointer">Cancel</button>
+                    <button type="button" id="btn-cfs-pf-apply" onclick="applyCfsPeriodFormulaModal()"
+                        class="h-8 px-4 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white font-semibold transition shadow-xs btn-tactile cursor-pointer">Apply Formula</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- 7. Batch File Upload Modal (Supports 10-15+ Mixed Files) -->
     <div id="modal-batch-upload"
         class="hidden fixed inset-0 z-50 overflow-y-auto bg-slate-900/65 backdrop-blur-sm flex items-center justify-center p-4">

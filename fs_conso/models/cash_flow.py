@@ -7,7 +7,21 @@ from pydantic import BaseModel, Field
 from fs_conso.models.disclosure import DisclosureCell, MergedRange
 
 
-CashFlowSourceType = Literal["BS", "PL", "NON_TB", "SCHEDULE", "MANUAL"]
+CashFlowSourceType = Literal[
+    "BS",
+    "PL",
+    "NON_TB",
+    "SCHEDULE",
+    "MANUAL",
+    "PERIOD_FORMULA",
+    "PRIOR_CLOSING_CASH",
+]
+CashFlowComparisonMode = Literal[
+    "CURRENT",
+    "CURRENT_MINUS_PRIOR",
+    "PRIOR_MINUS_CURRENT",
+    "PRIOR_ONLY",
+]
 CashFlowSectionId = Literal["CFO", "CFI", "CFF"]
 
 
@@ -40,6 +54,12 @@ class CashFlowLineItem(BaseModel):
     source_denomination: Optional[str] = None   # Scale of source sheet/schedule
     manual_amount: Optional[float] = None       # Direct numeric entry (in run denomination)
 
+    # Period-over-Period delta & custom cross-period arithmetic
+    period_comparison: CashFlowComparisonMode = "CURRENT"
+    period_formula: Optional[str] = None        # e.g. "=(CUR[BS:TRADE_REC] - PREV[BS:TRADE_REC])"
+    prior_amount: Optional[float] = None        # Prior baseline amount (base reporting units)
+    current_amount: Optional[float] = None      # Active run amount (base reporting units)
+
     # Resolved / computed state (stored in base reporting units)
     raw_extracted_amount: Optional[float] = None
     resolved_amount: float = 0.0
@@ -60,6 +80,10 @@ class CashFlowOpeningConfig(BaseModel):
     cell_formula: Optional[str] = None
     source_denomination: Optional[str] = None
     manual_amount: Optional[float] = 0.0
+    period_comparison: CashFlowComparisonMode = "CURRENT"
+    period_formula: Optional[str] = None
+    prior_amount: Optional[float] = None
+    current_amount: Optional[float] = None
     raw_extracted_amount: Optional[float] = None
     resolved_amount: float = 0.0
     resolution_error: Optional[str] = None
@@ -95,6 +119,21 @@ class CashFlowStatementState(BaseModel):
     closing_cash: float = 0.0
     bs_cash_balance: float = 0.0
     cash_variance: float = 0.0
+    prior_run_id: Optional[str] = None
+    prior_run_name: Optional[str] = None
+    prior_run_period: Optional[str] = None
+    prior_run_locked: bool = False
+    has_period_comparison: bool = False
+    prior_section_totals: Dict[str, float] = Field(
+        default_factory=lambda: {"CFO": 0.0, "CFI": 0.0, "CFF": 0.0}
+    )
+    prior_net_cash_flow: float = 0.0
+    prior_closing_cash: float = 0.0
+    current_section_totals: Dict[str, float] = Field(
+        default_factory=lambda: {"CFO": 0.0, "CFI": 0.0, "CFF": 0.0}
+    )
+    current_net_cash_flow: float = 0.0
+    current_closing_cash: float = 0.0
     initialized: bool = False
     loaded_from_template: bool = False
     updated_at: Optional[str] = None
