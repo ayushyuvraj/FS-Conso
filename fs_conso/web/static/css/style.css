@@ -1190,6 +1190,165 @@ body.modal-resizing * {
     box-shadow: none !important;
 }
 
+/* ============================================================================
+   Step 7 Interactive Cash Flow Statement & Picker Modal
+   ============================================================================ */
+
+.cfs-picker-card {
+    animation: cfs-modal-enter 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+    box-shadow: 0 32px 64px -16px rgba(0, 29, 72, 0.30), 0 0 0 1px rgba(255, 255, 255, 0.18);
+}
+
+@keyframes cfs-modal-enter {
+    from {
+        opacity: 0;
+        transform: scale(0.97) translateY(6px);
+    }
+    to {
+        opacity: 1;
+        transform: scale(1) translateY(0);
+    }
+}
+
+.cfs-op-btn {
+    height: 28px;
+    min-width: 28px;
+    padding: 0 6px;
+    border-radius: 6px;
+    border: 1px solid #CBD5E1;
+    background-color: #FFFFFF;
+    color: var(--kpmg-navy);
+    font-weight: 600;
+    font-size: 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: transform 140ms ease-out, background-color 140ms ease-out, border-color 140ms ease-out;
+}
+.cfs-op-btn:hover {
+    background-color: #F1F5F9;
+    border-color: #94A3B8;
+}
+.cfs-op-btn:active {
+    transform: scale(0.97);
+}
+
+.cfs-sheet-tab {
+    height: 26px;
+    padding: 0 11px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    border: 1px solid #E2E8F0;
+    background-color: #FFFFFF;
+    color: #334155;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: transform 140ms ease-out, background-color 140ms ease-out, color 140ms ease-out, border-color 140ms ease-out;
+}
+.cfs-sheet-tab:hover:not(.is-active) {
+    background-color: #F1F5F9;
+    color: var(--kpmg-navy);
+}
+.cfs-sheet-tab:active {
+    transform: scale(0.97);
+}
+.cfs-sheet-tab.is-active {
+    background-color: var(--kpmg-blue);
+    border-color: var(--kpmg-blue);
+    color: #FFFFFF;
+}
+
+.cfs-drag-handle {
+    color: #94A3B8;
+    cursor: grab;
+    padding: 3px 2px;
+    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: color 140ms ease-out, background-color 140ms ease-out;
+}
+.cfs-drag-handle:hover {
+    color: var(--kpmg-navy);
+    background-color: #E2E8F0;
+}
+.cfs-drag-handle:active {
+    cursor: grabbing;
+}
+
+.cfs-parent-row {
+    background-color: #FFFFFF;
+}
+.cfs-parent-row:hover {
+    background-color: #F8FAFC;
+}
+
+.cfs-child-row {
+    background-color: #F8FAFC;
+}
+.cfs-child-row:hover {
+    background-color: #F1F5F9;
+}
+
+.cfs-tree-branch {
+    position: relative;
+    padding-left: 20px;
+}
+.cfs-tree-branch::before {
+    content: "";
+    position: absolute;
+    left: 7px;
+    top: -12px;
+    bottom: 50%;
+    width: 1px;
+    background-color: #CBD5E1;
+}
+.cfs-tree-branch::after {
+    content: "";
+    position: absolute;
+    left: 7px;
+    top: 50%;
+    width: 10px;
+    height: 1px;
+    background-color: #CBD5E1;
+}
+
+.cfs-row-dragging {
+    opacity: 0.45;
+}
+
+.cfs-drop-before td {
+    box-shadow: inset 0 2px 0 0 var(--kpmg-blue) !important;
+}
+.cfs-drop-after td {
+    box-shadow: inset 0 -2px 0 0 var(--kpmg-blue) !important;
+}
+.cfs-drop-into td {
+    background-color: #EFF6FF !important;
+    box-shadow: inset 0 0 0 1px var(--kpmg-pacific) !important;
+}
+.cfs-drop-section td {
+    background-color: #EFF6FF !important;
+    box-shadow: inset 0 -2px 0 0 var(--kpmg-blue) !important;
+}
+
+.cfs-cell-flash {
+    background-color: #DBEAFE !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .cfs-picker-card,
+    .note-workspace-card,
+    .cfs-op-btn,
+    .cfs-sheet-tab {
+        animation: none !important;
+        transition: none !important;
+    }
+}
+
+
 
 
 

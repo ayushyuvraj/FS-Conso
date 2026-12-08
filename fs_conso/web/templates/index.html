@@ -1066,6 +1066,134 @@
         </div>
     </div>
 
+    <!-- 6e. Step 7 Cash Flow Grid & Formula Picker Modal (Non-TB Multi-Sheet Excel & Step 7 Schedules) -->
+    <div id="modal-cfs-grid-picker"
+        class="hidden fixed inset-0 z-[75] bg-slate-900/65 backdrop-blur-md flex items-center justify-center p-3 sm:p-5">
+        <div class="cfs-picker-card relative bg-white rounded-2xl border border-slate-200/90 w-full max-w-[1320px] h-[90vh] flex flex-col overflow-hidden">
+            <!-- Frosted KPMG Navy Header -->
+            <div class="px-6 py-3.5 glass-kpmg-drawer-header text-white flex items-center justify-between gap-4 flex-shrink-0">
+                <div class="flex items-center space-x-3 min-w-0">
+                    <span id="cfs-picker-mode-badge" class="px-2.5 py-1 rounded-lg bg-white/15 border border-white/25 font-mono text-xs font-bold text-[#ACEAFF] shrink-0">Non-TB Excel</span>
+                    <div class="min-w-0">
+                        <h3 id="cfs-picker-line-title" class="font-bold text-sm sm:text-base text-white truncate">Cash Flow Line Item</h3>
+                        <p id="cfs-picker-subtitle" class="text-[11px] font-mono text-blue-200/90 truncate">Click cells to insert references and perform intra-sheet or cross-sheet arithmetic</p>
+                    </div>
+                </div>
+                <div class="flex items-center space-x-3 shrink-0">
+                    <div id="cfs-picker-preview-pill" class="hidden sm:flex items-center space-x-3 px-3 py-1.5 rounded-xl bg-white/10 border border-white/15 text-[11px]">
+                        <div>
+                            <span class="text-blue-200/80 block text-[9px] uppercase tracking-wider">Source Value</span>
+                            <span id="cfs-picker-raw-val" class="font-mono font-bold text-white">—</span>
+                        </div>
+                        <div class="h-5 w-[1px] bg-white/20"></div>
+                        <div>
+                            <span id="cfs-picker-run-denom-lbl" class="text-blue-200/80 block text-[9px] uppercase tracking-wider">Run Scale</span>
+                            <span id="cfs-picker-converted-val" class="font-mono font-bold text-[#ACEAFF]">—</span>
+                        </div>
+                    </div>
+                    <button type="button" onclick="closeCfsGridPicker()" aria-label="Close Grid Picker"
+                        class="w-8 h-8 rounded-lg hover:bg-white/15 text-white/80 hover:text-white flex items-center justify-center transition cursor-pointer">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+                        </svg>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Non-TB Upload & Workbook Switcher Bar (hidden in Schedule mode) -->
+            <div id="cfs-picker-nontb-bar" class="px-5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5 flex-shrink-0 text-xs">
+                <div class="flex flex-wrap items-center gap-2">
+                    <label for="cfs-picker-wb-select" class="font-semibold text-kpmg-navy">Workbook:</label>
+                    <select id="cfs-picker-wb-select" onchange="onCfsPickerWorkbookChange(this.value)"
+                        class="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-kpmg-navy min-w-[200px] max-w-[320px] focus:outline-none focus:ring-2 focus:ring-kpmg-electric">
+                        <option value="">No workbook uploaded yet</option>
+                    </select>
+                    <input id="cfs-picker-file-input" type="file" accept=".xlsx,.xlsm,.xls,.csv" class="hidden" onchange="handleCfsNonTbFileUpload(this)">
+                    <button type="button" id="btn-cfs-picker-upload" onclick="document.getElementById('cfs-picker-file-input').click()"
+                        class="h-8 px-3 rounded-lg bg-white hover:bg-blue-50 text-kpmg-blue border border-slate-300 hover:border-kpmg-blue font-semibold transition inline-flex items-center space-x-1.5 cursor-pointer btn-tactile">
+                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+                        </svg>
+                        <span>Upload Excel / CSV</span>
+                    </button>
+                </div>
+
+                <!-- AI Pre-Population Status Pill -->
+                <div id="cfs-picker-ai-banner" class="hidden flex items-center space-x-2 px-3 py-1 rounded-lg bg-blue-50 border border-blue-200 text-[11px] text-kpmg-navy max-w-xl">
+                    <svg class="w-3.5 h-3.5 text-kpmg-blue shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
+                    </svg>
+                    <span id="cfs-picker-ai-text" class="truncate"></span>
+                </div>
+            </div>
+
+            <!-- Schedule Selector Bar (hidden in Non-TB mode) -->
+            <div id="cfs-picker-schedule-bar" class="hidden px-5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5 flex-shrink-0 text-xs">
+                <div class="flex flex-wrap items-center gap-2">
+                    <label for="cfs-picker-schedule-select" class="font-semibold text-kpmg-navy">Step 7 Schedule:</label>
+                    <select id="cfs-picker-schedule-select" onchange="onCfsPickerScheduleChange(this.value)"
+                        class="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-kpmg-navy min-w-[260px] max-w-[420px] focus:outline-none focus:ring-2 focus:ring-kpmg-electric"></select>
+                </div>
+                <span id="cfs-picker-schedule-status" class="text-[11px] font-mono text-slate-500"></span>
+            </div>
+
+            <!-- Arithmetic Formula & Denomination Builder Bar -->
+            <div class="px-5 py-2.5 bg-white border-b border-slate-200 space-y-1.5 flex-shrink-0">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="excel-fx-badge">fx</span>
+                    <input id="cfs-picker-formula-input" type="text"
+                        placeholder="Click cells or type formula (e.g. =B12 or ='Sheet 1'!B5 - 'Sheet 2'!C4 or =A1*B1)"
+                        oninput="onCfsPickerFormulaInput(this.value)"
+                        onkeydown="if(event.key==='Enter'){event.preventDefault();applyCfsGridPicker();}"
+                        class="flex-1 min-w-[240px] h-8 px-3 rounded-lg border border-slate-300 bg-white font-mono text-xs text-slate-900 focus:ring-2 focus:ring-kpmg-electric focus:outline-none">
+
+                    <!-- Quick Arithmetic Chips -->
+                    <div class="flex items-center gap-1">
+                        <button type="button" onclick="insertCfsFormulaToken(' + ')" class="cfs-op-btn" title="Add">+</button>
+                        <button type="button" onclick="insertCfsFormulaToken(' - ')" class="cfs-op-btn" title="Subtract">&minus;</button>
+                        <button type="button" onclick="insertCfsFormulaToken(' * ')" class="cfs-op-btn" title="Multiply">&times;</button>
+                        <button type="button" onclick="insertCfsFormulaToken(' / ')" class="cfs-op-btn" title="Divide">&divide;</button>
+                        <button type="button" onclick="insertCfsFormulaToken('(')" class="cfs-op-btn" title="Open Paren">(</button>
+                        <button type="button" onclick="insertCfsFormulaToken(')')" class="cfs-op-btn" title="Close Paren">)</button>
+                        <button type="button" onclick="wrapCfsFormulaSum()" class="cfs-op-btn px-2 w-auto font-mono text-[10px]" title="Wrap in SUM()">SUM</button>
+                        <button type="button" onclick="clearCfsFormulaInput()" class="cfs-op-btn px-2 w-auto text-[10px] text-slate-500" title="Clear formula">Clear</button>
+                    </div>
+
+                    <div class="flex items-center gap-1.5 pl-2 border-l border-slate-200">
+                        <label for="cfs-picker-denom-select" class="text-[11px] font-semibold text-slate-600">Source Scale:</label>
+                        <select id="cfs-picker-denom-select" onchange="onCfsPickerDenomChange(this.value)"
+                            class="h-8 px-2 rounded-lg border border-slate-300 bg-white text-xs font-medium text-kpmg-navy focus:outline-none focus:ring-2 focus:ring-kpmg-electric"></select>
+                    </div>
+                </div>
+                <div id="cfs-picker-formula-error" class="hidden text-[11px] font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-md px-2.5 py-1"></div>
+            </div>
+
+            <!-- Multi-Sheet Tabs (for Non-TB Excel) -->
+            <div id="cfs-picker-sheet-tabs" class="hidden px-5 py-1.5 bg-slate-50 border-b border-slate-200 flex items-center gap-1.5 overflow-x-auto flex-shrink-0"></div>
+
+            <!-- Interactive Excel Grid Canvas -->
+            <div class="excel-grid-scroll flex-1 min-h-0">
+                <div id="cfs-picker-grid-container" class="min-w-full min-h-full"></div>
+            </div>
+
+            <!-- Footer -->
+            <div class="px-6 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-3 flex-shrink-0 text-xs">
+                <span class="text-slate-500">Tip: Click any cell in the active sheet (or switch sheet tabs) to build cross-sheet arithmetic automatically.</span>
+                <div class="flex items-center space-x-2.5">
+                    <button type="button" onclick="closeCfsGridPicker()"
+                        class="px-4 h-8 rounded-lg bg-white border border-slate-300 text-slate-700 font-medium hover:bg-slate-100 transition cursor-pointer">Cancel</button>
+                    <button type="button" id="btn-cfs-picker-apply" onclick="applyCfsGridPicker()"
+                        class="px-5 h-8 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white font-semibold transition btn-tactile shadow-xs cursor-pointer flex items-center space-x-1.5 disabled:opacity-45 disabled:cursor-not-allowed">
+                        <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
+                        </svg>
+                        <span>Apply to Cash Flow</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- 7. Batch File Upload Modal (Supports 10-15+ Mixed Files) -->
     <div id="modal-batch-upload"
         class="hidden fixed inset-0 z-50 overflow-y-auto bg-slate-900/65 backdrop-blur-sm flex items-center justify-center p-4">

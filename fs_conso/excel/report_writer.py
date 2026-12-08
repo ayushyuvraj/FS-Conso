@@ -8,7 +8,7 @@ Guarantees:
 
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
@@ -70,6 +70,8 @@ class ExcelReportWriter:
         consolidated_tb: ConsolidatedTrialBalance,
         audit_log: Optional[List[Dict]] = None,
         note_disclosures: Optional[List[Dict[str, Any]]] = None,
+        cash_flow_statement: Optional[Dict[str, Any]] = None,
+        non_tb_workbooks: Optional[Dict[str, Any]] = None,
     ) -> Path:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         wb = openpyxl.Workbook()
@@ -96,16 +98,28 @@ class ExcelReportWriter:
         self._write_consolidated_tb_sheet(wb, consolidated_tb)
 
         # 6. Balance Sheet (100% Formulas: =SUMIF / coordinates into Consolidated_TB)
-        self._write_balance_sheet(wb, consolidated_tb, note_sheet_map=note_sheet_map)
+        bs_row_map, bs_net_col = self._write_balance_sheet(wb, consolidated_tb, note_sheet_map=note_sheet_map)
 
         # 7. Profit & Loss Statement (100% Formulas into Consolidated_TB)
-        self._write_profit_and_loss(wb, consolidated_tb, note_sheet_map=note_sheet_map)
+        pl_row_map, pl_net_col = self._write_profit_and_loss(wb, consolidated_tb, note_sheet_map=note_sheet_map)
 
-        # 8. Attached IND AS Note Disclosure Tabs
+        # 8. Cash Flow Statement (100% Formula-Linked to BS / P&L / Notes / Hierarchy Sums)
+        self._write_cash_flow_statement(
+            wb=wb,
+            consolidated_tb=consolidated_tb,
+            cash_flow_statement=cash_flow_statement or {},
+            bs_row_map=bs_row_map,
+            bs_net_col=bs_net_col,
+            pl_row_map=pl_row_map,
+            pl_net_col=pl_net_col,
+            note_sheet_map=note_sheet_map,
+        )
+
+        # 9. Attached IND AS Note Disclosure Tabs
         if note_disclosures:
             self._write_note_disclosure_sheets(wb, note_disclosures, note_sheet_map)
 
-        # 9. Audit & Traceability Sheet
+        # 10. Audit & Traceability Sheet
         self._write_audit_sheet(wb, audit_log or [])
 
         wb.save(output_path)
@@ -552,7 +566,7 @@ class ExcelReportWriter:
         wb: openpyxl.Workbook,
         consolidated_tb: ConsolidatedTrialBalance,
         note_sheet_map: Optional[Dict[str, str]] = None,
-    ) -> None:
+    ) -> Tuple[Dict[str, int], str]:
         ws = wb.create_sheet(title="Balance_Sheet")
         ws.views.sheetView[0].showGridLines = True
 
@@ -646,7 +660,10 @@ class ExcelReportWriter:
 
         curr_row = 4
         note_map = note_sheet_map or {}
+        bs_row_map: Dict[str, int] = {}
         for title, is_header_or_tot, tag in sections:
+            if tag:
+                bs_row_map[tag] = curr_row
             ws.cell(row=curr_row, column=1, value=title).font = self.font_bold if is_header_or_tot else self.font_regular
             if is_header_or_tot:
                 ws.cell(row=curr_row, column=1).fill = self.fill_subtle
@@ -746,13 +763,14 @@ class ExcelReportWriter:
             curr_row += 1
 
         self._auto_fit_columns(ws)
+        return bs_row_map, net_letter
 
     def _write_profit_and_loss(
         self,
         wb: openpyxl.Workbook,
         consolidated_tb: ConsolidatedTrialBalance,
         note_sheet_map: Optional[Dict[str, str]] = None,
-    ) -> None:
+    ) -> Tuple[Dict[str, int], str]:
         ws = wb.create_sheet(title="Profit_and_Loss")
         ws.views.sheetView[0].showGridLines = True
 
@@ -821,7 +839,10 @@ class ExcelReportWriter:
 
         curr_row = 4
         note_map = note_sheet_map or {}
+        pl_row_map: Dict[str, int] = {}
         for title, tag, is_tot in pl_rows:
+            if tag:
+                pl_row_map[tag] = curr_row
             ws.cell(row=curr_row, column=1, value=title).font = self.font_bold if is_tot else self.font_regular
             if is_tot:
                 ws.cell(row=curr_row, column=1).fill = self.fill_subtle
@@ -896,6 +917,236 @@ class ExcelReportWriter:
                 cell_net.border = self.thin_border if tag != "NET_PROFIT" else self.double_bottom_border
 
             curr_row += 1
+
+        self._auto_fit_columns(ws)
+        return pl_row_map, net_letter
+
+    def _write_cash_flow_statement(
+        self,
+        wb: openpyxl.Workbook,
+        consolidated_tb: ConsolidatedTrialBalance,
+        cash_flow_statement: Dict[str, Any],
+        bs_row_map: Dict[str, int],
+        bs_net_col: str,
+        pl_row_map: Dict[str, int],
+        pl_net_col: str,
+        note_sheet_map: Optional[Dict[str, str]] = None,
+    ) -> None:
+        """Writes 100% formula-linked Cash_Flow_Statement sheet preserving 2-layer Parent/Child sums and reconciliation."""
+        ws = wb.create_sheet(title="Cash_Flow_Statement")
+        ws.views.sheetView[0].showGridLines = True
+
+        ws.merge_cells("A1:E1")
+        ws["A1"] = f"CONSOLIDATED CASH FLOW STATEMENT (IND AS 7) - For Year Ended {consolidated_tb.period}"
+        ws["A1"].font = self.font_title
+        ws["A1"].fill = self.fill_navy
+        ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
+        ws.row_dimensions[1].height = 30
+
+        headers = ["Line Item", "Source", "Reference / Formula", "Remarks", f"Consolidated ({consolidated_tb.currency})"]
+        for col_idx, h in enumerate(headers, start=1):
+            c = ws.cell(row=3, column=col_idx, value=h)
+            c.font = self.font_header
+            c.fill = self.fill_blue
+            c.alignment = Alignment(horizontal="center" if col_idx in (2, 5) else "left", vertical="center")
+        ws.row_dimensions[3].height = 24
+
+        pl_alias_map = {
+            "REV_OPS": "OPERATING_REV",
+            "OTHER_INC": "OTHER_INCOME",
+            "TOTAL_INCOME": "TOTAL_INCOME",
+            "EMP_EXP": "EMPLOYEE_EXP",
+            "FIN_EXP": "FINANCE_COSTS",
+            "DEP_EXP": "DEPRECIATION",
+            "OTH_EXP": "OTHER_EXPENSES",
+            "TOTAL_EXP": "TOTAL_EXPENSES",
+            "PBT": "PROFIT_BEFORE_TAX",
+            "TAX_EXP": "TAX_EXPENSE",
+            "PAT": "NET_PROFIT",
+        }
+        note_map = note_sheet_map or {}
+        items = list(cash_flow_statement.get("items") or [])
+        parents_by_sec: Dict[str, List[Dict[str, Any]]] = {"CFO": [], "CFI": [], "CFF": []}
+        children_by_parent: Dict[str, List[Dict[str, Any]]] = {}
+        for it in items:
+            pid = it.get("parent_id")
+            if pid:
+                children_by_parent.setdefault(pid, []).append(it)
+            else:
+                sec = it.get("section", "CFO")
+                parents_by_sec.setdefault(sec, []).append(it)
+
+        def _build_leaf_excel_value(src_dict: Dict[str, Any]) -> Tuple[str, str, Any, bool]:
+            stype = str(src_dict.get("source_type") or "MANUAL").upper()
+            if stype == "BS":
+                tag = src_dict.get("statement_tag") or ""
+                r_num = bs_row_map.get(tag)
+                if r_num:
+                    return ("Balance Sheet", f"Balance_Sheet!{bs_net_col}{r_num}", f"=Balance_Sheet!{bs_net_col}{r_num}", True)
+                return ("Balance Sheet", tag, float(src_dict.get("resolved_amount") or 0.0), False)
+            if stype == "PL":
+                tag = src_dict.get("statement_tag") or ""
+                mapped_tag = pl_alias_map.get(tag, tag)
+                r_num = pl_row_map.get(mapped_tag)
+                if r_num:
+                    return ("Profit & Loss", f"Profit_and_Loss!{pl_net_col}{r_num}", f"=Profit_and_Loss!{pl_net_col}{r_num}", True)
+                return ("Profit & Loss", tag, float(src_dict.get("resolved_amount") or 0.0), False)
+            if stype == "SCHEDULE":
+                stag = src_dict.get("schedule_tag") or ""
+                cf = (src_dict.get("cell_formula") or "").strip()
+                target_sheet = note_map.get(stag)
+                if target_sheet and cf:
+                    from fs_conso.models.denomination import get_denomination_factor
+                    shifted = self._shift_formula_rows(cf if cf.startswith("=") else f"={cf}", 2)
+                    qualified = re.sub(r"(?<![:!A-Za-z0-9_])(\$?[A-Za-z]{1,3}\$?\d{1,5})\b", rf"'{target_sheet}'!\1", shifted)
+                    src_factor = get_denomination_factor(src_dict.get("source_denomination"))
+                    if abs(src_factor - 1.0) > 1e-6:
+                        qualified = f"=({qualified[1:]})*{int(src_factor) if src_factor == int(src_factor) else src_factor}"
+                    return ("Schedule", f"{stag} ({cf})", qualified, True)
+                return ("Schedule", f"{stag} {cf}".strip(), float(src_dict.get("resolved_amount") or 0.0), False)
+            if stype == "NON_TB":
+                sh = src_dict.get("non_tb_sheet") or ""
+                cf = src_dict.get("cell_formula") or ""
+                den = src_dict.get("source_denomination") or ""
+                ref_lbl = " | ".join(p for p in [sh, cf, den] if p)
+                return ("Non-TB Excel", ref_lbl, float(src_dict.get("resolved_amount") or 0.0), False)
+            return ("Manual", "Direct Input", float(src_dict.get("resolved_amount") or 0.0), False)
+
+        sections_meta = [
+            ("CFO", "I. Cash Flow from Operating Activities (CFO)", "Net Cash Flow from Operating Activities (A)"),
+            ("CFI", "II. Cash Flow from Investing Activities (CFI)", "Net Cash Flow from Investing Activities (B)"),
+            ("CFF", "III. Cash Flow from Financing Activities (CFF)", "Net Cash Flow from Financing Activities (C)"),
+        ]
+
+        curr_row = 4
+        section_total_rows: Dict[str, int] = {}
+
+        for sec_id, sec_title, sec_subtotal_label in sections_meta:
+            ws.merge_cells(f"A{curr_row}:E{curr_row}")
+            sec_hdr = ws.cell(row=curr_row, column=1, value=sec_title)
+            sec_hdr.font = self.font_bold
+            sec_hdr.fill = self.fill_subtle
+            for col_i in range(1, 6):
+                ws.cell(row=curr_row, column=col_i).border = self.thin_border
+                ws.cell(row=curr_row, column=col_i).fill = self.fill_subtle
+            curr_row += 1
+
+            parent_rows_for_sum: List[int] = []
+            for p_item in parents_by_sec.get(sec_id, []):
+                kids = children_by_parent.get(p_item.get("id", ""), [])
+                p_row = curr_row
+                parent_rows_for_sum.append(p_row)
+
+                ws.cell(row=p_row, column=1, value=escape_csv_formula_injection(str(p_item.get("title") or "Untitled Line"))).font = self.font_bold
+                ws.cell(row=p_row, column=4, value=escape_csv_formula_injection(str(p_item.get("remarks") or "")))
+                amt_cell = ws.cell(row=p_row, column=5)
+                amt_cell.number_format = "#,##0.00"
+                amt_cell.alignment = Alignment(horizontal="right", vertical="center")
+
+                if kids:
+                    ws.cell(row=p_row, column=2, value="Group Sum").alignment = Alignment(horizontal="center")
+                    ws.cell(row=p_row, column=3, value=f"Sum of {len(kids)} child item(s)")
+                    curr_row += 1
+                    first_kid_row = curr_row
+                    for kid in kids:
+                        ws.cell(row=curr_row, column=1, value=f"    {escape_csv_formula_injection(str(kid.get('title') or 'Child Line'))}").font = self.font_regular
+                        src_lbl, ref_lbl, cell_val, is_f = _build_leaf_excel_value(kid)
+                        ws.cell(row=curr_row, column=2, value=src_lbl).alignment = Alignment(horizontal="center")
+                        ws.cell(row=curr_row, column=3, value=escape_csv_formula_injection(ref_lbl))
+                        ws.cell(row=curr_row, column=4, value=escape_csv_formula_injection(str(kid.get("remarks") or "")))
+                        kc = ws.cell(row=curr_row, column=5, value=cell_val)
+                        kc.number_format = "#,##0.00"
+                        kc.font = self.font_formula if is_f else self.font_regular
+                        kc.alignment = Alignment(horizontal="right", vertical="center")
+                        for col_i in range(1, 6):
+                            ws.cell(row=curr_row, column=col_i).border = self.thin_border
+                        curr_row += 1
+                    last_kid_row = curr_row - 1
+                    amt_cell.value = f"=SUM(E{first_kid_row}:E{last_kid_row})"
+                    amt_cell.font = self.font_bold
+                else:
+                    src_lbl, ref_lbl, cell_val, is_f = _build_leaf_excel_value(p_item)
+                    ws.cell(row=p_row, column=2, value=src_lbl).alignment = Alignment(horizontal="center")
+                    ws.cell(row=p_row, column=3, value=escape_csv_formula_injection(ref_lbl))
+                    amt_cell.value = cell_val
+                    amt_cell.font = self.font_formula if is_f else self.font_regular
+                    curr_row += 1
+
+                for col_i in range(1, 6):
+                    ws.cell(row=p_row, column=col_i).border = self.thin_border
+
+            # Section Subtotal row
+            sub_row = curr_row
+            section_total_rows[sec_id] = sub_row
+            ws.cell(row=sub_row, column=1, value=sec_subtotal_label).font = self.font_bold
+            ws.cell(row=sub_row, column=1).fill = self.fill_subtle
+            sub_cell = ws.cell(row=sub_row, column=5)
+            sub_cell.number_format = "#,##0.00"
+            sub_cell.font = self.font_bold
+            sub_cell.alignment = Alignment(horizontal="right", vertical="center")
+            if parent_rows_for_sum:
+                refs = "+".join(f"E{r}" for r in parent_rows_for_sum)
+                sub_cell.value = f"={refs}"
+            else:
+                sub_cell.value = 0.0
+            for col_i in range(1, 6):
+                ws.cell(row=sub_row, column=col_i).fill = self.fill_subtle
+                ws.cell(row=sub_row, column=col_i).border = self.thin_border
+            curr_row += 1
+
+        # Bottom 3 Summary Rows + Reconciliation
+        net_row = curr_row
+        ws.cell(row=net_row, column=1, value="Net Increase / (Decrease) in Cash & Cash Equivalents (A + B + C)").font = self.font_bold
+        net_cell = ws.cell(
+            row=net_row,
+            column=5,
+            value=f"=E{section_total_rows['CFO']}+E{section_total_rows['CFI']}+E{section_total_rows['CFF']}",
+        )
+        net_cell.number_format = "#,##0.00"
+        net_cell.font = self.font_bold
+        net_cell.alignment = Alignment(horizontal="right", vertical="center")
+        for col_i in range(1, 6):
+            ws.cell(row=net_row, column=col_i).fill = self.fill_subtle
+            ws.cell(row=net_row, column=col_i).border = self.thin_border
+        curr_row += 1
+
+        open_row = curr_row
+        opening_cfg = cash_flow_statement.get("opening_cash") or {}
+        op_src_lbl, op_ref_lbl, op_val, op_is_f = _build_leaf_excel_value(opening_cfg)
+        ws.cell(row=open_row, column=1, value="Opening Cash & Cash Equivalents").font = self.font_bold
+        ws.cell(row=open_row, column=2, value=op_src_lbl).alignment = Alignment(horizontal="center")
+        ws.cell(row=open_row, column=3, value=escape_csv_formula_injection(op_ref_lbl))
+        ws.cell(row=open_row, column=4, value=escape_csv_formula_injection(str(opening_cfg.get("remarks") or "")))
+        open_cell = ws.cell(row=open_row, column=5, value=op_val)
+        open_cell.number_format = "#,##0.00"
+        open_cell.font = self.font_formula if op_is_f else self.font_regular
+        open_cell.alignment = Alignment(horizontal="right", vertical="center")
+        for col_i in range(1, 6):
+            ws.cell(row=open_row, column=col_i).border = self.thin_border
+        curr_row += 1
+
+        close_row = curr_row
+        ws.cell(row=close_row, column=1, value="Closing Cash & Cash Equivalents").font = self.font_bold
+        close_cell = ws.cell(row=close_row, column=5, value=f"=E{net_row}+E{open_row}")
+        close_cell.number_format = "#,##0.00"
+        close_cell.font = self.font_bold
+        close_cell.alignment = Alignment(horizontal="right", vertical="center")
+        for col_i in range(1, 6):
+            ws.cell(row=close_row, column=col_i).fill = self.fill_subtle
+            ws.cell(row=close_row, column=col_i).border = self.double_bottom_border
+        curr_row += 1
+
+        bs_cash_row = bs_row_map.get("CASH")
+        if bs_cash_row:
+            rec_row = curr_row + 1
+            ws.cell(row=rec_row, column=1, value="Reconciliation Variance vs Balance Sheet Cash (Note 8)").font = self.font_bold
+            ws.cell(row=rec_row, column=3, value=f"Balance_Sheet!{bs_net_col}{bs_cash_row}")
+            rec_cell = ws.cell(row=rec_row, column=5, value=f"=E{close_row}-Balance_Sheet!{bs_net_col}{bs_cash_row}")
+            rec_cell.number_format = "#,##0.00"
+            rec_cell.font = self.font_formula
+            rec_cell.alignment = Alignment(horizontal="right", vertical="center")
+            for col_i in range(1, 6):
+                ws.cell(row=rec_row, column=col_i).border = self.thin_border
 
         self._auto_fit_columns(ws)
 

@@ -50,6 +50,8 @@ class ConsolidationState(BaseModel):
     consolidated_tb: Optional[ConsolidatedTrialBalance] = None
     financial_statements: Dict[str, Any] = Field(default_factory=dict)
     note_disclosures: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+    cash_flow_statement: Dict[str, Any] = Field(default_factory=dict)
+    non_tb_workbooks: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     output_excel_path: Optional[str] = None
 
     # Stepper and gating state

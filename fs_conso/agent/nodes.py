@@ -931,6 +931,8 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
         consolidated_tb=state.consolidated_tb,
         audit_log=state.audit_trail,
         note_disclosures=merged_disclosures,
+        cash_flow_statement=getattr(state, "cash_flow_statement", None),
+        non_tb_workbooks=getattr(state, "non_tb_workbooks", None),
     )
 
     state.output_excel_path = str(out_file)

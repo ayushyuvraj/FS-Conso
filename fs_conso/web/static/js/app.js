@@ -32,6 +32,7 @@ let step7SelectedEntity = 'ALL';
 
 function resetRunClientCaches() {
     statementsData = null;
+    cashFlowData = null;
     goodwillScheduleData = null;
     step1ApprovalState = null;
     step7NotesStatusMap = {};
@@ -7175,7 +7176,8 @@ function toggleEntityCollapse() {
 // STEP 7: FINANCIAL STATEMENTS
 // ============================================================================
 let statementsData = null;
-let currentStatementTab = 'BS';
+let cashFlowData = null;
+let currentStatementTab = 'BS'; // 'BS' | 'PL' | 'CFS'
 let step7NotesStatusMap = {};
 
 function switchStatementTab(tab) {
@@ -7239,6 +7241,75 @@ async function renderStep7(el) {
     }
 
     const isBS = currentStatementTab === 'BS';
+    const isPL = currentStatementTab === 'PL';
+    const isCFS = currentStatementTab === 'CFS';
+    const isFinalized = isRunFinalized();
+
+    const finishButtonHtml = isFinalized
+        ? `<button id="btn-finish-pipeline" onclick="handleUnlockPrompt()"
+               class="h-7 px-3 rounded bg-white hover:bg-slate-50 text-slate-700 hover:text-kpmg-navy text-[11px] font-semibold border border-slate-200 shadow-2xs transition flex items-center space-x-1.5 btn-tactile cursor-pointer"
+               title="Consolidation Finalized & Locked (Click to Unlock & Create Revision)">
+               <svg class="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z" />
+               </svg>
+               <span>Unlock as New Version</span>
+           </button>`
+        : `<button id="btn-finish-pipeline" onclick="handleFinishPipeline()"
+               class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
+               title="Finalize and Lock Consolidation">
+               <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
+               </svg>
+               <span>Finish</span>
+           </button>`;
+
+    const excelGhostButtonHtml = `
+        <a href="/api/export-excel"
+            class="w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none"
+            title="Download 100% Formula Excel Deliverable">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+            </svg>
+        </a>
+    `;
+
+    const tabBarHtml = `
+        <div class="flex items-center space-x-2">
+            <button onclick="switchStatementTab('BS')" class="px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile ${isBS ? 'bg-kpmg-blue text-white shadow-xs' : 'bg-white hover:bg-gray-100 text-kpmg-navy border border-kpmg-border'}">
+                Consolidated Balance Sheet
+            </button>
+            <button onclick="switchStatementTab('PL')" class="px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile ${isPL ? 'bg-kpmg-blue text-white shadow-xs' : 'bg-white hover:bg-gray-100 text-kpmg-navy border border-kpmg-border'}">
+                Statement of Profit and Loss
+            </button>
+            <button onclick="switchStatementTab('CFS')" class="px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile ${isCFS ? 'bg-kpmg-blue text-white shadow-xs' : 'bg-white hover:bg-gray-100 text-kpmg-navy border border-kpmg-border'}">
+                Cash Flow Statement
+            </button>
+        </div>
+    `;
+
+    if (isCFS) {
+        el.innerHTML = `
+            <div class="space-y-3 w-full">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-kpmg-border pb-3">
+                    ${tabBarHtml}
+                    <div class="flex items-center space-x-2">
+                        <span id="cfs-autosave-indicator" class="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-md bg-slate-100 text-slate-600 text-[11px] font-medium border border-slate-200">
+                            <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                            <span>Saved</span>
+                        </span>
+                        ${excelGhostButtonHtml}
+                        ${finishButtonHtml}
+                    </div>
+                </div>
+                <div id="step7-cfs-container" class="w-full">
+                    <div class="p-10 text-center text-xs text-slate-500 bg-white border border-kpmg-border rounded-lg">Loading Cash Flow Statement workspace...</div>
+                </div>
+            </div>
+        `;
+        await renderStep7CashFlow(document.getElementById("step7-cfs-container"));
+        return;
+    }
+
     const stData = isBS ? statementsData.balance_sheet : statementsData.profit_and_loss;
     if (!stData || !stData.rows) {
         el.innerHTML = `<div class="p-8 text-center text-kpmg-muted">Statement structure incomplete.</div>`;
@@ -7397,47 +7468,10 @@ async function renderStep7(el) {
         return `<tr class="${rowClass}">${titleCell}${noteCell}${valCells}</tr>`;
     }).join("");
 
-    const isFinalized = isRunFinalized();
-
-    const finishButtonHtml = isFinalized
-        ? `<button id="btn-finish-pipeline" onclick="handleUnlockPrompt()"
-               class="h-7 px-3 rounded bg-white hover:bg-slate-50 text-slate-700 hover:text-kpmg-navy text-[11px] font-semibold border border-slate-200 shadow-2xs transition flex items-center space-x-1.5 btn-tactile cursor-pointer"
-               title="Consolidation Finalized & Locked (Click to Unlock & Create Revision)">
-               <svg class="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z" />
-               </svg>
-               <span>Unlock as New Version</span>
-           </button>`
-        : `<button id="btn-finish-pipeline" onclick="handleFinishPipeline()"
-               class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
-               title="Finalize and Lock Consolidation">
-               <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
-               </svg>
-               <span>Finish</span>
-           </button>`;
-
-    const excelGhostButtonHtml = `
-        <a href="/api/export-excel"
-            class="w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none"
-            title="Download 100% Formula Excel Deliverable">
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-            </svg>
-        </a>
-    `;
-
     el.innerHTML = `
         <div class="space-y-3 w-full">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-kpmg-border pb-3">
-                <div class="flex items-center space-x-2">
-                    <button onclick="switchStatementTab('BS')" class="px-3.5 py-1.5 rounded text-xs font-semibold transition ${isBS ? 'bg-kpmg-blue text-white shadow-xs' : 'bg-white hover:bg-gray-100 text-kpmg-navy border border-kpmg-border'}">
-                        Consolidated Balance Sheet
-                    </button>
-                    <button onclick="switchStatementTab('PL')" class="px-3.5 py-1.5 rounded text-xs font-semibold transition ${!isBS ? 'bg-kpmg-blue text-white shadow-xs' : 'bg-white hover:bg-gray-100 text-kpmg-navy border border-kpmg-border'}">
-                        Statement of Profit and Loss
-                    </button>
-                </div>
+                ${tabBarHtml}
                 <div class="flex items-center space-x-2">
                     <!-- Entity Scope Selector -->
                     <select id="step7-entity-filter" onchange="onStep7EntityFilterChange(this.value)"
@@ -10699,3 +10733,1369 @@ function closeCompanyDisclosuresDrawer() {
     activeDisclosuresDrawerCompanyId = null;
 }
 
+
+// ============================================================================
+// STEP 7: INTERACTIVE CASH FLOW STATEMENT & MULTI-SHEET PICKER MODAL
+// ============================================================================
+
+const CFS_DEFAULT_DENOMS = [
+    { key: "units", label: "Units" },
+    { key: "tens", label: "Tens" },
+    { key: "hundreds", label: "Hundreds" },
+    { key: "thousand", label: "Thousands" },
+    { key: "ten_thousand", label: "Ten Thousands" },
+    { key: "lakh", label: "Lakhs" },
+    { key: "million", label: "Millions" },
+    { key: "crore", label: "Crores" },
+    { key: "ten_crores", label: "Ten Crores" },
+];
+
+let cfsWorkspace = {
+    state: null,        // CashFlowStatementState from backend
+    bsItems: [],
+    plItems: [],
+    workbooks: [],      // summary list
+    workbookCache: {},  // workbook_id -> full NonTBWorkbook
+    noteGridCache: {},  // tag -> note payload
+    runDenomination: "units",
+    isFinalized: false,
+    saveTimer: null,
+    saving: false,
+    dragPayload: null,  // { itemId, isParent }
+};
+
+let cfsPickerState = {
+    targetKind: "ITEM", // "ITEM" | "OPENING"
+    itemId: null,
+    mode: "NON_TB",     // "NON_TB" | "SCHEDULE"
+    workbookId: null,
+    activeSheet: null,
+    baseSheet: null,
+    scheduleTag: null,
+    formula: "",
+    sourceDenomination: "units",
+    aiSuggestion: null,
+    evalValid: false,
+    evalTimer: null,
+    lastClickInsertedSingleRef: false,
+};
+
+function _cfsDenomChoices() {
+    if (appStatus && Array.isArray(appStatus.denomination_choices) && appStatus.denomination_choices.length) {
+        return appStatus.denomination_choices;
+    }
+    return CFS_DEFAULT_DENOMS;
+}
+
+function _cfsSetSaveBadge(status) {
+    const el = document.getElementById("cfs-autosave-indicator");
+    if (!el) return;
+    if (status === "saving") {
+        el.className = "inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-md bg-blue-50 text-kpmg-blue text-[11px] font-medium border border-blue-200";
+        el.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-kpmg-electric animate-pulse"></span><span>Saving...</span>`;
+    } else if (status === "error") {
+        el.className = "inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-md bg-rose-50 text-rose-700 text-[11px] font-medium border border-rose-200";
+        el.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-rose-600"></span><span>Save Failed</span>`;
+    } else {
+        el.className = "inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-md bg-slate-100 text-slate-600 text-[11px] font-medium border border-slate-200";
+        el.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span><span>Saved</span>`;
+    }
+}
+
+function _cfsGenId() {
+    return "cf_" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+}
+
+function _cfsSortedNotesList() {
+    const list = Object.values(step7NotesStatusMap || {});
+    const rank = { FILLED: 0, TEMPLATE_ATTACHED: 1, UNCONFIGURED: 2 };
+    return list.slice().sort((a, b) => {
+        const ra = rank[a.status] ?? 2;
+        const rb = rank[b.status] ?? 2;
+        if (ra !== rb) return ra - rb;
+        return (parseInt(a.note_number, 10) || 999) - (parseInt(b.note_number, 10) || 999);
+    });
+}
+
+async function renderStep7CashFlow(containerEl) {
+    if (!containerEl) return;
+    try {
+        const [cfRes] = await Promise.all([
+            fetch("/api/step7/cash-flow"),
+            refreshStep7NotesStatusMap(),
+        ]);
+        const data = await cfRes.json();
+        if (!data || !data.success) {
+            containerEl.innerHTML = `<div class="p-8 text-center text-xs text-slate-500 bg-white border border-kpmg-border rounded-lg">${escapeHtml(data?.message || "Cash Flow Statement unavailable.")}</div>`;
+            return;
+        }
+        cashFlowData = data;
+        cfsWorkspace.state = data.cash_flow;
+        cfsWorkspace.bsItems = data.bs_items || [];
+        cfsWorkspace.plItems = data.pl_items || [];
+        cfsWorkspace.workbooks = data.workbooks || [];
+        cfsWorkspace.runDenomination = data.run_denomination || activeDenomination || "units";
+        cfsWorkspace.isFinalized = Boolean(data.is_finalized || isRunFinalized());
+
+        _paintStep7CashFlowTable(containerEl);
+    } catch (err) {
+        console.error("Failed to load Cash Flow Statement:", err);
+        containerEl.innerHTML = `<div class="p-8 text-center text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg">Unable to load Cash Flow Statement: ${escapeHtml(String(err))}</div>`;
+    }
+}
+
+function _scheduleCfsSave(immediate = false) {
+    if (cfsWorkspace.isFinalized || !cfsWorkspace.state) return;
+    _cfsSetSaveBadge("saving");
+    if (cfsWorkspace.saveTimer) clearTimeout(cfsWorkspace.saveTimer);
+    cfsWorkspace.saveTimer = setTimeout(() => _persistCfsState(), immediate ? 10 : 280);
+}
+
+async function _persistCfsState() {
+    if (!cfsWorkspace.state || cfsWorkspace.isFinalized) return;
+    cfsWorkspace.saving = true;
+    try {
+        const res = await fetch("/api/step7/cash-flow", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                items: cfsWorkspace.state.items || [],
+                opening_cash: cfsWorkspace.state.opening_cash || {},
+            }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+            throw new Error(data.detail || "Save failed");
+        }
+        cashFlowData = data;
+        cfsWorkspace.state = data.cash_flow;
+        cfsWorkspace.workbooks = data.workbooks || cfsWorkspace.workbooks;
+        _cfsSetSaveBadge("saved");
+        const container = document.getElementById("step7-cfs-container");
+        if (container && currentStatementTab === "CFS") {
+            const activeId = document.activeElement ? document.activeElement.id : null;
+            const selStart = document.activeElement && typeof document.activeElement.selectionStart === "number" ? document.activeElement.selectionStart : null;
+            _paintStep7CashFlowTable(container);
+            if (activeId) {
+                const restored = document.getElementById(activeId);
+                if (restored && typeof restored.focus === "function") {
+                    restored.focus();
+                    if (selStart !== null && typeof restored.setSelectionRange === "function") {
+                        try { restored.setSelectionRange(selStart, selStart); } catch (_) {}
+                    }
+                }
+            }
+        }
+    } catch (err) {
+        console.error("Failed saving Cash Flow:", err);
+        _cfsSetSaveBadge("error");
+    } finally {
+        cfsWorkspace.saving = false;
+    }
+}
+
+function _cfsSvgGrip() {
+    return `<svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="3.5" r="1.15"/><circle cx="10.5" cy="3.5" r="1.15"/><circle cx="5.5" cy="8" r="1.15"/><circle cx="10.5" cy="8" r="1.15"/><circle cx="5.5" cy="12.5" r="1.15"/><circle cx="10.5" cy="12.5" r="1.15"/></svg>`;
+}
+
+function _cfsSvgPlus() {
+    return `<svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" d="M12 5v14m-7-7h14"/></svg>`;
+}
+
+function _cfsSvgClose() {
+    return `<svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M6 18L18 6M6 6l12 12"/></svg>`;
+}
+
+function _cfsSvgGridIcon() {
+    return `<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M3 14h18m-9-4v8m-7 0h14a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>`;
+}
+
+function _cfsBuildMappingControlsHtml(obj, targetKind, isLocked) {
+    const idKey = targetKind === "OPENING" ? "OPENING" : obj.id;
+    const stype = obj.source_type || "BS";
+    const disAttr = isLocked ? "disabled" : "";
+    const denomChoices = _cfsDenomChoices();
+    const notesSorted = _cfsSortedNotesList();
+
+    if (stype === "BS") {
+        const opts = (cfsWorkspace.bsItems || []).map(b =>
+            `<option value="${escapeHtml(b.tag)}" ${obj.statement_tag === b.tag ? "selected" : ""}>${escapeHtml(b.title)} (${formatNum(b.value)})</option>`
+        ).join("");
+        return `
+            <select ${disAttr} onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'statement_tag', this.value)"
+                class="w-full h-7 px-2 rounded border border-slate-300 bg-white text-[11px] text-kpmg-navy focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
+                <option value="">-- Select Balance Sheet Line --</option>
+                ${opts}
+            </select>
+        `;
+    }
+
+    if (stype === "PL") {
+        const opts = (cfsWorkspace.plItems || []).map(p =>
+            `<option value="${escapeHtml(p.tag)}" ${obj.statement_tag === p.tag ? "selected" : ""}>${escapeHtml(p.title)} (${formatNum(p.value)})</option>`
+        ).join("");
+        return `
+            <select ${disAttr} onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'statement_tag', this.value)"
+                class="w-full h-7 px-2 rounded border border-slate-300 bg-white text-[11px] text-kpmg-navy focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
+                <option value="">-- Select P&amp;L Line --</option>
+                ${opts}
+            </select>
+        `;
+    }
+
+    if (stype === "NON_TB") {
+        const wb = (cfsWorkspace.workbooks || []).find(w => w.workbook_id === obj.non_tb_workbook_id);
+        if (!wb) {
+            return `
+                <button type="button" ${disAttr} onclick="openCfsGridPicker('${targetKind}', '${escapeHtml(idKey)}', 'NON_TB')"
+                    class="h-7 px-3 rounded border border-dashed border-slate-300 hover:border-kpmg-blue bg-white hover:bg-blue-50/40 text-kpmg-blue text-[11px] font-semibold inline-flex items-center space-x-1.5 transition cursor-pointer btn-tactile disabled:opacity-50">
+                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
+                    <span>Upload Excel / Pick Cells</span>
+                </button>
+            `;
+        }
+        const sheetOpts = (wb.sheet_names || []).map(sn =>
+            `<option value="${escapeHtml(sn)}" ${(obj.non_tb_sheet || wb.sheet_names[0]) === sn ? "selected" : ""}>${escapeHtml(sn)}</option>`
+        ).join("");
+        const activeDen = obj.source_denomination || cfsWorkspace.runDenomination || "units";
+        const denomOpts = denomChoices.map(d =>
+            `<option value="${escapeHtml(d.key)}" ${activeDen === d.key ? "selected" : ""}>${escapeHtml(d.short_label || d.label)}</option>`
+        ).join("");
+        return `
+            <div class="flex items-center gap-1.5 w-full">
+                <select ${disAttr} title="Worksheet" onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'non_tb_sheet', this.value)"
+                    class="h-7 px-1.5 rounded border border-slate-300 bg-white text-[11px] text-kpmg-navy max-w-[110px] truncate focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
+                    ${sheetOpts}
+                </select>
+                <input id="cfs-cell-${escapeHtml(idKey)}" type="text" ${disAttr}
+                    value="${escapeHtml(obj.cell_formula || '')}"
+                    placeholder="Cell / =A1-B2"
+                    title="Cell coordinate or arithmetic formula (e.g. B12 or ='Sheet1'!A1-'Sheet2'!B2)"
+                    oninput="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'cell_formula', this.value)"
+                    class="h-7 px-2 rounded border border-slate-300 bg-white font-mono text-[11px] text-slate-900 w-[108px] focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
+                <select ${disAttr} title="Source Scale / Denomination" onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'source_denomination', this.value)"
+                    class="h-7 px-1.5 rounded border border-slate-300 bg-white text-[11px] text-slate-700 w-[86px] focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
+                    ${denomOpts}
+                </select>
+                <button type="button" ${disAttr} onclick="openCfsGridPicker('${targetKind}', '${escapeHtml(idKey)}', 'NON_TB')"
+                    title="Open Multi-Sheet Excel Picker (${escapeHtml(wb.filename)})"
+                    class="h-7 px-2 rounded border border-slate-300 bg-white hover:bg-blue-50 hover:border-kpmg-blue text-kpmg-blue text-[11px] font-semibold inline-flex items-center space-x-1 transition cursor-pointer shrink-0 btn-tactile disabled:opacity-50">
+                    ${_cfsSvgGridIcon()}
+                    <span>Grid</span>
+                </button>
+            </div>
+        `;
+    }
+
+    if (stype === "SCHEDULE") {
+        const noteOpts = notesSorted.map(n => {
+            const tagLbl = n.status === "FILLED" ? "Filled" : (n.status === "TEMPLATE_ATTACHED" ? "Template" : "Empty");
+            return `<option value="${escapeHtml(n.line_item_tag)}" ${obj.schedule_tag === n.line_item_tag ? "selected" : ""}>Note ${escapeHtml(n.note_number)} — ${escapeHtml(n.line_item_title)} [${tagLbl}]</option>`;
+        }).join("");
+        const formulaChip = obj.cell_formula ? `<span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 truncate max-w-[90px]" title="${escapeHtml(obj.cell_formula)}">${escapeHtml(obj.cell_formula)}</span>` : "";
+        return `
+            <div class="flex items-center gap-1.5 w-full">
+                <select ${disAttr} onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'schedule_tag', this.value)"
+                    class="flex-1 min-w-0 h-7 px-2 rounded border border-slate-300 bg-white text-[11px] text-kpmg-navy focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
+                    <option value="">-- Select Step 7 Schedule Note --</option>
+                    ${noteOpts}
+                </select>
+                ${formulaChip}
+                <button type="button" ${disAttr} onclick="openCfsGridPicker('${targetKind}', '${escapeHtml(idKey)}', 'SCHEDULE')"
+                    title="Open Schedule Grid &amp; Arithmetic Picker"
+                    class="h-7 px-2.5 rounded border border-slate-300 bg-white hover:bg-blue-50 hover:border-kpmg-blue text-kpmg-blue text-[11px] font-semibold inline-flex items-center space-x-1 transition cursor-pointer shrink-0 btn-tactile disabled:opacity-50">
+                    ${_cfsSvgGridIcon()}
+                    <span>Pick Cells</span>
+                </button>
+            </div>
+        `;
+    }
+
+    // MANUAL (available on Opening Cash)
+    return `<span class="text-[11px] text-slate-500 italic">Direct numeric input in ${escapeHtml(activeDenominationLabel || "active scale")}</span>`;
+}
+
+function _paintStep7CashFlowTable(containerEl) {
+    const cfs = cfsWorkspace.state || { items: [], opening_cash: {}, section_totals: {}, net_cash_flow: 0, closing_cash: 0, bs_cash_balance: 0, cash_variance: 0 };
+    const isLocked = cfsWorkspace.isFinalized;
+    const disAttr = isLocked ? "disabled" : "";
+    const items = cfs.items || [];
+
+    const sections = [
+        { id: "CFO", title: "I. Cash Flow from Operating Activities", subtotalLabel: "Net Cash Flow from Operating Activities (A)" },
+        { id: "CFI", title: "II. Cash Flow from Investing Activities", subtotalLabel: "Net Cash Flow from Investing Activities (B)" },
+        { id: "CFF", title: "III. Cash Flow from Financing Activities", subtotalLabel: "Net Cash Flow from Financing Activities (C)" },
+    ];
+
+    const childrenMap = {};
+    const parentsBySec = { CFO: [], CFI: [], CFF: [] };
+    items.forEach(it => {
+        if (it.parent_id) {
+            if (!childrenMap[it.parent_id]) childrenMap[it.parent_id] = [];
+            childrenMap[it.parent_id].push(it);
+        } else if (parentsBySec[it.section]) {
+            parentsBySec[it.section].push(it);
+        }
+    });
+
+    const renderSourceSelect = (obj, targetKind, hasChildren) => {
+        if (hasChildren) {
+            const cnt = (childrenMap[obj.id] || []).length;
+            return `<span class="inline-flex items-center px-2 py-0.5 rounded bg-blue-50 text-kpmg-blue border border-blue-200 text-[10px] font-semibold">Sum of ${cnt} child${cnt === 1 ? "" : "ren"}</span>`;
+        }
+        const idKey = targetKind === "OPENING" ? "OPENING" : obj.id;
+        const st = obj.source_type || "BS";
+        const manualOpt = targetKind === "OPENING" ? `<option value="MANUAL" ${st === "MANUAL" ? "selected" : ""}>Manual Input</option>` : "";
+        return `
+            <select ${disAttr} onchange="onCfsSourceTypeChange('${targetKind}', '${escapeHtml(idKey)}', this.value)"
+                class="w-full h-7 px-2 rounded border border-slate-300 bg-white text-[11px] font-semibold text-kpmg-navy focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
+                <option value="BS" ${st === "BS" ? "selected" : ""}>Balance Sheet</option>
+                <option value="PL" ${st === "PL" ? "selected" : ""}>Profit &amp; Loss</option>
+                <option value="NON_TB" ${st === "NON_TB" ? "selected" : ""}>Non-TB</option>
+                <option value="SCHEDULE" ${st === "SCHEDULE" ? "selected" : ""}>Schedule</option>
+                ${manualOpt}
+            </select>
+        `;
+    };
+
+    const renderAmountCell = (obj, targetKind, hasChildren) => {
+        if (targetKind === "OPENING" && (obj.source_type || "MANUAL") === "MANUAL") {
+            const rawVal = obj.manual_amount != null ? obj.manual_amount : 0;
+            return `
+                <td class="num-cell py-1.5 px-3">
+                    <input id="cfs-opening-manual-input" type="number" step="any" ${disAttr}
+                        value="${rawVal}"
+                        oninput="onCfsOpeningManualInput(this.value)"
+                        class="num-cell w-full h-7 px-2 rounded border border-slate-300 bg-white font-mono text-xs font-semibold text-kpmg-navy text-right focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
+                </td>
+            `;
+        }
+        const amt = Number(obj.resolved_amount || 0);
+        const errHtml = obj.resolution_error
+            ? `<div class="text-[10px] text-rose-600 font-sans truncate max-w-[140px]" title="${escapeHtml(obj.resolution_error)}">${escapeHtml(obj.resolution_error)}</div>`
+            : "";
+        const valColor = amt < 0 ? "text-rose-700" : (hasChildren ? "text-kpmg-navy font-bold" : "text-slate-900 font-semibold");
+        return `
+            <td class="num-cell py-2 px-3 font-mono text-xs ${valColor}">
+                <div>${formatNum(amt)}</div>
+                ${errHtml}
+            </td>
+        `;
+    };
+
+    const renderRow = (item, isChild) => {
+        const kids = !isChild ? (childrenMap[item.id] || []) : [];
+        const hasChildren = kids.length > 0;
+        const rowCls = isChild ? "cfs-child-row border-b border-slate-200/80" : "cfs-parent-row border-b border-slate-200";
+        const errTitle = item.resolution_error ? `title="${escapeHtml(item.resolution_error)}"` : "";
+
+        const actionControls = `
+            <div class="flex items-center space-x-1 shrink-0">
+                <button type="button" ${disAttr}
+                    class="cfs-drag-handle disabled:opacity-40 disabled:cursor-not-allowed"
+                    title="${isLocked ? 'Run finalized' : 'Drag to reorder or move across sections (Alt+Up / Alt+Down)'}"
+                    aria-label="Reorder ${escapeHtml(item.title || 'line item')}"
+                    onpointerdown="cfsArmRowDrag(event, '${escapeHtml(item.id)}')"
+                    onkeydown="cfsHandleGripKeydown(event, '${escapeHtml(item.id)}')">
+                    ${_cfsSvgGrip()}
+                </button>
+                <button type="button" ${disAttr} onclick="deleteCfsLineItem('${escapeHtml(item.id)}')"
+                    class="w-5 h-5 rounded hover:bg-rose-50 text-slate-400 hover:text-rose-600 inline-flex items-center justify-center transition cursor-pointer disabled:opacity-40"
+                    title="Delete line item">
+                    ${_cfsSvgClose()}
+                </button>
+                ${!isChild ? `
+                    <button type="button" ${disAttr} onclick="addCfsLineItem('${escapeHtml(item.section)}', '${escapeHtml(item.id)}')"
+                        class="w-5 h-5 rounded bg-blue-50 hover:bg-kpmg-blue text-kpmg-blue hover:text-white border border-blue-200 inline-flex items-center justify-center transition cursor-pointer btn-tactile ml-1 disabled:opacity-40"
+                        title="Add indented child line under this parent">
+                        ${_cfsSvgPlus()}
+                    </button>
+                ` : ""}
+            </div>
+        `;
+
+        const titleInput = `
+            <input id="cfs-title-${escapeHtml(item.id)}" type="text" ${disAttr}
+                value="${escapeHtml(item.title || '')}"
+                placeholder="${isChild ? 'Child line item description...' : 'Parent line item description...'}"
+                oninput="onCfsTitleInput('${escapeHtml(item.id)}', this.value)"
+                class="flex-1 min-w-0 h-7 px-2 rounded border border-transparent hover:border-slate-300 focus:border-kpmg-blue bg-transparent focus:bg-white text-xs ${isChild ? 'text-slate-700 font-medium' : 'text-kpmg-navy font-semibold'} focus:outline-none disabled:opacity-70">
+        `;
+
+        const mappingCell = hasChildren
+            ? `<span class="text-[11px] text-slate-500 italic">Automatically aggregated from child items</span>`
+            : _cfsBuildMappingControlsHtml(item, "ITEM", isLocked);
+
+        return `
+            <tr id="cfs-row-${escapeHtml(item.id)}"
+                data-cfs-id="${escapeHtml(item.id)}"
+                data-cfs-section="${escapeHtml(item.section)}"
+                data-cfs-parent="${escapeHtml(item.parent_id || '')}"
+                class="${rowCls}"
+                ${errTitle}
+                ondragstart="cfsOnDragStart(event, '${escapeHtml(item.id)}')"
+                ondragend="cfsOnDragEnd(event)"
+                ondragover="cfsOnRowDragOver(event, '${escapeHtml(item.id)}')"
+                ondragleave="cfsOnRowDragLeave(event)"
+                ondrop="cfsOnRowDrop(event, '${escapeHtml(item.id)}')">
+                <td class="col-pinned-line-item py-1.5 px-3 bg-inherit" style="position: sticky; left: 0px; width: 310px; min-width: 310px; max-width: 310px; z-index: 20;">
+                    <div class="flex items-center gap-1.5 ${isChild ? 'cfs-tree-branch' : ''}">
+                        ${actionControls}
+                        ${titleInput}
+                    </div>
+                </td>
+                <td class="py-1.5 px-2.5 w-[130px] min-w-[130px]">
+                    ${renderSourceSelect(item, "ITEM", hasChildren)}
+                </td>
+                <td class="py-1.5 px-2.5 min-w-[300px]">
+                    ${mappingCell}
+                </td>
+                <td class="py-1.5 px-2.5 w-[180px] min-w-[160px]">
+                    <input id="cfs-rem-${escapeHtml(item.id)}" type="text" ${disAttr}
+                        value="${escapeHtml(item.remarks || '')}"
+                        placeholder="Remarks..."
+                        oninput="onCfsRemarksInput('ITEM', '${escapeHtml(item.id)}', this.value)"
+                        class="w-full h-7 px-2 rounded border border-slate-200 bg-white text-[11px] text-slate-700 focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
+                </td>
+                ${renderAmountCell(item, "ITEM", hasChildren)}
+            </tr>
+        `;
+    };
+
+    let bodyHtml = "";
+    sections.forEach(sec => {
+        const parents = parentsBySec[sec.id] || [];
+        const secVal = Number((cfs.section_totals && cfs.section_totals[sec.id]) || 0);
+
+        bodyHtml += `
+            <tr data-cfs-section-header="${sec.id}"
+                class="bg-slate-50 border-t border-b border-slate-200"
+                ondragover="cfsOnSectionDragOver(event, '${sec.id}')"
+                ondragleave="cfsOnSectionDragLeave(event)"
+                ondrop="cfsOnSectionDrop(event, '${sec.id}')">
+                <td colspan="5" class="py-2 px-3 border-l-4 border-kpmg-blue">
+                    <div class="flex items-center justify-between gap-3">
+                        <span class="text-xs font-bold uppercase tracking-wider text-kpmg-navy">${escapeHtml(sec.title)}</span>
+                        <button type="button" ${disAttr} onclick="addCfsLineItem('${sec.id}', null)"
+                            class="h-6 px-2.5 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold inline-flex items-center space-x-1 transition shadow-2xs btn-tactile cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
+                            ${_cfsSvgPlus()}
+                            <span>Add Line</span>
+                        </button>
+                    </div>
+                </td>
+            </tr>
+        `;
+
+        if (parents.length === 0) {
+            bodyHtml += `
+                <tr class="border-b border-slate-100 bg-white"
+                    ondragover="cfsOnSectionDragOver(event, '${sec.id}')"
+                    ondragleave="cfsOnSectionDragLeave(event)"
+                    ondrop="cfsOnSectionDrop(event, '${sec.id}')">
+                    <td colspan="5" class="py-3 px-6 text-xs text-slate-400">
+                        No cash flow lines in this section yet &mdash; click <strong class="text-kpmg-blue">+ Add Line</strong> above to link Balance Sheet, P&amp;L, Non-TB Excel, or Schedule items (or drag a line here).
+                    </td>
+                </tr>
+            `;
+        } else {
+            parents.forEach(p => {
+                bodyHtml += renderRow(p, false);
+                (childrenMap[p.id] || []).forEach(ch => {
+                    bodyHtml += renderRow(ch, true);
+                });
+            });
+        }
+
+        bodyHtml += `
+            <tr class="bg-slate-100/80 font-bold border-t border-b border-slate-300">
+                <td colspan="4" class="py-2 px-3 text-xs text-kpmg-navy">${escapeHtml(sec.subtotalLabel)}</td>
+                <td class="num-cell py-2 px-3 text-xs font-mono ${secVal < 0 ? 'text-rose-700' : 'text-kpmg-navy'}">${formatNum(secVal)}</td>
+            </tr>
+        `;
+    });
+
+    // Bottom 3 Summary Lines
+    const netCf = Number(cfs.net_cash_flow || 0);
+    const opening = cfs.opening_cash || { source_type: "MANUAL", manual_amount: 0, resolved_amount: 0, remarks: "" };
+    const closing = Number(cfs.closing_cash || 0);
+    const bsCash = Number(cfs.bs_cash_balance || 0);
+    const variance = Number(cfs.cash_variance || 0);
+    const isReconciled = Math.abs(variance) < 0.05;
+
+    const reconBadgeHtml = isReconciled
+        ? `<span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md bg-teal-50 text-[#0D9488] border border-teal-200 text-[10px] font-semibold">
+               <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M5 13l4 4L19 7"/></svg>
+               <span>Reconciled with BS Cash (Note 8: ${formatNum(bsCash)})</span>
+           </span>`
+        : `<span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
+               <span>BS Cash (Note 8): ${formatNum(bsCash)} &bull; Variance: ${formatNum(variance)}</span>
+           </span>`;
+
+    bodyHtml += `
+        <tr class="bg-blue-50/40 font-bold border-t-2 border-slate-300 border-b border-slate-200">
+            <td colspan="4" class="py-2.5 px-3 text-xs text-kpmg-navy">Net Increase / (Decrease) in Cash &amp; Cash Equivalents (A + B + C)</td>
+            <td class="num-cell py-2.5 px-3 text-xs font-mono ${netCf < 0 ? 'text-rose-700' : 'text-kpmg-blue'}">${formatNum(netCf)}</td>
+        </tr>
+        <tr class="bg-white border-b border-slate-200">
+            <td class="col-pinned-line-item py-2 px-3 text-xs font-semibold text-kpmg-navy bg-white" style="position: sticky; left: 0px; width: 310px; min-width: 310px; max-width: 310px; z-index: 20;">
+                Opening Cash &amp; Cash Equivalents
+            </td>
+            <td class="py-1.5 px-2.5 w-[130px] min-w-[130px]">
+                ${renderSourceSelect(opening, "OPENING", false)}
+            </td>
+            <td class="py-1.5 px-2.5 min-w-[300px]">
+                ${_cfsBuildMappingControlsHtml(opening, "OPENING", isLocked)}
+            </td>
+            <td class="py-1.5 px-2.5 w-[180px] min-w-[160px]">
+                <input id="cfs-rem-OPENING" type="text" ${disAttr}
+                    value="${escapeHtml(opening.remarks || '')}"
+                    placeholder="Opening balance remarks..."
+                    oninput="onCfsRemarksInput('OPENING', 'OPENING', this.value)"
+                    class="w-full h-7 px-2 rounded border border-slate-200 bg-white text-[11px] text-slate-700 focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
+            </td>
+            ${renderAmountCell(opening, "OPENING", false)}
+        </tr>
+        <tr class="bg-blue-50/60 font-bold border-t border-b-2 border-kpmg-navy">
+            <td colspan="4" class="py-2.5 px-3 text-xs text-kpmg-navy">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span>Closing Cash &amp; Cash Equivalents</span>
+                    ${reconBadgeHtml}
+                </div>
+            </td>
+            <td class="num-cell py-2.5 px-3 text-xs font-mono ${closing < 0 ? 'text-rose-700' : 'text-kpmg-navy'}">${formatNum(closing)}</td>
+        </tr>
+    `;
+
+    containerEl.innerHTML = `
+        <div class="overflow-x-auto min-h-[480px] max-h-[calc(100vh-280px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
+            <table class="fin-table">
+                <thead class="bg-slate-100 shadow-xs">
+                    <tr>
+                        <th class="col-pinned-line-item text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200" style="position: sticky; left: 0px; top: 0px; width: 310px; min-width: 310px; max-width: 310px; z-index: 55;">Line Item</th>
+                        <th class="text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200 w-[130px] min-w-[130px]">Source</th>
+                        <th class="text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200 min-w-[300px]">Reference / Mapping</th>
+                        <th class="text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200 w-[180px] min-w-[160px]">Remarks</th>
+                        <th class="num-cell px-3 py-2 bg-slate-900 text-[#ACEAFF] font-bold min-w-[140px]">
+                            <div>Amount</div>
+                            ${getDenominationHeaderSuffix()}
+                        </th>
+                    </tr>
+                </thead>
+                <tbody>${bodyHtml}</tbody>
+            </table>
+        </div>
+        <div class="flex items-center justify-between text-xs text-kpmg-muted pt-2">
+            <span>Consolidated Cash Flow Statement (IND AS 7). Drag rows via the left grip across CFO, CFI, and CFF; all subtotals recalculate automatically.</span>
+            <span class="font-mono text-slate-500 font-bold">${items.length} Line Item${items.length === 1 ? "" : "s"}</span>
+        </div>
+    `;
+}
+
+// --- Line Item CRUD & Field Handlers ---
+
+function addCfsLineItem(section, parentId = null) {
+    if (cfsWorkspace.isFinalized || !cfsWorkspace.state) return;
+    const newItem = {
+        id: _cfsGenId(),
+        section,
+        parent_id: parentId || null,
+        order: (cfsWorkspace.state.items || []).length,
+        title: "",
+        source_type: "BS",
+        statement_tag: null,
+        non_tb_workbook_id: null,
+        non_tb_sheet: null,
+        schedule_tag: null,
+        cell_formula: null,
+        source_denomination: cfsWorkspace.runDenomination || "units",
+        manual_amount: null,
+        raw_extracted_amount: null,
+        resolved_amount: 0.0,
+        has_children: false,
+        remarks: "",
+    };
+    const items = cfsWorkspace.state.items || [];
+    if (parentId) {
+        // Insert right after parent's existing children
+        let insertIdx = items.findIndex(i => i.id === parentId);
+        if (insertIdx === -1) {
+            items.push(newItem);
+        } else {
+            insertIdx += 1;
+            while (insertIdx < items.length && items[insertIdx].parent_id === parentId) {
+                insertIdx += 1;
+            }
+            items.splice(insertIdx, 0, newItem);
+        }
+    } else {
+        items.push(newItem);
+    }
+    cfsWorkspace.state.items = items;
+    _paintStep7CashFlowTable(document.getElementById("step7-cfs-container"));
+    const inp = document.getElementById(`cfs-title-${newItem.id}`);
+    if (inp) inp.focus();
+    _scheduleCfsSave(true);
+}
+
+function deleteCfsLineItem(itemId) {
+    if (cfsWorkspace.isFinalized || !cfsWorkspace.state) return;
+    cfsWorkspace.state.items = (cfsWorkspace.state.items || []).filter(
+        it => it.id !== itemId && it.parent_id !== itemId
+    );
+    _paintStep7CashFlowTable(document.getElementById("step7-cfs-container"));
+    _scheduleCfsSave(true);
+}
+
+function _getCfsTargetObj(targetKind, idKey) {
+    if (!cfsWorkspace.state) return null;
+    if (targetKind === "OPENING") return cfsWorkspace.state.opening_cash;
+    return (cfsWorkspace.state.items || []).find(i => i.id === idKey) || null;
+}
+
+function onCfsTitleInput(itemId, val) {
+    const it = _getCfsTargetObj("ITEM", itemId);
+    if (!it) return;
+    it.title = val;
+    _scheduleCfsSave(false);
+}
+
+function onCfsRemarksInput(targetKind, idKey, val) {
+    const obj = _getCfsTargetObj(targetKind, idKey);
+    if (!obj) return;
+    obj.remarks = val;
+    _scheduleCfsSave(false);
+}
+
+function onCfsOpeningManualInput(val) {
+    if (!cfsWorkspace.state) return;
+    const n = parseFloat(val);
+    cfsWorkspace.state.opening_cash.source_type = "MANUAL";
+    cfsWorkspace.state.opening_cash.manual_amount = isNaN(n) ? 0.0 : n;
+    _scheduleCfsSave(false);
+}
+
+function onCfsSourceTypeChange(targetKind, idKey, newType) {
+    const obj = _getCfsTargetObj(targetKind, idKey);
+    if (!obj) return;
+    obj.source_type = newType;
+    obj.resolution_error = null;
+    if (newType === "NON_TB" && !obj.non_tb_workbook_id && cfsWorkspace.workbooks.length > 0) {
+        obj.non_tb_workbook_id = cfsWorkspace.workbooks[0].workbook_id;
+        obj.non_tb_sheet = cfsWorkspace.workbooks[0].sheet_names[0] || null;
+    }
+    if (!obj.source_denomination) {
+        obj.source_denomination = cfsWorkspace.runDenomination || "units";
+    }
+    _paintStep7CashFlowTable(document.getElementById("step7-cfs-container"));
+    _scheduleCfsSave(true);
+}
+
+function onCfsMappingFieldChange(targetKind, idKey, field, val) {
+    const obj = _getCfsTargetObj(targetKind, idKey);
+    if (!obj) return;
+    obj[field] = val;
+
+    // Auto-fill blank row title when user picks a BS, PL, or Schedule line
+    if (targetKind === "ITEM" && !String(obj.title || "").trim()) {
+        if (field === "statement_tag" && val) {
+            const pool = obj.source_type === "BS" ? cfsWorkspace.bsItems : cfsWorkspace.plItems;
+            const match = pool.find(x => x.tag === val);
+            if (match) obj.title = match.title;
+        } else if (field === "schedule_tag" && val) {
+            const nMeta = step7NotesStatusMap[val];
+            if (nMeta) obj.title = nMeta.line_item_title;
+        }
+    }
+
+    const immediate = field !== "cell_formula";
+    _scheduleCfsSave(immediate);
+}
+
+// --- Grip-Scoped Drag-and-Drop & Keyboard Reorder ---
+
+function cfsArmRowDrag(evt, itemId) {
+    if (cfsWorkspace.isFinalized) return;
+    const row = document.getElementById(`cfs-row-${itemId}`);
+    if (row) row.setAttribute("draggable", "true");
+}
+
+function cfsOnDragStart(evt, itemId) {
+    const it = _getCfsTargetObj("ITEM", itemId);
+    if (!it) { evt.preventDefault(); return; }
+    cfsWorkspace.dragPayload = { itemId, isParent: !it.parent_id };
+    evt.dataTransfer.effectAllowed = "move";
+    evt.dataTransfer.setData("text/plain", itemId);
+    const row = document.getElementById(`cfs-row-${itemId}`);
+    if (row) row.classList.add("cfs-row-dragging");
+}
+
+function cfsOnDragEnd() {
+    document.querySelectorAll("[data-cfs-id]").forEach(el => {
+        el.removeAttribute("draggable");
+        el.classList.remove("cfs-row-dragging", "cfs-drop-before", "cfs-drop-after", "cfs-drop-into");
+    });
+    document.querySelectorAll("[data-cfs-section-header]").forEach(el => el.classList.remove("cfs-drop-section"));
+    cfsWorkspace.dragPayload = null;
+}
+
+function cfsOnRowDragOver(evt, targetId) {
+    const drag = cfsWorkspace.dragPayload;
+    if (!drag || drag.itemId === targetId) return;
+    const target = _getCfsTargetObj("ITEM", targetId);
+    if (!target) return;
+    // Prevent dropping a parent onto its own child
+    if (target.parent_id === drag.itemId) return;
+
+    evt.preventDefault();
+    const row = document.getElementById(`cfs-row-${targetId}`);
+    if (!row) return;
+    row.classList.remove("cfs-drop-before", "cfs-drop-after", "cfs-drop-into");
+
+    const rect = row.getBoundingClientRect();
+    const relY = (evt.clientY - rect.top) / Math.max(1, rect.height);
+    if (!drag.isParent && !target.parent_id && relY > 0.25 && relY < 0.75) {
+        row.classList.add("cfs-drop-into");
+    } else if (relY < 0.5) {
+        row.classList.add("cfs-drop-before");
+    } else {
+        row.classList.add("cfs-drop-after");
+    }
+}
+
+function cfsOnRowDragLeave(evt) {
+    const tr = evt.currentTarget;
+    if (tr) tr.classList.remove("cfs-drop-before", "cfs-drop-after", "cfs-drop-into");
+}
+
+function cfsOnRowDrop(evt, targetId) {
+    evt.preventDefault();
+    const drag = cfsWorkspace.dragPayload;
+    if (!drag || drag.itemId === targetId || !cfsWorkspace.state) {
+        cfsOnDragEnd();
+        return;
+    }
+    const row = document.getElementById(`cfs-row-${targetId}`);
+    const mode = row && row.classList.contains("cfs-drop-into")
+        ? "INTO"
+        : (row && row.classList.contains("cfs-drop-before") ? "BEFORE" : "AFTER");
+
+    const items = (cfsWorkspace.state.items || []).slice();
+    const src = items.find(i => i.id === drag.itemId);
+    const tgt = items.find(i => i.id === targetId);
+    if (!src || !tgt || tgt.parent_id === src.id) {
+        cfsOnDragEnd();
+        return;
+    }
+
+    // Extract dragged block (Parent + its Children, or single Child)
+    const movingIds = new Set([src.id]);
+    if (!src.parent_id) {
+        items.filter(i => i.parent_id === src.id).forEach(k => movingIds.add(k.id));
+    }
+    const movingBlock = items.filter(i => movingIds.has(i.id));
+    const remaining = items.filter(i => !movingIds.has(i.id));
+
+    if (!src.parent_id) {
+        // Dragging a Parent: moves Parent + all Children to target's section (2-layer invariant)
+        const targetAnchorId = tgt.parent_id || tgt.id;
+        movingBlock.forEach(m => { m.section = tgt.section; });
+        let idx = remaining.findIndex(i => i.id === targetAnchorId);
+        if (idx === -1) {
+            remaining.push(...movingBlock);
+        } else {
+            if (mode === "AFTER") {
+                idx += 1;
+                while (idx < remaining.length && remaining[idx].parent_id === targetAnchorId) idx += 1;
+            }
+            remaining.splice(idx, 0, ...movingBlock);
+        }
+    } else {
+        // Dragging a Child
+        if (mode === "INTO" && !tgt.parent_id) {
+            src.section = tgt.section;
+            src.parent_id = tgt.id;
+            let idx = remaining.findIndex(i => i.id === tgt.id);
+            idx += 1;
+            while (idx < remaining.length && remaining[idx].parent_id === tgt.id) idx += 1;
+            remaining.splice(idx, 0, src);
+        } else if (tgt.parent_id) {
+            // Dropped next to another Child -> join that Parent
+            src.section = tgt.section;
+            src.parent_id = tgt.parent_id;
+            let idx = remaining.findIndex(i => i.id === tgt.id);
+            if (mode === "AFTER") idx += 1;
+            remaining.splice(idx, 0, src);
+        } else {
+            // Dropped before/after a top-level Parent -> promote to top-level Parent in target section
+            src.section = tgt.section;
+            src.parent_id = null;
+            let idx = remaining.findIndex(i => i.id === tgt.id);
+            if (mode === "AFTER") {
+                idx += 1;
+                while (idx < remaining.length && remaining[idx].parent_id === tgt.id) idx += 1;
+            }
+            remaining.splice(idx, 0, src);
+        }
+    }
+
+    cfsWorkspace.state.items = remaining;
+    cfsOnDragEnd();
+    _paintStep7CashFlowTable(document.getElementById("step7-cfs-container"));
+    _scheduleCfsSave(true);
+}
+
+function cfsOnSectionDragOver(evt, sectionId) {
+    if (!cfsWorkspace.dragPayload) return;
+    evt.preventDefault();
+    const tr = evt.currentTarget;
+    if (tr) tr.classList.add("cfs-drop-section");
+}
+
+function cfsOnSectionDragLeave(evt) {
+    const tr = evt.currentTarget;
+    if (tr) tr.classList.remove("cfs-drop-section");
+}
+
+function cfsOnSectionDrop(evt, sectionId) {
+    evt.preventDefault();
+    const drag = cfsWorkspace.dragPayload;
+    if (!drag || !cfsWorkspace.state) {
+        cfsOnDragEnd();
+        return;
+    }
+    const items = (cfsWorkspace.state.items || []).slice();
+    const src = items.find(i => i.id === drag.itemId);
+    if (!src) {
+        cfsOnDragEnd();
+        return;
+    }
+    const movingIds = new Set([src.id]);
+    if (!src.parent_id) {
+        items.filter(i => i.parent_id === src.id).forEach(k => movingIds.add(k.id));
+    } else {
+        // Dropping a Child onto a Section header promotes it to a Parent in that section
+        src.parent_id = null;
+    }
+    const movingBlock = items.filter(i => movingIds.has(i.id));
+    movingBlock.forEach(m => { m.section = sectionId; });
+    const remaining = items.filter(i => !movingIds.has(i.id));
+    remaining.push(...movingBlock);
+
+    cfsWorkspace.state.items = remaining;
+    cfsOnDragEnd();
+    _paintStep7CashFlowTable(document.getElementById("step7-cfs-container"));
+    _scheduleCfsSave(true);
+}
+
+function cfsHandleGripKeydown(evt, itemId) {
+    if (!evt.altKey || (evt.key !== "ArrowUp" && evt.key !== "ArrowDown")) return;
+    evt.preventDefault();
+    if (cfsWorkspace.isFinalized || !cfsWorkspace.state) return;
+
+    const items = (cfsWorkspace.state.items || []).slice();
+    const item = items.find(i => i.id === itemId);
+    if (!item) return;
+
+    // Reorder within siblings (same section + same parent_id)
+    const dir = evt.key === "ArrowUp" ? -1 : 1;
+    const siblings = items.filter(i => i.section === item.section && (i.parent_id || null) === (item.parent_id || null));
+    const sIdx = siblings.findIndex(i => i.id === itemId);
+    const swapIdx = sIdx + dir;
+    if (swapIdx < 0 || swapIdx >= siblings.length) return;
+
+    const other = siblings[swapIdx];
+    const idxA = items.findIndex(i => i.id === item.id);
+    const idxB = items.findIndex(i => i.id === other.id);
+
+    if (!item.parent_id) {
+        const blockA = items.filter(i => i.id === item.id || i.parent_id === item.id);
+        const blockB = items.filter(i => i.id === other.id || i.parent_id === other.id);
+        const rem = items.filter(i => !blockA.includes(i) && !blockB.includes(i));
+        const insertAt = Math.min(idxA, idxB);
+        const ordered = dir < 0 ? [...blockA, ...blockB] : [...blockB, ...blockA];
+        // Rebuild cleanly around earliest position
+        const before = rem.slice(0, Math.min(insertAt, rem.length));
+        const after = rem.slice(Math.min(insertAt, rem.length));
+        cfsWorkspace.state.items = [...before, ...ordered, ...after];
+    } else {
+        items[idxA] = other;
+        items[idxB] = item;
+        cfsWorkspace.state.items = items;
+    }
+
+    _paintStep7CashFlowTable(document.getElementById("step7-cfs-container"));
+    _scheduleCfsSave(true);
+}
+
+// --- Shared Multi-Sheet Non-TB & Schedule Excel Grid Picker Modal ---
+
+async function openCfsGridPicker(targetKind, idKey, mode) {
+    const modal = document.getElementById("modal-cfs-grid-picker");
+    if (!modal || !cfsWorkspace.state) return;
+
+    const obj = _getCfsTargetObj(targetKind, idKey);
+    if (!obj) return;
+
+    cfsPickerState.targetKind = targetKind;
+    cfsPickerState.itemId = idKey;
+    cfsPickerState.mode = mode;
+    cfsPickerState.workbookId = obj.non_tb_workbook_id || (cfsWorkspace.workbooks[0]?.workbook_id || null);
+    cfsPickerState.baseSheet = obj.non_tb_sheet || null;
+    cfsPickerState.activeSheet = obj.non_tb_sheet || null;
+    cfsPickerState.scheduleTag = obj.schedule_tag || (_cfsSortedNotesList()[0]?.line_item_tag || null);
+    cfsPickerState.formula = obj.cell_formula || "";
+    cfsPickerState.sourceDenomination = obj.source_denomination || cfsWorkspace.runDenomination || "units";
+    cfsPickerState.aiSuggestion = obj.ai_suggestion || null;
+    cfsPickerState.lastClickInsertedSingleRef = false;
+
+    const badge = document.getElementById("cfs-picker-mode-badge");
+    const titleEl = document.getElementById("cfs-picker-line-title");
+    const nonTbBar = document.getElementById("cfs-picker-nontb-bar");
+    const schedBar = document.getElementById("cfs-picker-schedule-bar");
+    const sheetTabs = document.getElementById("cfs-picker-sheet-tabs");
+
+    if (badge) badge.textContent = mode === "SCHEDULE" ? "Step 7 Schedule" : "Non-TB Excel";
+    if (titleEl) titleEl.textContent = targetKind === "OPENING" ? "Opening Cash & Cash Equivalents" : (obj.title || "Cash Flow Line Item");
+
+    if (mode === "SCHEDULE") {
+        if (nonTbBar) nonTbBar.classList.add("hidden");
+        if (schedBar) schedBar.classList.remove("hidden");
+        if (sheetTabs) sheetTabs.classList.add("hidden");
+        _populateCfsPickerScheduleSelect();
+    } else {
+        if (nonTbBar) nonTbBar.classList.remove("hidden");
+        if (schedBar) schedBar.classList.add("hidden");
+        _populateCfsPickerWorkbookSelect();
+        _renderCfsPickerAiBanner();
+    }
+
+    // Populate Source Denomination select
+    const denomSel = document.getElementById("cfs-picker-denom-select");
+    if (denomSel) {
+        denomSel.innerHTML = _cfsDenomChoices().map(d =>
+            `<option value="${escapeHtml(d.key)}" ${cfsPickerState.sourceDenomination === d.key ? "selected" : ""}>${escapeHtml(d.label || d.short_label)}</option>`
+        ).join("");
+    }
+    const fInput = document.getElementById("cfs-picker-formula-input");
+    if (fInput) fInput.value = cfsPickerState.formula;
+    const runLbl = document.getElementById("cfs-picker-run-denom-lbl");
+    if (runLbl) runLbl.textContent = `Run (${activeDenominationLabel || cfsWorkspace.runDenomination})`;
+
+    modal.classList.remove("hidden");
+    await _loadAndRenderCfsPickerGrid();
+    _evaluateCfsPickerFormulaNow();
+}
+
+function closeCfsGridPicker() {
+    const modal = document.getElementById("modal-cfs-grid-picker");
+    if (modal) modal.classList.add("hidden");
+}
+
+function _populateCfsPickerWorkbookSelect() {
+    const sel = document.getElementById("cfs-picker-wb-select");
+    if (!sel) return;
+    if (!cfsWorkspace.workbooks || cfsWorkspace.workbooks.length === 0) {
+        sel.innerHTML = `<option value="">No workbook uploaded yet</option>`;
+        return;
+    }
+    sel.innerHTML = cfsWorkspace.workbooks.map(w =>
+        `<option value="${escapeHtml(w.workbook_id)}" ${w.workbook_id === cfsPickerState.workbookId ? "selected" : ""}>${escapeHtml(w.filename)} (${(w.sheet_names || []).length} sheet${(w.sheet_names || []).length === 1 ? "" : "s"})</option>`
+    ).join("");
+}
+
+function _populateCfsPickerScheduleSelect() {
+    const sel = document.getElementById("cfs-picker-schedule-select");
+    if (!sel) return;
+    const notesSorted = _cfsSortedNotesList();
+    sel.innerHTML = notesSorted.map(n => {
+        const tagLbl = n.status === "FILLED" ? "Filled" : (n.status === "TEMPLATE_ATTACHED" ? "Template" : "Empty");
+        return `<option value="${escapeHtml(n.line_item_tag)}" ${n.line_item_tag === cfsPickerState.scheduleTag ? "selected" : ""}>Note ${escapeHtml(n.note_number)} — ${escapeHtml(n.line_item_title)} [${tagLbl}]</option>`;
+    }).join("");
+}
+
+function _renderCfsPickerAiBanner() {
+    const banner = document.getElementById("cfs-picker-ai-banner");
+    const txt = document.getElementById("cfs-picker-ai-text");
+    if (!banner || !txt) return;
+    const ai = cfsPickerState.aiSuggestion;
+    if (ai && ai.reasoning) {
+        banner.classList.remove("hidden");
+        const prefix = ai.ai_available ? `AI Pre-filled (${ai.sheet_name || ''} • ${ai.cell_formula || '—'} • ${ai.denomination}): ` : "";
+        txt.textContent = prefix + ai.reasoning;
+        txt.title = txt.textContent;
+    } else {
+        banner.classList.add("hidden");
+    }
+}
+
+async function onCfsPickerWorkbookChange(wbId) {
+    cfsPickerState.workbookId = wbId || null;
+    cfsPickerState.activeSheet = null;
+    cfsPickerState.baseSheet = null;
+    await _loadAndRenderCfsPickerGrid();
+    _evaluateCfsPickerFormulaNow();
+}
+
+async function onCfsPickerScheduleChange(tag) {
+    cfsPickerState.scheduleTag = tag || null;
+    await _loadAndRenderCfsPickerGrid();
+    _evaluateCfsPickerFormulaNow();
+}
+
+async function handleCfsNonTbFileUpload(input) {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    const btn = document.getElementById("btn-cfs-picker-upload");
+    if (btn) { btn.disabled = true; btn.querySelector("span").textContent = "Analyzing..."; }
+
+    try {
+        const obj = _getCfsTargetObj(cfsPickerState.targetKind, cfsPickerState.itemId);
+        const fd = new FormData();
+        fd.append("file", file);
+        fd.append("line_title", (obj && obj.title) || (cfsPickerState.targetKind === "OPENING" ? "Opening Cash & Cash Equivalents" : ""));
+        fd.append("section", (obj && obj.section) || "CFO");
+
+        const res = await fetch("/api/step7/cash-flow/non-tb/upload", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+            throw new Error(data.detail || "Upload failed.");
+        }
+
+        const wb = data.workbook;
+        const ai = data.ai_suggestion;
+        cfsWorkspace.workbookCache[wb.workbook_id] = wb;
+        if (!cfsWorkspace.workbooks.some(w => w.workbook_id === wb.workbook_id)) {
+            cfsWorkspace.workbooks.unshift({
+                workbook_id: wb.workbook_id,
+                filename: wb.filename,
+                uploaded_at: wb.uploaded_at,
+                sheet_names: wb.sheet_names,
+            });
+        }
+
+        cfsPickerState.workbookId = wb.workbook_id;
+        cfsPickerState.aiSuggestion = ai;
+        cfsPickerState.activeSheet = (ai && ai.sheet_name) || wb.sheet_names[0] || null;
+        cfsPickerState.baseSheet = cfsPickerState.activeSheet;
+        if (ai && ai.cell_formula) {
+            cfsPickerState.formula = ai.cell_formula;
+            const fInput = document.getElementById("cfs-picker-formula-input");
+            if (fInput) fInput.value = cfsPickerState.formula;
+        }
+        if (ai && ai.denomination) {
+            cfsPickerState.sourceDenomination = ai.denomination;
+            const denomSel = document.getElementById("cfs-picker-denom-select");
+            if (denomSel) denomSel.value = ai.denomination;
+        }
+
+        _populateCfsPickerWorkbookSelect();
+        _renderCfsPickerAiBanner();
+        await _loadAndRenderCfsPickerGrid();
+        _evaluateCfsPickerFormulaNow();
+    } catch (err) {
+        const errEl = document.getElementById("cfs-picker-formula-error");
+        if (errEl) {
+            errEl.textContent = err.message || String(err);
+            errEl.classList.remove("hidden");
+        }
+    } finally {
+        input.value = "";
+        if (btn) { btn.disabled = false; btn.querySelector("span").textContent = "Upload Excel / CSV"; }
+    }
+}
+
+async function _loadAndRenderCfsPickerGrid() {
+    const container = document.getElementById("cfs-picker-grid-container");
+    const sheetTabsEl = document.getElementById("cfs-picker-sheet-tabs");
+    if (!container) return;
+
+    if (cfsPickerState.mode === "SCHEDULE") {
+        const tag = cfsPickerState.scheduleTag;
+        if (!tag) {
+            container.innerHTML = `<div class="p-10 text-center text-xs text-slate-500">Select a Step 7 Schedule Note above to view its cells.</div>`;
+            return;
+        }
+        let payload = cfsWorkspace.noteGridCache[tag];
+        if (!payload) {
+            const res = await fetch(`/api/step7/notes/${encodeURIComponent(tag)}`);
+            payload = await res.json();
+            cfsWorkspace.noteGridCache[tag] = payload;
+        }
+        const statusLbl = document.getElementById("cfs-picker-schedule-status");
+        if (statusLbl) statusLbl.textContent = `Status: ${payload.status || "UNCONFIGURED"} • Source: ${payload.source_type || "MANUAL"}`;
+        _renderReadOnlyPickerGrid(container, payload.rows || [], payload.merges || [], payload.col_widths || []);
+        return;
+    }
+
+    // NON_TB mode
+    const wbId = cfsPickerState.workbookId;
+    if (!wbId) {
+        if (sheetTabsEl) sheetTabsEl.classList.add("hidden");
+        container.innerHTML = `
+            <div class="p-12 text-center space-y-3">
+                <div class="w-12 h-12 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center mx-auto text-kpmg-blue">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
+                </div>
+                <h4 class="text-sm font-bold text-kpmg-navy">Upload a Non-TB Excel or CSV Workbook</h4>
+                <p class="text-xs text-slate-500 max-w-md mx-auto">Gemini AI will automatically inspect all sheets, pre-populate Sheet, Cell, and Denomination, and let you build cross-sheet arithmetic by clicking cells.</p>
+                <button type="button" onclick="document.getElementById('cfs-picker-file-input').click()"
+                    class="h-8 px-4 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold cursor-pointer btn-tactile">
+                    Choose Excel / CSV File
+                </button>
+            </div>
+        `;
+        return;
+    }
+
+    let wb = cfsWorkspace.workbookCache[wbId];
+    if (!wb) {
+        const res = await fetch(`/api/step7/cash-flow/non-tb/${encodeURIComponent(wbId)}`);
+        const data = await res.json();
+        wb = data.workbook;
+        if (wb) cfsWorkspace.workbookCache[wbId] = wb;
+    }
+    if (!wb || !wb.sheet_names || wb.sheet_names.length === 0) {
+        container.innerHTML = `<div class="p-8 text-center text-xs text-rose-600">Workbook data unavailable.</div>`;
+        return;
+    }
+
+    if (!cfsPickerState.activeSheet || !wb.sheets[cfsPickerState.activeSheet]) {
+        cfsPickerState.activeSheet = wb.sheet_names[0];
+    }
+    if (!cfsPickerState.baseSheet) {
+        cfsPickerState.baseSheet = cfsPickerState.activeSheet;
+    }
+
+    if (sheetTabsEl) {
+        sheetTabsEl.classList.remove("hidden");
+        sheetTabsEl.innerHTML = wb.sheet_names.map(sn => `
+            <button type="button" onclick="switchCfsPickerSheet('${escapeHtml(sn)}')"
+                class="cfs-sheet-tab ${sn === cfsPickerState.activeSheet ? 'is-active' : ''}">
+                ${escapeHtml(sn)}
+            </button>
+        `).join("");
+    }
+
+    const sh = wb.sheets[cfsPickerState.activeSheet];
+    _renderReadOnlyPickerGrid(container, sh.rows || [], sh.merges || [], sh.col_widths || []);
+}
+
+function switchCfsPickerSheet(sheetName) {
+    cfsPickerState.activeSheet = sheetName;
+    if (!cfsPickerState.formula.trim()) {
+        cfsPickerState.baseSheet = sheetName;
+    }
+    _loadAndRenderCfsPickerGrid();
+}
+
+function _renderReadOnlyPickerGrid(container, rows, merges, colWidths) {
+    if (!rows || rows.length === 0) {
+        container.innerHTML = `<div class="p-10 text-center text-xs text-slate-500">No tabular data saved in this sheet yet.</div>`;
+        return;
+    }
+    const numCols = Math.max(...rows.map(r => r.length), 1);
+    const { spans, covered } = _buildMergeLookup(merges || []);
+
+    let headHtml = `<tr><th class="excel-corner-th"></th>`;
+    for (let c = 0; c < numCols; c++) {
+        const w = (colWidths && colWidths[c]) || (c === 0 ? 220 : 130);
+        headHtml += `<th class="excel-col-th" style="min-width:${w}px; width:${w}px;">${_colIdxToLetter(c)}</th>`;
+    }
+    headHtml += `</tr>`;
+
+    let bodyHtml = "";
+    for (let r = 0; r < rows.length; r++) {
+        bodyHtml += `<tr><td class="excel-row-th">${r + 1}</td>`;
+        for (let c = 0; c < numCols; c++) {
+            const key = `${r}:${c}`;
+            if (covered.has(key)) continue;
+            const cell = rows[r][c] || { value: null, data_type: "blank" };
+            const span = spans.get(key);
+            const spanAttrs = span ? `${span.rowspan > 1 ? `rowspan="${span.rowspan}"` : ""} ${span.colspan > 1 ? `colspan="${span.colspan}"` : ""}` : "";
+            const cls = [
+                "excel-grid-cell cursor-pointer hover:bg-blue-50/70",
+                cell.is_header ? "is-header-cell" : "",
+                cell.is_total ? "is-total-cell" : "",
+            ].filter(Boolean).join(" ");
+            const alignCls = cell.align === "right" || cell.data_type === "number" || cell.data_type === "formula"
+                ? "align-right"
+                : (cell.align === "center" ? "align-center" : "");
+            const disp = _formatExcelCellDisplay(cell);
+            const fxTag = cell.data_type === "formula" ? `<span class="excel-formula-chip" title="${escapeHtml(String(cell.value || ""))}">fx</span>` : "";
+            bodyHtml += `
+                <td class="${cls}" ${spanAttrs} onclick="onCfsPickerCellClick(this, ${r}, ${c})">
+                    <div class="excel-cell-inner ${alignCls} ${cell.bold ? 'font-bold' : ''}">${fxTag}<span>${escapeHtml(disp)}</span></div>
+                </td>
+            `;
+        }
+        bodyHtml += `</tr>`;
+    }
+    container.innerHTML = `<table class="excel-grid-table"><thead>${headHtml}</thead><tbody>${bodyHtml}</tbody></table>`;
+}
+
+function onCfsPickerCellClick(tdEl, r, c) {
+    const a1 = _toA1Ref(r, c);
+    let refToken = a1;
+    if (cfsPickerState.mode === "NON_TB" && cfsPickerState.activeSheet && cfsPickerState.baseSheet && cfsPickerState.activeSheet !== cfsPickerState.baseSheet) {
+        const escapedSheet = cfsPickerState.activeSheet.replace(/'/g, "''");
+        refToken = `'${escapedSheet}'!${a1}`;
+    }
+
+    const input = document.getElementById("cfs-picker-formula-input");
+    if (!input) return;
+
+    const cur = (input.value || "").trim();
+    if (!cur || cfsPickerState.lastClickInsertedSingleRef) {
+        input.value = `=${refToken}`;
+        cfsPickerState.lastClickInsertedSingleRef = true;
+    } else {
+        const pos = typeof input.selectionStart === "number" ? input.selectionStart : input.value.length;
+        const end = typeof input.selectionEnd === "number" ? input.selectionEnd : pos;
+        const left = input.value.slice(0, pos);
+        const right = input.value.slice(end);
+        const needsOp = left.trim() !== "" && !/[+\-*/(,=]\s*$/.test(left);
+        const insertStr = needsOp ? ` + ${refToken}` : refToken;
+        input.value = left + insertStr + right;
+        cfsPickerState.lastClickInsertedSingleRef = false;
+    }
+    cfsPickerState.formula = input.value;
+    if (tdEl) {
+        tdEl.classList.add("cfs-cell-flash");
+        setTimeout(() => tdEl.classList.remove("cfs-cell-flash"), 180);
+    }
+    _evaluateCfsPickerFormulaNow();
+}
+
+function insertCfsFormulaToken(token) {
+    const input = document.getElementById("cfs-picker-formula-input");
+    if (!input) return;
+    cfsPickerState.lastClickInsertedSingleRef = false;
+    if (!input.value.trim()) {
+        input.value = "=";
+    } else if (!input.value.trim().startsWith("=")) {
+        input.value = "=" + input.value.trim();
+    }
+    const pos = typeof input.selectionStart === "number" ? input.selectionStart : input.value.length;
+    const end = typeof input.selectionEnd === "number" ? input.selectionEnd : pos;
+    input.value = input.value.slice(0, pos) + token + input.value.slice(end);
+    input.focus();
+    const newPos = pos + token.length;
+    try { input.setSelectionRange(newPos, newPos); } catch (_) {}
+    cfsPickerState.formula = input.value;
+    _evaluateCfsPickerFormulaNow();
+}
+
+function wrapCfsFormulaSum() {
+    const input = document.getElementById("cfs-picker-formula-input");
+    if (!input) return;
+    cfsPickerState.lastClickInsertedSingleRef = false;
+    const cur = (input.value || "").trim().replace(/^=/, "");
+    input.value = cur ? `=SUM(${cur})` : `=SUM()`;
+    input.focus();
+    cfsPickerState.formula = input.value;
+    _evaluateCfsPickerFormulaNow();
+}
+
+function clearCfsFormulaInput() {
+    const input = document.getElementById("cfs-picker-formula-input");
+    if (input) input.value = "";
+    cfsPickerState.formula = "";
+    cfsPickerState.lastClickInsertedSingleRef = false;
+    _evaluateCfsPickerFormulaNow();
+}
+
+function onCfsPickerFormulaInput(val) {
+    cfsPickerState.formula = val;
+    cfsPickerState.lastClickInsertedSingleRef = false;
+    if (cfsPickerState.evalTimer) clearTimeout(cfsPickerState.evalTimer);
+    cfsPickerState.evalTimer = setTimeout(() => _evaluateCfsPickerFormulaNow(), 140);
+}
+
+function onCfsPickerDenomChange(val) {
+    cfsPickerState.sourceDenomination = val;
+    _evaluateCfsPickerFormulaNow();
+}
+
+async function _evaluateCfsPickerFormulaNow() {
+    const errEl = document.getElementById("cfs-picker-formula-error");
+    const rawEl = document.getElementById("cfs-picker-raw-val");
+    const convEl = document.getElementById("cfs-picker-converted-val");
+    const applyBtn = document.getElementById("btn-cfs-picker-apply");
+
+    const expr = (cfsPickerState.formula || "").trim();
+    if (!expr) {
+        if (errEl) errEl.classList.add("hidden");
+        if (rawEl) rawEl.textContent = "—";
+        if (convEl) convEl.textContent = "—";
+        if (applyBtn) applyBtn.disabled = true;
+        cfsPickerState.evalValid = false;
+        return;
+    }
+
+    try {
+        const res = await fetch("/api/step7/cash-flow/evaluate-formula", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                mode: cfsPickerState.mode,
+                workbook_id: cfsPickerState.workbookId,
+                sheet_name: cfsPickerState.baseSheet || cfsPickerState.activeSheet,
+                schedule_tag: cfsPickerState.scheduleTag,
+                formula: expr,
+                source_denomination: cfsPickerState.sourceDenomination,
+            }),
+        });
+        const data = await res.json();
+        if (!data.success) {
+            if (errEl) {
+                errEl.textContent = data.error || "Invalid formula.";
+                errEl.classList.remove("hidden");
+            }
+            if (rawEl) rawEl.textContent = "Err";
+            if (convEl) convEl.textContent = "Err";
+            if (applyBtn) applyBtn.disabled = true;
+            cfsPickerState.evalValid = false;
+            return;
+        }
+        if (errEl) errEl.classList.add("hidden");
+        if (rawEl) rawEl.textContent = formatRawAbsolute(data.raw_value);
+        if (convEl) convEl.textContent = formatRawAbsolute(data.display_value);
+        if (applyBtn) applyBtn.disabled = false;
+        cfsPickerState.evalValid = true;
+    } catch (err) {
+        if (errEl) {
+            errEl.textContent = String(err);
+            errEl.classList.remove("hidden");
+        }
+        if (applyBtn) applyBtn.disabled = true;
+        cfsPickerState.evalValid = false;
+    }
+}
+
+function applyCfsGridPicker() {
+    if (!cfsPickerState.evalValid) return;
+    const obj = _getCfsTargetObj(cfsPickerState.targetKind, cfsPickerState.itemId);
+    if (!obj) return;
+
+    if (cfsPickerState.mode === "SCHEDULE") {
+        obj.source_type = "SCHEDULE";
+        obj.schedule_tag = cfsPickerState.scheduleTag;
+        obj.cell_formula = cfsPickerState.formula.trim();
+        obj.source_denomination = cfsPickerState.sourceDenomination;
+        if (cfsPickerState.targetKind === "ITEM" && !String(obj.title || "").trim() && obj.schedule_tag) {
+            const nMeta = step7NotesStatusMap[obj.schedule_tag];
+            if (nMeta) obj.title = nMeta.line_item_title;
+        }
+    } else {
+        obj.source_type = "NON_TB";
+        obj.non_tb_workbook_id = cfsPickerState.workbookId;
+        obj.non_tb_sheet = cfsPickerState.baseSheet || cfsPickerState.activeSheet;
+        obj.cell_formula = cfsPickerState.formula.trim();
+        obj.source_denomination = cfsPickerState.sourceDenomination;
+        obj.ai_suggestion = cfsPickerState.aiSuggestion;
+    }
+
+    closeCfsGridPicker();
+    _paintStep7CashFlowTable(document.getElementById("step7-cfs-container"));
+    _scheduleCfsSave(true);
+}

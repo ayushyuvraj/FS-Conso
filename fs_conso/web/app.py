@@ -40,6 +40,18 @@ from fs_conso.core.statement_builder import FinancialStatementBuilder, build_dis
 from fs_conso.core.disclosure_manager import disclosure_manager
 from fs_conso.core.note_ingestor import NoteIngestor, evaluate_grid_formulas, parse_cell_ref
 from fs_conso.models.disclosure import DisclosureCell, MergedRange, NoteDisclosureTemplate, RunNoteDisclosureData
+from fs_conso.core.cash_flow_engine import (
+    analyze_non_tb_with_gemini,
+    compute_cash_flow_statement,
+    evaluate_workbook_expression,
+    parse_non_tb_workbook,
+)
+from fs_conso.models.cash_flow import (
+    CashFlowLineItem,
+    CashFlowOpeningConfig,
+    CashFlowStatementState,
+    NonTBWorkbook,
+)
 from fs_conso.core.step_registry import step_registry
 from fs_conso.core.translator import FXTranslationEngine
 from fs_conso.core.validator import TBValidator
@@ -2922,6 +2934,8 @@ async def export_excel():
                 consolidated_tb=session.state.consolidated_tb,
                 audit_log=session.state.audit_trail,
                 note_disclosures=merged_disclosures,
+                cash_flow_statement=getattr(session.state, "cash_flow_statement", None),
+                non_tb_workbooks=getattr(session.state, "non_tb_workbooks", None),
             )
         except Exception:
             if not excel_path.exists():
@@ -3638,3 +3652,286 @@ async def delete_company_disclosure_endpoint(company_id: str, line_item_tag: str
 
 from fs_conso.web.multi_period_routes import router as multi_period_router
 app.include_router(multi_period_router)
+
+
+# ---------------------------------------------------------------------------
+# Step 7 Cash Flow Statement & Non-TB Multi-Sheet Workbook Endpoints
+# ---------------------------------------------------------------------------
+
+class SaveCashFlowRequest(BaseModel):
+    items: List[Dict[str, Any]] = Field(default_factory=list)
+    opening_cash: Dict[str, Any] = Field(default_factory=dict)
+
+
+class EvaluateCashFlowFormulaRequest(BaseModel):
+    mode: str = "NON_TB"  # "NON_TB" | "SCHEDULE"
+    workbook_id: Optional[str] = None
+    sheet_name: Optional[str] = None
+    schedule_tag: Optional[str] = None
+    formula: str = ""
+    source_denomination: Optional[str] = None
+
+
+def _collect_note_grids_map(company_id: str, state: Optional[ConsolidationState]) -> Dict[str, List[List[DisclosureCell]]]:
+    """Collects evaluated 2D cell grids for all Step 7 Notes (run data overrides company templates)."""
+    grids: Dict[str, List[List[DisclosureCell]]] = {}
+    for tpl in disclosure_manager.list_company_disclosures(company_id):
+        if tpl.rows:
+            grids[tpl.line_item_tag] = evaluate_grid_formulas([[c.model_copy(deep=True) for c in r] for r in tpl.rows])
+    if state and state.note_disclosures:
+        for tag, run_d in state.note_disclosures.items():
+            if isinstance(run_d, dict) and run_d.get("rows"):
+                parsed_rows = [[DisclosureCell(**c) if isinstance(c, dict) else c for c in r] for r in run_d["rows"]]
+                grids[tag] = evaluate_grid_formulas(parsed_rows)
+    return grids
+
+
+def _parse_workbooks_map(state: Optional[ConsolidationState]) -> Dict[str, NonTBWorkbook]:
+    out: Dict[str, NonTBWorkbook] = {}
+    if not state or not getattr(state, "non_tb_workbooks", None):
+        return out
+    for wid, raw_wb in state.non_tb_workbooks.items():
+        try:
+            out[wid] = NonTBWorkbook(**raw_wb) if isinstance(raw_wb, dict) else raw_wb
+        except Exception:
+            continue
+    return out
+
+
+def _build_cash_flow_payload(state: Optional[ConsolidationState]) -> Dict[str, Any]:
+    if not state or not state.consolidated_tb:
+        return {
+            "success": False,
+            "message": "Consolidation not executed yet. Run consolidation pipeline to build Cash Flow Statement.",
+        }
+    bs_data = FinancialStatementBuilder.build_balance_sheet(state.consolidated_tb)
+    pl_data = FinancialStatementBuilder.build_profit_and_loss(state.consolidated_tb)
+    workbooks = _parse_workbooks_map(state)
+    note_grids = _collect_note_grids_map(state.company_id, state)
+
+    raw_cf = getattr(state, "cash_flow_statement", None) or {}
+    cf_state = CashFlowStatementState(**raw_cf) if raw_cf else CashFlowStatementState()
+    run_denom = getattr(state, "denomination", "units") or "units"
+    computed_cf = compute_cash_flow_statement(
+        cf_state=cf_state,
+        bs_data=bs_data,
+        pl_data=pl_data,
+        workbooks=workbooks,
+        note_grids=note_grids,
+        run_denomination=run_denom,
+    )
+
+    bs_items = [
+        {
+            "tag": r["tag"],
+            "title": r["title"],
+            "note": r.get("note") or "",
+            "is_total": bool(r.get("is_total")),
+            "value": float((r.get("values") or {}).get("consolidated_net", 0.0)),
+        }
+        for r in (bs_data.get("rows") or [])
+        if r.get("tag") and (not r.get("is_header") or r.get("is_total"))
+    ]
+    pl_items = [
+        {
+            "tag": r["tag"],
+            "title": r["title"],
+            "note": r.get("note") or "",
+            "is_total": bool(r.get("is_total")),
+            "value": float((r.get("values") or {}).get("consolidated_net", 0.0)),
+        }
+        for r in (pl_data.get("rows") or [])
+        if r.get("tag") and (not r.get("is_header") or r.get("is_total"))
+    ]
+    wb_summaries = [
+        {
+            "workbook_id": wb.workbook_id,
+            "filename": wb.filename,
+            "uploaded_at": wb.uploaded_at,
+            "sheet_names": wb.sheet_names,
+        }
+        for wb in workbooks.values()
+    ]
+
+    return {
+        "success": True,
+        "cash_flow": computed_cf.model_dump(mode="json"),
+        "bs_items": bs_items,
+        "pl_items": pl_items,
+        "workbooks": wb_summaries,
+        "run_denomination": normalize_denomination(run_denom),
+        "is_finalized": bool(getattr(state, "is_finalized", False)),
+    }
+
+
+@app.get("/api/step7/cash-flow")
+async def get_step7_cash_flow():
+    """Returns the evaluated Step 7 Cash Flow Statement, BS/P&L selectors, and Non-TB workbook catalog."""
+    return _build_cash_flow_payload(session.state)
+
+
+@app.put("/api/step7/cash-flow")
+async def save_step7_cash_flow(req: SaveCashFlowRequest):
+    """Persists Cash Flow Statement line hierarchy, source links, drag-and-drop order, and opening cash."""
+    if not session.state or not session.state.consolidated_tb:
+        raise HTTPException(status_code=400, detail="No active consolidated run available.")
+    if session.state.is_finalized:
+        raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock a revision version to edit Cash Flow.")
+
+    items: List[CashFlowLineItem] = []
+    for idx, raw_it in enumerate(req.items):
+        d = dict(raw_it)
+        d.setdefault("order", idx)
+        items.append(CashFlowLineItem(**d))
+
+    opening_cfg = CashFlowOpeningConfig(**(req.opening_cash or {}))
+    cf_state = CashFlowStatementState(
+        items=items,
+        opening_cash=opening_cfg,
+        updated_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    )
+
+    bs_data = FinancialStatementBuilder.build_balance_sheet(session.state.consolidated_tb)
+    pl_data = FinancialStatementBuilder.build_profit_and_loss(session.state.consolidated_tb)
+    workbooks = _parse_workbooks_map(session.state)
+    note_grids = _collect_note_grids_map(session.state.company_id, session.state)
+    run_denom = getattr(session.state, "denomination", "units") or "units"
+
+    computed_cf = compute_cash_flow_statement(
+        cf_state=cf_state,
+        bs_data=bs_data,
+        pl_data=pl_data,
+        workbooks=workbooks,
+        note_grids=note_grids,
+        run_denomination=run_denom,
+    )
+    session.state.cash_flow_statement = computed_cf.model_dump(mode="json")
+
+    if session.active_run_id:
+        run_manager.save_run_state(session.state.company_id, session.active_run_id, session.state)
+
+    return _build_cash_flow_payload(session.state)
+
+
+@app.post("/api/step7/cash-flow/non-tb/upload")
+async def upload_cash_flow_non_tb_workbook(
+    file: UploadFile = File(...),
+    line_title: str = Form(""),
+    section: str = Form("CFO"),
+):
+    """Parses all sheets of an uploaded Non-TB Excel/CSV workbook and deploys Gemini AI to pre-populate Sheet, Cell, and Denomination."""
+    if not session.state or not session.state.consolidated_tb:
+        raise HTTPException(status_code=400, detail="No active consolidated run available.")
+    if session.state.is_finalized:
+        raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock a revision version to upload Non-TB workbooks.")
+
+    raw_bytes = await file.read()
+    try:
+        workbook = parse_non_tb_workbook(raw_bytes, file.filename or "non_tb.xlsx")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to parse Non-TB workbook: {sanitize_error_message(str(exc))}")
+
+    run_denom = getattr(session.state, "denomination", "units") or "units"
+    ai_suggestion, token_usage, latency_ms = analyze_non_tb_with_gemini(
+        workbook=workbook,
+        line_title=line_title,
+        section=section,
+        default_denomination=run_denom,
+    )
+
+    session.state.non_tb_workbooks[workbook.workbook_id] = workbook.model_dump(mode="json")
+
+    now_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    session.state.agent_traces.append(AgentNodeTrace(
+        node_id="cash_flow_non_tb_analyzer",
+        agent_role="CashFlowNonTBAnalyzerAgent",
+        status="SUCCESS" if ai_suggestion.ai_available else "WARNING",
+        start_time=now_ts,
+        end_time=now_ts,
+        execution_time_ms=latency_ms,
+        input_summary={"filename": workbook.filename, "sheets": workbook.sheet_names, "line_title": line_title},
+        output_summary={
+            "sheet_name": ai_suggestion.sheet_name,
+            "cell_formula": ai_suggestion.cell_formula,
+            "denomination": ai_suggestion.denomination,
+            "confidence": ai_suggestion.confidence,
+        },
+        decisions_count=1,
+        token_usage=token_usage,
+        state_mutations=["non_tb_workbooks"],
+        details=ai_suggestion.reasoning,
+    ))
+    if session.state.token_usage:
+        session.state.token_usage["prompt_tokens"] = session.state.token_usage.get("prompt_tokens", 0) + token_usage.get("prompt_tokens", 0)
+        session.state.token_usage["completion_tokens"] = session.state.token_usage.get("completion_tokens", 0) + token_usage.get("completion_tokens", 0)
+        session.state.token_usage["total_tokens"] = session.state.token_usage.get("total_tokens", 0) + token_usage.get("total_tokens", 0)
+
+    if session.active_run_id:
+        run_manager.save_run_state(session.state.company_id, session.active_run_id, session.state)
+
+    return {
+        "success": True,
+        "workbook": workbook.model_dump(mode="json"),
+        "ai_suggestion": ai_suggestion.model_dump(mode="json"),
+        "token_usage": token_usage,
+        "latency_ms": latency_ms,
+    }
+
+
+@app.get("/api/step7/cash-flow/non-tb/{workbook_id}")
+async def get_cash_flow_non_tb_workbook(workbook_id: str):
+    """Returns a cached Non-TB multi-sheet workbook for the interactive grid picker modal."""
+    if not session.state:
+        raise HTTPException(status_code=404, detail="No active run.")
+    workbooks = _parse_workbooks_map(session.state)
+    wb = workbooks.get(workbook_id)
+    if not wb:
+        raise HTTPException(status_code=404, detail=f"Non-TB workbook '{workbook_id}' not found in this run.")
+    return {"success": True, "workbook": wb.model_dump(mode="json")}
+
+
+@app.post("/api/step7/cash-flow/evaluate-formula")
+async def evaluate_cash_flow_formula(req: EvaluateCashFlowFormulaRequest):
+    """Evaluates an intra-sheet or cross-sheet arithmetic formula for Non-TB or Step 7 Schedule picking."""
+    if not session.state:
+        raise HTTPException(status_code=400, detail="No active consolidation run.")
+
+    run_denom = normalize_denomination(getattr(session.state, "denomination", "units") or "units")
+    src_denom = normalize_denomination(req.source_denomination or run_denom)
+    run_factor = get_denomination_factor(run_denom)
+    src_factor = get_denomination_factor(src_denom)
+
+    mode = (req.mode or "NON_TB").strip().upper()
+    if mode == "SCHEDULE":
+        if not req.schedule_tag:
+            return {"success": False, "error": "Select a Step 7 Schedule note first."}
+        note_grids = _collect_note_grids_map(session.state.company_id, session.state)
+        rows = note_grids.get(req.schedule_tag)
+        if not rows:
+            return {"success": False, "error": f"No saved grid available for Schedule '{req.schedule_tag}'."}
+        raw_val, err = evaluate_workbook_expression({req.schedule_tag: rows}, req.formula, default_sheet=req.schedule_tag)
+    else:
+        if not req.workbook_id:
+            return {"success": False, "error": "Upload or select a Non-TB Excel workbook first."}
+        workbooks = _parse_workbooks_map(session.state)
+        wb = workbooks.get(req.workbook_id)
+        if not wb:
+            return {"success": False, "error": "Uploaded Non-TB workbook not found."}
+        sheet_grids = {s: sh.rows for s, sh in wb.sheets.items()}
+        raw_val, err = evaluate_workbook_expression(sheet_grids, req.formula, default_sheet=req.sheet_name)
+
+    if err or raw_val is None:
+        return {"success": False, "error": err or "Invalid formula."}
+
+    base_val = round(raw_val * src_factor, 2)
+    display_val = round(base_val / run_factor, 2) if run_factor else base_val
+    return {
+        "success": True,
+        "raw_value": round(raw_val, 4),
+        "base_value": base_val,
+        "display_value": display_val,
+        "source_denomination": src_denom,
+        "run_denomination": run_denom,
+    }

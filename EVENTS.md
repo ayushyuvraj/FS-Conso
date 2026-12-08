@@ -6,6 +6,23 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-08 11:45] Milestone: Step 7 Interactive Cash Flow Statement (CFO/CFI/CFF, 2-Layer Hierarchy, Non-TB AI + Cross-Sheet Arithmetic, Schedule Picker & Drag-and-Drop)
+- **Branch**: `feature/profile-v2`
+- **Architecture & Domain Models (`fs_conso/models/cash_flow.py`, `fs_conso/core/cash_flow_engine.py`, `fs_conso/agent/state.py`)**:
+  1. **Consolidated Cash Flow State & 2-Layer Hierarchy**: Added `CashFlowLineItem`, `CashFlowOpeningConfig`, `NonTBWorkbook`, and `CashFlowStatementState` persisted on `ConsolidationState` (`cash_flow_statement`, `non_tb_workbooks`). Supports 3 empty starter sections (`CFO`, `CFI`, `CFF`) + 3 bottom summary lines (`Net Cash Flow (A+B+C)`, `Opening Cash & Cash Equivalents`, `Closing Cash & Cash Equivalents` with live BS Cash Note 8 variance).
+  2. **Parent/Child Auto-Aggregation & Natural Sign**: Section `+` adds Parent rows; indented `+` on Parent adds Child rows. Childless Parents support direct source mapping; Parents with children automatically compute `Sum(Children)`. All rows accept positive and negative values naturally without a separate `+/-` toggle.
+  3. **Multi-Sheet Non-TB Ingestion, Cross-Sheet Arithmetic & Gemini AI**: `parse_non_tb_workbook()` preserves exact 1-based Excel coordinates across all sheets (`.xlsx`, `.xlsm`, `.xls`, `.csv`). `evaluate_workbook_expression()` provides a sandboxed AST/shunting-yard evaluator for intra-sheet and cross-sheet arithmetic (`='Operating Summary'!B5 - 'PPE schedule'!B3`, `=SUM(...)`, `*`, `/`, zero `eval()`). `analyze_non_tb_with_gemini()` inspects uploaded workbooks to pre-populate `sheet_name`, `cell_formula`, and `denomination`, logging token usage & latency to `AgentNodeTrace`, with clean offline fallback.
+  4. **Denomination Normalization**: Converts Non-TB and Schedule values from `source_denomination` into base reporting units (`units`) so all Cash Flow rows scale uniformly with `activeDenominationFactor`.
+- **API, Excel Export & Frontend UI (`fs_conso/web/app.py`, `fs_conso/excel/report_writer.py`, `fs_conso/agent/nodes.py`, `index.html`, `style.css`, `app.js`)**:
+  1. **Step 7 Cash Flow Endpoints**: Added `GET/PUT /api/step7/cash-flow`, `POST /api/step7/cash-flow/non-tb/upload`, `GET /api/step7/cash-flow/non-tb/{workbook_id}`, and `POST /api/step7/cash-flow/evaluate-formula` with `is_finalized` (`403`) lock enforcement.
+  2. **100% Formula-Linked Excel Export**: Added `Cash_Flow_Statement` sheet to `ExcelReportWriter.write_workbook()` linking BS/P&L lines (`=Balance_Sheet!...`, `=Profit_and_Loss!...`), Step 7 Note cells (`='Note_1'!...` with row offset), `=SUM(...)` for Parent/Child groups, section subtotals, Closing Cash, and BS Cash reconciliation variance.
+  3. **Operate-Mode UI & Shared Grid Picker Modal (`#modal-cfs-grid-picker`)**: Added 3rd Step 7 tab (`Cash Flow Statement`), auto-save (`Saving...` / `Saved`) indicator, grip-scoped HTML5 drag-and-drop + `Alt+ArrowUp/ArrowDown` keyboard reordering across Parents/Sections, inline Non-TB controls (`Sheet`, `Cell/Fx`, `Denom`, `Grid`), Schedule Note dropdown (prioritizing `FILLED` notes), and shared multi-sheet Excel Grid Picker Modal with click-to-insert cross-sheet references, quick arithmetic buttons, inline error feedback, and `emil-kowalski` spring transitions.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js`: Passed (exit code 0).
+  - `pytest tests/test_step7_cash_flow.py tests/test_step7_note_disclosures.py tests/test_step7_and_matrix_enhancements.py tests/test_step7_multi_elimination.py tests/test_formula_integrity.py -v`: **19 passed** in 11.33s.
+  - Full suite `pytest tests/ -q`: **177 passed, 1 skipped** (1 unrelated pre-existing `test_batch_file_classifier_multi_file` failure in `tests/test_generalization.py`).
+  - Live FastAPI server on port 8000 (`/`, `/static/js/app.js`, `/static/css/style.css`, `/api/step7/cash-flow`): Verified `200 OK`.
+
 ### [2026-12-08 10:15] Milestone: Audit Run Integrity, Legacy Run Hydration, Cross-Run Cache Isolation & Mid-Pipeline Resumption
 - **Branch**: `feature/profile-v2`
 - **Root Causes Identified & Resolved**:
