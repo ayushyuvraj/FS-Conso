@@ -358,6 +358,13 @@ def translator_node(state: ConsolidationState) -> ConsolidationState:
         state.error_message = "Cannot proceed to FX Translation: Chart of Accounts mapping has unresolved human reviews."
         return state
 
+    # Preserve completed Step 3 when resuming mid-pipeline
+    if 3 in state.completed_steps and state.translated_tbs:
+        state.is_blocked = False
+        state.error_message = ""
+        state.current_step = max(state.current_step, 4)
+        return state
+
     state.current_node = "translator"
     state.current_stage = "Translating Currencies & Balancing FCTR (Ind AS 21)..."
 
@@ -437,6 +444,18 @@ def elimination_node(state: ConsolidationState) -> ConsolidationState:
         state.halted_node = "translator"
         state.halted_stage = "Currency Translation & FCTR"
         state.error_message = "Cannot proceed to Eliminations: Currency Translation is not completed."
+        return state
+
+    # Preserve completed Step 4 when resuming mid-pipeline
+    if (
+        4 in state.completed_steps
+        and state.elimination_result is not None
+        and getattr(state.elimination_result, "unresolved_hitl_count", 0) == 0
+        and (getattr(state.elimination_result, "exception_count", 0) == 0 or getattr(state, "proceed_despite_exceptions", False))
+    ):
+        state.is_blocked = False
+        state.error_message = ""
+        state.current_step = max(state.current_step, 5)
         return state
 
     state.current_node = "elimination"
@@ -649,6 +668,22 @@ def goodwill_node(state: ConsolidationState) -> ConsolidationState:
         state.error_message = "Cannot proceed to Goodwill Calculation: Intercompany Eliminations are not completed."
         return state
 
+    # Preserve completed Step 5 when resuming mid-pipeline
+    if (
+        5 in state.completed_steps
+        and state.goodwill_schedule is not None
+        and getattr(state.goodwill_schedule, "is_completed", False)
+        and not any(
+            getattr(d, "needs_hitl", False)
+            for d in (getattr(state.goodwill_schedule, "data_by_entity", {}) or {}).values()
+            if not getattr(d, "is_parent", False)
+        )
+    ):
+        state.is_blocked = False
+        state.error_message = ""
+        state.current_step = max(state.current_step, 6)
+        return state
+
     state.current_node = "goodwill"
     state.current_stage = "Calculating Acquisition Goodwill & Capital Reserve (Ind AS 103)..."
 
@@ -741,6 +776,17 @@ def aggregator_node(state: ConsolidationState) -> ConsolidationState:
         state.halted_node = "goodwill"
         state.halted_stage = "Goodwill & Acquisition Accounting"
         state.error_message = "Cannot proceed to Consolidation Aggregation: Step 5 Goodwill calculations are not completed."
+        return state
+
+    # Preserve completed Step 6 when resuming mid-pipeline
+    if (
+        6 in state.completed_steps
+        and state.consolidated_tb is not None
+        and abs(getattr(state.consolidated_tb, "total_consolidated", 999.0)) < 0.05
+    ):
+        state.is_blocked = False
+        state.error_message = ""
+        state.current_step = max(state.current_step, 7)
         return state
 
     state.current_node = "aggregator"

@@ -2,6 +2,8 @@ __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
+.pytest_tmp/
+outputs/_archived_empty_test_runs_*/
 ~$*.xlsx
 .env
 inputs/uploads/*

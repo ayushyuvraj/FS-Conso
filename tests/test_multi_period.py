@@ -72,10 +72,13 @@ def test_method2_combine_runs_and_strict_immutability(cleanup_comparisons):
         picked = runs[:2]
     run_ids = [r["run_id"] for r in picked]
 
+    from fs_conso.core.run_manager import run_manager
+    runs_dir = run_manager._runs_dir("c2")
+
     # Record SHA-256 of source run JSON files to prove 100% immutability
     run_hashes_before = {}
     for rid in run_ids:
-        rf = Path("inputs/workspaces/c2/runs") / f"{rid}.json"
+        rf = runs_dir / f"{rid}.json"
         assert rf.exists()
         run_hashes_before[rid] = _sha256_file(rf)
 
@@ -114,14 +117,17 @@ def test_method2_combine_runs_and_strict_immutability(cleanup_comparisons):
 
     # Verify source run JSON files remained byte-for-byte untouched
     for rid, before_hash in run_hashes_before.items():
-        rf = Path("inputs/workspaces/c2/runs") / f"{rid}.json"
+        rf = runs_dir / f"{rid}.json"
         assert _sha256_file(rf) == before_hash, f"Source run {rid} must NEVER be mutated!"
 
 
 def test_method1_upload_missing_new_section_conflict_and_scale(cleanup_comparisons):
+    from fs_conso.core.run_manager import run_manager
     runs = client.get("/api/multi-period/runs?company_id=c2").json()["runs"]
-    run_id = runs[0]["run_id"]
-    run_file = Path("inputs/workspaces/c2/runs") / f"{run_id}.json"
+    # Prefer a run with real financial statements if multiple exist
+    real_runs = [r for r in runs if "108" in r["run_id"] or "120" in r["run_id"]]
+    run_id = (real_runs[0] if real_runs else runs[0])["run_id"]
+    run_file = run_manager._runs_dir("c2") / f"{run_id}.json"
     run_hash_before = _sha256_file(run_file)
 
     res_create = client.post("/api/multi-period/comparisons", json={

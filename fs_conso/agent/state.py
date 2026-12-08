@@ -69,7 +69,8 @@ class ConsolidationState(BaseModel):
     remediation_items: List[str] = Field(default_factory=list)
     token_usage: Dict[str, int] = Field(default_factory=lambda: {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0})
 
-    # Teacher self-evaluation & audit telemetry
+    # Telemetry & model tracking
+    active_model: Optional[str] = None
     teacher_score: float = 0.0
     teacher_evaluation: Dict[str, Any] = Field(default_factory=dict)
     audit_trail: List[Dict[str, Any]] = Field(default_factory=list)

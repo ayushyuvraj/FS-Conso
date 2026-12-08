@@ -30,6 +30,21 @@ let activeDenominationLabel = 'Units';
 let step6SelectedEntity = 'ALL';
 let step7SelectedEntity = 'ALL';
 
+function resetRunClientCaches() {
+    statementsData = null;
+    goodwillScheduleData = null;
+    step1ApprovalState = null;
+    step7NotesStatusMap = {};
+    currentLineageTrace = null;
+    activeStep2Entity = null;
+    activeStep3Entity = null;
+    step6SelectedEntity = 'ALL';
+    step7SelectedEntity = 'ALL';
+    lastMorphStep = null;
+    pendingHITLItems = [];
+    if (typeof hitlPendingReviews !== 'undefined') hitlPendingReviews = [];
+}
+
 document.addEventListener("DOMContentLoaded", async () => {
     initSidebar();
     initToolbarDropdowns();
@@ -43,8 +58,24 @@ document.addEventListener("DOMContentLoaded", async () => {
     await loadPipelineStepsMetadata();
     await syncCachedApiKeyIfAvailable();
     const savedNav = localStorage.getItem("fs_conso_active_nav_section") || 'COMPANIES';
-    switchNavSection(savedNav);
-    loadPipelineData();
+    if (savedNav === 'PIPELINE' && !isLauncherActive && activeRunId) {
+        await loadPipelineData();
+        let savedStep = null;
+        try {
+            const rawSaved = sessionStorage.getItem(`fs_conso_step_${activeRunId}`);
+            if (rawSaved) savedStep = parseInt(rawSaved, 10);
+        } catch (_) { }
+        const totalSteps = getTotalPipelineSteps();
+        const fallbackStep = Math.max(1, Math.min(totalSteps, (appStatus && appStatus.current_step) || 1));
+        const targetStep = (savedStep && !isNaN(savedStep)) ? Math.max(1, Math.min(totalSteps, savedStep)) : fallbackStep;
+        isNavigatingDirectly = true;
+        switchNavSection('PIPELINE');
+        isNavigatingDirectly = false;
+        switchStep(targetStep);
+    } else {
+        switchNavSection(savedNav);
+        loadPipelineData();
+    }
     initDropZone();
     initBatchDropZone();
     initCOADropZone();
@@ -465,8 +496,7 @@ async function handleCompanySwitch(companyId) {
         });
         const data = await res.json();
         if (data.success) {
-            statementsData = null;
-            currentLineageTrace = null;
+            resetRunClientCaches();
             await fetchCompanies();
             await fetchStatus();
             await loadPipelineData();
@@ -920,8 +950,7 @@ async function confirmDeleteProfile() {
         if (res.ok && data.success) {
             closeDeleteProfileModal();
             showToast("Profile Deleted", "Company profile has been removed.", "info");
-            statementsData = null;
-            currentLineageTrace = null;
+            resetRunClientCaches();
             await fetchCompanies();
             await fetchStatus();
             await loadPipelineData();
@@ -938,10 +967,20 @@ async function fetchStatus() {
     try {
         const res = await fetch("/api/status");
         appStatus = await res.json();
-        if (appStatus && appStatus.denomination) {
-            activeDenomination = appStatus.denomination;
-            activeDenominationFactor = appStatus.denomination_factor || 1.0;
-            activeDenominationLabel = appStatus.denomination_label || 'Units';
+        if (appStatus) {
+            if (typeof appStatus.is_launcher_active === "boolean") {
+                isLauncherActive = appStatus.is_launcher_active;
+            }
+            activeRunId = appStatus.active_run_id || null;
+            activeRunName = appStatus.active_run_name || null;
+            if (appStatus.current_period) {
+                activeRunPeriod = appStatus.current_period;
+            }
+            if (appStatus.denomination) {
+                activeDenomination = appStatus.denomination;
+                activeDenominationFactor = appStatus.denomination_factor || 1.0;
+                activeDenominationLabel = appStatus.denomination_label || 'Units';
+            }
         }
         renderHeaderStatus();
         renderStepperState();
@@ -2045,8 +2084,10 @@ function renderStepperState() {
         if (isFinalized) {
             if (s === activeStep) {
                 btn.classList.add("active", "cursor-pointer");
-            } else {
+            } else if (completed.includes(s)) {
                 btn.classList.add("completed", "cursor-pointer");
+            } else {
+                btn.classList.add("locked", "cursor-not-allowed");
             }
             continue;
         }
@@ -2084,13 +2125,15 @@ function switchStep(step) {
         switchNavSection('PIPELINE');
     }
     const prevStep = lastMorphStep != null ? lastMorphStep : activeStep;
-    if (isRunFinalized()) {
-        activeStep = Math.min(getTotalPipelineSteps(), Math.max(1, step));
+    const completed = appStatus.completed_steps || [];
+    const totalSteps = getTotalPipelineSteps();
+    if (isRunFinalized() && completed.length >= totalSteps) {
+        activeStep = Math.min(totalSteps, Math.max(1, step));
+        try { if (activeRunId) sessionStorage.setItem(`fs_conso_step_${activeRunId}`, String(activeStep)); } catch (_) { }
         renderStepperState();
         renderActiveStepContent(prevStep !== activeStep ? prevStep : null);
         return;
     }
-    const completed = appStatus.completed_steps || [];
     const rawTbs = (pipelineData && pipelineData.raw_tbs) ? pipelineData.raw_tbs : [];
     const mappings = (pipelineData && pipelineData.mapping_decisions) ? pipelineData.mapping_decisions : [];
     const hasPendingStep2Reviews = mappings.some(m => m.needs_review);
@@ -2165,6 +2208,7 @@ function switchStep(step) {
 
     const targetStep = Math.min(getTotalPipelineSteps(), Math.max(1, step));
     activeStep = targetStep;
+    try { if (activeRunId) sessionStorage.setItem(`fs_conso_step_${activeRunId}`, String(activeStep)); } catch (_) { }
     renderStepperState();
     renderActiveStepContent(prevStep !== targetStep ? prevStep : null);
 }
@@ -7173,15 +7217,22 @@ async function renderStep7(el) {
     }
 
     if (!statementsData || !statementsData.success) {
+        const isFinalizedEmpty = isRunFinalized();
+        const emptyActionHtml = isFinalizedEmpty
+            ? `<button onclick="handleUnlockPrompt()" class="h-8 px-4 rounded bg-white hover:bg-slate-50 text-slate-700 hover:text-kpmg-navy text-xs font-semibold border border-slate-200 transition shadow-xs inline-flex items-center space-x-1.5 cursor-pointer">
+                    <svg class="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z"></path></svg>
+                    <span>Unlock as New Version</span>
+                </button>`
+            : `<button onclick="triggerRunPipeline()" class="h-8 px-4 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold transition shadow-xs inline-flex items-center space-x-1.5 cursor-pointer">
+                    <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"></path></svg>
+                    <span>Consolidate</span>
+                </button>`;
         el.innerHTML = `
             <div class="p-12 text-center bg-white rounded border border-kpmg-border">
                 <svg class="w-12 h-12 text-kpmg-muted mx-auto mb-3 opacity-40" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path></svg>
                 <h4 class="font-bold text-sm text-kpmg-navy mb-1">Financial Statements Not Yet Generated</h4>
-                <p class="text-xs text-kpmg-muted max-w-md mx-auto mb-4">${statementsData?.message || 'Please execute the multi-agent consolidation pipeline to generate the IND AS Balance Sheet and Statement of Profit and Loss.'}</p>
-                <button onclick="triggerRunPipeline()" class="h-8 px-4 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold transition shadow-xs inline-flex items-center space-x-1.5">
-                    <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"></path></svg>
-                    <span>Consolidate</span>
-                </button>
+                <p class="text-xs text-kpmg-muted max-w-md mx-auto mb-4">${escapeHtml(statementsData?.message || 'Please execute the multi-agent consolidation pipeline to generate the IND AS Balance Sheet and Statement of Profit and Loss.')}</p>
+                ${emptyActionHtml}
             </div>
         `;
         return;
@@ -7452,6 +7503,8 @@ async function handleUnlockPrompt() {
         if (res.ok && data.success) {
             const ver = data.version ? `v${data.version}` : "new revision";
             showToast("Revision Created", `Created ${escapeHtml(data.run_id || ver)}. Editing is unlocked for this version.`, "success");
+            statementsData = null;
+            goodwillScheduleData = null;
             await fetchStatus();
             await loadPipelineData();
             const el = document.getElementById("step-content");
@@ -8139,6 +8192,7 @@ async function triggerStartFreshRun() {
             return;
         }
 
+        resetRunClientCaches();
         isLauncherActive = false;
         activeRunId = data.run.run_id;
         activeRunName = data.run.run_name;
@@ -8146,6 +8200,7 @@ async function triggerStartFreshRun() {
         activeDenomination = data.run.denomination || denomVal;
         activeDenominationFactor = data.run.denomination_factor || 1.0;
         activeDenominationLabel = data.run.denomination_label || 'Units';
+        activeStep = 1;
 
         await fetchStatus();
         await loadPipelineData();
@@ -8167,7 +8222,10 @@ async function triggerStartFreshRun() {
 }
 
 function returnToLauncher() {
+    resetRunClientCaches();
     isLauncherActive = true;
+    activeRunId = null;
+    activeRunName = null;
     activeRunPeriod = null;
     try {
         fetch("/api/runs/launcher-mode", { method: "POST" });
@@ -8362,12 +8420,22 @@ function renderAuditRunsTable() {
         const isFinalized = Boolean(run.is_finalized || run.status === "FINALIZED");
         const totalSteps = getTotalPipelineSteps();
         const terminalTitle = getTerminalStepTitle();
-        const isDone = Boolean(run.is_completed || (run.completed_steps && run.completed_steps.includes(totalSteps)) || run.current_step >= totalSteps || isFinalized);
+        const compSet = new Set(run.completed_steps || []);
+        let allStepsDone = compSet.size >= totalSteps;
+        if (allStepsDone) {
+            for (let i = 1; i <= totalSteps; i++) {
+                if (!compSet.has(i)) {
+                    allStepsDone = false;
+                    break;
+                }
+            }
+        }
+        const isDone = Boolean((run.is_completed && allStepsDone) || allStepsDone);
         const stepNum = run.current_step || 1;
         const stepTitle = getStepTitle(stepNum);
 
         let statusText = "";
-        if (isFinalized) {
+        if (isFinalized && isDone) {
             statusText = isChild ? `Finalized (v${run.version || 2})` : `Finalized (Original)`;
         } else if (isDone) {
             statusText = isChild ? `${terminalTitle} (Draft Revision)` : `Step ${totalSteps}: ${terminalTitle} (Completed)`;
@@ -8388,7 +8456,7 @@ function renderAuditRunsTable() {
         `;
 
         let actionButton = "";
-        if (isFinalized) {
+        if (isFinalized && isDone) {
             actionButton = `
                 <div class="flex items-center space-x-1">
                     ${inspectBtn}
@@ -8400,6 +8468,21 @@ function renderAuditRunsTable() {
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
                         </svg>
                         <span>View</span>
+                    </button>
+                </div>
+            `;
+        } else if (isDone) {
+            actionButton = `
+                <div class="flex items-center space-x-1">
+                    ${inspectBtn}
+                    <button onclick="event.stopPropagation(); triggerViewRun('${escapeHtml(run.run_id)}')"
+                        class="h-7 px-3 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-kpmg-navy text-[11px] font-semibold transition flex items-center space-x-1 border border-slate-200 shadow-2xs btn-tactile cursor-pointer"
+                        title="View & Edit Completed Statements (Step ${totalSteps})">
+                        <svg class="w-3 h-3 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                        </svg>
+                        <span>View / Edit</span>
                     </button>
                 </div>
             `;
@@ -8560,6 +8643,7 @@ async function triggerResumeRun(runId) {
             return;
         }
 
+        resetRunClientCaches();
         isLauncherActive = false;
         activeRunId = data.run_id;
         activeRunName = data.run_name;
@@ -8570,6 +8654,10 @@ async function triggerResumeRun(runId) {
             activeDenominationLabel = data.denomination_label || 'Units';
         }
 
+        const totalSteps = getTotalPipelineSteps();
+        const targetStep = Math.max(1, Math.min(totalSteps, data.current_step || 1));
+        activeStep = targetStep;
+
         await fetchStatus();
         await loadPipelineData();
 
@@ -8577,8 +8665,6 @@ async function triggerResumeRun(runId) {
         switchNavSection('PIPELINE');
         isNavigatingDirectly = false;
 
-        const totalSteps = getTotalPipelineSteps();
-        const targetStep = Math.max(1, Math.min(totalSteps, data.current_step || 1));
         switchStep(targetStep);
 
         showToast("Run Resumed", `Resumed ${data.run_name} at Step ${targetStep}`, "success");
@@ -8600,6 +8686,7 @@ async function triggerViewRun(runId) {
             return;
         }
 
+        resetRunClientCaches();
         isLauncherActive = false;
         activeRunId = data.run_id;
         activeRunName = data.run_name;
@@ -8610,6 +8697,10 @@ async function triggerViewRun(runId) {
             activeDenominationLabel = data.denomination_label || 'Units';
         }
 
+        const totalSteps = getTotalPipelineSteps();
+        const targetStep = data.is_completed ? totalSteps : Math.max(1, Math.min(totalSteps, data.current_step || 1));
+        activeStep = targetStep;
+
         await fetchStatus();
         await loadPipelineData();
 
@@ -8617,9 +8708,8 @@ async function triggerViewRun(runId) {
         switchNavSection('PIPELINE');
         isNavigatingDirectly = false;
 
-        const totalSteps = getTotalPipelineSteps();
-        switchStep(totalSteps);
-        showToast("Viewing Run", `Loaded completed statements for ${data.run_name}`, "info");
+        switchStep(targetStep);
+        showToast("Viewing Run", `Loaded ${data.is_completed ? 'completed statements' : 'step ' + targetStep} for ${data.run_name}`, "info");
     } catch (err) {
         showToast("View Error", "Network error opening run: " + err, "error");
     }
@@ -8881,6 +8971,8 @@ async function triggerRunPipeline() {
             } else {
                 showToast("Execution Halted", errDetail, "error");
             }
+            statementsData = null;
+            goodwillScheduleData = null;
             await fetchStatus();
             await loadPipelineData();
             const targetStep = data.current_step || (data.halted_node === "mapper" ? 2 : 1);
@@ -8889,11 +8981,12 @@ async function triggerRunPipeline() {
         } else {
             showToast("Consolidation Succeeded", `Auditor Score: ${data.teacher_score || 100}/100. Deliverable generated with 100% formulas.`, "success");
             statementsData = null;
+            goodwillScheduleData = null;
             currentLineageTrace = null;
             await fetchStatus();
             await loadPipelineData();
             if (activeSection === 'RUN') {
-                switchStep(7);
+                switchStep(getTotalPipelineSteps());
             } else {
                 renderObservabilityConsole();
             }

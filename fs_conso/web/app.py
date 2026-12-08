@@ -432,6 +432,29 @@ async def reset_portal_state():
         session.reset()
     return {"success": True, "message": "Portal state has been reset to clean baseline."}
 
+def _invalidate_downstream_steps(state: ConsolidationState, from_step: int) -> None:
+    """Clears completed_steps and derived outputs from `from_step` onward when an upstream step is modified."""
+    if not state:
+        return
+    state.completed_steps = [s for s in (state.completed_steps or []) if s < from_step]
+    if from_step <= 2:
+        state.standardized_tbs = []
+        state.mapping_decisions = []
+        state.hitl_pending_reviews = []
+    if from_step <= 3:
+        state.translated_tbs = []
+    if from_step <= 4:
+        state.elimination_result = None
+    if from_step <= 5:
+        state.goodwill_schedule = None
+    if from_step <= 6:
+        state.consolidated_tb = None
+    if from_step <= 7:
+        state.financial_statements = {}
+        state.output_excel_path = None
+        state.is_finalized = False
+
+
 def _assert_run_not_finalized() -> None:
     """Blocks mutations when the active consolidation run is finalized and locked."""
     if session.state and getattr(session.state, "is_finalized", False):
@@ -596,6 +619,114 @@ async def switch_run_denomination(payload: Dict[str, Any] = Body(...)):
         "denomination_label": denom_label
     }
 
+def _normalize_resumed_state(state: ConsolidationState, rec: Optional[Dict[str, Any]] = None) -> ConsolidationState:
+    """Validates and normalizes resumed run state against actual persisted step artifacts."""
+    if rec:
+        if not getattr(state, "period", None) and rec.get("run_date"):
+            state.period = rec["run_date"]
+        if not getattr(state, "company_id", None) and rec.get("company_id"):
+            state.company_id = rec["company_id"]
+
+    raw_completed = set(getattr(state, "completed_steps", None) or [])
+    terminal_num = step_registry.get_terminal_step().step_number
+    total_steps = step_registry.get_total_steps()
+
+    # Fast-path for genuinely completed runs (all steps 1..N present + raw TBs + tallied consolidated_tb)
+    ctb_check = getattr(state, "consolidated_tb", None)
+    if (
+        all(n in raw_completed for n in range(1, total_steps + 1))
+        and getattr(state, "raw_tbs", None)
+        and ctb_check is not None
+        and getattr(ctb_check, "rows", None)
+        and abs(getattr(ctb_check, "total_consolidated", 999.0)) < 0.05
+    ):
+        state.completed_steps = list(range(1, total_steps + 1))
+        state.current_step = terminal_num
+        state.is_blocked = False
+        return state
+
+    valid_completed: List[int] = []
+
+    # Step 1: Ingestion (requires raw_tbs)
+    if 1 in raw_completed and getattr(state, "raw_tbs", None):
+        valid_completed.append(1)
+
+    # Step 2: Mapping (requires Step 1 + standardized_tbs + mapping_decisions with zero pending reviews)
+    if (
+        1 in valid_completed
+        and 2 in raw_completed
+        and getattr(state, "standardized_tbs", None)
+        and getattr(state, "mapping_decisions", None)
+        and not any(getattr(d, "needs_review", False) for d in state.mapping_decisions)
+    ):
+        valid_completed.append(2)
+
+    # Step 3: Translation (requires Step 2 + translated_tbs)
+    if 2 in valid_completed and 3 in raw_completed and getattr(state, "translated_tbs", None):
+        valid_completed.append(3)
+
+    # Step 4: Eliminations (requires Step 3 + elimination_result without unresolved blockers)
+    elim = getattr(state, "elimination_result", None)
+    if (
+        3 in valid_completed
+        and 4 in raw_completed
+        and elim is not None
+        and getattr(elim, "unresolved_hitl_count", 0) == 0
+        and (getattr(elim, "exception_count", 0) == 0 or getattr(state, "proceed_despite_exceptions", False) or 5 in raw_completed)
+    ):
+        valid_completed.append(4)
+
+    # Step 5: Goodwill (requires Step 4 + goodwill_schedule)
+    gw = getattr(state, "goodwill_schedule", None)
+    if (
+        4 in valid_completed
+        and 5 in raw_completed
+        and gw is not None
+        and (
+            getattr(gw, "is_completed", False)
+            or 6 in raw_completed
+            or not any(
+                getattr(d, "needs_hitl", False)
+                for d in (getattr(gw, "data_by_entity", {}) or {}).values()
+                if not getattr(d, "is_parent", False)
+            )
+        )
+    ):
+        valid_completed.append(5)
+
+    # Step 6: Consolidation (requires Step 5 + strictly tallied consolidated_tb)
+    ctb = getattr(state, "consolidated_tb", None)
+    if (
+        5 in valid_completed
+        and 6 in raw_completed
+        and ctb is not None
+        and abs(getattr(ctb, "total_consolidated", 999.0)) < 0.05
+    ):
+        valid_completed.append(6)
+
+    # Step 7: Statements (requires Step 6 + consolidated_tb + statements/excel/terminal marker)
+    if (
+        6 in valid_completed
+        and terminal_num in raw_completed
+        and ctb is not None
+        and (bool(getattr(state, "financial_statements", None)) or bool(getattr(state, "output_excel_path", None)) or terminal_num in raw_completed)
+    ):
+        valid_completed.append(terminal_num)
+
+    state.completed_steps = valid_completed
+    if step_registry.is_pipeline_complete(valid_completed):
+        state.current_step = terminal_num
+        state.is_blocked = False
+    else:
+        next_step = (max(valid_completed) + 1) if valid_completed else 1
+        state.current_step = max(1, min(total_steps, next_step))
+        # Incomplete runs cannot remain marked finalized
+        if getattr(state, "is_finalized", False):
+            state.is_finalized = False
+
+    return state
+
+
 @app.post("/api/runs/resume")
 async def resume_consolidation_run(req: ResumeRunRequest):
     """Resumes an existing consolidation run and restores full execution state."""
@@ -611,6 +742,7 @@ async def resume_consolidation_run(req: ResumeRunRequest):
         session.active_run_id = rec["run_id"]
         session.active_run_name = rec["run_name"]
         session.is_launcher_active = False
+        session.pending_approval_state = None
         
         state_dict = rec.get("state")
         if state_dict:
@@ -630,8 +762,11 @@ async def resume_consolidation_run(req: ResumeRunRequest):
         if session.state:
             session.state.denomination = rec.get("denomination", "units")
             session.state.denomination_factor = rec.get("denomination_factor", 1.0)
+            session.state = _normalize_resumed_state(session.state, rec)
 
         target_step = session.state.current_step or 1
+        is_done = step_registry.is_pipeline_complete(session.state.completed_steps)
+        is_fin = bool(getattr(session.state, "is_finalized", False)) and is_done
         return {
             "success": True,
             "run_id": session.active_run_id,
@@ -645,7 +780,8 @@ async def resume_consolidation_run(req: ResumeRunRequest):
             "denomination_label": rec.get("denomination_label", "Units"),
             "current_step": target_step,
             "completed_steps": session.state.completed_steps,
-            "is_completed": rec.get("is_completed", False),
+            "is_completed": is_done,
+            "is_finalized": is_fin,
         }
 
 @app.post("/api/runs/launcher-mode")
@@ -685,15 +821,17 @@ async def get_run_telemetry_details(run_id: str, company_id: Optional[str] = Non
     audit_trail = state_dict.get("audit_trail") or []
     overall_tokens = state_dict.get("token_usage") or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
-    # Active model from config or run
-    active_model = getattr(config, "gemini_model", None) or "gemini-1.5-flash"
+    # Active model from run state or config fallback
+    active_model = state_dict.get("active_model") or getattr(config, "gemini_model", None) or "gemini-1.5-flash"
 
     # Index traces by node_id
     traces_by_node = {t.get("node_id"): t for t in raw_traces if isinstance(t, dict) and t.get("node_id")}
 
-    # Self-healing synthesis: If mapper trace is missing or has 0 tokens while overall_tokens has tokens
-    if "mapper" not in traces_by_node or not (traces_by_node["mapper"].get("token_usage") or {}).get("total_tokens"):
-        mapping_decisions = state_dict.get("mapping_decisions") or []
+    # Self-healing synthesis: Only synthesize mapper trace if Step 2 actually ran (mapping_decisions or step 2 completed)
+    mapping_decisions = state_dict.get("mapping_decisions") or []
+    comp_steps = rec.get("completed_steps") or []
+    has_mapper_activity = bool(mapping_decisions) or (2 in comp_steps)
+    if has_mapper_activity and ("mapper" not in traces_by_node or not (traces_by_node["mapper"].get("token_usage") or {}).get("total_tokens")):
         ai_calls = [
             {
                 "local_code": d.get("local_code"),
@@ -706,10 +844,11 @@ async def get_run_telemetry_details(run_id: str, company_id: Optional[str] = Non
         ][:10]
         exact_count = len([d for d in mapping_decisions if isinstance(d, dict) and d.get("method") in ("HISTORICAL_RULE", "DIRECT_CODE_MATCH", "EXACT_NAME_MATCH", "ACCOUNTING_SYNONYM", "USER_APPROVED_RULE")])
         ai_count = len([d for d in mapping_decisions if isinstance(d, dict) and d.get("method") == "GEMINI_AI"])
+        has_pending = any(isinstance(d, dict) and d.get("needs_review") for d in mapping_decisions)
         traces_by_node["mapper"] = {
             "node_id": "mapper",
             "agent_role": "COAMappingAgent",
-            "status": "SUCCESS",
+            "status": "WARNING" if has_pending else "SUCCESS",
             "execution_time_ms": traces_by_node.get("mapper", {}).get("execution_time_ms", 0.0),
             "input_summary": {
                 "raw_tbs_count": len(state_dict.get("raw_tbs") or []),
@@ -719,7 +858,7 @@ async def get_run_telemetry_details(run_id: str, company_id: Optional[str] = Non
             "output_summary": {
                 "exact_rule_matches": exact_count,
                 "gemini_ai_inferred": ai_count,
-                "flagged_for_review": 0
+                "flagged_for_review": len([d for d in mapping_decisions if isinstance(d, dict) and d.get("needs_review")])
             },
             "decisions_count": len(mapping_decisions),
             "token_usage": overall_tokens,
@@ -756,18 +895,22 @@ async def get_run_telemetry_details(run_id: str, company_id: Optional[str] = Non
                 deterministic_items.append(f"Total debits verified: ₹{tot_deb:,.2f}.")
             deterministic_items.append("Verified foreign currency exchange rates present for all perimeter entities.")
         elif step.step_id == "mapping":
-            exact_count = out_sum.get("exact_rule_matches", 0)
-            ai_count = out_sum.get("gemini_ai_inferred", 0)
-            if exact_count > 0:
-                deterministic_items.append(f"Deterministic resolution: {exact_count} GL accounts mapped via Direct Code Match, Synonym, or Approved Rules.")
+            if "mapper" not in traces_by_node:
+                deterministic_items.append("Step not yet executed.")
+                llm_items.append("Pending execution.")
             else:
-                deterministic_items.append("Evaluated Group COA master rules and Level 0 taxonomy.")
-            if ai_count > 0 or ai_calls:
-                llm_items.append(f"AI Reasoning: {ai_count} ambiguous account(s) categorized using Gemini semantic judge.")
-                for call in ai_calls[:10]:
-                    llm_items.append(f"[{call.get('local_code')}] {call.get('description')} -> {call.get('group_code')} (Confidence: {call.get('confidence', 0):.0%})")
-            else:
-                llm_items.append("No ambiguous accounts required LLM inference; 100% resolved deterministically.")
+                exact_count = out_sum.get("exact_rule_matches", 0)
+                ai_count = out_sum.get("gemini_ai_inferred", 0)
+                if exact_count > 0:
+                    deterministic_items.append(f"Deterministic resolution: {exact_count} GL accounts mapped via Direct Code Match, Synonym, or Approved Rules.")
+                else:
+                    deterministic_items.append("Evaluated Group COA master rules and Level 0 taxonomy.")
+                if ai_count > 0 or ai_calls:
+                    llm_items.append(f"AI Reasoning: {ai_count} ambiguous account(s) categorized using Gemini semantic judge.")
+                    for call in ai_calls[:10]:
+                        llm_items.append(f"[{call.get('local_code')}] {call.get('description')} -> {call.get('group_code')} (Confidence: {call.get('confidence', 0):.0%})")
+                else:
+                    llm_items.append("No ambiguous accounts required LLM inference; 100% resolved deterministically.")
         elif step.step_id == "translation":
             deterministic_items.append("Applied closing, average, and historical FX spot rates per Ind AS 21.")
             deterministic_items.append("Plugged Foreign Currency Translation Reserve (FCTR) to balance translated sheet.")
@@ -823,6 +966,10 @@ async def get_run_telemetry_details(run_id: str, company_id: Optional[str] = Non
     )
     total_cost_info["steps"] = step_breakdowns
 
+    is_strictly_complete = step_registry.is_pipeline_complete(comp_steps)
+    effective_finalized = bool(rec.get("is_finalized", False)) and is_strictly_complete
+    effective_status = "FINALIZED" if effective_finalized else ("COMPLETED" if is_strictly_complete else rec.get("status"))
+
     return {
         "success": True,
         "run_id": rec.get("run_id"),
@@ -830,11 +977,11 @@ async def get_run_telemetry_details(run_id: str, company_id: Optional[str] = Non
         "company_name": rec.get("company_name"),
         "company_code": rec.get("company_code"),
         "run_date": rec.get("run_date"),
-        "status": rec.get("status"),
-        "is_completed": rec.get("is_completed", False),
-        "is_finalized": rec.get("is_finalized", False),
+        "status": effective_status,
+        "is_completed": is_strictly_complete,
+        "is_finalized": effective_finalized,
         "current_step": rec.get("current_step", 1),
-        "completed_steps": rec.get("completed_steps", []),
+        "completed_steps": comp_steps,
         "model": active_model,
         "total_cost": total_cost_info,
         "telemetry": total_cost_info,
@@ -1459,6 +1606,7 @@ async def confirm_ingestion(payload: ConfirmIngestionPayload):
             )
 
         # Mark Step 1 completed and advance to Step 2
+        _invalidate_downstream_steps(session.state, 2)
         if 1 not in session.state.completed_steps:
             session.state.completed_steps.append(1)
         session.state.current_step = 2
@@ -1493,6 +1641,8 @@ async def run_coa_mapping():
         from fs_conso.config import config
         config.reload_environment()
         COAMappingEngine.clear_cache()
+        session.state.active_model = getattr(config, "gemini_model", None) or "gemini-1.5-flash"
+        _invalidate_downstream_steps(session.state, 2)
         session.state.is_blocked = False
         session.state.error_message = ""
         session.state.ai_mapping_error = None
@@ -1654,9 +1804,12 @@ async def resolve_hitl_item(req: HITLResolveRequest):
                 session.state.is_blocked = False
                 session.state.error_message = None
                 session.state.remediation_items = []
+                _invalidate_downstream_steps(session.state, 3)
                 if 2 not in session.state.completed_steps:
                     session.state.completed_steps.append(2)
                 session.state.current_step = max(session.state.current_step, 3)
+            else:
+                _invalidate_downstream_steps(session.state, 3)
 
             if session.active_company_id and session.active_run_id and session.state:
                 run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
@@ -1719,9 +1872,12 @@ async def batch_resolve_hitl(req: HITLBatchResolveRequest):
                 session.state.is_blocked = False
                 session.state.error_message = None
                 session.state.remediation_items = []
+                _invalidate_downstream_steps(session.state, 3)
                 if 2 not in session.state.completed_steps:
                     session.state.completed_steps.append(2)
                 session.state.current_step = max(session.state.current_step, 3)
+            elif resolved_count > 0:
+                _invalidate_downstream_steps(session.state, 3)
 
             if session.active_company_id and session.active_run_id and session.state:
                 run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
@@ -1856,6 +2012,7 @@ async def upload_trial_balance(
         if not replaced:
             session.state.raw_tbs.append(raw_tb)
 
+        _invalidate_downstream_steps(session.state, 1)
         session.state.current_step = 1
         session.state.completed_steps = []
         if session.active_company_id and session.active_run_id and session.state:
@@ -1919,6 +2076,7 @@ async def run_pipeline(payload: Optional[PipelineRunRequest] = None):
                 )
 
         # Clear prior transient block and flag active run
+        session.state.active_model = getattr(config, "gemini_model", None) or "gemini-1.5-flash"
         session.state.is_blocked = False
         session.state.error_message = None
         session.is_running = True
@@ -1982,6 +2140,8 @@ async def remap_trial_balances():
         from fs_conso.config import config
         config.reload_environment()
         COAMappingEngine.clear_cache()
+        session.state.active_model = getattr(config, "gemini_model", None) or "gemini-1.5-flash"
+        _invalidate_downstream_steps(session.state, 2)
         session.state.is_blocked = False
         session.state.error_message = ""
         session.state.ai_mapping_error = None
@@ -2011,6 +2171,7 @@ async def toggle_eliminations_override(req: Dict[str, Any] = Body(...)):
         flag = bool(req.get("proceed_despite_exceptions", False))
         if session.state:
             session.state.proceed_despite_exceptions = flag
+            _invalidate_downstream_steps(session.state, 5)
             if session.active_company_id and session.active_run_id:
                 run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
         return {"success": True, "proceed_despite_exceptions": flag}
@@ -2032,6 +2193,7 @@ async def resolve_ic_elimination_hitl(req: ICEliminationHITLRequest):
         if not hasattr(session.state, "ic_hitl_overrides") or session.state.ic_hitl_overrides is None:
             session.state.ic_hitl_overrides = {}
         session.state.ic_hitl_overrides[req.row_id] = req.counterparty_row_id
+        _invalidate_downstream_steps(session.state, 5)
         session.state.is_blocked = False
         session.state.error_message = None
 
@@ -2090,10 +2252,19 @@ async def finalize_pipeline():
         raise HTTPException(status_code=400, detail="No active consolidation run to finalize.")
     
     async with pipeline_lock:
+        non_terminal_nums = [s.step_number for s in step_registry.get_all_steps() if not s.is_terminal]
+        completed = set(session.state.completed_steps or [])
+        missing_steps = [n for n in non_terminal_nums if n not in completed]
+        if missing_steps or session.state.is_blocked or not session.state.raw_tbs or not session.state.consolidated_tb:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot finalize consolidation run: All pipeline steps through Consolidation must be completed with generated financial statements before finalizing."
+            )
         session.state.is_finalized = True
         terminal_num = step_registry.get_terminal_step().step_number
         if terminal_num not in session.state.completed_steps:
             session.state.completed_steps.append(terminal_num)
+        session.state.current_step = terminal_num
         total_steps = step_registry.get_total_steps()
         session.state.audit_trail.append({
             "timestamp": datetime.now().isoformat(),
@@ -2476,6 +2647,7 @@ async def update_goodwill_schedule(payload: GoodwillUpdatePayload):
         # 5. Recalculate
         sched = GoodwillEngine.recalculate_schedule(sched)
         session.state.goodwill_schedule = sched
+        _invalidate_downstream_steps(session.state, 6)
 
         if session.active_company_id and session.active_run_id:
             run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
@@ -2508,6 +2680,7 @@ async def add_goodwill_adjustment(payload: GoodwillAddAdjustmentPayload):
     ))
     sched = GoodwillEngine.recalculate_schedule(sched)
     session.state.goodwill_schedule = sched
+    _invalidate_downstream_steps(session.state, 6)
 
     if session.active_company_id and session.active_run_id:
         run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
@@ -2527,6 +2700,7 @@ async def delete_goodwill_adjustment(payload: GoodwillDeleteAdjustmentPayload):
     sched.adjustments = [a for a in sched.adjustments if a.id != payload.id]
     sched = GoodwillEngine.recalculate_schedule(sched)
     session.state.goodwill_schedule = sched
+    _invalidate_downstream_steps(session.state, 6)
 
     if session.active_company_id and session.active_run_id:
         run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
@@ -2725,7 +2899,9 @@ async def export_audit_trail(format: str = "json"):
 @app.get("/api/export-excel")
 async def export_excel():
     """Downloads the generated 100% formula-linked Excel deliverable with strict path containment."""
-    excel_path = (config.outputs_dir / "Consolidated_Financial_Statements.xlsx").resolve()
+    safe_run_slug = re.sub(r"[^a-zA-Z0-9_.-]", "_", session.active_run_id) if session.active_run_id else ""
+    out_filename = f"{safe_run_slug}_Consolidated_Financial_Statements.xlsx" if safe_run_slug else "Consolidated_Financial_Statements.xlsx"
+    excel_path = (config.outputs_dir / out_filename).resolve()
 
     if not excel_path.is_relative_to(config.outputs_dir.resolve()):
         raise HTTPException(status_code=403, detail="Access denied: Path traversal attempt detected.")
@@ -2750,13 +2926,13 @@ async def export_excel():
         except Exception:
             if not excel_path.exists():
                 raise
-    elif not excel_path.exists():
-        if config.validate_api_key_strict():
+    else:
+        if session.state and session.state.raw_tbs and config.validate_api_key_strict() and not getattr(session.state, "is_finalized", False):
             async with pipeline_lock:
                 result = session.graph.invoke(session.state)
                 session.state = ConsolidationState(**result)
-        else:
-            raise HTTPException(status_code=400, detail="Excel report not generated yet. Configure API key and run pipeline.")
+        if not session.state or not session.state.consolidated_tb or not excel_path.exists():
+            raise HTTPException(status_code=400, detail="Excel report not generated yet for this run. Run consolidation pipeline first.")
 
     return FileResponse(
         path=str(excel_path),

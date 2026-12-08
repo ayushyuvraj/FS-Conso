@@ -6,6 +6,29 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-08 10:15] Milestone: Audit Run Integrity, Legacy Run Hydration, Cross-Run Cache Isolation & Mid-Pipeline Resumption
+- **Branch**: `feature/profile-v2`
+- **Root Causes Identified & Resolved**:
+  1. **Live Workspace Test Pollution & Unchecked Finalization**:
+     - Added global pytest workspace isolation in `tests/conftest.py` (`isolate_live_workspaces`) so tests never write runs into `inputs/workspaces/`.
+     - Archived 180 empty test-generated runs (including `c2_run_116_20261130`, `c2_run_125_20261130`) to `outputs/_archived_empty_test_runs_20261208/` and repaired metadata across 45 retained real runs.
+     - Hardened `POST /api/pipeline/finalize` (`app.py`) to require all non-terminal steps `1..N-1` completed with `raw_tbs` and `consolidated_tb` present before locking.
+     - Fixed `RunManager.save_run_state` and `list_runs` (`run_manager.py`) to enforce `step_registry.is_pipeline_complete(completed_steps)` instead of `terminal_step_num in completed_steps`, and preserved denomination metadata across `create_revision()`.
+  2. **Legacy Schema Hydration & Telemetry Truth**:
+     - Added `@field_validator("status", mode="before")` on `EliminationPair` and `EliminationVoucher` (`elimination.py`) mapping legacy `"TOLERANCE_WARNING"` -> `"TOLERANCE_MATCH"` so historical runs (e.g., `c2_run_97_20250331`) deserialize without silently falling back to an empty `ConsolidationState`.
+     - Fixed `GET /api/runs/{run_id}/details` (`app.py`) so Step 2 (`mapper`) never synthesizes `"SUCCESS"` when `mapping_decisions` is empty and Step 2 did not execute; added `active_model` persistence on `ConsolidationState`.
+     - Scoped `GET /api/export-excel` (`app.py`) per run and blocked cross-run fallback to unrelated global Excel files when `consolidated_tb` is `None`.
+  3. **Frontend Cross-Run Cache Isolation, Stepper & Reload Persistence (`app.js`)**:
+     - Added `resetRunClientCaches()` invoked across `triggerResumeRun`, `triggerViewRun`, `triggerStartFreshRun`, `returnToLauncher`, `handleCompanySwitch`, `confirmDeleteProfile`, `handleUnlockPrompt`, and `triggerRunPipeline`.
+     - Fixed `renderStepperState()` and `switchStep()` so finalized runs only mark genuinely completed steps green and `renderStep7()` never renders an enabled `Consolidate` button on locked runs.
+     - Added `View / Edit` distinction for non-finalized `COMPLETED` runs, pre-navigation `activeStep` assignment, and reload state sync (`isLauncherActive`, `activeRunId`, `sessionStorage` step tracking).
+  4. **Mid-Pipeline Resumption & Downstream Invalidation (`nodes.py`, `app.py`)**:
+     - Added completed-step skip guards to `translator_node`, `elimination_node`, `goodwill_node`, and `aggregator_node`, paired with `_invalidate_downstream_steps()` on upstream edits (`confirm_ingestion`, `upload_trial_balance`, `run_coa_mapping`, `remap_trial_balances`, `resolve_hitl_item`, `batch_resolve_hitl`, `toggle_eliminations_override`, `resolve_ic_elimination_hitl`, Goodwill edits).
+- **Verification & Test Coverage**:
+  - Full automated suite (`pytest -q`, post-final edit): **172 passed, 1 skipped, 0 failed** (including 7 new regression tests in `tests/test_audit_run_resumption_and_integrity.py`).
+  - JavaScript syntax check (`node --check fs_conso/web/static/js/app.js`): passed (exit code 0).
+  - Live FastAPI verification against retained workspace runs (`c2_run_120_20250331`, `c2_run_97_20250331`, `c2_run_61_20250331`): all hydrated accurately with expected step states, statements, goodwill, and telemetry.
+
 ### [2026-12-02 20:22] Milestone: Multi-Period Balance Sheet & Profit and Loss Statements (Method 1 Upload + Method 2 Run Combining)
 - **Branch**: `feature/profile-v2`
 - **Architecture & Domain Models (`fs_conso/models/multi_period.py`, `fs_conso/core/multi_period_manager.py`)**:

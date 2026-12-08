@@ -6,6 +6,8 @@ from starlette.testclient import TestClient
 
 from fs_conso.web.app import app, session
 from fs_conso.agent.state import ConsolidationState
+from fs_conso.models.trial_balance import RawTrialBalance, RawTBRow
+from fs_conso.core.aggregator import ConsolidatedTrialBalance, ConsolidatedRow
 
 
 @pytest.fixture
@@ -24,6 +26,8 @@ def isolated_finalized_client():
         session.state = ConsolidationState(
             period="2024-03-31",
             reporting_currency="INR",
+            raw_tbs=[RawTrialBalance(entity_code="P", period="2024-03-31", currency="INR", rows=[RawTBRow(account_code="100", account_description="Cash", debit=100.0, credit=0.0, amount=100.0)])],
+            consolidated_tb=ConsolidatedTrialBalance(period="2024-03-31", currency="INR", entity_codes=["P"], rows=[ConsolidatedRow(account_code="A100", account_description="Cash", entity_balances={"P": 100.0}, total_entities=100.0, consolidated_total=100.0)], total_consolidated=0.0),
             current_step=7,
             completed_steps=[1, 2, 3, 4, 5, 6, 7],
             is_finalized=False,

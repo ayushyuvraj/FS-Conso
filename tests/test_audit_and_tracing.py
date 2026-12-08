@@ -234,9 +234,30 @@ def test_observability_section_and_telemetry():
 
 
 def test_finalization_lifecycle_and_freeze(client):
-    """Verifies that finalizing a run freezes modifications and unlocking restores editability."""
-    # Ensure baseline is initialized
+    """Verifies that finalizing a completed run freezes modifications and unlocking restores editability."""
+    from fs_conso.web.app import session
+    from fs_conso.models.trial_balance import RawTrialBalance, RawTBRow
+    from fs_conso.core.aggregator import ConsolidatedTrialBalance, ConsolidatedRow
+
+    # Ensure baseline is initialized and populated with completed step 1..6 state
     client.post("/api/reset-baseline")
+    session.state.raw_tbs = [
+        RawTrialBalance(
+            entity_code="P",
+            period="2024-03-31",
+            currency="INR",
+            rows=[RawTBRow(account_code="100", account_description="Cash", debit=100.0, credit=0.0, amount=100.0)],
+        )
+    ]
+    session.state.consolidated_tb = ConsolidatedTrialBalance(
+        period="2024-03-31",
+        currency="INR",
+        entity_codes=["P"],
+        rows=[ConsolidatedRow(account_code="A100", account_description="Cash", entity_balances={"P": 100.0}, total_entities=100.0, consolidated_total=100.0)],
+        total_consolidated=0.0,
+    )
+    session.state.completed_steps = [1, 2, 3, 4, 5, 6]
+    session.state.current_step = 7
 
     # 1. Verify initial is_finalized status is False
     res = client.get("/api/status")
@@ -309,6 +330,29 @@ def test_run_branching_and_versioned_lineage(client):
     assert create_res.status_code == 200
     original_run_id = create_res.json()["run"]["run_id"]
     assert session.active_run_id == original_run_id
+
+    # Populate completed pipeline state before finalizing
+    from fs_conso.models.trial_balance import RawTrialBalance, RawTBRow
+    from fs_conso.core.aggregator import ConsolidatedTrialBalance, ConsolidatedRow
+    from fs_conso.core.run_manager import run_manager as rm
+    session.state.raw_tbs = [
+        RawTrialBalance(
+            entity_code="P",
+            period="2026-11-30",
+            currency="INR",
+            rows=[RawTBRow(account_code="100", account_description="Cash", debit=100.0, credit=0.0, amount=100.0)],
+        )
+    ]
+    session.state.consolidated_tb = ConsolidatedTrialBalance(
+        period="2026-11-30",
+        currency="INR",
+        entity_codes=["P"],
+        rows=[ConsolidatedRow(account_code="A100", account_description="Cash", entity_balances={"P": 100.0}, total_entities=100.0, consolidated_total=100.0)],
+        total_consolidated=0.0,
+    )
+    session.state.completed_steps = [1, 2, 3, 4, 5, 6]
+    session.state.current_step = 7
+    rm.save_run_state(comp_id, original_run_id, session.state)
 
     # 2. Finalize the run
     fin_res = client.post("/api/pipeline/finalize")

@@ -161,11 +161,13 @@ class RunManager:
                 data["denomination_factor"] = getattr(state, "denomination_factor", 1.0)
                 data["denomination_label"] = get_denomination_label(state.denomination)
             is_finalized = bool(getattr(state, "is_finalized", False))
+            is_done = step_registry.is_pipeline_complete(state.completed_steps)
+            if is_finalized and not is_done:
+                is_finalized = False
+                state.is_finalized = False
             data["is_finalized"] = is_finalized
-            terminal_step_num = step_registry.get_terminal_step().step_number
-            is_done = terminal_step_num in state.completed_steps or step_registry.is_pipeline_complete(state.completed_steps)
             data["is_completed"] = is_done
-            if is_finalized:
+            if is_finalized and is_done:
                 data["status"] = "FINALIZED"
             elif is_done:
                 data["status"] = "COMPLETED"
@@ -260,6 +262,9 @@ class RunManager:
             "company_code": parent_rec.get("company_code", ""),
             "run_date": parent_rec.get("run_date", ""),
             "reporting_currency": parent_rec.get("reporting_currency", "INR"),
+            "denomination": parent_rec.get("denomination", "units"),
+            "denomination_factor": parent_rec.get("denomination_factor", 1.0),
+            "denomination_label": parent_rec.get("denomination_label", "Units"),
             "current_step": parent_rec.get("current_step", total_steps),
             "completed_steps": parent_rec.get("completed_steps", all_step_nums),
             "status": "IN_PROGRESS",
@@ -332,6 +337,19 @@ class RunManager:
             for f in rdir.glob("*.json"):
                 try:
                     data = json.loads(f.read_text(encoding="utf-8"))
+                    comp_steps = data.get("completed_steps", []) or []
+                    strictly_done = step_registry.is_pipeline_complete(comp_steps)
+                    raw_finalized = bool(data.get("is_finalized", False))
+                    effective_finalized = raw_finalized and strictly_done
+                    raw_status = data.get("status", "IN_PROGRESS")
+                    if effective_finalized:
+                        effective_status = "FINALIZED"
+                    elif strictly_done:
+                        effective_status = "COMPLETED"
+                    elif raw_status in ("FINALIZED", "COMPLETED"):
+                        effective_status = "HALTED" if (data.get("state") or {}).get("is_blocked") else "IN_PROGRESS"
+                    else:
+                        effective_status = raw_status
                     runs.append({
                         "run_id": data.get("run_id", f.stem),
                         "run_name": data.get("run_name", f.stem),
@@ -340,11 +358,14 @@ class RunManager:
                         "company_code": data.get("company_code", ""),
                         "run_date": data.get("run_date", ""),
                         "reporting_currency": data.get("reporting_currency", "INR"),
+                        "denomination": data.get("denomination", "units"),
+                        "denomination_factor": data.get("denomination_factor", 1.0),
+                        "denomination_label": data.get("denomination_label", "Units"),
                         "current_step": data.get("current_step", 1),
-                        "completed_steps": data.get("completed_steps", []),
-                        "status": data.get("status", "IN_PROGRESS"),
-                        "is_completed": data.get("is_completed", False),
-                        "is_finalized": data.get("is_finalized", False),
+                        "completed_steps": comp_steps,
+                        "status": effective_status,
+                        "is_completed": strictly_done,
+                        "is_finalized": effective_finalized,
                         "version": data.get("version", 1),
                         "parent_run_id": data.get("parent_run_id", None),
                         "entity_count": data.get("entity_count", 0),

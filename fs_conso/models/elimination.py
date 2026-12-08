@@ -2,7 +2,7 @@
 
 from enum import Enum
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class EliminationStatus(str, Enum):
@@ -58,6 +58,13 @@ class EliminationPair(BaseModel):
     net_variance: float = 0.0
     variance_percentage: float = 0.0
     status: EliminationStatus = EliminationStatus.MATCHED
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def _normalize_legacy_status(cls, v: Any) -> Any:
+        if isinstance(v, str) and v.strip().upper() == "TOLERANCE_WARNING":
+            return EliminationStatus.TOLERANCE_WARNING
+        return v
     needs_hitl: bool = False
     match_method: str = "DETERMINISTIC"  # DETERMINISTIC, GEMINI_AI, HITL_SELECTED, UNMATCHED
     reasoning: str = ""
@@ -100,6 +107,13 @@ class EliminationVoucher(BaseModel):
     eliminated_amount: float
     variance_amount: float = 0.0
     status: EliminationStatus = EliminationStatus.MATCHED
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def _normalize_legacy_status(cls, v: Any) -> Any:
+        if isinstance(v, str) and v.strip().upper() == "TOLERANCE_WARNING":
+            return EliminationStatus.TOLERANCE_WARNING
+        return v
     source_cells: List[str] = Field(default_factory=list)
     # Entity-specific elimination allocations: { "Company_S1": -100000.0, "Company_S2": 100000.0 }
     entity_allocations: Dict[str, float] = Field(default_factory=dict)
