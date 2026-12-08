@@ -7485,7 +7485,7 @@ async function renderStep7(el) {
                 </div>
             </div>
 
-            <div class="overflow-x-auto min-h-[480px] max-h-[calc(100vh-280px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
+            <div class="overflow-x-auto min-h-[320px] max-h-[calc(100vh-265px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
                 <table class="fin-table">
                     <thead class="bg-slate-100 shadow-xs">
                         <tr>${headersHtml}</tr>
@@ -10761,6 +10761,7 @@ let cfsWorkspace = {
     isFinalized: false,
     saveTimer: null,
     saving: false,
+    saveSeq: 0,
     dragPayload: null,  // { itemId, isParent }
 };
 
@@ -10844,14 +10845,16 @@ async function renderStep7CashFlow(containerEl) {
     }
 }
 
-function _scheduleCfsSave(immediate = false) {
+function _scheduleCfsSave(immediate = false, reRender = true) {
     if (cfsWorkspace.isFinalized || !cfsWorkspace.state) return;
+    cfsWorkspace.saveSeq = (cfsWorkspace.saveSeq || 0) + 1;
+    const seq = cfsWorkspace.saveSeq;
     _cfsSetSaveBadge("saving");
     if (cfsWorkspace.saveTimer) clearTimeout(cfsWorkspace.saveTimer);
-    cfsWorkspace.saveTimer = setTimeout(() => _persistCfsState(), immediate ? 10 : 280);
+    cfsWorkspace.saveTimer = setTimeout(() => _persistCfsState(seq, reRender), immediate ? 10 : 300);
 }
 
-async function _persistCfsState() {
+async function _persistCfsState(seq, reRender = true) {
     if (!cfsWorkspace.state || cfsWorkspace.isFinalized) return;
     cfsWorkspace.saving = true;
     try {
@@ -10867,13 +10870,21 @@ async function _persistCfsState() {
         if (!res.ok || !data.success) {
             throw new Error(data.detail || "Save failed");
         }
+        // If user typed or edited again while this request was in-flight, do not clobber local state
+        if (seq !== undefined && seq !== cfsWorkspace.saveSeq) {
+            return;
+        }
         cashFlowData = data;
         cfsWorkspace.state = data.cash_flow;
         cfsWorkspace.workbooks = data.workbooks || cfsWorkspace.workbooks;
         _cfsSetSaveBadge("saved");
+        const activeId = document.activeElement ? document.activeElement.id : "";
+        const isTypingText = activeId.startsWith("cfs-title-") || activeId.startsWith("cfs-rem-");
+        if (!reRender || isTypingText) {
+            return;
+        }
         const container = document.getElementById("step7-cfs-container");
         if (container && currentStatementTab === "CFS") {
-            const activeId = document.activeElement ? document.activeElement.id : null;
             const selStart = document.activeElement && typeof document.activeElement.selectionStart === "number" ? document.activeElement.selectionStart : null;
             _paintStep7CashFlowTable(container);
             if (activeId) {
@@ -11267,7 +11278,7 @@ function _paintStep7CashFlowTable(containerEl) {
     `;
 
     containerEl.innerHTML = `
-        <div class="overflow-x-auto min-h-[480px] max-h-[calc(100vh-280px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
+        <div class="overflow-x-auto min-h-[320px] max-h-[calc(100vh-265px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
             <table class="fin-table">
                 <thead class="bg-slate-100 shadow-xs">
                     <tr>
@@ -11356,14 +11367,14 @@ function onCfsTitleInput(itemId, val) {
     const it = _getCfsTargetObj("ITEM", itemId);
     if (!it) return;
     it.title = val;
-    _scheduleCfsSave(false);
+    _scheduleCfsSave(false, false);
 }
 
 function onCfsRemarksInput(targetKind, idKey, val) {
     const obj = _getCfsTargetObj(targetKind, idKey);
     if (!obj) return;
     obj.remarks = val;
-    _scheduleCfsSave(false);
+    _scheduleCfsSave(false, false);
 }
 
 function onCfsOpeningManualInput(val) {
