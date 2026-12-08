@@ -1142,19 +1142,6 @@ function renderHeaderStatus() {
     updateObsEl(badgeObs);
 
     const finalized = isRunFinalized();
-    const sidebarConsolidate = document.getElementById("btn-sidebar-consolidate");
-    const sidebarBatchIngest = document.getElementById("btn-sidebar-batch-ingest");
-    [sidebarConsolidate, sidebarBatchIngest].forEach(btn => {
-        if (!btn) return;
-        btn.disabled = finalized;
-        if (finalized) {
-            btn.title = "Run is finalized and locked. Click 'Unlock as New Version' on Step 7 to edit.";
-        } else if (btn === sidebarConsolidate) {
-            btn.title = "Consolidate";
-        } else {
-            btn.title = "Batch Ingest Files";
-        }
-    });
     if (topDenomSelect) {
         topDenomSelect.disabled = finalized;
         topDenomSelect.title = finalized ? "Run is finalized and locked" : "Presentation Scale / Denomination";

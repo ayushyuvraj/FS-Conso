@@ -644,8 +644,7 @@ body.modal-resizing * {
     overflow-x: hidden !important;
 }
 
-#sidebar-nav.collapsed .sidebar-label,
-#sidebar-nav.collapsed .sidebar-expanded-only {
+#sidebar-nav.collapsed .sidebar-label {
     display: none !important;
 }
 

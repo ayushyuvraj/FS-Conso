@@ -6,6 +6,16 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-08 16:30] Milestone: Remove Redundant Left-Sidebar Workflow Actions
+- **Branch**: `feature/profile-v2`
+- **Changes**:
+  1. **Left Sidebar Cleanup (`fs_conso/web/templates/index.html`, `fs_conso/web/static/css/style.css`, `fs_conso/web/static/js/app.js`)**: Removed the redundant **Workflow Actions** section (`#btn-sidebar-consolidate` and `#btn-sidebar-batch-ingest`) from `#sidebar-nav`, removed the obsolete sidebar button lock sync in `renderHeaderStatus()` (retaining `#top-nav-denomination-select` lock), and removed the unused `.sidebar-expanded-only` CSS selector. Contextual `Consolidate` and upload buttons remain inside every step workspace with their proper step-specific gating and save handlers.
+  2. **Test Contract Update (`tests/test_finalize_lock.py`)**: Updated `test_ui_unification_morph_and_finalize_lock_contracts` to assert `#btn-sidebar-consolidate`, `#btn-sidebar-batch-ingest`, and `Workflow Actions` are absent from `index.html`.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js`: Passed (exit code 0).
+  - `python -m pytest tests/test_finalize_lock.py tests/test_ingestion_gate.py tests/test_ui_pagination_and_templates.py -v`: **10 passed** in 4.65s.
+  - Live Chrome check (`http://127.0.0.1:8000/`): Confirmed zero `Workflow Actions`, `Consolidate`, or `Batch Ingest Files` elements in the sidebar, clean 5-item sidebar (`Company Profile`, `Consolidation`, `Audit`, `Multi-Period`, `Settings`), and zero application JS errors.
+
 ### [2026-12-08 16:00] Milestone: 2-Layer Parent/Child Hierarchy for Opening Cash & Cash Equivalents
 - **Branch**: `feature/profile-v2`
 - **Capabilities Implemented**:

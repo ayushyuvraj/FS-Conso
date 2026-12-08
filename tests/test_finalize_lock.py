@@ -117,9 +117,10 @@ def test_ui_unification_morph_and_finalize_lock_contracts():
     css = Path("fs_conso/web/static/css/style.css").read_text(encoding="utf-8")
     js = Path("fs_conso/web/static/js/app.js").read_text(encoding="utf-8")
 
-    # Sidebar buttons have IDs and disabled styles
-    assert 'id="btn-sidebar-consolidate"' in html
-    assert 'id="btn-sidebar-batch-ingest"' in html
+    # Redundant sidebar Workflow Actions buttons have been removed
+    assert 'id="btn-sidebar-consolidate"' not in html
+    assert 'id="btn-sidebar-batch-ingest"' not in html
+    assert "Workflow Actions" not in html
 
     # Morph transition & unified 2-line entity tab styles
     assert ".step-morph-forward" in css
