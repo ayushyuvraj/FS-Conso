@@ -18,6 +18,7 @@ class PipelineStep(BaseModel):
     agent_role: str
     is_terminal: bool = False
     requires_ai: bool = False
+    supports_format_preview: bool = False
 
 
 # Canonical Pipeline Step Registry (Extensible to 8, 9, 10...)
@@ -85,6 +86,7 @@ PIPELINE_STEPS: List[PipelineStep] = [
         agent_role="DeliverableBuilderAgent",
         is_terminal=True,
         requires_ai=False,
+        supports_format_preview=True,
     ),
 ]
 

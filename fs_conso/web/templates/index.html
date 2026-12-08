@@ -1194,6 +1194,73 @@
         </div>
     </div>
 
+    <!-- 6f. Company Profile Statement Formats Workspace Modal (COA BS / P&L & Cash Flow) -->
+    <div id="modal-company-statement-formats"
+        class="hidden fixed inset-0 z-[65] bg-slate-900/65 backdrop-blur-md flex items-center justify-center p-3 sm:p-5">
+        <div class="cfs-picker-card relative bg-white rounded-2xl border border-slate-200/90 w-full max-w-[1320px] h-[90vh] flex flex-col overflow-hidden">
+            <!-- Frosted KPMG Navy Header -->
+            <div class="px-6 py-3.5 glass-kpmg-drawer-header text-white flex items-center justify-between gap-4 flex-shrink-0">
+                <div class="flex items-center space-x-3 min-w-0">
+                    <div class="w-8 h-8 rounded-lg bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+                        <svg class="w-4 h-4 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M3 6h18M3 14h18M3 18h18" />
+                        </svg>
+                    </div>
+                    <div class="min-w-0">
+                        <div class="flex items-center space-x-2">
+                            <h3 id="company-stmt-fmt-title" class="font-bold text-sm sm:text-base text-white truncate">Statement Formats</h3>
+                            <span id="company-stmt-fmt-code" class="px-2 py-0.5 rounded bg-white/15 border border-white/20 font-mono text-[10px] font-bold text-[#ACEAFF] shrink-0"></span>
+                        </div>
+                        <p id="company-stmt-fmt-subtitle" class="text-[11px] font-mono text-blue-200/90 truncate">Balance Sheet &amp; P&amp;L pre-populated from Group COA (L3 &rarr; L2 &rarr; L1); reusable Cash Flow format</p>
+                    </div>
+                </div>
+                <div class="flex items-center space-x-3 shrink-0">
+                    <span id="company-stmt-cfs-save-badge" class="hidden inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-md bg-white/15 text-white text-[11px] font-medium border border-white/20">
+                        <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                        <span>Saved</span>
+                    </span>
+                    <button type="button" onclick="closeCompanyStatementFormatsModal()" aria-label="Close Statement Formats"
+                        class="w-8 h-8 rounded-lg hover:bg-white/15 text-white/80 hover:text-white flex items-center justify-center transition cursor-pointer">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+                        </svg>
+                    </button>
+                </div>
+            </div>
+
+            <!-- 3-Statement Tab Bar (Real-Time Switcher) -->
+            <div class="px-6 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 flex-shrink-0">
+                <div class="flex items-center space-x-2">
+                    <button type="button" id="btn-comp-stmt-tab-BS" onclick="switchCompanyStatementFormatTab('BS')"
+                        class="px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile bg-kpmg-blue text-white shadow-xs">
+                        Consolidated Balance Sheet
+                    </button>
+                    <button type="button" id="btn-comp-stmt-tab-PL" onclick="switchCompanyStatementFormatTab('PL')"
+                        class="px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile bg-white hover:bg-gray-100 text-kpmg-navy border border-kpmg-border">
+                        Statement of Profit and Loss
+                    </button>
+                    <button type="button" id="btn-comp-stmt-tab-CFS" onclick="switchCompanyStatementFormatTab('CFS')"
+                        class="px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile bg-white hover:bg-gray-100 text-kpmg-navy border border-kpmg-border">
+                        Cash Flow Statement
+                    </button>
+                </div>
+                <span id="company-stmt-fmt-meta" class="text-[11px] font-mono text-slate-500">Format View Only &mdash; Run-level numbers populate during consolidation</span>
+            </div>
+
+            <!-- Modal Body -->
+            <div id="company-stmt-formats-body" class="flex-1 min-h-0 overflow-y-auto p-5 bg-white">
+                <!-- Populated dynamically via app.js -->
+            </div>
+
+            <!-- Footer -->
+            <div class="px-6 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-3 flex-shrink-0 text-xs">
+                <span class="text-slate-500">BS &amp; P&amp;L reflect your Company Profile&rsquo;s Base COA hierarchy (excluding L0 TB accounts). Cash Flow format auto-loads into every new run.</span>
+                <button type="button" onclick="closeCompanyStatementFormatsModal()"
+                    class="px-4 h-8 rounded-lg bg-white border border-slate-300 text-slate-700 font-semibold hover:bg-slate-100 transition cursor-pointer">Close</button>
+            </div>
+        </div>
+    </div>
+
     <!-- 7. Batch File Upload Modal (Supports 10-15+ Mixed Files) -->
     <div id="modal-batch-upload"
         class="hidden fixed inset-0 z-50 overflow-y-auto bg-slate-900/65 backdrop-blur-sm flex items-center justify-center p-4">

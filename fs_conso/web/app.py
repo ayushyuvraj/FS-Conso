@@ -2802,23 +2802,41 @@ async def get_agent_traces():
 
 @app.get("/api/financial-statements")
 async def get_financial_statements():
-    """Returns structured IND AS Consolidated Balance Sheet & P&L matrices."""
-    if not session.state or not session.state.consolidated_tb:
+    """Returns structured IND AS Consolidated Balance Sheet & P&L matrices, or COA Format Preview before consolidation."""
+    if session.state and session.state.consolidated_tb:
+        bs = FinancialStatementBuilder.build_balance_sheet(session.state.consolidated_tb)
+        pl = FinancialStatementBuilder.build_profit_and_loss(session.state.consolidated_tb)
+        return {
+            "success": True,
+            "is_format_preview": False,
+            "period": session.state.consolidated_tb.period,
+            "currency": session.state.consolidated_tb.currency,
+            "balance_sheet": bs,
+            "profit_and_loss": pl
+        }
+
+    comp_id = (session.state.company_id if session.state else None) or session.active_company_id
+    if not comp_id:
         return {
             "success": False,
-            "message": "Consolidation not executed yet. Run consolidation pipeline to generate statements.",
+            "is_format_preview": False,
+            "message": "Select a company or run consolidation to view statements.",
             "balance_sheet": None,
             "profit_and_loss": None
         }
 
-    bs = FinancialStatementBuilder.build_balance_sheet(session.state.consolidated_tb)
-    pl = FinancialStatementBuilder.build_profit_and_loss(session.state.consolidated_tb)
+    coa = _resolve_company_coa(comp_id)
+    coa_formats = FinancialStatementBuilder.build_coa_statement_formats(coa)
     return {
         "success": True,
-        "period": session.state.consolidated_tb.period,
-        "currency": session.state.consolidated_tb.currency,
-        "balance_sheet": bs,
-        "profit_and_loss": pl
+        "is_format_preview": True,
+        "has_coa": coa_formats["has_coa"],
+        "has_cash_flow": True,
+        "company_id": comp_id,
+        "period": session.state.period if session.state else "",
+        "currency": config.reporting_currency,
+        "balance_sheet": coa_formats["balance_sheet"],
+        "profit_and_loss": coa_formats["profit_and_loss"],
     }
 
 @app.get("/api/lineage")
@@ -3705,7 +3723,7 @@ def _ensure_cash_flow_initialized(state: Optional[ConsolidationState], persist: 
 
     Returns True if a template was newly instantiated during this call.
     """
-    if not state or not state.consolidated_tb:
+    if not state:
         return False
     raw_cf = getattr(state, "cash_flow_statement", None) or {}
     if raw_cf.get("initialized") or raw_cf.get("items"):
@@ -3749,24 +3767,88 @@ def _resolve_cash_flow_for_export(state: ConsolidationState) -> Dict[str, Any]:
     return computed.model_dump(mode="json")
 
 
+def _extract_coa_selector_items(coa_stmt: Dict[str, Any], stmt_type: str) -> List[Dict[str, Any]]:
+    """Extracts selectable BS/P&L items from COA-derived format rows for Format Preview Cash Flow linking."""
+    items: List[Dict[str, Any]] = []
+    seen_tags = set()
+    for r in (coa_stmt.get("rows") or []):
+        tag = r.get("tag")
+        if not tag or (r.get("is_header") and not r.get("is_total")):
+            continue
+        if tag in seen_tags:
+            continue
+        seen_tags.add(tag)
+        items.append({
+            "tag": tag,
+            "title": r["title"],
+            "note": r.get("note") or "",
+            "is_total": bool(r.get("is_total")),
+            "value": 0.0,
+        })
+    if stmt_type == "PL":
+        for extra_tag, extra_title in (("PBT", "Profit Before Tax (PBT)"), ("PAT", "Profit for the Period (PAT)")):
+            if extra_tag not in seen_tags:
+                items.append({"tag": extra_tag, "title": extra_title, "note": "", "is_total": True, "value": 0.0})
+    return items
+
+
 def _build_cash_flow_payload(
     state: Optional[ConsolidationState],
     auto_hydrated_now: bool = False,
     auto_saved_company_template: bool = False,
 ) -> Dict[str, Any]:
-    if not state or not state.consolidated_tb:
+    comp_id = (state.company_id if state else None) or session.active_company_id
+    if not state and not comp_id:
         return {
             "success": False,
-            "message": "Consolidation not executed yet. Run consolidation pipeline to build Cash Flow Statement.",
+            "message": "No active company or run selected.",
         }
-    bs_data = FinancialStatementBuilder.build_balance_sheet(state.consolidated_tb)
-    pl_data = FinancialStatementBuilder.build_profit_and_loss(state.consolidated_tb)
-    workbooks = _parse_workbooks_map(state)
-    note_grids = _collect_note_grids_map(state.company_id, state)
 
-    raw_cf = getattr(state, "cash_flow_statement", None) or {}
-    cf_state = CashFlowStatementState(**raw_cf) if raw_cf else CashFlowStatementState()
-    run_denom = getattr(state, "denomination", "units") or "units"
+    is_preview = not (state and state.consolidated_tb)
+    if not is_preview:
+        bs_data = FinancialStatementBuilder.build_balance_sheet(state.consolidated_tb)
+        pl_data = FinancialStatementBuilder.build_profit_and_loss(state.consolidated_tb)
+        bs_items = [
+            {
+                "tag": r["tag"],
+                "title": r["title"],
+                "note": r.get("note") or "",
+                "is_total": bool(r.get("is_total")),
+                "value": float((r.get("values") or {}).get("consolidated_net", 0.0)),
+            }
+            for r in (bs_data.get("rows") or [])
+            if r.get("tag") and (not r.get("is_header") or r.get("is_total"))
+        ]
+        pl_items = [
+            {
+                "tag": r["tag"],
+                "title": r["title"],
+                "note": r.get("note") or "",
+                "is_total": bool(r.get("is_total")),
+                "value": float((r.get("values") or {}).get("consolidated_net", 0.0)),
+            }
+            for r in (pl_data.get("rows") or [])
+            if r.get("tag") and (not r.get("is_header") or r.get("is_total"))
+        ]
+    else:
+        bs_data = None
+        pl_data = None
+        coa = _resolve_company_coa(comp_id)
+        coa_formats = FinancialStatementBuilder.build_coa_statement_formats(coa)
+        bs_items = _extract_coa_selector_items(coa_formats["balance_sheet"], "BS")
+        pl_items = _extract_coa_selector_items(coa_formats["profit_and_loss"], "PL")
+
+    workbooks = _parse_workbooks_map(state)
+    note_grids = _collect_note_grids_map(comp_id, state)
+
+    raw_cf = (getattr(state, "cash_flow_statement", None) or {}) if state else {}
+    if raw_cf:
+        cf_state = CashFlowStatementState(**raw_cf)
+    elif not state:
+        cf_state = cash_flow_template_manager.instantiate_run_state(comp_id) or CashFlowStatementState()
+    else:
+        cf_state = CashFlowStatementState()
+    run_denom = (getattr(state, "denomination", "units") if state else "units") or "units"
     computed_cf = compute_cash_flow_statement(
         cf_state=cf_state,
         bs_data=bs_data,
@@ -3775,30 +3857,8 @@ def _build_cash_flow_payload(
         note_grids=note_grids,
         run_denomination=run_denom,
     )
-    company_tpl = cash_flow_template_manager.get_template(state.company_id)
+    company_tpl = cash_flow_template_manager.get_template(comp_id)
 
-    bs_items = [
-        {
-            "tag": r["tag"],
-            "title": r["title"],
-            "note": r.get("note") or "",
-            "is_total": bool(r.get("is_total")),
-            "value": float((r.get("values") or {}).get("consolidated_net", 0.0)),
-        }
-        for r in (bs_data.get("rows") or [])
-        if r.get("tag") and (not r.get("is_header") or r.get("is_total"))
-    ]
-    pl_items = [
-        {
-            "tag": r["tag"],
-            "title": r["title"],
-            "note": r.get("note") or "",
-            "is_total": bool(r.get("is_total")),
-            "value": float((r.get("values") or {}).get("consolidated_net", 0.0)),
-        }
-        for r in (pl_data.get("rows") or [])
-        if r.get("tag") and (not r.get("is_header") or r.get("is_total"))
-    ]
     wb_summaries = [
         {
             "workbook_id": wb.workbook_id,
@@ -3811,12 +3871,13 @@ def _build_cash_flow_payload(
 
     return {
         "success": True,
+        "is_format_preview": is_preview,
         "cash_flow": computed_cf.model_dump(mode="json"),
         "bs_items": bs_items,
         "pl_items": pl_items,
         "workbooks": wb_summaries,
         "run_denomination": normalize_denomination(run_denom),
-        "is_finalized": bool(getattr(state, "is_finalized", False)),
+        "is_finalized": bool(getattr(state, "is_finalized", False)) if state else False,
         "has_company_template": company_tpl is not None,
         "company_template_updated_at": company_tpl.updated_at if company_tpl else None,
         "auto_hydrated_now": auto_hydrated_now,
@@ -3834,8 +3895,8 @@ async def get_step7_cash_flow():
 @app.put("/api/step7/cash-flow")
 async def save_step7_cash_flow(req: SaveCashFlowRequest):
     """Persists Cash Flow Statement line hierarchy, source links, drag-and-drop order, and opening cash."""
-    if not session.state or not session.state.consolidated_tb:
-        raise HTTPException(status_code=400, detail="No active consolidated run available.")
+    if not session.state:
+        raise HTTPException(status_code=400, detail="No active consolidation run available.")
     if session.state.is_finalized:
         raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock a revision version to edit Cash Flow.")
 
@@ -3855,8 +3916,8 @@ async def save_step7_cash_flow(req: SaveCashFlowRequest):
         updated_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     )
 
-    bs_data = FinancialStatementBuilder.build_balance_sheet(session.state.consolidated_tb)
-    pl_data = FinancialStatementBuilder.build_profit_and_loss(session.state.consolidated_tb)
+    bs_data = FinancialStatementBuilder.build_balance_sheet(session.state.consolidated_tb) if session.state.consolidated_tb else None
+    pl_data = FinancialStatementBuilder.build_profit_and_loss(session.state.consolidated_tb) if session.state.consolidated_tb else None
     workbooks = _parse_workbooks_map(session.state)
     note_grids = _collect_note_grids_map(session.state.company_id, session.state)
     run_denom = getattr(session.state, "denomination", "units") or "units"
@@ -3894,8 +3955,8 @@ async def save_step7_cash_flow(req: SaveCashFlowRequest):
 @app.post("/api/step7/cash-flow/template/save")
 async def save_company_cash_flow_template():
     """Explicitly saves/updates the Company Profile's master Cash Flow format from the active run."""
-    if not session.state or not session.state.consolidated_tb:
-        raise HTTPException(status_code=400, detail="No active consolidated run available.")
+    if not session.state:
+        raise HTTPException(status_code=400, detail="No active consolidation run available.")
     raw_cf = getattr(session.state, "cash_flow_statement", None) or {}
     cf_state = CashFlowStatementState(**raw_cf) if raw_cf else CashFlowStatementState()
     if not cf_state.items:
@@ -3917,8 +3978,8 @@ async def save_company_cash_flow_template():
 @app.post("/api/step7/cash-flow/template/reload")
 async def reload_company_cash_flow_template():
     """Reloads the Company Profile's saved Cash Flow format into the active run with this run's figures."""
-    if not session.state or not session.state.consolidated_tb:
-        raise HTTPException(status_code=400, detail="No active consolidated run available.")
+    if not session.state:
+        raise HTTPException(status_code=400, detail="No active consolidation run available.")
     if session.state.is_finalized:
         raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock a revision version to reload the format.")
 
@@ -3931,6 +3992,117 @@ async def reload_company_cash_flow_template():
         run_manager.save_run_state(session.state.company_id, session.active_run_id, session.state)
 
     return _build_cash_flow_payload(session.state, auto_hydrated_now=True)
+
+
+def _resolve_company_coa(company_id: str):
+    prof = company_manager.get_company(company_id)
+    if prof and prof.group_coa and prof.group_coa.items:
+        return prof.group_coa
+    return load_coa_for_company(company_id)
+
+
+def _build_company_statement_formats_payload(company_id: str) -> Dict[str, Any]:
+    prof = company_manager.get_company(company_id)
+    if not prof:
+        raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
+
+    coa = _resolve_company_coa(prof.company_id)
+    coa_formats = FinancialStatementBuilder.build_coa_statement_formats(coa)
+    bs_items = _extract_coa_selector_items(coa_formats["balance_sheet"], "BS")
+    pl_items = _extract_coa_selector_items(coa_formats["profit_and_loss"], "PL")
+
+    tpl = cash_flow_template_manager.get_template(prof.company_id)
+    cf_state = (
+        CashFlowStatementState(
+            items=[it.model_copy(deep=True) for it in tpl.items],
+            opening_cash=tpl.opening_cash.model_copy(deep=True),
+            initialized=True,
+            loaded_from_template=True,
+            updated_at=tpl.updated_at,
+        )
+        if tpl
+        else CashFlowStatementState(initialized=True)
+    )
+    note_grids = _collect_note_grids_map(prof.company_id, None)
+    computed_cf = compute_cash_flow_statement(
+        cf_state=cf_state,
+        bs_data=None,
+        pl_data=None,
+        workbooks={},
+        note_grids=note_grids,
+        run_denomination="units",
+    )
+
+    notes_status = {}
+    saved_discs = {d.line_item_tag: d for d in disclosure_manager.list_company_disclosures(prof.company_id)}
+    for meta in FinancialStatementBuilder.get_note_catalog():
+        tag = meta["line_item_tag"]
+        d = saved_discs.get(tag)
+        notes_status[tag] = {
+            "line_item_tag": tag,
+            "note_number": meta["note_number"],
+            "line_item_title": meta["line_item_title"],
+            "status": "TEMPLATE_ATTACHED" if (d and d.rows) else "UNCONFIGURED",
+        }
+
+    return {
+        "success": True,
+        "company_id": prof.company_id,
+        "company_code": (prof.company_code or prof.company_id.upper()).strip(),
+        "company_name": prof.company_name,
+        "reporting_currency": prof.reporting_currency,
+        "has_coa": coa_formats["has_coa"],
+        "balance_sheet": coa_formats["balance_sheet"],
+        "profit_and_loss": coa_formats["profit_and_loss"],
+        "cash_flow": computed_cf.model_dump(mode="json"),
+        "bs_items": bs_items,
+        "pl_items": pl_items,
+        "notes_status": notes_status,
+        "has_cash_flow_template": tpl is not None,
+        "cash_flow_updated_at": tpl.updated_at if tpl else None,
+    }
+
+
+@app.get("/api/companies/{company_id}/statement-formats")
+async def get_company_statement_formats(company_id: str):
+    """Returns COA-derived BS & P&L formats and the saved Cash Flow format for a Company Profile."""
+    return _build_company_statement_formats_payload(company_id)
+
+
+@app.put("/api/companies/{company_id}/statement-formats/cash-flow")
+async def save_company_statement_formats_cash_flow(company_id: str, req: SaveCashFlowRequest):
+    """Saves/updates the Company Profile's reusable Cash Flow format directly from Company Profile."""
+    prof = company_manager.get_company(company_id)
+    if not prof:
+        raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
+
+    items: List[CashFlowLineItem] = []
+    for idx, raw_it in enumerate(req.items):
+        d = dict(raw_it)
+        d.setdefault("order", idx)
+        items.append(CashFlowLineItem(**d))
+
+    opening_cfg = CashFlowOpeningConfig(**(req.opening_cash or {}))
+    cf_state = CashFlowStatementState(
+        items=items,
+        opening_cash=opening_cfg,
+        initialized=True,
+        updated_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    )
+    computed_cf = compute_cash_flow_statement(
+        cf_state=cf_state,
+        bs_data=None,
+        pl_data=None,
+        workbooks={},
+        note_grids={},
+        run_denomination="units",
+    )
+    cash_flow_template_manager.save_template(
+        company_id=prof.company_id,
+        cf_state=computed_cf,
+        source_run_id=None,
+    )
+    return _build_company_statement_formats_payload(prof.company_id)
 
 
 @app.delete("/api/companies/{company_id}/cash-flow-template")
@@ -3951,8 +4123,8 @@ async def upload_cash_flow_non_tb_workbook(
     hint_formula: str = Form(""),
 ):
     """Parses all sheets of an uploaded Non-TB Excel/CSV workbook and deploys Gemini AI (plus optional template hints) to pre-populate Sheet, Cell, and Denomination."""
-    if not session.state or not session.state.consolidated_tb:
-        raise HTTPException(status_code=400, detail="No active consolidated run available.")
+    if not session.state:
+        raise HTTPException(status_code=400, detail="Start or select a consolidation run before uploading a Non-TB workbook.")
     if session.state.is_finalized:
         raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock a revision version to upload Non-TB workbooks.")
 

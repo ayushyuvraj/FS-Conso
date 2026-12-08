@@ -44,6 +44,9 @@ function resetRunClientCaches() {
     lastMorphStep = null;
     pendingHITLItems = [];
     if (typeof hitlPendingReviews !== 'undefined') hitlPendingReviews = [];
+    if (typeof companyStmtFormatsState !== 'undefined') {
+        companyStmtFormatsState = { companyId: null, data: null, activeTab: "BS" };
+    }
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
@@ -1943,9 +1946,17 @@ function renderCompanyTableBody() {
                     ${formatDateTime(comp.updated_at || comp.created_at)}
                 </td>
 
-                <!-- 1-Click Icon Actions (Report Formats, Pencil & Trash Icons - Ghost Style) -->
+                <!-- 1-Click Icon Actions (Statement Formats, Report Formats, Pencil & Trash Icons - Ghost Style) -->
                 <td class="px-3 py-2 text-right whitespace-nowrap" onclick="event.stopPropagation()">
                     <div class="inline-flex items-center space-x-1">
+                        <button onclick="openCompanyStatementFormatsModal('${escapeHtml(comp.company_id)}')"
+                            class="relative w-7 h-7 rounded text-slate-400 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile"
+                            title="Statement Formats (Balance Sheet, P&amp;L &amp; Cash Flow)">
+                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M3 6h18M3 14h18M3 18h18" />
+                            </svg>
+                            ${(comp.coa_account_count > 0 || comp.has_cash_flow_template) ? `<span class="absolute top-1 right-1 w-1.5 h-1.5 rounded-full ${comp.has_cash_flow_template ? 'bg-emerald-500' : 'bg-kpmg-electric'}"></span>` : ''}
+                        </button>
                         <button onclick="openCompanyDisclosuresDrawer('${escapeHtml(comp.company_id)}')"
                             class="relative w-7 h-7 rounded text-slate-400 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile"
                             title="Report Formats & Note Disclosures (${comp.disclosure_count || 0} saved)">
@@ -1984,6 +1995,10 @@ function renderCompanyTableBody() {
                                 <span>Functional Base: <strong class="font-mono text-kpmg-blue">${escapeHtml(comp.reporting_currency)}</strong></span>
                                 <span class="text-slate-300">•</span>
                                 <span>COA File: <strong class="font-mono text-slate-700">${escapeHtml(coaFile)}</strong> (${coaAccounts} accounts${comp.coa_uploaded_at ? ` • ${escapeHtml(comp.coa_uploaded_at)}` : ''})</span>
+                                <span class="text-slate-300">•</span>
+                                <button type="button" onclick="event.stopPropagation(); openCompanyStatementFormatsModal('${escapeHtml(comp.company_id)}')" class="text-kpmg-blue hover:text-kpmg-navy font-semibold hover:underline cursor-pointer">
+                                    Statement Formats: BS &bull; P&amp;L &bull; Cash Flow &rarr;
+                                </button>
                                 <span class="text-slate-300">•</span>
                                 <button type="button" onclick="event.stopPropagation(); openCompanyDisclosuresDrawer('${escapeHtml(comp.company_id)}')" class="text-kpmg-blue hover:text-kpmg-navy font-semibold hover:underline cursor-pointer">
                                     Report Formats: <strong class="font-mono">${comp.disclosure_count || 0}</strong> saved &rarr;
@@ -2101,6 +2116,8 @@ function renderStepperState() {
             btn.classList.add("completed", "cursor-pointer");
         } else if (s <= maxUnlocked && (s <= 2 || !hasPendingStep2Reviews)) {
             btn.classList.add("cursor-pointer");
+        } else if (isFormatPreviewStep(s)) {
+            btn.classList.add("cursor-pointer");
         } else {
             btn.classList.add("locked", "cursor-not-allowed");
         }
@@ -2196,7 +2213,7 @@ function switchStep(step) {
         }
     }
 
-    if (step >= 7) {
+    if (step >= 7 && !isFormatPreviewStep(step)) {
         // Step 6 prerequisite: Consolidation Aggregation complete
         if (!completed.includes(6) || !pipelineData.consolidated_tb) {
             showToast("Step Locked", "Cannot proceed to Step 7: Step 6 Consolidation Aggregation is not complete.", "warning");
@@ -7204,7 +7221,9 @@ async function refreshStep7NotesStatusMap() {
 }
 
 async function renderStep7(el) {
-    if (!statementsData) {
+    const completedSteps = (appStatus && appStatus.completed_steps) || [];
+    const needsRefreshFromPreview = Boolean(statementsData && statementsData.is_format_preview && completedSteps.includes(6));
+    if (!statementsData || needsRefreshFromPreview) {
         try {
             const [res] = await Promise.all([
                 fetch("/api/financial-statements"),
@@ -7244,6 +7263,7 @@ async function renderStep7(el) {
     const isPL = currentStatementTab === 'PL';
     const isCFS = currentStatementTab === 'CFS';
     const isFinalized = isRunFinalized();
+    const isPreview = Boolean(statementsData.is_format_preview);
 
     const finishButtonHtml = isFinalized
         ? `<button id="btn-finish-pipeline" onclick="handleUnlockPrompt()"
@@ -7254,24 +7274,47 @@ async function renderStep7(el) {
                </svg>
                <span>Unlock as New Version</span>
            </button>`
-        : `<button id="btn-finish-pipeline" onclick="handleFinishPipeline()"
-               class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
-               title="Finalize and Lock Consolidation">
-               <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
-               </svg>
-               <span>Finish</span>
-           </button>`;
+        : (isPreview
+            ? `<button onclick="triggerRunPipeline()"
+                   class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
+                   title="Run consolidation pipeline to populate live numbers">
+                   <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"></path></svg>
+                   <span>Consolidate</span>
+               </button>`
+            : `<button id="btn-finish-pipeline" onclick="handleFinishPipeline()"
+                   class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
+                   title="Finalize and Lock Consolidation">
+                   <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                       <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
+                   </svg>
+                   <span>Finish</span>
+               </button>`);
 
-    const excelGhostButtonHtml = `
-        <a href="/api/export-excel"
-            class="w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none"
-            title="Download 100% Formula Excel Deliverable">
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-            </svg>
-        </a>
-    `;
+    const excelGhostButtonHtml = isPreview
+        ? `<button type="button" disabled
+               class="w-8 h-8 rounded text-slate-300 flex items-center justify-center cursor-not-allowed select-none"
+               title="Run consolidation first to export formula-linked Excel deliverable">
+               <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+               </svg>
+           </button>`
+        : `<a href="/api/export-excel"
+               class="w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none"
+               title="Download 100% Formula Excel Deliverable">
+               <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+               </svg>
+           </a>`;
+
+    const previewBannerHtml = isPreview
+        ? `<div class="px-3.5 py-2 rounded-lg bg-blue-50/80 border border-blue-200 flex flex-wrap items-center justify-between gap-2 text-xs text-kpmg-navy">
+               <div class="flex items-center space-x-2">
+                   <span class="px-2 py-0.5 rounded bg-kpmg-blue text-white font-mono text-[10px] font-bold">FORMAT VIEW</span>
+                   <span>Previewing company statement formats (COA L3 &rarr; L2 &rarr; L1 &amp; Cash Flow layout) before consolidation completes.</span>
+               </div>
+               <span class="text-[11px] font-mono text-slate-500">Numbers populate after Step 6</span>
+           </div>`
+        : "";
 
     const tabBarHtml = `
         <div class="flex items-center space-x-2">
@@ -7290,6 +7333,7 @@ async function renderStep7(el) {
     if (isCFS) {
         el.innerHTML = `
             <div class="space-y-3 w-full">
+                ${previewBannerHtml}
                 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-kpmg-border pb-3">
                     ${tabBarHtml}
                     <div class="flex items-center space-x-2">
@@ -7319,6 +7363,25 @@ async function renderStep7(el) {
             </div>
         `;
         await renderStep7CashFlow(document.getElementById("step7-cfs-container"));
+        return;
+    }
+
+    if (isPreview) {
+        const previewSt = isBS ? statementsData.balance_sheet : statementsData.profit_and_loss;
+        const previewBodyHtml = renderCoaStatementFormatTable(previewSt, isBS ? "BS" : "PL", step7NotesStatusMap, statementsData.company_id || null, "RUN_PREVIEW");
+        el.innerHTML = `
+            <div class="space-y-3 w-full">
+                ${previewBannerHtml}
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-kpmg-border pb-3">
+                    ${tabBarHtml}
+                    <div class="flex items-center space-x-2">
+                        ${excelGhostButtonHtml}
+                        ${finishButtonHtml}
+                    </div>
+                </div>
+                ${previewBodyHtml}
+            </div>
+        `;
         return;
     }
 
@@ -8297,6 +8360,11 @@ async function loadPipelineStepsMetadata() {
             globalPipelineSteps = data.steps;
         }
     } catch (_) { }
+}
+
+function isFormatPreviewStep(step) {
+    const s = globalPipelineSteps.find(item => item.step_number === step);
+    return s ? Boolean(s.supports_format_preview || s.is_terminal) : (step === 7);
 }
 
 function getStepTitle(step) {
@@ -9490,153 +9558,6 @@ let noteWsState = {
     selectedCell: { r: 0, c: 0 },
     editingCell: null,
     dirty: false,
-    activePanel: "GRID", // "INGEST" | "COPY" | "GRID"
-    pendingFile: null,
-    availableSheets: [],
-    selectedSheet: null,
-    copyCatalog: [],
-    noteCatalog: []
-};
-
-let activeDisclosuresDrawerCompanyId = null;
-
-function _colIdxToLetter(idx) {
-    let n = idx + 1;
-    let str = "";
-    while (n > 0) {
-        const rem = (n - 1) % 26;
-        str = String.fromCharCode(65 + rem) + str;
-        n = Math.floor((n - 1) / 26);
-    }
-    return str;
-}
-
-function _letterToColIdx(letters) {
-    let col = 0;
-    const up = String(letters || "").toUpperCase();
-    for (let i = 0; i < up.length; i++) {
-        col = col * 26 + (up.charCodeAt(i) - 64);
-    }
-    return col - 1;
-}
-
-function _parseA1Ref(ref) {
-    const m = String(ref || "").trim().match(/^\$?([A-Za-z]{1,3})\$?(\d{1,5})$/);
-    if (!m) return null;
-    const c = _letterToColIdx(m[1]);
-    const r = parseInt(m[2], 10) - 1;
-    if (r < 0 || c < 0) return null;
-    return { r, c };
-}
-
-function _toA1Ref(r, c) {
-    return `${_colIdxToLetter(c)}${r + 1}`;
-}
-
-function _parseClientNumeric(raw) {
-    if (raw === null || raw === undefined || typeof raw === "boolean") return null;
-    if (typeof raw === "number") return isNaN(raw) ? null : raw;
-    let s = String(raw).trim();
-    if (!s || ["-", "—", "–", "nil", "NIL", "N/A", "n/a"].includes(s)) return null;
-    if (s.startsWith("=")) return null;
-    let neg = false;
-    if (s.startsWith("(") && s.endsWith(")")) {
-        neg = true;
-        s = s.slice(1, -1).trim();
-    }
-    s = s.replace(/[₹$€£¥,\s]/g, "");
-    if (s.endsWith("-")) {
-        neg = true;
-        s = s.slice(0, -1).trim();
-    }
-    if (!/^[+-]?\d+(\.\d+)?$/.test(s)) return null;
-    const v = parseFloat(s);
-    if (isNaN(v)) return null;
-    return neg ? -v : v;
-}
-
-function evaluateClientGridFormulas(rows) {
-    const numRows = rows.length;
-    if (!numRows) return rows;
-    const numCols = Math.max(...rows.map(r => r.length), 1);
-    rows.forEach(r => {
-        while (r.length < numCols) {
-            r.push({ value: null, computed_value: null, data_type: "blank", is_header: false, is_total: false, bold: false, align: "left" });
-        }
-    });
-
-    const cache = new Map();
-    const visiting = new Set();
-
-    function getVal(r, c) {
-        if (r < 0 || c < 0 || r >= numRows || c >= numCols) return 0;
-        const key = `${r}:${c}`;
-        if (cache.has(key)) return cache.get(key) ?? 0;
-        if (visiting.has(key)) return 0;
-        const cell = rows[r][c];
-        if (cell.data_type === "number" || typeof cell.value === "number") {
-            const num = _parseClientNumeric(cell.value) ?? 0;
-            cell.computed_value = Math.round(num * 100) / 100;
-            cache.set(key, num);
-            return num;
-        }
-        if (typeof cell.value === "string" && cell.value.trim().startsWith("=")) {
-            visiting.add(key);
-            const val = evalFormula(cell.value.trim());
-            visiting.delete(key);
-            cell.computed_value = val !== null ? Math.round(val * 100) / 100 : null;
-            cache.set(key, val);
-            return val ?? 0;
-        }
-        const n = _parseClientNumeric(cell.value);
-        if (n !== null) {
-            cache.set(key, n);
-            return n;
-        }
-        cache.set(key, 0);
-        return 0;
-    }
-
-    function expandRange(a1, a2) {
-        const p1 = _parseA1Ref(a1);
-        const p2 = _parseA1Ref(a2);
-        if (!p1 || !p2) return [];
-        const r1 = Math.min(p1.r, p2.r), r2 = Math.max(p1.r, p2.r);
-        const c1 = Math.min(p1.c, p2.c), c2 = Math.max(p1.c, p2.c);
-        const vals = [];
-        for (let rr = r1; rr <= r2; rr++) {
-            for (let cc = c1; cc <= c2; cc++) {
-                if (rr >= numRows || cc >= numCols) continue;
-                const cell = rows[rr][cc];
-                if (cell.data_type === "number" || cell.data_type === "formula" || _parseClientNumeric(cell.value) !== null) {
-                    vals.push(getVal(rr, cc));
-                }
-            }
-        }
-        return vals;
-    }
-
-    function evalSafeArithmetic(exprStr) {
-        const resolved = String(exprStr).replace(/\$?[A-Za-z]{1,3}\$?\d{1,5}/g, m => {
-            const p = _parseA1Ref(m);
-            return p ? String(getVal(p.r, p.c)) : m;
-        });
-        if (!/^[0-9eE.+\-*/()\s]+$/.test(resolved)) return null;
-        try {
-            // Tokenized shunting-yard parser (no eval)
-            const tokens = resolved.match(/(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[+\-*/()])/g);
-            if (!tokens) return null;
-            const output = [];
-            const ops = [];
-            const prec = { "+": 1, "-": 1, "*": 2, "/": 2, "u-": 3 };
-            let prevType = "op";
-            for (const tok of tokens) {
-                if (/^\d/.test(tok)) {
-                    output.push(parseFloat(tok));
-                    prevType = "num";
-                } else if (tok === "(") {
-                    ops.push(tok);
-                    prevType = "op";
                 } else if (tok === ")") {
                     while (ops.length && ops[ops.length - 1] !== "(") output.push(ops.pop());
                     ops.pop();
@@ -9865,6 +9786,10 @@ function closeNoteWorkspace() {
     const modal = document.getElementById("modal-note-workspace");
     if (modal) modal.classList.add("hidden");
     noteWsState.editingCell = null;
+    const stmtModal = document.getElementById("modal-company-statement-formats");
+    if (stmtModal && !stmtModal.classList.contains("hidden") && typeof companyStmtFormatsState !== "undefined" && companyStmtFormatsState.companyId) {
+        openCompanyStatementFormatsModal(companyStmtFormatsState.companyId, companyStmtFormatsState.activeTab || "BS");
+    }
 }
 
 function copyNoteNomenclature() {
@@ -10763,6 +10688,11 @@ const CFS_DEFAULT_DENOMS = [
 ];
 
 let cfsWorkspace = {
+    contextMode: "RUN", // "RUN" | "COMPANY_PROFILE"
+    companyId: null,
+    containerId: "step7-cfs-container",
+    saveBadgeId: "cfs-autosave-indicator",
+    isFormatPreview: false,
     state: null,        // CashFlowStatementState from backend
     bsItems: [],
     plItems: [],
@@ -10803,7 +10733,7 @@ function _cfsDenomChoices() {
 }
 
 function _cfsSetSaveBadge(status) {
-    const el = document.getElementById("cfs-autosave-indicator");
+    const el = document.getElementById(cfsWorkspace.saveBadgeId || "cfs-autosave-indicator");
     if (!el) return;
     if (status === "saving") {
         el.className = "inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-md bg-blue-50 text-kpmg-blue text-[11px] font-medium border border-blue-200";
@@ -10822,7 +10752,10 @@ function _cfsGenId() {
 }
 
 function _cfsSortedNotesList() {
-    const list = Object.values(step7NotesStatusMap || {});
+    const map = (cfsWorkspace.contextMode === "COMPANY_PROFILE" && typeof companyStmtFormatsState !== "undefined" && companyStmtFormatsState.data && companyStmtFormatsState.data.notes_status)
+        ? companyStmtFormatsState.data.notes_status
+        : (step7NotesStatusMap || {});
+    const list = Object.values(map || {});
     const rank = { FILLED: 0, TEMPLATE_ATTACHED: 1, UNCONFIGURED: 2 };
     return list.slice().sort((a, b) => {
         const ra = rank[a.status] ?? 2;
@@ -10888,7 +10821,7 @@ async function reloadCfsFromCompanyTemplate() {
         cfsWorkspace.hasCompanyTemplate = Boolean(data.has_company_template);
         cfsWorkspace.companyTemplateUpdatedAt = data.company_template_updated_at || null;
         _syncCfsTemplateToolbar();
-        _paintStep7CashFlowTable(document.getElementById("step7-cfs-container"));
+        _paintStep7CashFlowTable(document.getElementById(cfsWorkspace.containerId || "step7-cfs-container"));
         showToast("Format Reloaded", "Loaded Company Profile Cash Flow format with this run's figures.", "info");
     } catch (err) {
         showToast("Reload Failed", err.message || String(err), "error");
@@ -10907,7 +10840,14 @@ async function renderStep7CashFlow(containerEl) {
             containerEl.innerHTML = `<div class="p-8 text-center text-xs text-slate-500 bg-white border border-kpmg-border rounded-lg">${escapeHtml(data?.message || "Cash Flow Statement unavailable.")}</div>`;
             return;
         }
+        const hasActiveRun = Boolean(appStatus && appStatus.active_run_id);
+        const activeCompId = (appStatus && appStatus.active_company_id) || null;
         cashFlowData = data;
+        cfsWorkspace.contextMode = (!hasActiveRun && data.is_format_preview && activeCompId) ? "COMPANY_PROFILE" : "RUN";
+        cfsWorkspace.companyId = activeCompId;
+        cfsWorkspace.containerId = containerEl.id || "step7-cfs-container";
+        cfsWorkspace.saveBadgeId = "cfs-autosave-indicator";
+        cfsWorkspace.isFormatPreview = Boolean(data.is_format_preview);
         cfsWorkspace.state = data.cash_flow;
         cfsWorkspace.bsItems = data.bs_items || [];
         cfsWorkspace.plItems = data.pl_items || [];
@@ -10940,8 +10880,12 @@ function _scheduleCfsSave(immediate = false, reRender = true) {
 async function _persistCfsState(seq, reRender = true) {
     if (!cfsWorkspace.state || cfsWorkspace.isFinalized) return;
     cfsWorkspace.saving = true;
+    const isCompanyProfileMode = cfsWorkspace.contextMode === "COMPANY_PROFILE" && Boolean(cfsWorkspace.companyId);
+    const endpoint = isCompanyProfileMode
+        ? `/api/companies/${encodeURIComponent(cfsWorkspace.companyId)}/statement-formats/cash-flow`
+        : "/api/step7/cash-flow";
     try {
-        const res = await fetch("/api/step7/cash-flow", {
+        const res = await fetch(endpoint, {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -10957,12 +10901,20 @@ async function _persistCfsState(seq, reRender = true) {
         if (seq !== undefined && seq !== cfsWorkspace.saveSeq) {
             return;
         }
-        cashFlowData = data;
         cfsWorkspace.state = data.cash_flow;
-        cfsWorkspace.workbooks = data.workbooks || cfsWorkspace.workbooks;
-        if (data.has_company_template !== undefined) {
-            cfsWorkspace.hasCompanyTemplate = Boolean(data.has_company_template);
-            cfsWorkspace.companyTemplateUpdatedAt = data.company_template_updated_at || null;
+        if (isCompanyProfileMode) {
+            if (typeof companyStmtFormatsState !== "undefined") {
+                companyStmtFormatsState.data = data;
+            }
+            cfsWorkspace.hasCompanyTemplate = Boolean(data.has_cash_flow_template);
+            cfsWorkspace.companyTemplateUpdatedAt = data.cash_flow_updated_at || null;
+        } else {
+            cashFlowData = data;
+            cfsWorkspace.workbooks = data.workbooks || cfsWorkspace.workbooks;
+            if (data.has_company_template !== undefined) {
+                cfsWorkspace.hasCompanyTemplate = Boolean(data.has_company_template);
+                cfsWorkspace.companyTemplateUpdatedAt = data.company_template_updated_at || null;
+            }
         }
         _syncCfsTemplateToolbar();
         _cfsSetSaveBadge("saved");
@@ -10970,12 +10922,16 @@ async function _persistCfsState(seq, reRender = true) {
             showToast("Company Format Saved", "Cash Flow layout saved to Company Profile for future runs.", "success");
         }
         const activeId = document.activeElement ? document.activeElement.id : "";
-        const isTypingText = activeId.startsWith("cfs-title-") || activeId.startsWith("cfs-rem-");
+        const isTypingText = activeId.startsWith("cfs-title-") || activeId.startsWith("cfs-rem-") || activeId.startsWith("cfs-sheet-") || activeId.startsWith("cfs-cell-");
         if (!reRender || isTypingText) {
             return;
         }
-        const container = document.getElementById("step7-cfs-container");
-        if (container && currentStatementTab === "CFS") {
+        const containerId = cfsWorkspace.containerId || "step7-cfs-container";
+        const container = document.getElementById(containerId);
+        const tabReady = containerId === "company-stmt-cfs-container"
+            ? (typeof companyStmtFormatsState !== "undefined" && companyStmtFormatsState.activeTab === "CFS")
+            : currentStatementTab === "CFS";
+        if (container && tabReady) {
             const selStart = document.activeElement && typeof document.activeElement.selectionStart === "number" ? document.activeElement.selectionStart : null;
             _paintStep7CashFlowTable(container);
             if (activeId) {
@@ -11018,10 +10974,11 @@ function _cfsBuildMappingControlsHtml(obj, targetKind, isLocked) {
     const disAttr = isLocked ? "disabled" : "";
     const denomChoices = _cfsDenomChoices();
     const notesSorted = _cfsSortedNotesList();
+    const isTemplatePreview = Boolean(cfsWorkspace.isFormatPreview || cfsWorkspace.contextMode === "COMPANY_PROFILE");
 
     if (stype === "BS") {
         const opts = (cfsWorkspace.bsItems || []).map(b =>
-            `<option value="${escapeHtml(b.tag)}" ${obj.statement_tag === b.tag ? "selected" : ""}>${escapeHtml(b.title)} (${formatNum(b.value)})</option>`
+            `<option value="${escapeHtml(b.tag)}" ${obj.statement_tag === b.tag ? "selected" : ""}>${escapeHtml(b.title)}${isTemplatePreview ? (b.is_total ? " [Total]" : "") : ` (${formatNum(b.value)})`}</option>`
         ).join("");
         return `
             <select ${disAttr} onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'statement_tag', this.value)"
@@ -11034,7 +10991,7 @@ function _cfsBuildMappingControlsHtml(obj, targetKind, isLocked) {
 
     if (stype === "PL") {
         const opts = (cfsWorkspace.plItems || []).map(p =>
-            `<option value="${escapeHtml(p.tag)}" ${obj.statement_tag === p.tag ? "selected" : ""}>${escapeHtml(p.title)} (${formatNum(p.value)})</option>`
+            `<option value="${escapeHtml(p.tag)}" ${obj.statement_tag === p.tag ? "selected" : ""}>${escapeHtml(p.title)}${isTemplatePreview ? (p.is_total ? " [Total]" : "") : ` (${formatNum(p.value)})`}</option>`
         ).join("");
         return `
             <select ${disAttr} onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'statement_tag', this.value)"
@@ -11048,6 +11005,32 @@ function _cfsBuildMappingControlsHtml(obj, targetKind, isLocked) {
     if (stype === "NON_TB") {
         const wb = (cfsWorkspace.workbooks || []).find(w => w.workbook_id === obj.non_tb_workbook_id);
         if (!wb) {
+            if (cfsWorkspace.contextMode === "COMPANY_PROFILE") {
+                const activeDen = obj.source_denomination || cfsWorkspace.runDenomination || "units";
+                const denomOpts = denomChoices.map(d =>
+                    `<option value="${escapeHtml(d.key)}" ${activeDen === d.key ? "selected" : ""}>${escapeHtml(d.short_label || d.label)}</option>`
+                ).join("");
+                return `
+                    <div class="flex items-center gap-1.5 w-full">
+                        <input id="cfs-sheet-${escapeHtml(idKey)}" type="text" ${disAttr}
+                            value="${escapeHtml(obj.non_tb_sheet || '')}"
+                            placeholder="Sheet hint..."
+                            title="Expected worksheet name in run Non-TB Excel"
+                            oninput="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'non_tb_sheet', this.value)"
+                            class="h-7 px-2 rounded border border-slate-300 bg-white text-[11px] text-kpmg-navy w-[110px] focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
+                        <input id="cfs-cell-${escapeHtml(idKey)}" type="text" ${disAttr}
+                            value="${escapeHtml(obj.cell_formula || '')}"
+                            placeholder="Cell / =B12"
+                            title="Expected cell coordinate or formula"
+                            oninput="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'cell_formula', this.value)"
+                            class="h-7 px-2 rounded border border-slate-300 bg-white font-mono text-[11px] text-slate-900 w-[108px] focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
+                        <select ${disAttr} title="Source Scale / Denomination" onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'source_denomination', this.value)"
+                            class="h-7 px-1.5 rounded border border-slate-300 bg-white text-[11px] text-slate-700 w-[86px] focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
+                            ${denomOpts}
+                        </select>
+                    </div>
+                `;
+            }
             const hintParts = [obj.non_tb_sheet, obj.cell_formula].filter(Boolean);
             const hintBadge = hintParts.length > 0
                 ? `<span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 truncate max-w-[140px]" title="Expected template link: ${escapeHtml(hintParts.join(' • '))}">Expects: ${escapeHtml(hintParts.join(" • "))}</span>`
@@ -11101,6 +11084,23 @@ function _cfsBuildMappingControlsHtml(obj, targetKind, isLocked) {
             const tagLbl = n.status === "FILLED" ? "Filled" : (n.status === "TEMPLATE_ATTACHED" ? "Template" : "Empty");
             return `<option value="${escapeHtml(n.line_item_tag)}" ${obj.schedule_tag === n.line_item_tag ? "selected" : ""}>Note ${escapeHtml(n.note_number)} — ${escapeHtml(n.line_item_title)} [${tagLbl}]</option>`;
         }).join("");
+        if (cfsWorkspace.contextMode === "COMPANY_PROFILE") {
+            return `
+                <div class="flex items-center gap-1.5 w-full">
+                    <select ${disAttr} onchange="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'schedule_tag', this.value)"
+                        class="flex-1 min-w-0 h-7 px-2 rounded border border-slate-300 bg-white text-[11px] text-kpmg-navy focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
+                        <option value="">-- Select Step 7 Schedule Note --</option>
+                        ${noteOpts}
+                    </select>
+                    <input id="cfs-cell-${escapeHtml(idKey)}" type="text" ${disAttr}
+                        value="${escapeHtml(obj.cell_formula || '')}"
+                        placeholder="Cell / =D15"
+                        title="Target schedule cell or formula"
+                        oninput="onCfsMappingFieldChange('${targetKind}', '${escapeHtml(idKey)}', 'cell_formula', this.value)"
+                        class="h-7 px-2 rounded border border-slate-300 bg-white font-mono text-[11px] text-slate-900 w-[96px] focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
+                </div>
+            `;
+        }
         const formulaChip = obj.cell_formula ? `<span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 truncate max-w-[90px]" title="${escapeHtml(obj.cell_formula)}">${escapeHtml(obj.cell_formula)}</span>` : "";
         return `
             <div class="flex items-center gap-1.5 w-full">
@@ -11125,8 +11125,10 @@ function _cfsBuildMappingControlsHtml(obj, targetKind, isLocked) {
 }
 
 function _paintStep7CashFlowTable(containerEl) {
+    if (!containerEl) return;
     const cfs = cfsWorkspace.state || { items: [], opening_cash: {}, section_totals: {}, net_cash_flow: 0, closing_cash: 0, bs_cash_balance: 0, cash_variance: 0 };
     const isLocked = cfsWorkspace.isFinalized;
+    const isBlankPreview = Boolean(cfsWorkspace.isFormatPreview || cfsWorkspace.contextMode === "COMPANY_PROFILE");
     const disAttr = isLocked ? "disabled" : "";
     const items = cfs.items || [];
 
@@ -11169,6 +11171,11 @@ function _paintStep7CashFlowTable(containerEl) {
 
     const renderAmountCell = (obj, targetKind, hasChildren) => {
         if (targetKind === "OPENING" && (obj.source_type || "MANUAL") === "MANUAL") {
+            if (isBlankPreview) {
+                return `
+                    <td class="num-cell py-2 px-3 font-mono text-xs text-slate-400" title="Opening balance populates during consolidation runs">&mdash;</td>
+                `;
+            }
             const rawVal = obj.manual_amount != null ? obj.manual_amount : 0;
             return `
                 <td class="num-cell py-1.5 px-3">
@@ -11177,6 +11184,11 @@ function _paintStep7CashFlowTable(containerEl) {
                         oninput="onCfsOpeningManualInput(this.value)"
                         class="num-cell w-full h-7 px-2 rounded border border-slate-300 bg-white font-mono text-xs font-semibold text-kpmg-navy text-right focus:outline-none focus:ring-1 focus:ring-kpmg-blue disabled:opacity-60">
                 </td>
+            `;
+        }
+        if (isBlankPreview) {
+            return `
+                <td class="num-cell py-2 px-3 font-mono text-xs text-slate-400" title="Populates dynamically from run consolidated statements">&mdash;</td>
             `;
         }
         const amt = Number(obj.resolved_amount || 0);
@@ -11318,7 +11330,7 @@ function _paintStep7CashFlowTable(containerEl) {
         bodyHtml += `
             <tr class="bg-slate-100/80 font-bold border-t border-b border-slate-300">
                 <td colspan="4" class="py-2 px-3 text-xs text-kpmg-navy">${escapeHtml(sec.subtotalLabel)}</td>
-                <td class="num-cell py-2 px-3 text-xs font-mono ${secVal < 0 ? 'text-rose-700' : 'text-kpmg-navy'}">${formatNum(secVal)}</td>
+                <td class="num-cell py-2 px-3 text-xs font-mono ${isBlankPreview ? 'text-slate-400 font-normal' : (secVal < 0 ? 'text-rose-700' : 'text-kpmg-navy')}">${isBlankPreview ? '&mdash;' : formatNum(secVal)}</td>
             </tr>
         `;
     });
@@ -11331,19 +11343,21 @@ function _paintStep7CashFlowTable(containerEl) {
     const variance = Number(cfs.cash_variance || 0);
     const isReconciled = Math.abs(variance) < 0.05;
 
-    const reconBadgeHtml = isReconciled
-        ? `<span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md bg-teal-50 text-[#0D9488] border border-teal-200 text-[10px] font-semibold">
-               <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M5 13l4 4L19 7"/></svg>
-               <span>Reconciled with BS Cash (Note 8: ${formatNum(bsCash)})</span>
-           </span>`
-        : `<span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
-               <span>BS Cash (Note 8): ${formatNum(bsCash)} &bull; Variance: ${formatNum(variance)}</span>
-           </span>`;
+    const reconBadgeHtml = isBlankPreview
+        ? `<span class="text-[10px] font-medium text-slate-400">Populates &amp; reconciles per consolidation run</span>`
+        : (isReconciled
+            ? `<span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md bg-teal-50 text-[#0D9488] border border-teal-200 text-[10px] font-semibold">
+                   <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M5 13l4 4L19 7"/></svg>
+                   <span>Reconciled with BS Cash (Note 8: ${formatNum(bsCash)})</span>
+               </span>`
+            : `<span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
+                   <span>BS Cash (Note 8): ${formatNum(bsCash)} &bull; Variance: ${formatNum(variance)}</span>
+               </span>`);
 
     bodyHtml += `
         <tr class="bg-blue-50/40 font-bold border-t-2 border-slate-300 border-b border-slate-200">
             <td colspan="4" class="py-2.5 px-3 text-xs text-kpmg-navy">Net Increase / (Decrease) in Cash &amp; Cash Equivalents (A + B + C)</td>
-            <td class="num-cell py-2.5 px-3 text-xs font-mono ${netCf < 0 ? 'text-rose-700' : 'text-kpmg-blue'}">${formatNum(netCf)}</td>
+            <td class="num-cell py-2.5 px-3 text-xs font-mono ${isBlankPreview ? 'text-slate-400 font-normal' : (netCf < 0 ? 'text-rose-700' : 'text-kpmg-blue')}">${isBlankPreview ? '&mdash;' : formatNum(netCf)}</td>
         </tr>
         <tr class="bg-white border-b border-slate-200">
             <td class="col-pinned-line-item py-2 px-3 text-xs font-semibold text-kpmg-navy bg-white" style="position: sticky; left: 0px; width: 310px; min-width: 310px; max-width: 310px; z-index: 20;">
@@ -11371,7 +11385,7 @@ function _paintStep7CashFlowTable(containerEl) {
                     ${reconBadgeHtml}
                 </div>
             </td>
-            <td class="num-cell py-2.5 px-3 text-xs font-mono ${closing < 0 ? 'text-rose-700' : 'text-kpmg-navy'}">${formatNum(closing)}</td>
+            <td class="num-cell py-2.5 px-3 text-xs font-mono ${isBlankPreview ? 'text-slate-400 font-normal' : (closing < 0 ? 'text-rose-700' : 'text-kpmg-navy')}">${isBlankPreview ? '&mdash;' : formatNum(closing)}</td>
         </tr>
     `;
 
@@ -11440,7 +11454,7 @@ function addCfsLineItem(section, parentId = null) {
         items.push(newItem);
     }
     cfsWorkspace.state.items = items;
-    _paintStep7CashFlowTable(document.getElementById("step7-cfs-container"));
+    _paintStep7CashFlowTable(document.getElementById(cfsWorkspace.containerId || "step7-cfs-container"));
     const inp = document.getElementById(`cfs-title-${newItem.id}`);
     if (inp) inp.focus();
     _scheduleCfsSave(true);
@@ -11451,7 +11465,7 @@ function deleteCfsLineItem(itemId) {
     cfsWorkspace.state.items = (cfsWorkspace.state.items || []).filter(
         it => it.id !== itemId && it.parent_id !== itemId
     );
-    _paintStep7CashFlowTable(document.getElementById("step7-cfs-container"));
+    _paintStep7CashFlowTable(document.getElementById(cfsWorkspace.containerId || "step7-cfs-container"));
     _scheduleCfsSave(true);
 }
 
@@ -11495,7 +11509,7 @@ function onCfsSourceTypeChange(targetKind, idKey, newType) {
     if (!obj.source_denomination) {
         obj.source_denomination = cfsWorkspace.runDenomination || "units";
     }
-    _paintStep7CashFlowTable(document.getElementById("step7-cfs-container"));
+    _paintStep7CashFlowTable(document.getElementById(cfsWorkspace.containerId || "step7-cfs-container"));
     _scheduleCfsSave(true);
 }
 
@@ -11511,12 +11525,15 @@ function onCfsMappingFieldChange(targetKind, idKey, field, val) {
             const match = pool.find(x => x.tag === val);
             if (match) obj.title = match.title;
         } else if (field === "schedule_tag" && val) {
-            const nMeta = step7NotesStatusMap[val];
+            const notesMap = (cfsWorkspace.contextMode === "COMPANY_PROFILE" && typeof companyStmtFormatsState !== "undefined" && companyStmtFormatsState.data && companyStmtFormatsState.data.notes_status)
+                ? companyStmtFormatsState.data.notes_status
+                : (step7NotesStatusMap || {});
+            const nMeta = notesMap[val];
             if (nMeta) obj.title = nMeta.line_item_title;
         }
     }
 
-    const immediate = field !== "cell_formula";
+    const immediate = field !== "cell_formula" && field !== "non_tb_sheet";
     _scheduleCfsSave(immediate);
 }
 
@@ -11649,7 +11666,7 @@ function cfsOnRowDrop(evt, targetId) {
 
     cfsWorkspace.state.items = remaining;
     cfsOnDragEnd();
-    _paintStep7CashFlowTable(document.getElementById("step7-cfs-container"));
+    _paintStep7CashFlowTable(document.getElementById(cfsWorkspace.containerId || "step7-cfs-container"));
     _scheduleCfsSave(true);
 }
 
@@ -11692,7 +11709,7 @@ function cfsOnSectionDrop(evt, sectionId) {
 
     cfsWorkspace.state.items = remaining;
     cfsOnDragEnd();
-    _paintStep7CashFlowTable(document.getElementById("step7-cfs-container"));
+    _paintStep7CashFlowTable(document.getElementById(cfsWorkspace.containerId || "step7-cfs-container"));
     _scheduleCfsSave(true);
 }
 
@@ -11732,7 +11749,7 @@ function cfsHandleGripKeydown(evt, itemId) {
         cfsWorkspace.state.items = items;
     }
 
-    _paintStep7CashFlowTable(document.getElementById("step7-cfs-container"));
+    _paintStep7CashFlowTable(document.getElementById(cfsWorkspace.containerId || "step7-cfs-container"));
     _scheduleCfsSave(true);
 }
 
@@ -12215,6 +12232,274 @@ function applyCfsGridPicker() {
     }
 
     closeCfsGridPicker();
-    _paintStep7CashFlowTable(document.getElementById("step7-cfs-container"));
+    _paintStep7CashFlowTable(document.getElementById(cfsWorkspace.containerId || "step7-cfs-container"));
     _scheduleCfsSave(true);
+}
+
+// ============================================================================
+// COA STATEMENT FORMAT PREVIEW & COMPANY STATEMENT FORMATS WORKSPACE MODAL
+// ============================================================================
+
+let companyStmtFormatsState = {
+    companyId: null,
+    data: null,
+    activeTab: "BS",
+};
+
+function renderCoaStatementFormatTable(stmtData, stmtType, notesMap, companyId, contextMode) {
+    const rows = (stmtData && Array.isArray(stmtData.rows)) ? stmtData.rows : [];
+    const safeNotes = notesMap || {};
+    const isCompanyProfile = contextMode === "COMPANY_PROFILE" && Boolean(companyId);
+
+    if (rows.length === 0) {
+        return `
+            <div class="p-10 text-center rounded-xl border border-dashed border-slate-200 bg-slate-50/70 space-y-2">
+                <p class="text-sm font-semibold text-kpmg-navy">No Group Chart of Accounts Uploaded</p>
+                <p class="text-xs text-slate-500 max-w-lg mx-auto">
+                    Upload a Base COA workbook (with L3 &rarr; L2 &rarr; L1 rollup classifications) on the Company Profile to pre-populate the ${stmtType === "BS" ? "Consolidated Balance Sheet" : "Statement of Profit and Loss"} format hierarchy.
+                </p>
+            </div>
+        `;
+    }
+
+    const bodyHtml = rows.map(r => {
+        const isTotal = Boolean(r.is_total);
+        const isHeader = Boolean(r.is_header);
+        const lvl = Number(r.level || 1);
+
+        let trCls = "bg-white hover:bg-blue-50/30 border-b border-slate-200";
+        let tdCls = "py-2 px-3 text-xs text-slate-700 pl-9 font-medium";
+        let codeCell = r.coa_code ? `<span class="font-mono text-[11px] text-slate-500">${escapeHtml(String(r.coa_code))}</span>` : `<span class="text-slate-300">&mdash;</span>`;
+
+        if (isTotal) {
+            trCls = "bg-slate-100/90 border-t border-b border-slate-300 font-bold";
+            tdCls = "py-2 px-3 text-xs font-bold text-kpmg-navy";
+            codeCell = "";
+        } else if (isHeader && lvl >= 3) {
+            trCls = "bg-slate-50 border-t border-b border-slate-200";
+            tdCls = "py-2 px-3 text-xs font-bold uppercase tracking-wider text-kpmg-navy border-l-4 border-kpmg-blue";
+        } else if (isHeader && lvl === 2) {
+            trCls = "bg-slate-50/50 border-b border-slate-200/80";
+            tdCls = "py-2 px-3 text-xs font-semibold text-kpmg-navy pl-5";
+        } else if (lvl === 2) {
+            trCls = "bg-white hover:bg-blue-50/30 border-b border-slate-200";
+            tdCls = "py-2 px-3 text-xs font-semibold text-slate-800 pl-5";
+        }
+
+        let noteCellHtml = `<span class="text-slate-300 text-[11px]">&mdash;</span>`;
+        if (!isTotal && r.tag && r.note) {
+            const nMeta = safeNotes[r.tag];
+            const st = nMeta ? nMeta.status : "UNCONFIGURED";
+            const onclickExpr = isCompanyProfile
+                ? `openNoteWorkspace('${escapeHtml(r.tag)}', '${escapeHtml(r.note)}', '${escapeHtml(r.title)}', { contextMode: 'COMPANY_TEMPLATE', companyId: '${escapeHtml(companyId)}' })`
+                : `openNoteWorkspace('${escapeHtml(r.tag)}', '${escapeHtml(r.note)}', '${escapeHtml(r.title)}')`;
+
+            if (st === "FILLED") {
+                noteCellHtml = `
+                    <button type="button" onclick="${onclickExpr}"
+                        class="inline-flex items-center space-x-1 px-2 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-mono font-semibold cursor-pointer transition">
+                        <span>Note ${escapeHtml(r.note)}</span>
+                        <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" d="M5 13l4 4L19 7"/></svg>
+                    </button>`;
+            } else if (st === "TEMPLATE_ATTACHED") {
+                noteCellHtml = `
+                    <button type="button" onclick="${onclickExpr}"
+                        title="Saved Company Report Format attached"
+                        class="inline-flex items-center space-x-1 px-2 py-0.5 rounded bg-blue-50 hover:bg-blue-100 text-kpmg-blue border border-blue-200 text-[11px] font-mono font-semibold cursor-pointer transition">
+                        <span>Note ${escapeHtml(r.note)}</span>
+                        <span class="text-[9px] uppercase font-sans font-bold">Tpl</span>
+                    </button>`;
+            } else {
+                noteCellHtml = `
+                    <button type="button" onclick="${onclickExpr}"
+                        title="Click to configure Note ${escapeHtml(r.note)} Disclosure Format"
+                        class="inline-flex items-center space-x-1 px-2 py-0.5 rounded bg-white hover:bg-slate-50 text-slate-600 border border-dashed border-slate-300 text-[11px] font-mono cursor-pointer transition">
+                        <span>Note ${escapeHtml(r.note)}</span>
+                    </button>`;
+            }
+        } else if (!isTotal && r.note) {
+            noteCellHtml = `<span class="font-mono text-[11px] text-slate-500">Note ${escapeHtml(r.note)}</span>`;
+        }
+
+        return `
+            <tr class="${trCls}">
+                <td class="col-pinned-line-item ${tdCls} bg-inherit" style="position: sticky; left: 0px; width: 380px; min-width: 380px; max-width: 380px; z-index: 20;">
+                    ${escapeHtml(r.title || "")}
+                </td>
+                <td class="py-2 px-3 text-center w-[110px] min-w-[110px] border-r border-slate-100">
+                    ${codeCell}
+                </td>
+                <td class="py-2 px-3 text-center w-[150px] min-w-[150px] border-r border-slate-100">
+                    ${noteCellHtml}
+                </td>
+                <td class="num-cell py-2 px-3 font-mono text-xs text-slate-400" title="Populates automatically during consolidation runs">
+                    ${isHeader && !isTotal ? "" : "&mdash;"}
+                </td>
+            </tr>
+        `;
+    }).join("");
+
+    const leafCount = rows.filter(r => !r.is_header && !r.is_total).length;
+    return `
+        <div class="overflow-x-auto min-h-[280px] max-h-[calc(100vh-280px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
+            <table class="fin-table">
+                <thead class="bg-slate-100 shadow-xs">
+                    <tr>
+                        <th class="col-pinned-line-item text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200" style="position: sticky; left: 0px; top: 0px; width: 380px; min-width: 380px; max-width: 380px; z-index: 55;">
+                            Line Item (L3 &rarr; L2 &rarr; L1 Format)
+                        </th>
+                        <th class="text-center px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200 w-[110px] min-w-[110px]">
+                            COA Code
+                        </th>
+                        <th class="text-center px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200 w-[150px] min-w-[150px]">
+                            Note
+                        </th>
+                        <th class="num-cell px-3 py-2 bg-slate-900 text-[#ACEAFF] font-bold min-w-[160px]">
+                            <div>Consolidated</div>
+                            <div class="text-[10px] font-normal text-slate-300">(Format Preview)</div>
+                        </th>
+                    </tr>
+                </thead>
+                <tbody>${bodyHtml}</tbody>
+            </table>
+        </div>
+        <div class="flex items-center justify-between text-xs text-kpmg-muted pt-2">
+            <span>Pre-populated from Base Chart of Accounts hierarchy (L3 &rarr; L2 &rarr; L1, excluding L0 TB accounts). Figures populate per run.</span>
+            <span class="font-mono text-slate-500 font-bold">${leafCount} Level 1 Line${leafCount === 1 ? "" : "s"}</span>
+        </div>
+    `;
+}
+
+async function openCompanyStatementFormatsModal(companyId, initialTab = "BS") {
+    const modal = document.getElementById("modal-company-statement-formats");
+    const bodyEl = document.getElementById("company-stmt-formats-body");
+    if (!modal || !bodyEl) return;
+
+    companyStmtFormatsState.companyId = companyId;
+    companyStmtFormatsState.activeTab = initialTab || companyStmtFormatsState.activeTab || "BS";
+
+    modal.classList.remove("hidden");
+    bodyEl.innerHTML = `
+        <div class="p-12 text-center text-xs text-slate-500 space-y-2">
+            <div class="animate-spin inline-block w-5 h-5 border-2 border-kpmg-blue border-t-transparent rounded-full"></div>
+            <div>Loading Statement Formats from Group COA &amp; Company Profile...</div>
+        </div>
+    `;
+
+    try {
+        const res = await fetch(`/api/companies/${encodeURIComponent(companyId)}/statement-formats`);
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+            throw new Error(data.detail || "Unable to load statement formats.");
+        }
+        companyStmtFormatsState.data = data;
+
+        const titleEl = document.getElementById("company-stmt-fmt-title");
+        const codeEl = document.getElementById("company-stmt-fmt-code");
+        const subEl = document.getElementById("company-stmt-fmt-subtitle");
+        if (titleEl) titleEl.textContent = `${data.company_name || companyId} — Statement Formats`;
+        if (codeEl) codeEl.textContent = data.company_code || String(companyId).toUpperCase();
+        if (subEl) {
+            const coaStatus = data.has_coa ? "COA Hierarchy Connected" : "No Group COA Uploaded";
+            const cfsStatus = data.has_cash_flow_template ? "Cash Flow Format Saved" : "Cash Flow Unconfigured";
+            subEl.textContent = `${data.reporting_currency || "INR"} • ${coaStatus} • ${cfsStatus}`;
+        }
+
+        switchCompanyStatementFormatTab(companyStmtFormatsState.activeTab);
+    } catch (err) {
+        bodyEl.innerHTML = `<div class="p-6 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">${escapeHtml(err.message || String(err))}</div>`;
+    }
+}
+
+function switchCompanyStatementFormatTab(tab) {
+    companyStmtFormatsState.activeTab = tab || "BS";
+    const data = companyStmtFormatsState.data;
+    const bodyEl = document.getElementById("company-stmt-formats-body");
+    const badgeEl = document.getElementById("company-stmt-cfs-save-badge");
+
+    ["BS", "PL", "CFS"].forEach(t => {
+        const btn = document.getElementById(`btn-comp-stmt-tab-${t}`);
+        if (!btn) return;
+        if (t === companyStmtFormatsState.activeTab) {
+            btn.className = "px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile bg-kpmg-blue text-white shadow-xs";
+        } else {
+            btn.className = "px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile bg-white hover:bg-gray-100 text-kpmg-navy border border-kpmg-border";
+        }
+    });
+
+    if (badgeEl) {
+        if (companyStmtFormatsState.activeTab === "CFS") {
+            badgeEl.classList.remove("hidden");
+        } else {
+            badgeEl.classList.add("hidden");
+        }
+    }
+
+    if (!bodyEl || !data) return;
+
+    if (companyStmtFormatsState.activeTab === "BS") {
+        bodyEl.innerHTML = renderCoaStatementFormatTable(
+            data.balance_sheet,
+            "BS",
+            data.notes_status || {},
+            data.company_id,
+            "COMPANY_PROFILE"
+        );
+        return;
+    }
+
+    if (companyStmtFormatsState.activeTab === "PL") {
+        bodyEl.innerHTML = renderCoaStatementFormatTable(
+            data.profit_and_loss,
+            "PL",
+            data.notes_status || {},
+            data.company_id,
+            "COMPANY_PROFILE"
+        );
+        return;
+    }
+
+    // CFS tab: real-time reusable Cash Flow designer saved directly to Company Profile
+    bodyEl.innerHTML = `
+        <div class="mb-3 px-4 py-2.5 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+            <span>Build or edit this company&rsquo;s reusable <strong class="text-kpmg-navy">Cash Flow Statement</strong> layout below. Changes auto-save directly to the Company Profile and populate into every new run.</span>
+            <span class="font-mono text-[11px] text-slate-500">${data.cash_flow_updated_at ? `Updated: ${escapeHtml(data.cash_flow_updated_at)}` : "New Format"}</span>
+        </div>
+        <div id="company-stmt-cfs-container" class="w-full"></div>
+    `;
+
+    cfsWorkspace.contextMode = "COMPANY_PROFILE";
+    cfsWorkspace.companyId = data.company_id;
+    cfsWorkspace.containerId = "company-stmt-cfs-container";
+    cfsWorkspace.saveBadgeId = "company-stmt-cfs-save-badge";
+    cfsWorkspace.isFormatPreview = true;
+    cfsWorkspace.state = data.cash_flow;
+    cfsWorkspace.bsItems = data.bs_items || [];
+    cfsWorkspace.plItems = data.pl_items || [];
+    cfsWorkspace.workbooks = [];
+    cfsWorkspace.runDenomination = "units";
+    cfsWorkspace.isFinalized = false;
+    cfsWorkspace.hasCompanyTemplate = Boolean(data.has_cash_flow_template);
+    cfsWorkspace.companyTemplateUpdatedAt = data.cash_flow_updated_at || null;
+
+    _cfsSetSaveBadge("saved");
+    _paintStep7CashFlowTable(document.getElementById("company-stmt-cfs-container"));
+}
+
+function closeCompanyStatementFormatsModal() {
+    const modal = document.getElementById("modal-company-statement-formats");
+    if (modal) modal.classList.add("hidden");
+
+    // Flush any pending Cash Flow workspace context back to Step 7 Run mode
+    cfsWorkspace.contextMode = "RUN";
+    cfsWorkspace.containerId = "step7-cfs-container";
+    cfsWorkspace.saveBadgeId = "cfs-autosave-indicator";
+
+    if (typeof fetchCompanies === "function") {
+        fetchCompanies();
+    }
+    if (activeStep === 7) {
+        const sc = document.getElementById("step-content");
+        if (sc) renderStep7(sc);
+    }
 }

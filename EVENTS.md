@@ -6,6 +6,22 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-08 13:15] Milestone: Company Statement Formats Modal & Unlocked Step 7 Format Preview
+- **Branch**: `feature/profile-v2`
+- **Capabilities Implemented**:
+  1. **Generalized Format Preview Flag (`fs_conso/core/step_registry.py`)**: Added `supports_format_preview: bool = False` on `PipelineStep` and enabled it for Step 7 (`statements`), allowing Step 7 to unlock in Format View before consolidation completes while keeping Steps 2-6 gating and finalized run locks intact.
+  2. **COA Statement Hierarchy Extractor (`fs_conso/core/statement_builder.py`)**: Added `FinancialStatementBuilder.build_coa_statement_formats(coa)` and `_match_coa_l1_to_canonical(...)` deriving `Level 3 -> Level 2 -> Level 1` Balance Sheet and Profit & Loss formats directly from any company's Group COA (supporting sparse-rollup COAs like `c2`, copied-label rollup COAs like `c1`, and tree-context statement resolution while strictly excluding `is_level_0=True` TB leaf rows).
+  3. **Company Statement Formats API & Step 7 Preview Endpoints (`fs_conso/web/app.py`)**:
+     - Added `_resolve_company_coa()`, `GET /api/companies/{company_id}/statement-formats`, and `PUT /api/companies/{company_id}/statement-formats/cash-flow` returning real-time COA-derived BS/P&L, Note disclosure template statuses, and the Company Profile's saved Cash Flow format.
+     - Extended `GET /api/financial-statements`, `GET/PUT /api/step7/cash-flow`, and `POST /api/step7/cash-flow/non-tb/upload` to support Format Preview before `consolidated_tb` exists, and fixed `_build_cash_flow_payload()` so finalized empty runs (`state.is_finalized=True`) never retroactively display a company template.
+  4. **Company Formats Workspace & Step 7 Format View UI (`index.html`, `app.js`)**:
+     - Added the 4th ghost action button (`Statement Formats`) immediately left of `Report Formats & Note Disclosures` on every Company Profile row and expanded card tray, opening `#modal-company-statement-formats` with 3 live tabs (`Consolidated Balance Sheet`, `Statement of Profit and Loss`, `Cash Flow Statement`).
+     - Unlocked Step 7 on the pipeline stepper via `isFormatPreviewStep(step)`, added automatic re-fetch when transitioning from Format Preview to Live Consolidated figures after Step 6 completes, enabled clickable Note Pills directly from preview/Company Profile BS & P&L tables, and extended `cfsWorkspace` with `COMPANY_PROFILE` / `RUN` dual-context editing.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js`: Passed (exit code 0).
+  - `pytest tests/test_statement_formats_and_preview.py tests/test_step7_cash_flow_templates.py tests/test_step7_cash_flow.py tests/test_step7_note_disclosures.py tests/test_step_registry.py tests/test_robust_company_updates.py tests/test_formula_integrity.py -v`: **28 passed** in 8.15s.
+  - Live HTTP verification (`127.0.0.1:8000`): Verified `200 OK` on `/`, `/static/js/app.js`, `/api/pipeline/steps`, `/api/companies/c2/statement-formats`, `/api/companies/c1/statement-formats`, and `/api/financial-statements`.
+
 ### [2026-12-08 12:30] Milestone: Company-Level Reusable Cash Flow Format & Run-Isolated Hydration
 - **Branch**: `feature/profile-v2`
 - **Architecture & Persistence (`fs_conso/models/cash_flow.py`, `fs_conso/core/cash_flow_template_manager.py`, `fs_conso/core/company_manager.py`)**:
