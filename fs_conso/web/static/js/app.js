@@ -8011,11 +8011,12 @@ async function renderStep7(el, renderOpts = {}) {
     }
 
     if (isDISCLOSURES) {
+        const slotHtml = typeof _buildDisclosuresToolbarSlotHtml === "function" ? _buildDisclosuresToolbarSlotHtml() : "";
         if (ctxSlot && ctxSlot.dataset.ctxMode !== "DISCLOSURES_TOOLS") {
-            ctxSlot.innerHTML = typeof _buildDisclosuresToolbarSlotHtml === "function" ? _buildDisclosuresToolbarSlotHtml() : "";
+            ctxSlot.innerHTML = slotHtml;
             ctxSlot.dataset.ctxMode = "DISCLOSURES_TOOLS";
         }
-        if (ctxDivider) ctxDivider.classList.remove("hidden");
+        if (ctxDivider) ctxDivider.classList.toggle("hidden", !slotHtml);
         if (bodyEl) {
             bodyEl.innerHTML = `
                 <div id="step7-disclosures-container" class="w-full">
@@ -8024,6 +8025,11 @@ async function renderStep7(el, renderOpts = {}) {
             `;
             if (typeof renderStep7CustomDisclosures === "function") {
                 await renderStep7CustomDisclosures(document.getElementById("step7-disclosures-container"));
+                if (ctxSlot) {
+                    const updatedSlotHtml = typeof _buildDisclosuresToolbarSlotHtml === "function" ? _buildDisclosuresToolbarSlotHtml() : "";
+                    ctxSlot.innerHTML = updatedSlotHtml;
+                    if (ctxDivider) ctxDivider.classList.toggle("hidden", !updatedSlotHtml);
+                }
             }
         }
         return;

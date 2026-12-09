@@ -224,19 +224,8 @@ async function refreshCustomDisclosures(forceSelectNoteId = null) {
     }
 }
 
-function _setDisclosuresSaveIndicator(mode) {
-    const el = document.getElementById("disc-autosave-indicator");
-    if (!el) return;
-    if (mode === "SAVING") {
-        el.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-kpmg-electric animate-pulse shrink-0"></span><span>Saving...</span>`;
-        el.className = "inline-flex items-center justify-center space-x-1.5 w-[86px] px-2 py-1 rounded bg-blue-50 text-kpmg-blue text-[11px] font-medium border border-blue-200 whitespace-nowrap shrink-0";
-    } else if (mode === "LOCKED") {
-        el.innerHTML = `<svg class="w-3 h-3 text-teal-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg><span>Frozen</span>`;
-        el.className = "inline-flex items-center justify-center space-x-1.5 w-[86px] px-2 py-1 rounded bg-teal-50 text-teal-800 text-[11px] font-medium border border-teal-200 whitespace-nowrap shrink-0";
-    } else {
-        el.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-patina shrink-0"></span><span>Synced</span>`;
-        el.className = "inline-flex items-center justify-center space-x-1.5 w-[86px] px-2 py-1 rounded bg-slate-50 text-slate-600 text-[11px] font-medium border border-slate-200 whitespace-nowrap shrink-0";
-    }
+function _setDisclosuresSaveIndicator(_mode) {
+    // Background autosave runs silently (Notion-style) without toolbar pill clutter.
 }
 
 function _syncActiveNoteFromDom() {
@@ -549,11 +538,15 @@ async function moveCustomDisclosureNote(noteId, delta) {
 // ---------------------------------------------------------------------------
 
 function _buildDisclosuresToolbarSlotHtml() {
+    if (customDisclosureState.isLocked) return "";
     return `
-        <span id="disc-autosave-indicator" title="Automatically synced with Company Profile" class="inline-flex items-center justify-center space-x-1.5 w-[86px] px-2 py-1 rounded bg-slate-50 text-slate-600 text-[11px] font-medium border border-slate-200 whitespace-nowrap shrink-0">
-            <span class="w-1.5 h-1.5 rounded-full bg-patina shrink-0"></span>
-            <span>Synced</span>
-        </span>
+        <button type="button" id="btn-disc-copy-ghost" onclick="openCustomDisclosureCopyModal()"
+            class="w-8 h-8 shrink-0 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile select-none"
+            title="Copy Disclosure Note from Another Company">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7v8a2 2 0 002 2h6M8 7V5a2 2 0 012-2h4.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V15a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2v-2"/>
+            </svg>
+        </button>
     `;
 }
 
@@ -637,12 +630,6 @@ function _renderCustomDisclosureWorkspace(containerEl) {
                         <button type="button" onclick="addDisclosureBlock('table')"
                             class="h-7 px-2.5 rounded-md bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-medium transition cursor-pointer">
                             + Table
-                        </button>
-                        <button type="button" onclick="openCustomDisclosureCopyModal()"
-                            class="h-7 px-2.5 rounded-md bg-white hover:bg-slate-100 text-kpmg-navy border border-slate-200 font-medium transition cursor-pointer flex items-center space-x-1"
-                            title="Copy a saved disclosure note from another company">
-                            <svg class="w-3.5 h-3.5 text-patina" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7v8a2 2 0 002 2h6M8 7V5a2 2 0 012-2h4.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V15a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2v-2"/></svg>
-                            <span>Copy Note</span>
                         </button>
                         <button type="button" onclick="saveActiveCustomDisclosure({ reRender: true })"
                             class="h-7 px-2.5 rounded-md bg-kpmg-blue hover:bg-kpmg-navy text-white font-semibold transition cursor-pointer btn-tactile">

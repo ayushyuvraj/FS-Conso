@@ -6,6 +6,14 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-09 18:35] Step 7 Disclosures Toolbar Cleanup: Silent Autosave & Ghost Icon Consolidation
+- **Branch**: `feature/profile-v2`
+- **Changes**:
+  - **`fs_conso/web/static/js/custom_disclosures.js` & `app.js`**: Removed the `Synced`/`Saving...` pill (`#disc-autosave-indicator`) and redundant `+ New Note` / text `Copy Note` buttons (creating notes uses `+ Create new note` in the `Disclosures ▾` dropdown; autosave runs silently in the background). Converted cross-company note cloning into a `32×32` ghost icon button (`#btn-disc-copy-ghost`) in `#step7-contextual-slot` matching the existing Step 7 ghost icon rail.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/custom_disclosures.js` & `app.js`: Passed (exit code `0`).
+  - Live Chrome E2E (`http://127.0.0.1:8000`): Verified `#btn-disc-copy-ghost` (`32×32`) opens/closes the Copy modal, silent autosave persists new note header + body across full page reload, `scrollWidth === clientWidth` (`1440 === 1440`), and 0 application JS console errors.
+
 ### [2026-12-09 18:30] Step 7 Disclosures Layout Stability & Zero-Jitter Typing Hardening
 - **Branch**: `feature/profile-v2`
 - **Root Causes Diagnosed & Fixed**:
