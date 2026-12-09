@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import re
 from fs_conso.core.aggregator import ConsolidatedTrialBalance
 from fs_conso.models.coa import AccountClassification, ChartOfAccounts, COAItem
+from fs_conso.models.entity import EntityHierarchy
 
 
 def build_disclosure_nomenclature(
@@ -140,8 +141,359 @@ class FinancialStatementBuilder:
         return out
 
     @classmethod
-    def build_balance_sheet(cls, conso_tb: ConsolidatedTrialBalance) -> Dict[str, Any]:
-        """Generates IND AS Consolidated Balance Sheet structure with comprehensive Group COA mapping."""
+    def _sum_exact_codes(
+        cls,
+        conso_tb: ConsolidatedTrialBalance,
+        target_codes: Set[str],
+        negate: bool = False,
+    ) -> Dict[str, float]:
+        """Sums Consolidated_TB rows strictly matching exact Group COA codes with signed IND AS presentation."""
+        entities = conso_tb.entity_codes
+        res: Dict[str, float] = {ec: 0.0 for ec in entities}
+        res["total_entities"] = 0.0
+        for ec in entities:
+            res[f"{ec} Elim"] = 0.0
+            res[f"{ec}_elim"] = 0.0
+            res[f"{ec}_net"] = 0.0
+        res["total_eliminations"] = 0.0
+        res["eliminations"] = 0.0
+        res["consolidated_net"] = 0.0
+
+        sign = -1.0 if negate else 1.0
+        for row in conso_tb.rows:
+            code = (row.account_code or "").strip()
+            if code not in target_codes:
+                continue
+            for ec in entities:
+                val = float(row.entity_translated_amounts.get(ec, 0.0) or 0.0) * sign
+                elim_val = float((row.entity_eliminations or {}).get(ec, 0.0) or 0.0) * sign
+                res[ec] += val
+                res[f"{ec} Elim"] += elim_val
+                res[f"{ec}_elim"] += elim_val
+                res[f"{ec}_net"] += (val + elim_val)
+
+            res["total_entities"] += float(row.total_entities or 0.0) * sign
+            tot_elim = float(getattr(row, "eliminations", 0.0) or 0.0) * sign
+            adj_val = float(getattr(row, "adjustments", 0.0) or 0.0) * sign
+            res["total_eliminations"] += (tot_elim + adj_val)
+            res["eliminations"] += (tot_elim + adj_val)
+            conso_tot = float(getattr(row, "consolidated_total", 0.0) or 0.0) * sign
+            res["consolidated_net"] += conso_tot
+
+        out = {k: round(v, 2) for k, v in res.items()}
+        out["Total Entities"] = out["total_entities"]
+        out["Total Eliminations"] = out["total_eliminations"]
+        out["Consolidated Net"] = out["consolidated_net"]
+        return out
+
+    @staticmethod
+    def _empty_accum(entities: List[str]) -> Dict[str, float]:
+        keys = (
+            list(entities)
+            + ["total_entities", "Total Entities"]
+            + [f"{ec} Elim" for ec in entities]
+            + [f"{ec}_elim" for ec in entities]
+            + [f"{ec}_net" for ec in entities]
+            + ["total_eliminations", "Total Eliminations", "eliminations", "consolidated_net", "Consolidated Net"]
+        )
+        return {k: 0.0 for k in keys}
+
+    @staticmethod
+    def _add_accum(acc: Dict[str, float], vals: Dict[str, float], sign: float = 1.0) -> None:
+        for k in acc:
+            acc[k] += float(vals.get(k, 0.0) or 0.0) * sign
+
+    @classmethod
+    def _compute_coa_pat_vals(
+        cls,
+        conso_tb: ConsolidatedTrialBalance,
+        coa: ChartOfAccounts,
+    ) -> Dict[str, float]:
+        """Computes net Profit / (Loss) for the period directly from all PL accounts in Consolidated_TB."""
+        tree = coa.get_hierarchy_tree()
+        l0_meta = tree.get("l0_to_meta", {})
+        pl_codes: Set[str] = set()
+        for row in conso_tb.rows:
+            code = (row.account_code or "").strip()
+            meta = l0_meta.get(code)
+            if meta:
+                if meta.get("fs_statement") == "PL":
+                    pl_codes.add(code)
+            else:
+                eff = coa.get_effective_classification(code)
+                if eff in (AccountClassification.INCOME, AccountClassification.EXPENSE):
+                    pl_codes.add(code)
+        # In Consolidated_TB, Income is negative (-) and Expense is positive (+), so PAT = -sum(PL)
+        return cls._sum_exact_codes(conso_tb, pl_codes, negate=True)
+
+    @classmethod
+    def _build_coa_driven_balance_sheet(
+        cls,
+        conso_tb: ConsolidatedTrialBalance,
+        coa: ChartOfAccounts,
+    ) -> Dict[str, Any]:
+        """Builds a 100% COA-driven IND AS Consolidated Balance Sheet where Total Assets == Total Equity + Liabilities."""
+        entities = conso_tb.entity_codes
+        elim_cols = [f"{ec} Elim" for ec in entities]
+        cols = ["Line Item", "Note"] + entities + ["Total Entities"] + elim_cols + ["Total Eliminations", "Consolidated Net"]
+
+        tree = coa.get_hierarchy_tree()
+        bs_tree = tree["BS"]
+        l0_meta = tree["l0_to_meta"]
+
+        # Map all Consolidated_TB codes currently assigned to BS L1s
+        assigned_codes: Set[str] = set()
+        for l3 in bs_tree:
+            for l1 in l3["direct_l1"]:
+                assigned_codes.update(l1["l0_codes"])
+            for l2 in l3["l2_groups"]:
+                for l1 in l2["l1_items"]:
+                    assigned_codes.update(l1["l0_codes"])
+
+        # Slot any unassigned BS/OCI Consolidated_TB accounts (e.g. Capital Reserve E210103, FCTR O620102, or short codes)
+        unassigned_rows: List[Tuple[str, str, str]] = []
+        for row in conso_tb.rows:
+            code = (row.account_code or "").strip()
+            if code in assigned_codes:
+                continue
+            meta = l0_meta.get(code)
+            if meta and meta.get("fs_statement") == "PL":
+                continue
+            eff = coa.get_effective_classification(code)
+            if eff is None:
+                eff, _ = ChartOfAccounts._infer_classification_from_labels(row.account_description or "", None, code)
+            if eff in (AccountClassification.INCOME, AccountClassification.EXPENSE):
+                continue
+            c_key = eff.value if eff else "Equity"
+            unassigned_rows.append((code, (row.account_description or "").strip(), c_key))
+
+        def _attach_unassigned_bs(code: str, desc: str, cls_key: str) -> None:
+            desc_l = desc.lower()
+            code_l = code.lower()
+            best_target = None
+            best_score = -1
+            for l3 in bs_tree:
+                if l3.get("account_type") != cls_key and cls_key.lower() not in l3["title"].lower():
+                    continue
+                all_l1s = list(l3["direct_l1"]) + [l1 for l2 in l3["l2_groups"] for l1 in l2["l1_items"]]
+                for x in all_l1s:
+                    score = 0
+                    xt = x["title"].lower()
+                    xc = str(x.get("coa_code") or "").lower()
+                    if any(lc.lower().startswith(code_l) or code_l.startswith(lc.lower()[:5]) for lc in x["l0_codes"] if len(lc) >= 4):
+                        score += 10
+                    if xc and len(code_l) >= 4 and xc.startswith(code_l[1:5]):
+                        score += 8
+                    if desc_l and (desc_l in xt or xt in desc_l or any(w in xt for w in desc_l.split() if len(w) > 3)):
+                        score += 6
+                    if any(k in xt for k in ("other reserve", "other non-current", "other current", "other")):
+                        score += 1
+                    if score > best_score:
+                        best_score = score
+                        best_target = x
+            if best_target is not None and code not in best_target["l0_codes"]:
+                best_target["l0_codes"].append(code)
+
+        for u_code, u_desc, u_cls in unassigned_rows:
+            _attach_unassigned_bs(u_code, u_desc, u_cls)
+
+        pat_vals = cls._compute_coa_pat_vals(conso_tb, coa)
+        computed_rows: List[Dict[str, Any]] = []
+        used_canonical_tags: Set[str] = set()
+        l3_totals_by_type: Dict[str, Dict[str, float]] = {
+            "Asset": cls._empty_accum(entities),
+            "Equity": cls._empty_accum(entities),
+            "Liability": cls._empty_accum(entities),
+        }
+        pat_injected = False
+
+        def _make_l1_row(l1: Dict[str, Any], l3_title: str, l2_title: str, l3_cls: str) -> Tuple[Dict[str, Any], Dict[str, float]]:
+            can_tag, note_num = cls._match_coa_l1_to_canonical(l1["title"], l1["coa_code"], l2_title, l3_title, "BS")
+            tag_out = can_tag if can_tag not in used_canonical_tags else f"COA_{l1['coa_code']}"
+            used_canonical_tags.add(can_tag)
+            negate = l3_cls in ("Liability", "Equity")
+            codes = list(l1["l0_codes"])
+            vals = cls._sum_exact_codes(conso_tb, set(codes), negate=negate)
+            row_dict = {
+                "title": l1["title"],
+                "coa_code": l1["coa_code"],
+                "l0_codes": codes,
+                "negate_presentation": negate,
+                "is_header": False,
+                "is_total": False,
+                "note": note_num,
+                "formula": "=SUMIFS(Consolidated_TB!{col}, ...)",
+                "tag": tag_out,
+                "canonical_tag": can_tag,
+                "statement_type": "BS",
+                "section_path": [s for s in ["Balance Sheet", l3_title, l2_title] if s],
+                "values": vals,
+            }
+            return row_dict, vals
+
+        for l3_idx, l3 in enumerate(bs_tree, start=1):
+            l3_title = l3["title"]
+            l3_cls = l3.get("account_type", "Asset")
+            if "equity" in l3_title.lower() or "comprehensive" in l3_title.lower() or "oci" in l3_title.lower():
+                bucket = "Equity"
+            elif "liabilit" in l3_title.lower():
+                bucket = "Liability"
+            else:
+                bucket = "Asset"
+
+            computed_rows.append({
+                "title": l3_title,
+                "is_header": True,
+                "is_total": False,
+                "note": "",
+                "formula": None,
+                "tag": f"H_L3_{l3_idx}",
+                "statement_type": "BS",
+                "section_path": ["Balance Sheet", l3_title],
+                "values": {},
+            })
+
+            l3_accum = cls._empty_accum(entities)
+
+            for l1 in l3["direct_l1"]:
+                r_dict, vals = _make_l1_row(l1, l3_title, "", l3_cls)
+                computed_rows.append(r_dict)
+                cls._add_accum(l3_accum, vals)
+
+            for l2_idx, l2 in enumerate(l3["l2_groups"], start=1):
+                l2_title = l2["title"]
+                computed_rows.append({
+                    "title": l2_title,
+                    "is_header": True,
+                    "is_total": False,
+                    "note": "",
+                    "formula": None,
+                    "tag": f"H_L2_{l3_idx}_{l2_idx}",
+                    "statement_type": "BS",
+                    "section_path": ["Balance Sheet", l3_title, l2_title],
+                    "values": {},
+                })
+                l2_accum = cls._empty_accum(entities)
+                for l1 in l2["l1_items"]:
+                    r_dict, vals = _make_l1_row(l1, l3_title, l2_title, l3_cls)
+                    computed_rows.append(r_dict)
+                    cls._add_accum(l2_accum, vals)
+                    # Roll Current-Year PAT directly into Retained Earnings / Equity so BS balances
+                    if bucket == "Equity" and not pat_injected and "retained" in l1["title"].lower():
+                        pat_injected = True
+                        computed_rows.append({
+                            "title": "Current Year Profit / (Loss)",
+                            "coa_code": "",
+                            "l0_codes": [],
+                            "is_pat_link": True,
+                            "is_header": False,
+                            "is_total": False,
+                            "note": "",
+                            "formula": "=Profit_and_Loss!PAT",
+                            "tag": "CURRENT_YEAR_PAT",
+                            "statement_type": "BS",
+                            "section_path": ["Balance Sheet", l3_title, l2_title],
+                            "values": dict(pat_vals),
+                        })
+                        cls._add_accum(l2_accum, pat_vals)
+
+                l2_tag = "SUM_L2_" + re.sub(r"[^A-Z0-9]+", "_", l2_title.upper()).strip("_")
+                if "non-current assets" in l2_title.lower():
+                    l2_tag = "SUM_NCA"
+                elif "current assets" in l2_title.lower():
+                    l2_tag = "SUM_CA"
+                elif "non-current liabilities" in l2_title.lower():
+                    l2_tag = "SUM_NCL"
+                elif "current liabilities" in l2_title.lower():
+                    l2_tag = "SUM_CL"
+                computed_rows.append({
+                    "title": f"Total {l2_title}",
+                    "is_header": True,
+                    "is_total": True,
+                    "note": "",
+                    "formula": "=SUM(L2_ROWS)",
+                    "tag": l2_tag,
+                    "statement_type": "BS",
+                    "section_path": ["Balance Sheet", l3_title, l2_title],
+                    "values": {k: round(v, 2) for k, v in l2_accum.items()},
+                })
+                cls._add_accum(l3_accum, l2_accum)
+
+            if bucket == "Equity" and not pat_injected:
+                pat_injected = True
+                computed_rows.append({
+                    "title": "Current Year Profit / (Loss)",
+                    "coa_code": "",
+                    "l0_codes": [],
+                    "is_pat_link": True,
+                    "is_header": False,
+                    "is_total": False,
+                    "note": "",
+                    "formula": "=Profit_and_Loss!PAT",
+                    "tag": "CURRENT_YEAR_PAT",
+                    "statement_type": "BS",
+                    "section_path": ["Balance Sheet", l3_title],
+                    "values": dict(pat_vals),
+                })
+                cls._add_accum(l3_accum, pat_vals)
+
+            cls._add_accum(l3_totals_by_type[bucket], l3_accum)
+            l3_tag = "TOTAL_ASSETS" if bucket == "Asset" else ("TOTAL_LIAB" if bucket == "Liability" else "SUM_EQUITY")
+            # Avoid duplicate SUM_EQUITY if OCI is a separate L3 section
+            if bucket == "Equity" and any(r.get("tag") == "SUM_EQUITY" for r in computed_rows):
+                l3_tag = f"TOTAL_L3_{l3_idx}"
+            computed_rows.append({
+                "title": f"TOTAL {l3_title.upper()}",
+                "is_header": True,
+                "is_total": True,
+                "note": "",
+                "formula": "=SUM(L3_ROWS)",
+                "tag": l3_tag,
+                "statement_type": "BS",
+                "section_path": ["Balance Sheet", l3_title],
+                "values": {k: round(v, 2) for k, v in l3_accum.items()},
+            })
+
+        total_eq_liab_vals = cls._empty_accum(entities)
+        cls._add_accum(total_eq_liab_vals, l3_totals_by_type["Equity"])
+        cls._add_accum(total_eq_liab_vals, l3_totals_by_type["Liability"])
+        computed_rows.append({
+            "title": "TOTAL EQUITY AND LIABILITIES",
+            "is_header": True,
+            "is_total": True,
+            "note": "",
+            "formula": "=TOTAL_EQUITY + TOTAL_LIAB",
+            "tag": "TOTAL_EQUITY_LIAB",
+            "statement_type": "BS",
+            "section_path": ["Balance Sheet"],
+            "values": {k: round(v, 2) for k, v in total_eq_liab_vals.items()},
+        })
+
+        total_assets = round(l3_totals_by_type["Asset"]["consolidated_net"], 2)
+        total_eq_liab = round(total_eq_liab_vals["consolidated_net"], 2)
+        variance = round(abs(total_assets - total_eq_liab), 2)
+        return {
+            "period": conso_tb.period,
+            "currency": conso_tb.currency,
+            "columns": cols,
+            "rows": computed_rows,
+            "total_assets": total_assets,
+            "total_equity_and_liabilities": total_eq_liab,
+            "variance": variance,
+            "is_balanced": variance < 0.05,
+            "is_coa_driven": True,
+        }
+
+    @classmethod
+    def build_balance_sheet(
+        cls,
+        conso_tb: ConsolidatedTrialBalance,
+        coa: Optional[ChartOfAccounts] = None,
+        entity_hierarchy: Optional[EntityHierarchy] = None,
+    ) -> Dict[str, Any]:
+        """Generates IND AS Consolidated Balance Sheet structure (COA-driven when COA hierarchy exists)."""
+        if coa is not None and coa.get_hierarchy_tree().get("has_hierarchy"):
+            return cls._build_coa_driven_balance_sheet(conso_tb, coa)
         entities = conso_tb.entity_codes
         elim_cols = [f"{ec} Elim" for ec in entities]
         cols = ["Line Item", "Note"] + entities + ["Total Entities"] + elim_cols + ["Total Eliminations", "Consolidated Net"]
@@ -260,8 +612,297 @@ class FinancialStatementBuilder:
         }
 
     @classmethod
-    def build_profit_and_loss(cls, conso_tb: ConsolidatedTrialBalance) -> Dict[str, Any]:
-        """Generates IND AS Consolidated Statement of Profit and Loss structure with plug allocation."""
+    def _compute_nci_attribution(
+        cls,
+        pat: Dict[str, float],
+        entities: List[str],
+        entity_hierarchy: Optional[EntityHierarchy] = None,
+    ) -> Tuple[Dict[str, float], Dict[str, float]]:
+        """Computes exact PAT attribution to NCI and Owners of the Parent using EntityHierarchy NCI%."""
+        nci_vals = cls._empty_accum(entities)
+        owners_vals = cls._empty_accum(entities)
+
+        tot_nci_entities = 0.0
+        tot_nci_elim = 0.0
+        for ec in entities:
+            nci_pct = 0.0
+            if entity_hierarchy is not None:
+                ent = entity_hierarchy.get_entity(ec)
+                if ent is not None and not ent.is_parent:
+                    nci_pct = float(ent.nci_percentage or 0.0)
+            ec_pat = float(pat.get(ec, 0.0) or 0.0)
+            ec_elim_pat = float(pat.get(f"{ec} Elim", 0.0) or 0.0)
+            ec_net_pat = float(pat.get(f"{ec}_net", ec_pat + ec_elim_pat) or 0.0)
+            ec_nci = round(ec_pat * nci_pct, 2)
+            ec_elim_nci = round(ec_elim_pat * nci_pct, 2)
+            ec_net_nci = round(ec_net_pat * nci_pct, 2)
+            nci_vals[ec] = ec_nci
+            nci_vals[f"{ec} Elim"] = ec_elim_nci
+            nci_vals[f"{ec}_elim"] = ec_elim_nci
+            nci_vals[f"{ec}_net"] = ec_net_nci
+            tot_nci_entities += ec_nci
+            tot_nci_elim += ec_elim_nci
+
+            owners_vals[ec] = round(ec_pat - ec_nci, 2)
+            owners_vals[f"{ec} Elim"] = round(ec_elim_pat - ec_elim_nci, 2)
+            owners_vals[f"{ec}_elim"] = owners_vals[f"{ec} Elim"]
+            owners_vals[f"{ec}_net"] = round(ec_net_pat - ec_net_nci, 2)
+
+        nci_vals["total_entities"] = round(tot_nci_entities, 2)
+        nci_vals["Total Entities"] = nci_vals["total_entities"]
+        nci_vals["total_eliminations"] = round(tot_nci_elim, 2)
+        nci_vals["eliminations"] = nci_vals["total_eliminations"]
+        nci_vals["Total Eliminations"] = nci_vals["total_eliminations"]
+        nci_vals["consolidated_net"] = round(tot_nci_entities + tot_nci_elim, 2)
+        nci_vals["Consolidated Net"] = nci_vals["consolidated_net"]
+
+        for k in ("total_entities", "Total Entities", "total_eliminations", "eliminations", "Total Eliminations", "consolidated_net", "Consolidated Net"):
+            owners_vals[k] = round(float(pat.get(k, 0.0) or 0.0) - nci_vals[k], 2)
+
+        return nci_vals, owners_vals
+
+    @classmethod
+    def _build_coa_driven_profit_and_loss(
+        cls,
+        conso_tb: ConsolidatedTrialBalance,
+        coa: ChartOfAccounts,
+        entity_hierarchy: Optional[EntityHierarchy] = None,
+    ) -> Dict[str, Any]:
+        """Builds a 100% COA-driven IND AS Consolidated Statement of Profit & Loss."""
+        entities = conso_tb.entity_codes
+        elim_cols = [f"{ec} Elim" for ec in entities]
+        cols = ["Line Item", "Note"] + entities + ["Total Entities"] + elim_cols + ["Total Eliminations", "Consolidated Net"]
+
+        tree = coa.get_hierarchy_tree()
+        pl_tree = tree["PL"]
+
+        # Slot any unassigned PL Consolidated_TB accounts
+        assigned_codes: Set[str] = set()
+        for l3 in pl_tree:
+            for l1 in l3["direct_l1"]:
+                assigned_codes.update(l1["l0_codes"])
+            for l2 in l3["l2_groups"]:
+                for l1 in l2["l1_items"]:
+                    assigned_codes.update(l1["l0_codes"])
+
+        for row in conso_tb.rows:
+            code = (row.account_code or "").strip()
+            if code in assigned_codes:
+                continue
+            eff = coa.get_effective_classification(code)
+            if eff is None:
+                eff, _ = ChartOfAccounts._infer_classification_from_labels(row.account_description or "", None, code)
+            if eff not in (AccountClassification.INCOME, AccountClassification.EXPENSE):
+                continue
+            target_l3 = "Income" if eff == AccountClassification.INCOME else "Expenses"
+            desc_l = (row.account_description or "").strip().lower()
+            code_l = code.lower()
+            best_target = None
+            best_score = -1
+            for l3 in pl_tree:
+                if target_l3.lower() not in l3["title"].lower():
+                    continue
+                all_l1s = list(l3["direct_l1"]) + [l1 for l2 in l3["l2_groups"] for l1 in l2["l1_items"]]
+                for x in all_l1s:
+                    score = 0
+                    xt = x["title"].lower()
+                    xc = str(x.get("coa_code") or "").lower()
+                    if any(lc.lower().startswith(code_l) or code_l.startswith(lc.lower()[:5]) or code_l in lc.lower() for lc in x["l0_codes"] if len(lc) >= 4):
+                        score += 10
+                    if xc and len(code_l) >= 4 and xc.startswith(code_l[:4]):
+                        score += 8
+                    if desc_l and (desc_l in xt or xt in desc_l or any(w in xt for w in desc_l.split() if len(w) > 4)):
+                        score += 6
+                    if score > best_score:
+                        best_score = score
+                        best_target = x
+            if best_target is not None and code not in best_target["l0_codes"]:
+                best_target["l0_codes"].append(code)
+
+        computed_rows: List[Dict[str, Any]] = []
+        used_canonical_tags: Set[str] = set()
+        inc_accum = cls._empty_accum(entities)
+        exp_accum = cls._empty_accum(entities)
+        tax_accum = cls._empty_accum(entities)
+
+        def _make_pl_l1_row(l1: Dict[str, Any], l3_title: str, l2_title: str, is_income: bool) -> Tuple[Dict[str, Any], Dict[str, float]]:
+            can_tag, note_num = cls._match_coa_l1_to_canonical(l1["title"], l1["coa_code"], l2_title, l3_title, "PL")
+            tag_out = can_tag if can_tag not in used_canonical_tags else f"COA_{l1['coa_code']}"
+            used_canonical_tags.add(can_tag)
+            codes = list(l1["l0_codes"])
+            vals = cls._sum_exact_codes(conso_tb, set(codes), negate=is_income)
+            row_dict = {
+                "title": l1["title"],
+                "coa_code": l1["coa_code"],
+                "l0_codes": codes,
+                "negate_presentation": is_income,
+                "is_header": False,
+                "is_total": False,
+                "note": note_num,
+                "formula": "=SUMIFS(Consolidated_TB!{col}, ...)",
+                "tag": tag_out,
+                "canonical_tag": can_tag,
+                "statement_type": "PL",
+                "section_path": [s for s in ["Statement of Profit and Loss", l3_title, l2_title] if s],
+                "values": vals,
+            }
+            return row_dict, vals
+
+        for l3_idx, l3 in enumerate(pl_tree, start=1):
+            l3_title = l3["title"]
+            is_income = "income" in l3_title.lower() or "revenue" in l3_title.lower()
+            computed_rows.append({
+                "title": l3_title,
+                "is_header": True,
+                "is_total": False,
+                "note": "",
+                "formula": None,
+                "tag": "H_INC" if is_income else "H_EXP",
+                "statement_type": "PL",
+                "section_path": ["Statement of Profit and Loss", l3_title],
+                "values": {},
+            })
+
+            tax_rows_deferred: List[Tuple[Dict[str, Any], Dict[str, float]]] = []
+            for l1 in l3["direct_l1"]:
+                is_tax = "tax" in l1["title"].lower()
+                r_dict, vals = _make_pl_l1_row(l1, l3_title, "", is_income)
+                if is_tax:
+                    tax_rows_deferred.append((r_dict, vals))
+                else:
+                    computed_rows.append(r_dict)
+                    cls._add_accum(inc_accum if is_income else exp_accum, vals)
+
+            for l2 in l3["l2_groups"]:
+                for l1 in l2["l1_items"]:
+                    is_tax = "tax" in l1["title"].lower()
+                    r_dict, vals = _make_pl_l1_row(l1, l3_title, l2["title"], is_income)
+                    if is_tax:
+                        tax_rows_deferred.append((r_dict, vals))
+                    else:
+                        computed_rows.append(r_dict)
+                        cls._add_accum(inc_accum if is_income else exp_accum, vals)
+
+            if is_income:
+                computed_rows.append({
+                    "title": "Total Income",
+                    "is_header": True,
+                    "is_total": True,
+                    "note": "",
+                    "formula": "=SUM(INCOME_ROWS)",
+                    "tag": "TOTAL_INCOME",
+                    "statement_type": "PL",
+                    "section_path": ["Statement of Profit and Loss", l3_title],
+                    "values": {k: round(v, 2) for k, v in inc_accum.items()},
+                })
+            else:
+                computed_rows.append({
+                    "title": "Total Expenses",
+                    "is_header": True,
+                    "is_total": True,
+                    "note": "",
+                    "formula": "=SUM(EXPENSE_ROWS)",
+                    "tag": "TOTAL_EXP",
+                    "statement_type": "PL",
+                    "section_path": ["Statement of Profit and Loss", l3_title],
+                    "values": {k: round(v, 2) for k, v in exp_accum.items()},
+                })
+                pbt_vals = {k: round(inc_accum[k] - exp_accum[k], 2) for k in inc_accum}
+                computed_rows.append({
+                    "title": "Profit Before Tax (PBT)",
+                    "is_header": True,
+                    "is_total": True,
+                    "note": "",
+                    "formula": "=TOTAL_INCOME - TOTAL_EXP",
+                    "tag": "PBT",
+                    "statement_type": "PL",
+                    "section_path": ["Statement of Profit and Loss"],
+                    "values": pbt_vals,
+                })
+                for tr, tv in tax_rows_deferred:
+                    computed_rows.append(tr)
+                    cls._add_accum(tax_accum, tv)
+
+        if not any(r.get("tag") == "PBT" for r in computed_rows):
+            pbt_vals = {k: round(inc_accum[k] - exp_accum[k], 2) for k in inc_accum}
+            computed_rows.append({
+                "title": "Profit Before Tax (PBT)",
+                "is_header": True,
+                "is_total": True,
+                "note": "",
+                "formula": "=TOTAL_INCOME - TOTAL_EXP",
+                "tag": "PBT",
+                "statement_type": "PL",
+                "section_path": ["Statement of Profit and Loss"],
+                "values": pbt_vals,
+            })
+
+        pat_vals = {k: round(inc_accum[k] - exp_accum[k] - tax_accum[k], 2) for k in inc_accum}
+        computed_rows.append({
+            "title": "Profit / (Loss) for the Period (PAT)",
+            "is_header": True,
+            "is_total": True,
+            "note": "",
+            "formula": "=PBT - TAX_EXP",
+            "tag": "PAT",
+            "statement_type": "PL",
+            "section_path": ["Statement of Profit and Loss"],
+            "values": pat_vals,
+        })
+
+        nci_vals, owners_vals = cls._compute_nci_attribution(pat_vals, entities, entity_hierarchy)
+        computed_rows.append({
+            "title": "ATTRIBUTABLE TO:",
+            "is_header": True,
+            "is_total": False,
+            "note": "",
+            "formula": None,
+            "tag": "H_ATTR",
+            "statement_type": "PL",
+            "section_path": ["Statement of Profit and Loss"],
+            "values": {},
+        })
+        computed_rows.append({
+            "title": "Non-controlling interests",
+            "is_header": False,
+            "is_total": False,
+            "note": "",
+            "formula": "=PAT * NCI_PCT",
+            "tag": "PAT_NCI",
+            "statement_type": "PL",
+            "section_path": ["Statement of Profit and Loss"],
+            "values": nci_vals,
+        })
+        computed_rows.append({
+            "title": "Owners of the Parent Company",
+            "is_header": False,
+            "is_total": False,
+            "note": "",
+            "formula": "=PAT - NCI_SHARE",
+            "tag": "PAT_OWNERS",
+            "statement_type": "PL",
+            "section_path": ["Statement of Profit and Loss"],
+            "values": owners_vals,
+        })
+
+        return {
+            "period": conso_tb.period,
+            "currency": conso_tb.currency,
+            "columns": cols,
+            "rows": computed_rows,
+            "is_coa_driven": True,
+        }
+
+    @classmethod
+    def build_profit_and_loss(
+        cls,
+        conso_tb: ConsolidatedTrialBalance,
+        coa: Optional[ChartOfAccounts] = None,
+        entity_hierarchy: Optional[EntityHierarchy] = None,
+    ) -> Dict[str, Any]:
+        """Generates IND AS Consolidated Statement of Profit and Loss structure."""
+        if coa is not None and coa.get_hierarchy_tree().get("has_hierarchy"):
+            return cls._build_coa_driven_profit_and_loss(conso_tb, coa, entity_hierarchy=entity_hierarchy)
         entities = conso_tb.entity_codes
         elim_cols = [f"{ec} Elim" for ec in entities]
         cols = ["Line Item", "Note"] + entities + ["Total Entities"] + elim_cols + ["Total Eliminations", "Consolidated Net"]
@@ -326,11 +967,12 @@ class FinancialStatementBuilder:
                 row_dict["values"] = {k: round(inc_accum[k] - exp_accum[k] - tax_vals.get(k, 0.0), 2) for k in inc_accum}
             elif tag == "PAT_NCI":
                 pat = {k: round(inc_accum[k] - exp_accum[k] - tax_vals.get(k, 0.0), 2) for k in inc_accum}
-                row_dict["values"] = {k: round(v * 0.10, 2) for k, v in pat.items()}
+                nci_vals, _ = cls._compute_nci_attribution(pat, entities, entity_hierarchy)
+                row_dict["values"] = nci_vals
             elif tag == "PAT_OWNERS":
                 pat = {k: round(inc_accum[k] - exp_accum[k] - tax_vals.get(k, 0.0), 2) for k in inc_accum}
-                # Plug method: exactly equals PAT - PAT_NCI with zero float drift
-                row_dict["values"] = {k: round(pat[k] - round(pat[k] * 0.10, 2), 2) for k in inc_accum}
+                _, owners_vals = cls._compute_nci_attribution(pat, entities, entity_hierarchy)
+                row_dict["values"] = owners_vals
 
             computed_rows.append(row_dict)
 
@@ -384,7 +1026,7 @@ class FinancialStatementBuilder:
                 return ("FCTR", "13")
             if "non-controlling" in t or "nci" in t:
                 return ("NCI", "14")
-            if "retained" in t or "reserve" in t or "other equity" in t or "equity" in l3_l:
+            if "retained" in t or "reserve" in t or "other equity" in t or "equity" in l3_l or "comprehensive" in l3_l or "oci" in l3_l:
                 return ("OTHER_EQUITY", "12")
             if "borrowing" in t:
                 return ("C_BORROWINGS", "18") if is_current else ("NC_BORROWINGS", "15")

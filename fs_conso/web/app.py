@@ -3191,12 +3191,22 @@ async def get_agent_traces():
         "total_latency_ms": round(sum(t.execution_time_ms for t in session.state.agent_traces), 2)
     }
 
+def _build_statements_for_state(state: Optional[ConsolidationState]):
+    """Builds COA-driven Balance Sheet and P&L for a ConsolidationState."""
+    if not state or not state.consolidated_tb:
+        return None, None
+    coa = _resolve_company_coa(state.company_id) if getattr(state, "company_id", None) else None
+    hierarchy = load_entity_hierarchy_for_company(state.company_id) if getattr(state, "company_id", None) else None
+    bs = FinancialStatementBuilder.build_balance_sheet(state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy)
+    pl = FinancialStatementBuilder.build_profit_and_loss(state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy)
+    return bs, pl
+
+
 @app.get("/api/financial-statements")
 async def get_financial_statements():
     """Returns structured IND AS Consolidated Balance Sheet & P&L matrices, or COA Format Preview before consolidation."""
     if session.state and session.state.consolidated_tb:
-        bs = FinancialStatementBuilder.build_balance_sheet(session.state.consolidated_tb)
-        pl = FinancialStatementBuilder.build_profit_and_loss(session.state.consolidated_tb)
+        bs, pl = _build_statements_for_state(session.state)
         return {
             "success": True,
             "is_format_preview": False,
@@ -3342,6 +3352,8 @@ async def export_excel():
                 fx_table,
                 company_name=prof.company_name if prof else None,
                 logo_path=logo_path,
+                denomination=getattr(session.state, "denomination", "units") or "units",
+                denomination_factor=getattr(session.state, "denomination_factor", 1.0) or 1.0,
             )
             merged_disclosures = _collect_merged_disclosures(session.state)
             cf_payload = _resolve_cash_flow_for_export(session.state)
@@ -3357,10 +3369,13 @@ async def export_excel():
                 cash_flow_statement=cf_payload,
                 non_tb_workbooks=getattr(session.state, "non_tb_workbooks", None),
                 equity_changes_statement=socie_payload,
+                mapping_decisions=session.state.mapping_decisions,
+                goodwill_schedule=session.state.goodwill_schedule,
             )
         except Exception:
             if not excel_path.exists():
                 raise
+            raise
     else:
         if session.state and session.state.raw_tbs and config.validate_api_key_strict() and not getattr(session.state, "is_finalized", False):
             async with pipeline_lock:
@@ -3403,8 +3418,7 @@ def _extract_statement_values_by_tag(state: Optional[ConsolidationState]) -> Dic
     if not state or not state.consolidated_tb:
         return {}
     vals: Dict[str, float] = {}
-    bs = FinancialStatementBuilder.build_balance_sheet(state.consolidated_tb)
-    pl = FinancialStatementBuilder.build_profit_and_loss(state.consolidated_tb)
+    bs, pl = _build_statements_for_state(state)
     for row in (bs.get("rows") or []) + (pl.get("rows") or []):
         tag = row.get("tag")
         if tag and not row.get("is_header") and row.get("note"):
@@ -4239,8 +4253,11 @@ def _load_prior_baseline_data(
     try:
         from fs_conso.core.aggregator import ConsolidatedTrialBalance
         conso_tb = ConsolidatedTrialBalance(**raw_tb) if isinstance(raw_tb, dict) else raw_tb
-        p_bs = FinancialStatementBuilder.build_balance_sheet(conso_tb)
-        p_pl = FinancialStatementBuilder.build_profit_and_loss(conso_tb)
+        p_cid = rec.get("company_id") or st_dict.get("company_id")
+        p_coa = _resolve_company_coa(p_cid) if p_cid else None
+        p_hier = load_entity_hierarchy_for_company(p_cid) if p_cid else None
+        p_bs = FinancialStatementBuilder.build_balance_sheet(conso_tb, coa=p_coa, entity_hierarchy=p_hier)
+        p_pl = FinancialStatementBuilder.build_profit_and_loss(conso_tb, coa=p_coa, entity_hierarchy=p_hier)
     except Exception as exc:
         empty["error"] = f"Unable to load statements from prior run '{pid}': {str(exc)}"
         empty["prior_run_id"] = pid
@@ -4330,8 +4347,7 @@ def _ensure_cash_flow_initialized(state: Optional[ConsolidationState], persist: 
 
 def _resolve_cash_flow_for_export(state: ConsolidationState) -> Dict[str, Any]:
     """Resolves Cash Flow state (auto-hydrating company template & prior baseline if present) for Excel export."""
-    bs_data = FinancialStatementBuilder.build_balance_sheet(state.consolidated_tb)
-    pl_data = FinancialStatementBuilder.build_profit_and_loss(state.consolidated_tb)
+    bs_data, pl_data = _build_statements_for_state(state)
     workbooks = _parse_workbooks_map(state)
     note_grids = _collect_note_grids_map(state.company_id, state)
     run_denom = getattr(state, "denomination", "units") or "units"
@@ -4406,8 +4422,7 @@ def _build_cash_flow_payload(
 
     is_preview = not (state and state.consolidated_tb)
     if not is_preview:
-        bs_data = FinancialStatementBuilder.build_balance_sheet(state.consolidated_tb)
-        pl_data = FinancialStatementBuilder.build_profit_and_loss(state.consolidated_tb)
+        bs_data, pl_data = _build_statements_for_state(state)
         bs_items = _extract_live_statement_selector_items(bs_data)
         pl_items = _extract_live_statement_selector_items(pl_data)
     else:
@@ -4531,8 +4546,7 @@ async def save_step7_cash_flow(req: SaveCashFlowRequest):
         updated_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     )
 
-    bs_data = FinancialStatementBuilder.build_balance_sheet(session.state.consolidated_tb) if session.state.consolidated_tb else None
-    pl_data = FinancialStatementBuilder.build_profit_and_loss(session.state.consolidated_tb) if session.state.consolidated_tb else None
+    bs_data, pl_data = _build_statements_for_state(session.state)
     workbooks = _parse_workbooks_map(session.state)
     note_grids = _collect_note_grids_map(session.state.company_id, session.state)
     run_denom = getattr(session.state, "denomination", "units") or "units"
@@ -4577,8 +4591,7 @@ async def evaluate_step7_period_formula(req: EvaluatePeriodFormulaRequest):
     if not comp_id:
         raise HTTPException(status_code=400, detail="No active company or run selected.")
 
-    cur_bs = FinancialStatementBuilder.build_balance_sheet(session.state.consolidated_tb) if (session.state and session.state.consolidated_tb) else None
-    cur_pl = FinancialStatementBuilder.build_profit_and_loss(session.state.consolidated_tb) if (session.state and session.state.consolidated_tb) else None
+    cur_bs, cur_pl = _build_statements_for_state(session.state)
 
     if cur_bs is None and cur_pl is None:
         return {"success": False, "is_preview": True, "error": "Formula syntax looks ready; numeric evaluation will run once consolidated statements are generated."}
@@ -5102,8 +5115,7 @@ def _resolve_equity_changes_for_export(state: ConsolidationState) -> Optional[Di
         if not socie_state.part_a.rows and not socie_state.part_b.rows:
             return None
 
-    bs_data = FinancialStatementBuilder.build_balance_sheet(state.consolidated_tb)
-    pl_data = FinancialStatementBuilder.build_profit_and_loss(state.consolidated_tb)
+    bs_data, pl_data = _build_statements_for_state(state)
     cf_payload = _resolve_cash_flow_for_export(state)
     cf_state = CashFlowStatementState(**cf_payload) if cf_payload else None
     workbooks = _parse_workbooks_map(state)
@@ -5139,8 +5151,7 @@ def _build_socie_payload(
     is_preview = not (state and state.consolidated_tb)
     entities: List[str] = []
     if not is_preview:
-        bs_data = FinancialStatementBuilder.build_balance_sheet(state.consolidated_tb)
-        pl_data = FinancialStatementBuilder.build_profit_and_loss(state.consolidated_tb)
+        bs_data, pl_data = _build_statements_for_state(state)
         bs_items = _extract_live_statement_selector_items(bs_data)
         pl_items = _extract_live_statement_selector_items(pl_data)
         entities = list(getattr(state.consolidated_tb, "entity_codes", []) or [])
@@ -5357,8 +5368,7 @@ async def save_step7_equity_changes(req: SaveSocieRequest):
         updated_at=now_str,
     )
 
-    bs_data = FinancialStatementBuilder.build_balance_sheet(session.state.consolidated_tb) if session.state.consolidated_tb else None
-    pl_data = FinancialStatementBuilder.build_profit_and_loss(session.state.consolidated_tb) if session.state.consolidated_tb else None
+    bs_data, pl_data = _build_statements_for_state(session.state)
     raw_cf = getattr(session.state, "cash_flow_statement", None) or {}
     cf_state = CashFlowStatementState(**raw_cf) if raw_cf else None
     workbooks = _parse_workbooks_map(session.state)
@@ -5558,8 +5568,7 @@ async def ingest_step7_socie_part(
             pass
 
         # Recompute links & checks
-        bs_data = FinancialStatementBuilder.build_balance_sheet(session.state.consolidated_tb) if session.state.consolidated_tb else None
-        pl_data = FinancialStatementBuilder.build_profit_and_loss(session.state.consolidated_tb) if session.state.consolidated_tb else None
+        bs_data, pl_data = _build_statements_for_state(session.state)
         raw_cf = getattr(session.state, "cash_flow_statement", None) or {}
         cf_state = CashFlowStatementState(**raw_cf) if raw_cf else None
         workbooks = _parse_workbooks_map(session.state)
@@ -5710,8 +5719,7 @@ async def copy_socie_part_from_company(part_id: str, req: CopySociePartRequest):
     socie_state.initialized = True
     socie_state.updated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    bs_data = FinancialStatementBuilder.build_balance_sheet(session.state.consolidated_tb) if session.state.consolidated_tb else None
-    pl_data = FinancialStatementBuilder.build_profit_and_loss(session.state.consolidated_tb) if session.state.consolidated_tb else None
+    bs_data, pl_data = _build_statements_for_state(session.state)
     raw_cf = getattr(session.state, "cash_flow_statement", None) or {}
     cf_state = CashFlowStatementState(**raw_cf) if raw_cf else None
     workbooks = _parse_workbooks_map(session.state)
@@ -5754,8 +5762,7 @@ async def evaluate_socie_expression_endpoint(req: EvaluateSocieExpressionRequest
     if not comp_id:
         raise HTTPException(status_code=400, detail="No active company or run selected.")
 
-    cur_bs = FinancialStatementBuilder.build_balance_sheet(session.state.consolidated_tb) if (session.state and session.state.consolidated_tb) else None
-    cur_pl = FinancialStatementBuilder.build_profit_and_loss(session.state.consolidated_tb) if (session.state and session.state.consolidated_tb) else None
+    cur_bs, cur_pl = _build_statements_for_state(session.state)
     raw_cf = (getattr(session.state, "cash_flow_statement", None) or {}) if session.state else {}
     cur_cfs = CashFlowStatementState(**raw_cf) if raw_cf else None
     workbooks = _parse_workbooks_map(session.state)
@@ -5819,8 +5826,7 @@ async def evaluate_socie_checks_endpoint(req: EvaluateSocieChecksRequest):
     if not comp_id:
         raise HTTPException(status_code=400, detail="No active company or run selected.")
 
-    cur_bs = FinancialStatementBuilder.build_balance_sheet(session.state.consolidated_tb) if (session.state and session.state.consolidated_tb) else None
-    cur_pl = FinancialStatementBuilder.build_profit_and_loss(session.state.consolidated_tb) if (session.state and session.state.consolidated_tb) else None
+    cur_bs, cur_pl = _build_statements_for_state(session.state)
     raw_cf = (getattr(session.state, "cash_flow_statement", None) or {}) if session.state else {}
     cur_cfs = CashFlowStatementState(**raw_cf) if raw_cf else None
     workbooks = _parse_workbooks_map(session.state)

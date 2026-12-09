@@ -811,9 +811,9 @@ def aggregator_node(state: ConsolidationState) -> ConsolidationState:
 
     state.consolidated_tb = conso_tb
 
-    # Generate structured statements
-    bs = FinancialStatementBuilder.build_balance_sheet(conso_tb)
-    pl = FinancialStatementBuilder.build_profit_and_loss(conso_tb)
+    # Generate structured statements (COA-driven when hierarchy exists)
+    bs = FinancialStatementBuilder.build_balance_sheet(conso_tb, coa=coa, entity_hierarchy=hierarchy)
+    pl = FinancialStatementBuilder.build_profit_and_loss(conso_tb, coa=coa, entity_hierarchy=hierarchy)
     state.financial_statements = {"balance_sheet": bs, "profit_and_loss": pl}
 
     t1 = time.perf_counter()
@@ -917,6 +917,8 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
         fx_table,
         company_name=_prof.company_name if _prof else None,
         logo_path=_logo_path,
+        denomination=getattr(state, "denomination", "units") or "units",
+        denomination_factor=getattr(state, "denomination_factor", 1.0) or 1.0,
     )
 
     # Merge Company Profile reusable Note templates with run-level filled Note data
@@ -943,8 +945,8 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
 
         tpl_state = cash_flow_template_manager.instantiate_run_state(state.company_id)
         if tpl_state:
-            bs_d = FinancialStatementBuilder.build_balance_sheet(state.consolidated_tb)
-            pl_d = FinancialStatementBuilder.build_profit_and_loss(state.consolidated_tb)
+            bs_d = FinancialStatementBuilder.build_balance_sheet(state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy)
+            pl_d = FinancialStatementBuilder.build_profit_and_loss(state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy)
             note_g = {}
             for d_item in merged_disclosures:
                 tag = d_item.get("line_item_tag")
@@ -979,6 +981,9 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
         note_disclosures=merged_disclosures,
         cash_flow_statement=cf_for_export,
         non_tb_workbooks=getattr(state, "non_tb_workbooks", None),
+        equity_changes_statement=getattr(state, "equity_changes_statement", None),
+        mapping_decisions=state.mapping_decisions,
+        goodwill_schedule=state.goodwill_schedule,
     )
 
     state.output_excel_path = str(out_file)

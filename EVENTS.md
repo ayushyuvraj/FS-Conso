@@ -6,6 +6,28 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-09 15:10] Phase 1: Full Steps 1–7 Calculation Sync, 100% Formula-Linked Excel & Cached Value Hydration
+- **Branch**: `feature/profile-v2`
+- **Root Causes Identified & Fixed**:
+  1. **COA Classification Precedence & Sequential Hierarchy Context (`fs_conso/models/coa.py`, `fs_conso/core/coa_parser.py`, `fs_conso/core/translator.py`)**:
+     - Fixed `_parse_account_type()` precedence in `COAParser` where `"bank"` matched ahead of `"expense"`/`"tax"`/`"income"`/`"liability"`, preventing misclassifications on codes such as `X560101`, `X595101`, `I420203`, and `O620102`.
+     - Propagated sequential `L3 -> L2 -> L1` context (`ctx_l3`, `ctx_l2`, `ctx_l1`) during COA parsing and added `ChartOfAccounts.get_hierarchy_tree()` + `get_effective_classification()`. Updated `FXTranslationEngine._classify_category()` to consult effective COA classification first.
+  2. **COA-Driven Balance Sheet & P&L Alignment (`fs_conso/core/statement_builder.py`, `fs_conso/core/goodwill_engine.py`, `fs_conso/agent/nodes.py`, `fs_conso/web/app.py`)**:
+     - Added `_build_coa_driven_balance_sheet`, `_build_coa_driven_profit_and_loss`, `_compute_coa_pat_vals`, and `_compute_nci_attribution` so L1 rows map by exact `L0` codes (`_sum_exact_codes`), Current-Year `PAT` rolls into Equity (`Balance Sheet`), OCI `FCTR` preserves Asset/Liability classification gating, and P&L `NCI` attribution uses real `EntityHierarchy.nci_percentage` (`0.0` at 100% ownership).
+     - Hardened `GoodwillEngine.search_investment_account()` to skip Cash/Bank accounts and use word-boundary matching for short entity codes.
+     - Wired shared `_build_statements_for_state(state)` in `app.py` across statement/CF/SOCIE/note endpoints, and raised explicit errors in `/api/export-excel` instead of silently serving stale files.
+  3. **All-7-Step Linked Excel Workbook & XML Formula Hydration (`fs_conso/excel/report_writer.py`, `fs_conso/excel/formula_hydrator.py`)**:
+     - Upgraded `ExcelReportWriter` across Steps 1–7: `Entity_Structure` (with `Scale Factor` in `G4`), `FX_Rates`, `TB_*`, `COA_Mapping`, `Translated_TB` (dynamic `INDEX/MATCH` FX lookup supporting all FX currencies including `EUR`), `IC_Eliminations` (bilateral elimination adjustment columns I:K), `Goodwill_and_NCI` (Ind AS 103 entries linked into `Consolidated_TB`), `Consolidated_TB` (`Acq / GW Adj` column), COA-driven `Balance_Sheet` (proper L2 vs `SUM_EQUITY` L3 total rollup + `Current Year Profit` link + `Balance Check` row) & `Profit_and_Loss` (`Entity_Structure` NCI lookup), denomination-scaled `Cash_Flow_Statement` (`/Entity_Structure!$G$4`), `Changes_in_Equity`, custom + auto COA-backed `Note_*` sheets, and `Audit_and_Traceability`.
+     - Added `fs_conso/excel/formula_hydrator.py` (`hydrate_workbook_cached_values`) to evaluate and write `<v>` cached values inside workbook XML while preserving 100% live `<f>` Excel formulas.
+- **Verification & Test Coverage**:
+  - `tests/test_excel_sync_and_hydration.py`: **3 passed** (`test_coa_classification_precedence_fixes`, `test_bilateral_ic_eliminations_eur_fx_and_nci_hydration`, `test_real_c2_run_122_excel_sync_if_present`).
+  - Full pytest suite (`pytest -q`): **207 passed, 1 skipped, 0 failed** in 114.91s.
+  - Live portal (`http://127.0.0.1:8000`, run `c2_run_122_20250331` Apollo Hospitals):
+    - `Balance_Sheet`: `TOTAL ASSETS = 24,85,124.00` (Million), `TOTAL EQUITY AND LIABILITIES = 24,85,124.00`, `Balance Check = 0.0` (`is_balanced: true`), `Right-of-Use Assets = 46,600.00`, `Current Year Profit / (Loss) = 4,96,861.50`.
+    - `Profit_and_Loss`: `Total Income = 10,70,892.00`, `Total Expenses = 5,38,346.50`, `PBT = 5,32,545.50`, `PAT = 4,96,861.50`, `NCI = 0.00`.
+    - Exported `.xlsx` (`53` sheets, `377,750`–`377,753` bytes, HTTP `200 OK`): **6,560 live formulas, 0 unhydrated or error (`#...`) cells**.
+    - Browser inspection confirmed 0 application JS console errors and 0 failed HTTP 4xx/5xx network requests.
+
 ### [2026-12-09 13:45] Live Chrome E2E Verification & SOCIE Focus/Escape Fix
 - **Branch**: `feature/profile-v2`
 - **Root Cause & Fix**:

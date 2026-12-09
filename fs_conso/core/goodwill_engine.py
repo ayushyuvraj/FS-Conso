@@ -118,11 +118,29 @@ class GoodwillEngine:
             amt = abs(float(getattr(r, "translated_amount", None) or getattr(r, "source_amount", None) or getattr(r, "amount", 0.0) or 0.0))
             desc_lower = desc.lower()
 
-            is_investment_desc = any(k in desc_lower for k in ["investment", "shares in", "equity in", "subsidiar"])
-            code_prefix_match = code.startswith(("A1105", "1105", "A1104", "1104", "INV"))
+            is_cash_or_bank = any(k in desc_lower for k in ["cash", "bank balance", "current account", "fixed deposit"]) or code.startswith(("A1204", "1204"))
+            if is_cash_or_bank:
+                continue
 
-            sub_code_match = norm_sub_code in desc_lower or norm_sub_code in code.lower()
-            sub_name_match = norm_sub_name and any(part in desc_lower for part in norm_sub_name.split() if len(part) > 2)
+            is_investment_desc = any(k in desc_lower for k in ["investment", "shares in", "equity in", "subsidiar"])
+            code_prefix_match = code.startswith(("A1105", "1105", "INV"))
+
+            sub_code_match = bool(
+                norm_sub_code
+                and (
+                    re.search(rf"\b{re.escape(norm_sub_code)}\b", desc_lower)
+                    or (len(norm_sub_code) >= 2 and norm_sub_code in code.lower())
+                    or norm_sub_code == code.lower()
+                )
+            )
+            sub_name_match = bool(
+                norm_sub_name
+                and any(
+                    re.search(rf"\b{re.escape(part)}\b", desc_lower)
+                    for part in norm_sub_name.split()
+                    if len(part) > 2
+                )
+            )
 
             score = 0.0
             if (is_investment_desc or code_prefix_match) and (sub_code_match or sub_name_match):

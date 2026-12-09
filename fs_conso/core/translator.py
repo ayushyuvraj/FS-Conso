@@ -83,7 +83,11 @@ class FXTranslationEngine:
     def _classify_category(self, account_code: str, account_description: str) -> str:
         """Categorizes an account strictly into one of the 5 standard financial categories:
         Asset, Liability, Equity, Income, Expense."""
-        coa_item = self.coa.get_item(account_code)
+        if self.coa and hasattr(self.coa, "get_effective_classification"):
+            eff = self.coa.get_effective_classification(account_code)
+            if eff is not None:
+                return eff.value if hasattr(eff, "value") else str(eff)
+        coa_item = self.coa.get_item(account_code) if self.coa else None
         if coa_item and coa_item.account_type:
             at = coa_item.account_type
             if at == AccountClassification.ASSET or at == "Asset":

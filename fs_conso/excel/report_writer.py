@@ -22,7 +22,9 @@ from fs_conso.models.entity import EntityHierarchy
 from fs_conso.models.fx import FXRateTable
 from fs_conso.models.trial_balance import RawTrialBalance
 from fs_conso.excel.formula_builder import escape_csv_formula_injection
+from fs_conso.excel.formula_hydrator import hydrate_workbook_cached_values
 from fs_conso.excel.logo_helper import apply_company_header_banner
+from fs_conso.models.denomination import get_denomination_factor, get_denomination_label, normalize_denomination
 
 class ExcelReportWriter:
     """Generates Consolidated_Financial_Statements.xlsx with 100% formula provenance."""
@@ -34,12 +36,23 @@ class ExcelReportWriter:
         fx_table: FXRateTable,
         company_name: Optional[str] = None,
         logo_path: Optional[Path] = None,
+        denomination: str = "units",
+        denomination_factor: Optional[float] = None,
+        denomination_label: Optional[str] = None,
     ):
-        self.coa = coa
-        self.hierarchy = hierarchy
-        self.fx_table = fx_table
+        self.coa = coa or ChartOfAccounts()
+        self.hierarchy = hierarchy or EntityHierarchy()
+        self.fx_table = fx_table or FXRateTable()
         self.company_name = company_name
         self.logo_path = logo_path
+        self.denomination = normalize_denomination(denomination)
+        self.denomination_factor = float(
+            denomination_factor if denomination_factor is not None else get_denomination_factor(self.denomination)
+        )
+        if self.denomination_factor <= 0:
+            self.denomination_factor = 1.0
+        self.denomination_label = denomination_label or get_denomination_label(self.denomination)
+        self._tb_sheet_map: Dict[str, str] = {}
 
         # KPMG Styling Palette
         self.kpmg_navy = "001D48"
@@ -83,38 +96,67 @@ class ExcelReportWriter:
         cash_flow_statement: Optional[Dict[str, Any]] = None,
         non_tb_workbooks: Optional[Dict[str, Any]] = None,
         equity_changes_statement: Optional[Dict[str, Any]] = None,
+        mapping_decisions: Optional[List[Any]] = None,
+        goodwill_schedule: Optional[Any] = None,
     ) -> Path:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         wb = openpyxl.Workbook()
         wb.remove(wb.active)  # Remove default blank sheet
 
-        # Prepare Note Disclosure sheet tab titles before writing BS & P&L so hyperlinks resolve cleanly
-        note_sheet_map = self._assign_note_sheet_names(note_disclosures or [])
+        self._tb_sheet_map = self._assign_tb_sheet_names(raw_tbs or [])
 
-        # 1. Master Data Sheets
+        # Prepare Note Disclosure sheet tab titles (custom + COA-backed auto notes)
+        auto_notes = self._build_auto_coa_note_specs(
+            consolidated_tb=consolidated_tb,
+            existing_disclosures=note_disclosures or [],
+        )
+        all_note_specs = list(note_disclosures or []) + auto_notes
+        note_sheet_map = self._assign_note_sheet_names(all_note_specs)
+
+        # 1. Master Data & Scale Configuration
         self._write_entity_structure_sheet(wb)
         self._write_fx_rates_sheet(wb)
 
-        # 2. Raw Source TB Sheets (Only sheets with uploaded numbers)
-        for raw_tb in raw_tbs:
+        # 2. Step 1: Raw Source TB Sheets
+        for raw_tb in (raw_tbs or []):
             self._write_raw_tb_sheet(wb, raw_tb)
 
-        # 3. Translated TB Sheet (100% Formulas: ='Raw_TB'*FX_Rate)
-        self._write_translated_tb_sheet(wb, translated_tbs)
+        # 3. Step 2: COA Mapping & Provenance Ledger
+        if mapping_decisions:
+            self._write_coa_mapping_sheet(wb, mapping_decisions)
 
-        # 4. Intercompany Eliminations Sheet (100% Formulas)
+        # 4. Step 3: Translated TB Sheet (100% Formulas: ='TB_*'*INDEX/MATCH(FX_Rates))
+        self._write_translated_tb_sheet(wb, translated_tbs or [], raw_tbs=raw_tbs or [])
+
+        # 5. Step 4: Intercompany Eliminations Sheet (100% Formulas)
         self._write_eliminations_sheet(wb, elimination_result)
 
-        # 5. Consolidated TB Sheet (100% Formulas: =Sum(Entities) + Eliminations)
-        self._write_consolidated_tb_sheet(wb, consolidated_tb)
+        # 6. Step 5: Goodwill & NCI Acquisition Accounting Sheet (100% Formulas)
+        has_gw_sheet = False
+        if goodwill_schedule is not None:
+            has_gw_sheet = self._write_goodwill_sheet(wb, goodwill_schedule, consolidated_tb)
 
-        # 6. Balance Sheet (100% Formulas: =SUMIF / coordinates into Consolidated_TB)
-        bs_row_map, bs_net_col = self._write_balance_sheet(wb, consolidated_tb, note_sheet_map=note_sheet_map)
+        # 7. Step 6: Consolidated TB Sheet (100% Formulas: Entities + IC Elims + Acq/GW Adj)
+        self._write_consolidated_tb_sheet(wb, consolidated_tb, has_goodwill_sheet=has_gw_sheet)
 
-        # 7. Profit & Loss Statement (100% Formulas into Consolidated_TB)
-        pl_row_map, pl_net_col = self._write_profit_and_loss(wb, consolidated_tb, note_sheet_map=note_sheet_map)
+        # 8. Step 7: Profit & Loss first so Balance Sheet Current Year PAT links cleanly, then reorder tabs
+        pl_row_map, pl_net_col, pl_col_letters = self._write_profit_and_loss_with_cols(
+            wb, consolidated_tb, note_sheet_map=note_sheet_map
+        )
+        bs_row_map, bs_net_col = self._write_balance_sheet(
+            wb,
+            consolidated_tb,
+            note_sheet_map=note_sheet_map,
+            pl_pat_row=pl_row_map.get("PAT"),
+        )
+        # Reorder so Balance_Sheet precedes Profit_and_Loss
+        if "Balance_Sheet" in wb.sheetnames and "Profit_and_Loss" in wb.sheetnames:
+            bs_idx = wb.sheetnames.index("Balance_Sheet")
+            pl_idx = wb.sheetnames.index("Profit_and_Loss")
+            if bs_idx > pl_idx:
+                wb._sheets.insert(pl_idx, wb._sheets.pop(bs_idx))
 
-        # 8. Cash Flow Statement (100% Formula-Linked to BS / P&L / Notes / Hierarchy Sums)
+        # 9. Cash Flow Statement (100% Formula-Linked to BS / P&L / Notes / Scale)
         self._write_cash_flow_statement(
             wb=wb,
             consolidated_tb=consolidated_tb,
@@ -126,7 +168,7 @@ class ExcelReportWriter:
             note_sheet_map=note_sheet_map,
         )
 
-        # 8b. Consolidated Statement of Changes in Equity (Part A & Part B + Checks)
+        # 10. Consolidated Statement of Changes in Equity (Part A & Part B + Checks)
         if equity_changes_statement and (
             (equity_changes_statement.get("part_a") or {}).get("rows")
             or (equity_changes_statement.get("part_b") or {}).get("rows")
@@ -141,15 +183,27 @@ class ExcelReportWriter:
                 note_sheet_map=note_sheet_map,
             )
 
-        # 9. Attached IND AS Note Disclosure Tabs
+        # 11. Attached Custom IND AS Note Disclosures + Auto COA-Backed Note Breakdowns
         if note_disclosures:
             self._write_note_disclosure_sheets(wb, note_disclosures, note_sheet_map)
+        if auto_notes:
+            self._write_auto_coa_note_sheets(
+                wb,
+                auto_notes,
+                note_sheet_map,
+                consolidated_tb=consolidated_tb,
+                bs_row_map=bs_row_map,
+                bs_net_col=bs_net_col,
+                pl_row_map=pl_row_map,
+                pl_net_col=pl_net_col,
+            )
 
-        # 10. Audit & Traceability Sheet
+        # 12. Audit & Traceability Sheet
         self._write_audit_sheet(wb, audit_log or [])
 
         wb.save(output_path)
         wb.close()
+        hydrate_workbook_cached_values(output_path)
         return output_path
 
     def _write_entity_structure_sheet(self, wb: openpyxl.Workbook) -> None:
@@ -159,7 +213,7 @@ class ExcelReportWriter:
         apply_company_header_banner(
             ws,
             title="Group Entity Hierarchy & Ownership Structure",
-            last_col_letter="E",
+            last_col_letter="G",
             company_name=self.company_name,
             logo_path=self.logo_path,
         )
@@ -172,12 +226,36 @@ class ExcelReportWriter:
             cell.alignment = Alignment(horizontal="center", vertical="center")
         ws.row_dimensions[3].height = 24
 
+        # Run Scale / Denomination Control Box in F3:G5 (referenced dynamically by Statements & Notes)
+        ws.cell(row=3, column=6, value="Report Scale Parameter").font = self.font_header
+        ws.cell(row=3, column=6).fill = self.fill_navy
+        ws.cell(row=3, column=7, value=self.denomination_label).font = self.font_header
+        ws.cell(row=3, column=7).fill = self.fill_navy
+        ws.cell(row=3, column=7).alignment = Alignment(horizontal="right", vertical="center")
+
+        ws.cell(row=4, column=6, value="Scale Factor").font = self.font_bold
+        ws.cell(row=4, column=6).border = self.thin_border
+        ws.cell(row=4, column=6).fill = self.fill_subtle
+        sf_cell = ws.cell(row=4, column=7, value=float(self.denomination_factor))
+        sf_cell.font = self.font_bold
+        sf_cell.number_format = "#,##0"
+        sf_cell.alignment = Alignment(horizontal="right")
+        sf_cell.border = self.thin_border
+
+        ws.cell(row=5, column=6, value="Reporting Currency").font = self.font_bold
+        ws.cell(row=5, column=6).border = self.thin_border
+        ws.cell(row=5, column=6).fill = self.fill_subtle
+        rc_cell = ws.cell(row=5, column=7, value=self.hierarchy.reporting_currency or "INR")
+        rc_cell.font = self.font_bold
+        rc_cell.alignment = Alignment(horizontal="right")
+        rc_cell.border = self.thin_border
+
         curr_row = 4
         for ent in self.hierarchy.entities.values():
             ws.cell(row=curr_row, column=1, value=ent.entity_code).alignment = Alignment(horizontal="center")
             ws.cell(row=curr_row, column=2, value=ent.entity_name)
             ws.cell(row=curr_row, column=3, value=ent.input_currency).alignment = Alignment(horizontal="center")
-            
+
             p_cell = ws.cell(row=curr_row, column=4, value=ent.holding_percentage)
             p_cell.number_format = "0.0%"
             p_cell.alignment = Alignment(horizontal="right")
@@ -219,7 +297,7 @@ class ExcelReportWriter:
             ws.cell(row=curr_row, column=1, value=rate.from_currency).alignment = Alignment(horizontal="center")
             ws.cell(row=curr_row, column=2, value=rate.to_currency).alignment = Alignment(horizontal="center")
             ws.cell(row=curr_row, column=3, value=rate.as_on_date).alignment = Alignment(horizontal="center")
-            
+
             c_cell = ws.cell(row=curr_row, column=4, value=rate.closing_rate)
             c_cell.number_format = "#,##0.00"
             a_cell = ws.cell(row=curr_row, column=5, value=rate.average_rate)
@@ -233,8 +311,26 @@ class ExcelReportWriter:
 
         self._auto_fit_columns(ws)
 
+    @staticmethod
+    def _assign_tb_sheet_names(raw_tbs: List[RawTrialBalance]) -> Dict[str, str]:
+        mapping: Dict[str, str] = {}
+        used: set = set()
+        for raw_tb in raw_tbs:
+            ec = str(raw_tb.entity_code or "").strip()
+            clean = re.sub(r"[\\/?*\[\]:]+", "_", ec)
+            base = f"TB_{clean}"
+            cand = base[:31]
+            idx = 2
+            while cand in used:
+                suf = f"_{idx}"
+                cand = f"{base[:31 - len(suf)]}{suf}"
+                idx += 1
+            used.add(cand)
+            mapping[ec] = cand
+        return mapping
+
     def _write_raw_tb_sheet(self, wb: openpyxl.Workbook, raw_tb: RawTrialBalance) -> None:
-        sheet_name = f"TB_{raw_tb.entity_code}"
+        sheet_name = self._tb_sheet_map.get(raw_tb.entity_code) or f"TB_{raw_tb.entity_code}"[:31]
         ws = wb.create_sheet(title=sheet_name)
         ws.views.sheetView[0].showGridLines = True
 
@@ -290,19 +386,28 @@ class ExcelReportWriter:
 
         self._auto_fit_columns(ws)
 
-    def _write_translated_tb_sheet(self, wb: openpyxl.Workbook, translated_tbs: List[TranslatedTrialBalance]) -> None:
-        ws = wb.create_sheet(title="Translated_TB")
+    def _write_coa_mapping_sheet(self, wb: openpyxl.Workbook, mapping_decisions: List[Any]) -> None:
+        ws = wb.create_sheet(title="COA_Mapping")
         ws.views.sheetView[0].showGridLines = True
 
         apply_company_header_banner(
             ws,
-            title="Consolidated Translation Schedule (Ind AS 21 - In Parent Currency INR)",
-            last_col_letter="G",
+            title="Step 2: Local GL to Group Chart of Accounts Mapping & Provenance",
+            last_col_letter="H",
             company_name=self.company_name,
             logo_path=self.logo_path,
         )
 
-        headers = ["Entity", "Account Code", "Account Description", "Source Currency", "Source Amount", "FX Rate Applied", "Translated Amount (INR)"]
+        headers = [
+            "Entity",
+            "Local GL Code",
+            "Local Description",
+            "Mapped Group Code",
+            "Mapped Group Description",
+            "Mapping Method",
+            "Confidence %",
+            "Review Status",
+        ]
         for col_idx, h in enumerate(headers, start=1):
             cell = ws.cell(row=3, column=col_idx, value=h)
             cell.font = self.font_header
@@ -311,16 +416,77 @@ class ExcelReportWriter:
         ws.row_dimensions[3].height = 24
 
         curr_row = 4
-        for tb in translated_tbs:
-            source_sheet = f"TB_{tb.entity_code}"
-            entity_start_row = curr_row
+        for dec in mapping_decisions:
+            d = dec.model_dump() if hasattr(dec, "model_dump") else (dec if isinstance(dec, dict) else {})
+            ent = str(d.get("entity_code") or "")
+            l_code = str(d.get("local_code") or "")
+            l_desc = str(d.get("local_description") or "")
+            g_code = str(d.get("group_code") or "")
+            g_desc = str(d.get("group_description") or "")
+            method_raw = str(d.get("method") or "DETERMINISTIC").upper()
+            method_lbl = "Deterministic Match" if "DETERMINISTIC" in method_raw else "AI Agent"
+            conf = float(d.get("confidence") or 0.0)
+            needs_rev = bool(d.get("needs_review", False))
+            status_lbl = "REVIEW_REQUIRED" if needs_rev else "APPROVED"
 
-            # Determine FX Rate row in FX_Rates sheet if foreign currency
-            rate_row_in_fx = 4  # Default USD row
-            if tb.reporting_currency.upper() != "INR":
-                pass
-            if tb.rows and tb.rows[0].source_currency.upper() == "SGD":
-                rate_row_in_fx = 5
+            ws.cell(row=curr_row, column=1, value=escape_csv_formula_injection(ent)).alignment = Alignment(horizontal="center")
+            ws.cell(row=curr_row, column=2, value=escape_csv_formula_injection(l_code)).alignment = Alignment(horizontal="center")
+            ws.cell(row=curr_row, column=3, value=escape_csv_formula_injection(l_desc))
+            ws.cell(row=curr_row, column=4, value=escape_csv_formula_injection(g_code)).alignment = Alignment(horizontal="center")
+            ws.cell(row=curr_row, column=5, value=escape_csv_formula_injection(g_desc))
+            ws.cell(row=curr_row, column=6, value=method_lbl).alignment = Alignment(horizontal="center")
+            conf_cell = ws.cell(row=curr_row, column=7, value=conf)
+            conf_cell.number_format = "0.0%"
+            conf_cell.alignment = Alignment(horizontal="right")
+            st_cell = ws.cell(row=curr_row, column=8, value=status_lbl)
+            st_cell.alignment = Alignment(horizontal="center")
+            if needs_rev:
+                st_cell.fill = self.fill_amber
+
+            for c in range(1, 9):
+                ws.cell(row=curr_row, column=c).border = self.thin_border
+            curr_row += 1
+
+        self._auto_fit_columns(ws)
+
+    def _write_translated_tb_sheet(
+        self,
+        wb: openpyxl.Workbook,
+        translated_tbs: List[TranslatedTrialBalance],
+        raw_tbs: Optional[List[RawTrialBalance]] = None,
+    ) -> None:
+        ws = wb.create_sheet(title="Translated_TB")
+        ws.views.sheetView[0].showGridLines = True
+
+        rep_ccy = self.hierarchy.reporting_currency or (translated_tbs[0].reporting_currency if translated_tbs else "INR")
+        apply_company_header_banner(
+            ws,
+            title=f"Consolidated Translation Schedule (Ind AS 21 - In Parent Currency {rep_ccy})",
+            last_col_letter="G",
+            company_name=self.company_name,
+            logo_path=self.logo_path,
+        )
+
+        headers = ["Entity", "Account Code", "Account Description", "Source Currency", "Source Amount", "FX Rate Applied", f"Translated Amount ({rep_ccy})"]
+        for col_idx, h in enumerate(headers, start=1):
+            cell = ws.cell(row=3, column=col_idx, value=h)
+            cell.font = self.font_header
+            cell.fill = self.fill_blue
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+        ws.row_dimensions[3].height = 24
+
+        # Build exact (entity, local_code) -> queue of raw Excel row indices
+        raw_row_queues: Dict[Tuple[str, str], List[int]] = {}
+        for rtb in (raw_tbs or []):
+            for idx, rrow in enumerate(rtb.rows, start=4):
+                key = (str(rtb.entity_code).strip(), str(rrow.account_code or "").strip())
+                raw_row_queues.setdefault(key, []).append(idx)
+
+        curr_row = 4
+        for tb in translated_tbs:
+            source_sheet = self._tb_sheet_map.get(tb.entity_code) or f"TB_{tb.entity_code}"[:31]
+            entity_start_row = curr_row
+            tb_rep_ccy = (tb.reporting_currency or rep_ccy or "INR").upper()
 
             for r_idx, row in enumerate(tb.rows, start=1):
                 ws.cell(row=curr_row, column=1, value=escape_csv_formula_injection(str(tb.entity_code or ""))).alignment = Alignment(horizontal="center")
@@ -329,7 +495,6 @@ class ExcelReportWriter:
                 ws.cell(row=curr_row, column=4, value=escape_csv_formula_injection(str(row.source_currency or ""))).alignment = Alignment(horizontal="center")
 
                 if row.is_fctr_plug:
-                    # FCTR Plug formula: =-SUM(previous rows for this entity)
                     ws.cell(row=curr_row, column=5, value="=0.00").number_format = "#,##0.00"
                     ws.cell(row=curr_row, column=6, value="=1.00").number_format = "0.00"
                     fctr_cell = ws.cell(row=curr_row, column=7, value=f"=-SUM(G{entity_start_row}:G{curr_row-1})")
@@ -337,22 +502,31 @@ class ExcelReportWriter:
                     fctr_cell.font = self.font_formula
                     fctr_cell.fill = self.fill_amber
                 else:
-                    # Formula linking directly to source TB sheet: ='TB_Entity'!E{row}
-                    raw_row_idx = r_idx + 3
+                    local_code = str(getattr(row, "local_account_code", None) or row.account_code or "").strip()
+                    q_key = (str(tb.entity_code).strip(), local_code)
+                    if raw_row_queues.get(q_key):
+                        raw_row_idx = raw_row_queues[q_key].pop(0)
+                    elif getattr(row, "source_row_index", None):
+                        raw_row_idx = int(row.source_row_index) + 3
+                    else:
+                        raw_row_idx = r_idx + 3
+
                     source_cell_formula = f"='{source_sheet}'!E{raw_row_idx}"
                     src_amt_cell = ws.cell(row=curr_row, column=5, value=source_cell_formula)
                     src_amt_cell.number_format = "#,##0.00"
                     src_amt_cell.font = self.font_formula
 
-                    if row.source_currency.upper() == "INR":
+                    if (row.source_currency or "").upper() == tb_rep_ccy:
                         ws.cell(row=curr_row, column=6, value="=1.00").number_format = "0.00"
-                        trans_cell = ws.cell(row=curr_row, column=7, value=f"=E{curr_row}*F{curr_row}")
                     else:
-                        # Link to FX_Rates sheet
+                        # Dynamic INDEX/MATCH lookup into FX_Rates by row's Source Currency (supports USD, EUR, SGD, GBP, etc.)
                         fx_col = "D" if row.rate_type == "Closing" else ("E" if row.rate_type == "Average" else "F")
-                        ws.cell(row=curr_row, column=6, value=f"='FX_Rates'!{fx_col}{rate_row_in_fx}").font = self.font_formula
-                        trans_cell = ws.cell(row=curr_row, column=7, value=f"=E{curr_row}*F{curr_row}")
-                    
+                        rate_formula = f"=IFERROR(INDEX(FX_Rates!${fx_col}:${fx_col}, MATCH(D{curr_row}, FX_Rates!$A:$A, 0)), 1)"
+                        r_cell = ws.cell(row=curr_row, column=6, value=rate_formula)
+                        r_cell.number_format = "#,##0.00"
+                        r_cell.font = self.font_formula
+
+                    trans_cell = ws.cell(row=curr_row, column=7, value=f"=E{curr_row}*F{curr_row}")
                     trans_cell.number_format = "#,##0.00"
                     trans_cell.font = self.font_formula
 
@@ -369,12 +543,24 @@ class ExcelReportWriter:
         apply_company_header_banner(
             ws,
             title="Intercompany Matching & Elimination Ledger",
-            last_col_letter="H",
+            last_col_letter="K",
             company_name=self.company_name,
             logo_path=self.logo_path,
         )
 
-        headers = ["Voucher ID", "Entity", "Counterparty", "Account Code", "Entity Amount", "Counterparty Amount", "Variance", "Status"]
+        headers = [
+            "Voucher ID",
+            "Entity",
+            "Counterparty",
+            "Account Code",
+            "Entity Amount",
+            "Counterparty Amount",
+            "Variance",
+            "Status",
+            "Counterparty Account",
+            "Entity Elim Adj",
+            "Counterparty Elim Adj",
+        ]
         for col_idx, h in enumerate(headers, start=1):
             cell = ws.cell(row=3, column=col_idx, value=h)
             cell.font = self.font_header
@@ -385,20 +571,28 @@ class ExcelReportWriter:
         curr_row = 4
         pairs = elimination_result.pairs if elimination_result else []
         for pair in pairs:
+            cp_acc = getattr(pair, "counterparty_account_code", None) or pair.account_code
             ws.cell(row=curr_row, column=1, value=f"VOUCHER_{curr_row-3:03d}").alignment = Alignment(horizontal="center")
             ws.cell(row=curr_row, column=2, value=pair.entity_code).alignment = Alignment(horizontal="center")
             ws.cell(row=curr_row, column=3, value=pair.counterparty_code).alignment = Alignment(horizontal="center")
             ws.cell(row=curr_row, column=4, value=pair.account_code).alignment = Alignment(horizontal="center")
 
-            ent_cell = ws.cell(row=curr_row, column=5, value=f'=SUMIFS(Translated_TB!$G:$G, Translated_TB!$A:$A, "{pair.entity_code}", Translated_TB!$B:$B, "{pair.account_code}")')
+            ent_cell = ws.cell(
+                row=curr_row,
+                column=5,
+                value=f'=SUMIFS(Translated_TB!$G:$G, Translated_TB!$A:$A, B{curr_row}, Translated_TB!$B:$B, D{curr_row})',
+            )
             ent_cell.number_format = "#,##0.00"
             ent_cell.font = self.font_formula
 
-            cp_cell = ws.cell(row=curr_row, column=6, value=f'=SUMIFS(Translated_TB!$G:$G, Translated_TB!$A:$A, "{pair.counterparty_code}", Translated_TB!$B:$B, "{pair.account_code}")')
+            cp_cell = ws.cell(
+                row=curr_row,
+                column=6,
+                value=f'=SUMIFS(Translated_TB!$G:$G, Translated_TB!$A:$A, C{curr_row}, Translated_TB!$B:$B, I{curr_row})',
+            )
             cp_cell.number_format = "#,##0.00"
             cp_cell.font = self.font_formula
 
-            # Formula for variance: =E{curr} + F{curr}
             var_cell = ws.cell(row=curr_row, column=7, value=f"=E{curr_row}+F{curr_row}")
             var_cell.number_format = "#,##0.00"
             var_cell.font = self.font_formula
@@ -411,11 +605,244 @@ class ExcelReportWriter:
             elif stat.value == "EXCEPTION":
                 stat_cell.fill = self.fill_red
 
-            for c in range(1, 9):
+            ws.cell(row=curr_row, column=9, value=cp_acc).alignment = Alignment(horizontal="center")
+
+            # Live bilateral elimination adjustment formulas (zeroing reciprocal balances)
+            e_adj = ws.cell(
+                row=curr_row,
+                column=10,
+                value=f"=IF(E{curr_row}=0, 0, IF(E{curr_row}>0, -MIN(ABS(E{curr_row}), ABS(F{curr_row})), MIN(ABS(E{curr_row}), ABS(F{curr_row}))))",
+            )
+            e_adj.number_format = "#,##0.00"
+            e_adj.font = self.font_formula
+
+            cp_adj = ws.cell(
+                row=curr_row,
+                column=11,
+                value=f"=IF(F{curr_row}=0, 0, IF(F{curr_row}>0, -MIN(ABS(E{curr_row}), ABS(F{curr_row})), MIN(ABS(E{curr_row}), ABS(F{curr_row}))))",
+            )
+            cp_adj.number_format = "#,##0.00"
+            cp_adj.font = self.font_formula
+
+            for c in range(1, 12):
                 ws.cell(row=curr_row, column=c).border = self.thin_border
             curr_row += 1
 
         self._auto_fit_columns(ws)
+
+    def _write_goodwill_sheet(
+        self,
+        wb: openpyxl.Workbook,
+        goodwill_schedule: Any,
+        consolidated_tb: ConsolidatedTrialBalance,
+    ) -> bool:
+        """Writes Step 5 Goodwill & NCI Acquisition Accounting sheet with live formulas linking to Consolidated_TB."""
+        gw = goodwill_schedule.model_dump() if hasattr(goodwill_schedule, "model_dump") else (goodwill_schedule if isinstance(goodwill_schedule, dict) else {})
+        entities: List[str] = list(gw.get("entities") or consolidated_tb.entity_codes or [])
+        data_by_ent: Dict[str, Any] = gw.get("data_by_entity") or {}
+        if not entities or not data_by_ent:
+            return False
+
+        ws = wb.create_sheet(title="Goodwill_and_NCI")
+        ws.views.sheetView[0].showGridLines = True
+        total_cols = max(5, 1 + len(entities) + 1)
+        last_col_letter = get_column_letter(total_cols)
+
+        apply_company_header_banner(
+            ws,
+            title=f"Step 5: Goodwill & Acquisition Accounting Schedule (Ind AS 103) - {consolidated_tb.currency}",
+            last_col_letter=last_col_letter,
+            company_name=self.company_name,
+            logo_path=self.logo_path,
+        )
+
+        headers = ["Particulars"] + entities + ["Notes / Basis"]
+        for ci, h in enumerate(headers, start=1):
+            c = ws.cell(row=3, column=ci, value=h)
+            c.font = self.font_header
+            c.fill = self.fill_blue
+            c.alignment = Alignment(horizontal="center" if ci > 1 else "left", vertical="center")
+        ws.row_dimensions[3].height = 24
+
+        parent_code = gw.get("parent_entity_code") or consolidated_tb.parent_entity_code or entities[0]
+        adjs = list(gw.get("adjustments") or [])
+
+        # Row 4: Share Capital
+        sc_row = 4
+        ws.cell(row=sc_row, column=1, value="Share Capital (from Translated_TB)").font = self.font_bold
+        ws.cell(row=sc_row, column=len(entities) + 2, value="=ABS(SUMIFS(Translated_TB))")
+        for idx, ent in enumerate(entities):
+            col_i = 2 + idx
+            d = data_by_ent.get(ent) or {}
+            sc_code = d.get("share_capital_l0_code") or "E210101"
+            c = ws.cell(
+                row=sc_row,
+                column=col_i,
+                value=f'=ABS(SUMIFS(Translated_TB!$G:$G, Translated_TB!$A:$A, "{ent}", Translated_TB!$B:$B, "{sc_code}"))',
+            )
+            c.number_format = "#,##0.00"
+            c.font = self.font_formula
+
+        # Adjustment rows
+        curr_row = 5
+        adj_start = curr_row
+        for adj in adjs:
+            ws.cell(row=curr_row, column=1, value=escape_csv_formula_injection(str(adj.get("name") or "Fair Value Adjustment")))
+            ws.cell(row=curr_row, column=len(entities) + 2, value=escape_csv_formula_injection(str(adj.get("remarks") or "")))
+            by_e = adj.get("amounts_by_entity") or {}
+            for idx, ent in enumerate(entities):
+                c = ws.cell(row=curr_row, column=2 + idx, value=float(by_e.get(ent, 0.0) or 0.0))
+                c.number_format = "#,##0.00"
+            curr_row += 1
+        adj_end = curr_row - 1
+
+        # Retained Earnings at Acquisition
+        re_row = curr_row
+        ws.cell(row=re_row, column=1, value="Pre-Acquisition Retained Earnings & Additions").font = self.font_regular
+        for idx, ent in enumerate(entities):
+            d = data_by_ent.get(ent) or {}
+            c = ws.cell(row=re_row, column=2 + idx, value=float(d.get("retained_earnings_amount", 0.0) or 0.0))
+            c.number_format = "#,##0.00"
+        curr_row += 1
+
+        # Net Assets at Acquisition = SUM(sc_row:re_row)
+        net_row = curr_row
+        ws.cell(row=net_row, column=1, value="Net Assets at Acquisition Date").font = self.font_bold
+        for idx in range(len(entities)):
+            col_l = get_column_letter(2 + idx)
+            c = ws.cell(row=net_row, column=2 + idx, value=f"=SUM({col_l}{sc_row}:{col_l}{re_row})")
+            c.number_format = "#,##0.00"
+            c.font = self.font_bold
+            c.fill = self.fill_subtle
+        curr_row += 1
+
+        # Investment by Parent
+        inv_row = curr_row
+        ws.cell(row=inv_row, column=1, value="Investment by Parent Company").font = self.font_bold
+        for idx, ent in enumerate(entities):
+            d = data_by_ent.get(ent) or {}
+            is_p = bool(d.get("is_parent")) or ent == parent_code
+            inv_code = d.get("investment_account_code") or ""
+            inv_amt = float(d.get("investment_amount", 0.0) or 0.0)
+            c = ws.cell(row=inv_row, column=2 + idx)
+            if is_p:
+                c.value = 0.0
+            else:
+                # Link directly to parent's Translated_TB when TB balance matches investment_amount
+                tb_match_amt = 0.0
+                for row in consolidated_tb.rows:
+                    if row.account_code == inv_code:
+                        tb_match_amt = abs(float(row.entity_balances.get(parent_code, 0.0) or 0.0))
+                        break
+                if inv_code and abs(tb_match_amt - inv_amt) < 0.05 and inv_amt > 0:
+                    c.value = f'=ABS(SUMIFS(Translated_TB!$G:$G, Translated_TB!$A:$A, "{parent_code}", Translated_TB!$B:$B, "{inv_code}"))'
+                    c.font = self.font_formula
+                else:
+                    c.value = inv_amt
+                    c.font = self.font_regular
+            c.number_format = "#,##0.00"
+        curr_row += 1
+
+        # Goodwill & Capital Reserve
+        gw_row = curr_row
+        ws.cell(row=gw_row, column=1, value="Goodwill on Consolidation").font = self.font_bold
+        for idx, ent in enumerate(entities):
+            d = data_by_ent.get(ent) or {}
+            is_p = bool(d.get("is_parent")) or ent == parent_code
+            col_l = get_column_letter(2 + idx)
+            c = ws.cell(row=gw_row, column=2 + idx, value=0.0 if is_p else f"=MAX(0, {col_l}{inv_row}-{col_l}{net_row})")
+            c.number_format = "#,##0.00"
+            c.font = self.font_bold
+        curr_row += 1
+
+        cr_row = curr_row
+        ws.cell(row=cr_row, column=1, value="Capital Reserve (Bargain Purchase Gain)").font = self.font_bold
+        for idx, ent in enumerate(entities):
+            d = data_by_ent.get(ent) or {}
+            is_p = bool(d.get("is_parent")) or ent == parent_code
+            col_l = get_column_letter(2 + idx)
+            c = ws.cell(row=cr_row, column=2 + idx, value=0.0 if is_p else f"=MAX(0, {col_l}{net_row}-{col_l}{inv_row})")
+            c.number_format = "#,##0.00"
+            c.font = self.font_bold
+        curr_row += 1
+
+        # NCI % and NCI Equity
+        nci_pct_row = curr_row
+        ws.cell(row=nci_pct_row, column=1, value="Non-Controlling Interest (NCI) %").font = self.font_regular
+        for idx, ent in enumerate(entities):
+            c = ws.cell(
+                row=nci_pct_row,
+                column=2 + idx,
+                value=f'=IFERROR(INDEX(Entity_Structure!$E:$E, MATCH("{ent}", Entity_Structure!$A:$A, 0)), 0)',
+            )
+            c.number_format = "0.0%"
+            c.font = self.font_formula
+        curr_row += 1
+
+        nci_eq_row = curr_row
+        ws.cell(row=nci_eq_row, column=1, value="NCI Share of Net Assets").font = self.font_bold
+        for idx, ent in enumerate(entities):
+            d = data_by_ent.get(ent) or {}
+            is_p = bool(d.get("is_parent")) or ent == parent_code
+            col_l = get_column_letter(2 + idx)
+            c = ws.cell(row=nci_eq_row, column=2 + idx, value=0.0 if is_p else f"={col_l}{net_row}*{col_l}{nci_pct_row}")
+            c.number_format = "#,##0.00"
+            c.font = self.font_bold
+
+        for r in range(4, curr_row + 1):
+            for c_i in range(1, len(entities) + 3):
+                ws.cell(row=r, column=c_i).border = self.thin_border
+
+        # Ind AS 103 Acquisition Elimination Entries (referenced by Consolidated_TB Acq / GW Adj column)
+        curr_row += 2
+        ws.merge_cells(f"A{curr_row}:D{curr_row}")
+        hdr = ws.cell(row=curr_row, column=1, value="Ind AS 103 Consolidation Elimination Entries (Linked to Consolidated_TB)")
+        hdr.font = self.font_header
+        hdr.fill = self.fill_navy
+        curr_row += 1
+
+        for ci, h in enumerate(["Account Code", "Account Description", "Entity", "Adjustment Amount"], start=1):
+            c = ws.cell(row=curr_row, column=ci, value=h)
+            c.font = self.font_header
+            c.fill = self.fill_blue
+            c.alignment = Alignment(horizontal="center" if ci != 2 else "left")
+        curr_row += 1
+
+        adj_tbl_start = curr_row
+        for idx, ent in enumerate(entities):
+            d = data_by_ent.get(ent) or {}
+            is_p = bool(d.get("is_parent")) or ent == parent_code
+            if is_p:
+                continue
+            col_l = get_column_letter(2 + idx)
+            sc_code = d.get("share_capital_l0_code") or "E210101"
+            inv_code = d.get("investment_account_code") or "A110502"
+
+            entries_for_sub = [
+                (sc_code, f"Eliminate {ent} Share Capital", ent, f"={col_l}{sc_row}"),
+                (inv_code, f"Eliminate Parent Investment in {ent}", parent_code, f"=-{col_l}{inv_row}"),
+                ("A110301", f"Goodwill on Acquisition of {ent}", ent, f"={col_l}{gw_row}"),
+                ("E210103", f"Capital Reserve on Acquisition of {ent}", ent, f"=-{col_l}{cr_row}"),
+            ]
+            if float(d.get("retained_earnings_amount", 0.0) or 0.0) != 0.0:
+                re_code = d.get("retained_earnings_l0_code") or "E210102"
+                entries_for_sub.append((re_code, f"Eliminate {ent} Pre-Acq Retained Earnings", ent, f"={col_l}{re_row}"))
+
+            for acode, adesc, aent, aform in entries_for_sub:
+                ws.cell(row=curr_row, column=1, value=acode).alignment = Alignment(horizontal="center")
+                ws.cell(row=curr_row, column=2, value=adesc)
+                ws.cell(row=curr_row, column=3, value=aent).alignment = Alignment(horizontal="center")
+                vc = ws.cell(row=curr_row, column=4, value=aform)
+                vc.number_format = "#,##0.00"
+                vc.font = self.font_formula
+                for ci in range(1, 5):
+                    ws.cell(row=curr_row, column=ci).border = self.thin_border
+                curr_row += 1
+
+        adj_tbl_end = max(adj_tbl_start, curr_row - 1)
+        self._gw_adj_range = (adj_tbl_start, adj_tbl_end)
+        self._auto_fit_columns(ws)
+        return True
 
     def _resolve_column_layout(self, consolidated_tb: ConsolidatedTrialBalance):
         """Resolves entity and elimination column ordering:
@@ -439,15 +866,21 @@ class ExcelReportWriter:
             elim_display = list(consolidated_tb.entity_codes)
         return entity_display, elim_display
 
-    def _write_consolidated_tb_sheet(self, wb: openpyxl.Workbook, consolidated_tb: ConsolidatedTrialBalance) -> None:
+    def _write_consolidated_tb_sheet(
+        self,
+        wb: openpyxl.Workbook,
+        consolidated_tb: ConsolidatedTrialBalance,
+        has_goodwill_sheet: bool = False,
+    ) -> None:
         ws = wb.create_sheet(title="Consolidated_TB")
         ws.views.sheetView[0].showGridLines = True
 
         entity_display, elim_display = self._resolve_column_layout(consolidated_tb)
         n_ents = len(entity_display)
         n_elims = len(elim_display)
-        # Columns: Acc, Desc, [Entities...], [Eliminations...], Elim Total, Consolidation, Net Total
-        total_cols = 2 + n_ents + n_elims + 3
+        has_acq_col = has_goodwill_sheet and hasattr(self, "_gw_adj_range")
+        extra_cols = 4 if has_acq_col else 3
+        total_cols = 2 + n_ents + n_elims + extra_cols
         last_col_letter = get_column_letter(total_cols)
 
         apply_company_header_banner(
@@ -458,11 +891,12 @@ class ExcelReportWriter:
             logo_path=self.logo_path,
         )
 
-        # Exact headers mirroring Conso.xlsx: [Entity 1 ... Entity N, Parent, Entity 1 Elim ... Entity N Elim, Elim Total, Consolidation, Net Total]
-        headers = ["Account Code", "Account Description"] + \
-                  entity_display + \
-                  [f"{e} Elim" for e in elim_display] + \
-                  ["Elim Total", "Consolidation", "Net Total"]
+        headers = (
+            ["Account Code", "Account Description"]
+            + entity_display
+            + [f"{e} Elim" for e in elim_display]
+            + (["Elim Total", "Acq / GW Adj", "Consolidation", "Net Total"] if has_acq_col else ["Elim Total", "Consolidation", "Net Total"])
+        )
 
         for col_idx, h in enumerate(headers, start=1):
             cell = ws.cell(row=3, column=col_idx, value=h)
@@ -477,7 +911,8 @@ class ExcelReportWriter:
         elim_start_col = ent_end_col + 1
         elim_end_col = elim_start_col + n_elims - 1
         elim_tot_col = elim_end_col + 1
-        conso_col = elim_tot_col + 1
+        acq_col = (elim_tot_col + 1) if has_acq_col else None
+        conso_col = (acq_col + 1) if has_acq_col else (elim_tot_col + 1)
         net_col = conso_col + 1
 
         first_ent_letter = get_column_letter(ent_start_col)
@@ -485,14 +920,15 @@ class ExcelReportWriter:
         first_elim_letter = get_column_letter(elim_start_col)
         last_elim_letter = get_column_letter(elim_end_col)
         elim_tot_letter = get_column_letter(elim_tot_col)
+        acq_letter = get_column_letter(acq_col) if acq_col else None
         conso_letter = get_column_letter(conso_col)
-        net_letter = get_column_letter(net_col)
 
-        # Apply Collapsible Column Grouping for High Subsidiary Scaling
         if n_ents > 3:
             ws.column_dimensions.group(first_ent_letter, last_ent_letter, outline_level=1, hidden=False)
         if n_elims > 2:
             ws.column_dimensions.group(first_elim_letter, last_elim_letter, outline_level=1, hidden=False)
+
+        gw_r1, gw_r2 = getattr(self, "_gw_adj_range", (0, 0))
 
         for row in consolidated_tb.rows:
             ws.cell(row=curr_row, column=1, value=escape_csv_formula_injection(str(row.account_code or ""))).alignment = Alignment(horizontal="center")
@@ -505,10 +941,17 @@ class ExcelReportWriter:
                 cell.number_format = "#,##0.00"
                 cell.font = self.font_formula
 
-            # Individual Entity Elimination Columns: live SUMIFS into IC_Eliminations
+            # Individual Entity Elimination Columns: bilateral SUMIFS into IC_Eliminations Cols J & K
             for e_idx, ent in enumerate(elim_display):
                 col_i = elim_start_col + e_idx
-                cell = ws.cell(row=curr_row, column=col_i, value=f'=SUMIFS(IC_Eliminations!$G:$G, IC_Eliminations!$B:$B, "{ent}", IC_Eliminations!$D:$D, $A{curr_row})')
+                cell = ws.cell(
+                    row=curr_row,
+                    column=col_i,
+                    value=(
+                        f'=SUMIFS(IC_Eliminations!$J:$J, IC_Eliminations!$B:$B, "{ent}", IC_Eliminations!$D:$D, $A{curr_row})'
+                        f'+SUMIFS(IC_Eliminations!$K:$K, IC_Eliminations!$C:$C, "{ent}", IC_Eliminations!$I:$I, $A{curr_row})'
+                    ),
+                )
                 cell.number_format = "#,##0.00"
                 cell.font = self.font_formula
 
@@ -517,12 +960,23 @@ class ExcelReportWriter:
             tot_elim_cell.number_format = "#,##0.00"
             tot_elim_cell.font = self.font_formula
 
-            # Consolidation: =SUM(first_ent:last_ent) + Elim Total
-            conso_cell = ws.cell(row=curr_row, column=conso_col, value=f"=SUM({first_ent_letter}{curr_row}:{last_ent_letter}{curr_row})+{elim_tot_letter}{curr_row}")
+            # Acq / GW Adj: live SUMIFS into Goodwill_and_NCI entries
+            if has_acq_col and acq_col is not None:
+                acq_cell = ws.cell(
+                    row=curr_row,
+                    column=acq_col,
+                    value=f"=SUMIFS('Goodwill_and_NCI'!$D${gw_r1}:$D${gw_r2}, 'Goodwill_and_NCI'!$A${gw_r1}:$A${gw_r2}, $A{curr_row})",
+                )
+                acq_cell.number_format = "#,##0.00"
+                acq_cell.font = self.font_formula
+                conso_formula = f"=SUM({first_ent_letter}{curr_row}:{last_ent_letter}{curr_row})+{elim_tot_letter}{curr_row}+{acq_letter}{curr_row}"
+            else:
+                conso_formula = f"=SUM({first_ent_letter}{curr_row}:{last_ent_letter}{curr_row})+{elim_tot_letter}{curr_row}"
+
+            conso_cell = ws.cell(row=curr_row, column=conso_col, value=conso_formula)
             conso_cell.number_format = "#,##0.00"
             conso_cell.font = self.font_formula
 
-            # Net Total: =Consolidation
             net_cell = ws.cell(row=curr_row, column=net_col, value=f"={conso_letter}{curr_row}")
             net_cell.number_format = "#,##0.00"
             net_cell.font = self.font_formula
@@ -593,11 +1047,98 @@ class ExcelReportWriter:
             return f"{c_dollar}{col_l}{r_dollar}{max(1, row_num + row_delta)}"
         return re.sub(r"(\$?)([A-Za-z]{1,3})(\$?)(\d{1,5})", _repl, formula_str)
 
+    @staticmethod
+    def _sum_codes_formula(
+        col_letter: str,
+        codes: List[str],
+        negate: bool = False,
+        use_scale: bool = False,
+        use_abs: bool = False,
+    ) -> str:
+        """Builds a 100% Excel-compatible SUMIFS expression over exact Group COA account codes."""
+        clean_codes = [str(c).strip() for c in (codes or []) if str(c).strip()]
+        if not clean_codes:
+            return "=0.00"
+        if len(clean_codes) == 1:
+            core = f'SUMIFS(Consolidated_TB!{col_letter}:{col_letter}, Consolidated_TB!$A:$A, "{clean_codes[0]}")'
+        else:
+            # Chunk into <=25-arg SUM() groups for universal Excel compatibility
+            chunks = []
+            for idx in range(0, len(clean_codes), 25):
+                part = ", ".join(
+                    f'SUMIFS(Consolidated_TB!{col_letter}:{col_letter}, Consolidated_TB!$A:$A, "{c}")'
+                    for c in clean_codes[idx:idx + 25]
+                )
+                chunks.append(f"SUM({part})")
+            core = "+".join(chunks)
+            if len(chunks) > 1:
+                core = f"({core})"
+
+        if use_abs:
+            expr = f"ABS({core})"
+        elif negate:
+            expr = f"-({core})" if ("+" in core and not core.startswith("SUM(")) else f"-{core}"
+        else:
+            expr = core
+        if use_scale:
+            return f"={expr}/Entity_Structure!$G$4"
+        return f"={expr}"
+
+    def _build_auto_coa_note_specs(
+        self,
+        consolidated_tb: ConsolidatedTrialBalance,
+        existing_disclosures: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """Generates auto COA-backed Note specs for populated BS & P&L Notes lacking custom uploaded grids."""
+        if not self.coa or not self.coa.get_hierarchy_tree().get("has_hierarchy"):
+            return []
+        existing_tags = {
+            str(d.get("line_item_tag") or "").strip()
+            for d in (existing_disclosures or [])
+            if isinstance(d, dict) and d.get("rows")
+        }
+        from fs_conso.core.statement_builder import FinancialStatementBuilder
+
+        bs = FinancialStatementBuilder.build_balance_sheet(consolidated_tb, coa=self.coa, entity_hierarchy=self.hierarchy)
+        pl = FinancialStatementBuilder.build_profit_and_loss(consolidated_tb, coa=self.coa, entity_hierarchy=self.hierarchy)
+        nonzero_codes = {
+            (r.account_code or "").strip()
+            for r in (consolidated_tb.rows or [])
+            if any(abs(v) > 1e-6 for v in (r.entity_balances or {}).values())
+            or abs(getattr(r, "consolidated_total", 0.0) or 0.0) > 1e-6
+        }
+
+        specs: List[Dict[str, Any]] = []
+        seen_tags: set = set()
+        for stmt_type, stmt_data in (("BS", bs), ("PL", pl)):
+            for row in stmt_data.get("rows") or []:
+                if row.get("is_header") or row.get("is_total") or row.get("is_pat_link"):
+                    continue
+                tag = str(row.get("tag") or "").strip()
+                note_num = str(row.get("note") or "").strip()
+                l0_codes = list(row.get("l0_codes") or [])
+                if not tag or not note_num or tag in existing_tags or tag in seen_tags:
+                    continue
+                if not any(c in nonzero_codes for c in l0_codes):
+                    continue
+                seen_tags.add(tag)
+                specs.append({
+                    "line_item_tag": tag,
+                    "note_number": note_num,
+                    "line_item_title": row.get("title") or tag,
+                    "statement_type": stmt_type,
+                    "l0_codes": l0_codes,
+                    "negate_presentation": bool(row.get("negate_presentation", False)),
+                    "canonical_tag": row.get("canonical_tag") or tag,
+                })
+        return specs
+
     def _write_balance_sheet(
         self,
         wb: openpyxl.Workbook,
         consolidated_tb: ConsolidatedTrialBalance,
         note_sheet_map: Optional[Dict[str, str]] = None,
+        pl_pat_row: Optional[int] = None,
     ) -> Tuple[Dict[str, int], str]:
         ws = wb.create_sheet(title="Balance_Sheet")
         ws.views.sheetView[0].showGridLines = True
@@ -605,22 +1146,35 @@ class ExcelReportWriter:
         entity_display, elim_display = self._resolve_column_layout(consolidated_tb)
         n_ents = len(entity_display)
         n_elims = len(elim_display)
-        total_cols = 2 + n_ents + n_elims + 3
+        has_acq_col = "Consolidated_TB" in wb.sheetnames and hasattr(self, "_gw_adj_range") and any(
+            getattr(r, "adjustments", 0.0) != 0.0 for r in (consolidated_tb.rows or [])
+        ) or ("Goodwill_and_NCI" in wb.sheetnames and hasattr(self, "_gw_adj_range"))
+        if "Consolidated_TB" in wb.sheetnames:
+            ctb_ws = wb["Consolidated_TB"]
+            has_acq_col = any(
+                str(ctb_ws.cell(row=3, column=ci).value or "").strip() == "Acq / GW Adj"
+                for ci in range(1, ctb_ws.max_column + 1)
+            )
+        extra_cols = 4 if has_acq_col else 3
+        total_cols = 2 + n_ents + n_elims + extra_cols
         last_col_letter = get_column_letter(total_cols)
+        has_scale = "Entity_Structure" in wb.sheetnames
 
+        scale_suffix = f" ({consolidated_tb.currency} in {self.denomination_label})" if has_scale and self.denomination_label.lower() != "units" else f" ({consolidated_tb.currency})"
         apply_company_header_banner(
             ws,
-            title=f"CONSOLIDATED BALANCE SHEET (IND AS) - As at {consolidated_tb.period}",
+            title=f"CONSOLIDATED BALANCE SHEET (IND AS){scale_suffix} - As at {consolidated_tb.period}",
             last_col_letter=last_col_letter,
             company_name=self.company_name,
             logo_path=self.logo_path,
         )
 
-        # Exact headers mirroring Conso.xlsx: [Entity 1 ... Entity N, Parent, Entity 1 Elim ... Entity N Elim, Elim Total, Consolidation, Net Total]
-        headers = ["Balance Sheet", "Note"] + \
-                  entity_display + \
-                  [f"{e} Elim." for e in elim_display] + \
-                  ["Elim Total", "Consolidation", "Net Total"]
+        headers = (
+            ["Balance Sheet", "Note"]
+            + entity_display
+            + [f"{e} Elim." for e in elim_display]
+            + (["Elim Total", "Acq / GW Adj", "Consolidation", "Net Total"] if has_acq_col else ["Elim Total", "Consolidation", "Net Total"])
+        )
 
         for col_idx, h in enumerate(headers, start=1):
             cell = ws.cell(row=3, column=col_idx, value=h)
@@ -634,7 +1188,8 @@ class ExcelReportWriter:
         elim_start_col = ent_end_col + 1
         elim_end_col = elim_start_col + n_elims - 1
         elim_tot_col = elim_end_col + 1
-        conso_col = elim_tot_col + 1
+        acq_col = (elim_tot_col + 1) if has_acq_col else None
+        conso_col = (acq_col + 1) if has_acq_col else (elim_tot_col + 1)
         net_col = conso_col + 1
 
         first_ent_letter = get_column_letter(ent_start_col)
@@ -642,16 +1197,178 @@ class ExcelReportWriter:
         first_elim_letter = get_column_letter(elim_start_col)
         last_elim_letter = get_column_letter(elim_end_col)
         elim_tot_letter = get_column_letter(elim_tot_col)
+        acq_letter = get_column_letter(acq_col) if acq_col else None
         conso_letter = get_column_letter(conso_col)
         net_letter = get_column_letter(net_col)
 
-        # Apply Collapsible Column Grouping
         if n_ents > 3:
             ws.column_dimensions.group(first_ent_letter, last_ent_letter, outline_level=1, hidden=False)
         if n_elims > 2:
             ws.column_dimensions.group(first_elim_letter, last_elim_letter, outline_level=1, hidden=False)
 
-        # Standard IND AS Balance Sheet Sections:
+        note_map = note_sheet_map or {}
+        bs_row_map: Dict[str, int] = {}
+
+        # COA-Driven Balance Sheet when Company COA has L3->L2->L1 hierarchy
+        if self.coa and self.coa.get_hierarchy_tree().get("has_hierarchy"):
+            from fs_conso.core.statement_builder import FinancialStatementBuilder
+
+            bs_data = FinancialStatementBuilder.build_balance_sheet(
+                consolidated_tb, coa=self.coa, entity_hierarchy=self.hierarchy
+            )
+            bs_rows = bs_data.get("rows") or []
+
+            curr_row = 4
+            in_l2 = False
+            l2_detail_rows: List[int] = []
+            l3_component_rows: List[int] = []
+            eq_liab_l3_rows: List[int] = []
+
+            for r_meta in bs_rows:
+                title = str(r_meta.get("title") or "")
+                is_hdr = bool(r_meta.get("is_header", False))
+                is_tot = bool(r_meta.get("is_total", False))
+                tag = str(r_meta.get("tag") or "")
+                can_tag = str(r_meta.get("canonical_tag") or tag)
+                note_num = str(r_meta.get("note") or "")
+                is_l3_total = is_tot and (
+                    tag in ("TOTAL_ASSETS", "SUM_EQUITY", "TOTAL_LIAB")
+                    or tag.startswith("TOTAL_L3_")
+                )
+
+                if tag:
+                    bs_row_map[tag] = curr_row
+                if can_tag and can_tag not in bs_row_map:
+                    bs_row_map[can_tag] = curr_row
+
+                ws.cell(row=curr_row, column=1, value=title).font = self.font_bold if (is_hdr or is_tot) else self.font_regular
+                if is_hdr or is_tot:
+                    ws.cell(row=curr_row, column=1).fill = self.fill_subtle
+
+                if note_num:
+                    note_cell = ws.cell(row=curr_row, column=2, value=int(note_num) if note_num.isdigit() else note_num)
+                    note_cell.alignment = Alignment(horizontal="center", vertical="center")
+                    target_sheet = note_map.get(tag) or note_map.get(can_tag)
+                    if not target_sheet and can_tag == "GOODWILL":
+                        target_sheet = note_map.get("INTANGIBLE")
+                    if target_sheet:
+                        note_cell.hyperlink = f"#'{target_sheet}'!A1"
+                        note_cell.font = Font(name="Calibri", size=11, bold=True, color=self.kpmg_blue, underline="single")
+                    else:
+                        note_cell.font = self.font_regular
+
+                if is_hdr and not is_tot:
+                    if tag.startswith("H_L3_"):
+                        in_l2 = False
+                        l3_component_rows = []
+                        l2_detail_rows = []
+                    elif tag.startswith("H_L2_"):
+                        in_l2 = True
+                        l2_detail_rows = []
+                    curr_row += 1
+                    continue
+
+                is_detail = not is_hdr and not is_tot
+                if is_detail:
+                    if in_l2:
+                        l2_detail_rows.append(curr_row)
+                    else:
+                        l3_component_rows.append(curr_row)
+
+                # Populate entity, elim, and optional Acq/GW Adj columns
+                input_cols_end = (acq_col + 1) if acq_col else elim_tot_col
+                for col_idx in range(3, total_cols + 1):
+                    col_letter = get_column_letter(col_idx)
+                    cell = ws.cell(row=curr_row, column=col_idx)
+                    cell.number_format = "#,##0.00"
+                    cell.font = self.font_bold if is_tot else self.font_formula
+                    cell.border = self.double_bottom_border if tag in ("TOTAL_ASSETS", "TOTAL_EQUITY_LIAB") else self.thin_border
+                    if is_tot:
+                        cell.fill = self.fill_subtle
+
+                    if is_tot:
+                        if tag == "TOTAL_EQUITY_LIAB":
+                            refs = "+".join(f"{col_letter}{r}" for r in eq_liab_l3_rows)
+                            cell.value = f"={refs}" if refs else "=0.00"
+                        elif is_l3_total:
+                            refs = "+".join(f"{col_letter}{r}" for r in l3_component_rows)
+                            cell.value = f"={refs}" if refs else "=0.00"
+                        else:
+                            # L2 total (SUM_NCA, SUM_CA, SUM_NCL, SUM_CL, SUM_L2_*)
+                            if l2_detail_rows:
+                                cell.value = f"=SUM({col_letter}{l2_detail_rows[0]}:{col_letter}{l2_detail_rows[-1]})"
+                            else:
+                                cell.value = "=0.00"
+                    elif r_meta.get("is_pat_link"):
+                        cell.value = f"=Profit_and_Loss!{col_letter}{pl_pat_row}" if pl_pat_row else "=0.00"
+                    elif col_idx == elim_tot_col:
+                        cell.value = f"=SUM({first_elim_letter}{curr_row}:{last_elim_letter}{curr_row})"
+                    elif col_idx == conso_col:
+                        base_s = f"=SUM({first_ent_letter}{curr_row}:{last_ent_letter}{curr_row})+{elim_tot_letter}{curr_row}"
+                        cell.value = f"{base_s}+{acq_letter}{curr_row}" if has_acq_col else base_s
+                    elif col_idx == net_col:
+                        cell.value = f"={conso_letter}{curr_row}"
+                    elif col_idx < input_cols_end:
+                        l0_codes = list(r_meta.get("l0_codes") or [])
+                        negate = bool(r_meta.get("negate_presentation", False))
+                        cell.value = self._sum_codes_formula(col_letter, l0_codes, negate=negate, use_scale=has_scale)
+
+                if is_tot and tag != "TOTAL_EQUITY_LIAB":
+                    if is_l3_total:
+                        if tag != "TOTAL_ASSETS":
+                            eq_liab_l3_rows.append(curr_row)
+                        l3_component_rows = []
+                        l2_detail_rows = []
+                        in_l2 = False
+                    else:
+                        l3_component_rows.append(curr_row)
+                        l2_detail_rows = []
+                        in_l2 = False
+
+                curr_row += 1
+
+            # Balance Check row at bottom verifying Assets - Equity & Liabilities == 0.00
+            if "TOTAL_ASSETS" in bs_row_map and "TOTAL_EQUITY_LIAB" in bs_row_map:
+                ta_r = bs_row_map["TOTAL_ASSETS"]
+                tel_r = bs_row_map["TOTAL_EQUITY_LIAB"]
+                ws.cell(row=curr_row, column=1, value="Balance Check (Total Assets - Total Equity & Liabilities)").font = self.font_bold
+                ws.cell(row=curr_row, column=1).fill = self.fill_subtle
+                for col_idx in range(3, total_cols + 1):
+                    col_letter = get_column_letter(col_idx)
+                    c = ws.cell(row=curr_row, column=col_idx, value=f"={col_letter}{ta_r}-{col_letter}{tel_r}")
+                    c.number_format = "#,##0.00"
+                    c.font = self.font_bold
+                    c.fill = self.fill_subtle
+                    c.border = self.thin_border
+
+            self._auto_fit_columns(ws)
+            return bs_row_map, net_letter
+
+        # Legacy canonical fallback when COA has no L3/L2/L1 hierarchy (preserves unit test compatibility)
+        legacy_prefixes: Dict[str, List[str]] = {
+            "PPE": ["A1101", "1101", "1001", "1002", "PPE"],
+            "INTANGIBLE": ["A1103", "A1104", "1103", "1104", "1005", "1006", "INTANGIBLE"],
+            "ROU": ["A1102", "1102", "1003", "ROU"],
+            "GOODWILL": ["GOODWILL", "A1102"],
+            "INVESTMENTS": ["A1105", "1105", "INVEST"],
+            "OTHER_NCA": ["A1106", "A1107", "A1108", "A1109", "A1110", "1106", "OTHER_NCA"],
+            "INVENTORIES": ["A1201", "1201", "INV_"],
+            "RECEIVABLES": ["A1203", "1203", "TRD_REC"],
+            "CASH": ["A1204", "1204", "1205", "1206", "CASH", "11001"],
+            "OTHER_CA": ["A1205", "A1206", "A1207", "1207", "IC_REC"],
+            "EQUITY_CAPITAL": ["E2101", "A2101", "2101", "3101", "EQ_"],
+            "OTHER_EQUITY": ["E2102", "2102", "E2201", "A2102", "A2201", "2201", "3102", "3103", "RET_"],
+            "FCTR": ["FCTR", "O6201", "E2103", "A2103", "2103", "3104"],
+            "NCI": ["NCI", "E2201", "A2104", "2104", "3105"],
+            "NC_BORROWINGS": ["L3101", "A2202", "2202", "A3101", "3201"],
+            "NC_LEASE": ["L3102", "A2203", "2203", "A3102", "3102", "3202"],
+            "NC_PROVISIONS": ["L3103", "L3104", "L3105", "A2204", "2204", "A3103", "3103", "3204"],
+            "C_BORROWINGS": ["L3201", "3201", "A3201", "3301"],
+            "PAYABLES": ["L3203", "3203", "A3203", "3302", "3303", "PAY", "21001"],
+            "C_LEASE": ["L3202", "A3202", "3202", "3304"],
+            "C_OTHER_FL": ["L3204", "L3205", "L3206", "3204", "A3204", "3305", "IC_PAY"],
+        }
+
         sections = [
             ("I. ASSETS", True, None),
             ("1. Non-Current Assets", True, None),
@@ -692,8 +1409,6 @@ class ExcelReportWriter:
         ]
 
         curr_row = 4
-        note_map = note_sheet_map or {}
-        bs_row_map: Dict[str, int] = {}
         for title, is_header_or_tot, tag in sections:
             if tag:
                 bs_row_map[tag] = curr_row
@@ -701,7 +1416,6 @@ class ExcelReportWriter:
             if is_header_or_tot:
                 ws.cell(row=curr_row, column=1).fill = self.fill_subtle
 
-            # Populate Note reference column (Col 2) with optional internal hyperlink to Note sheet
             note_num = self.BS_NOTE_NUMBERS.get(tag or "", "")
             if note_num:
                 note_cell = ws.cell(row=curr_row, column=2, value=int(note_num) if note_num.isdigit() else note_num)
@@ -716,8 +1430,17 @@ class ExcelReportWriter:
                     note_cell.font = self.font_regular
 
             if tag:
-                # 1. Fill Entity and Elimination columns
-                for col_idx in range(3, elim_tot_col):
+                matched_codes = []
+                if not is_header_or_tot:
+                    pfxs = legacy_prefixes.get(tag, [])
+                    for crow in (consolidated_tb.rows or []):
+                        ccode = (crow.account_code or "").strip()
+                        cdesc = (crow.account_description or "").strip().lower()
+                        if any(ccode.startswith(p) or (len(p) > 3 and p.lower() in cdesc) for p in pfxs):
+                            matched_codes.append(ccode)
+
+                input_cols_end = (acq_col + 1) if acq_col else elim_tot_col
+                for col_idx in range(3, input_cols_end):
                     col_letter = get_column_letter(col_idx)
                     cell = ws.cell(row=curr_row, column=col_idx)
                     cell.number_format = "#,##0.00"
@@ -748,11 +1471,13 @@ class ExcelReportWriter:
                         cell.value = f"={col_letter}26+{col_letter}37"
                         cell.border = self.double_bottom_border
                     else:
-                        keyword = title.split()[0]
-                        cell.value = f'=ABS(SUMIFS(Consolidated_TB!{col_letter}:{col_letter}, Consolidated_TB!$B:$B, "*{keyword}*"))'
+                        if matched_codes:
+                            cell.value = self._sum_codes_formula(col_letter, matched_codes, use_scale=has_scale, use_abs=True)
+                        else:
+                            clean_kw = re.sub(r"[^A-Za-z0-9 ]+", "", title).strip().split()[0]
+                            cell.value = f'=ABS(SUMIFS(Consolidated_TB!{col_letter}:{col_letter}, Consolidated_TB!$B:$B, "*{clean_kw}*"))'
                         cell.border = self.thin_border
 
-                # 2. Elim Total column formula: =SUM(first_elim:last_elim)
                 cell_et = ws.cell(row=curr_row, column=elim_tot_col)
                 cell_et.number_format = "#,##0.00"
                 cell_et.font = self.font_bold if is_header_or_tot else self.font_formula
@@ -767,9 +1492,22 @@ class ExcelReportWriter:
                     elif tag == "TOTAL_EQUITY_LIAB": cell_et.value = f"={elim_tot_letter}26+{elim_tot_letter}37"
                 else:
                     cell_et.value = f"=SUM({first_elim_letter}{curr_row}:{last_elim_letter}{curr_row})"
-                cell_et.border = self.thin_border if not tag in ("TOTAL_ASSETS", "TOTAL_EQUITY_LIAB") else self.double_bottom_border
+                cell_et.border = self.thin_border if tag not in ("TOTAL_ASSETS", "TOTAL_EQUITY_LIAB") else self.double_bottom_border
 
-                # 3. Consolidation column formula: =SUM(first_ent:last_ent) + Elim Total
+                if has_acq_col and acq_col is not None and is_header_or_tot:
+                    cell_acq = ws.cell(row=curr_row, column=acq_col)
+                    cell_acq.number_format = "#,##0.00"
+                    cell_acq.font = self.font_bold
+                    if tag == "SUM_NCA": cell_acq.value = f"=SUM({acq_letter}6:{acq_letter}11)"
+                    elif tag == "SUM_CA": cell_acq.value = f"=SUM({acq_letter}14:{acq_letter}17)"
+                    elif tag == "TOTAL_ASSETS": cell_acq.value = f"={acq_letter}12+{acq_letter}18"
+                    elif tag == "SUM_EQUITY": cell_acq.value = f"=SUM({acq_letter}22:{acq_letter}25)"
+                    elif tag == "SUM_NCL": cell_acq.value = f"=SUM({acq_letter}27:{acq_letter}29)"
+                    elif tag == "SUM_CL": cell_acq.value = f"=SUM({acq_letter}32:{acq_letter}35)"
+                    elif tag == "TOTAL_LIAB": cell_acq.value = f"={acq_letter}30+{acq_letter}36"
+                    elif tag == "TOTAL_EQUITY_LIAB": cell_acq.value = f"={acq_letter}26+{acq_letter}37"
+                    cell_acq.border = self.thin_border if tag not in ("TOTAL_ASSETS", "TOTAL_EQUITY_LIAB") else self.double_bottom_border
+
                 cell_conso = ws.cell(row=curr_row, column=conso_col)
                 cell_conso.number_format = "#,##0.00"
                 cell_conso.font = self.font_bold if is_header_or_tot else self.font_formula
@@ -783,15 +1521,15 @@ class ExcelReportWriter:
                     elif tag == "TOTAL_LIAB": cell_conso.value = f"={conso_letter}30+{conso_letter}36"
                     elif tag == "TOTAL_EQUITY_LIAB": cell_conso.value = f"={conso_letter}26+{conso_letter}37"
                 else:
-                    cell_conso.value = f"=SUM({first_ent_letter}{curr_row}:{last_ent_letter}{curr_row})+{elim_tot_letter}{curr_row}"
-                cell_conso.border = self.thin_border if not tag in ("TOTAL_ASSETS", "TOTAL_EQUITY_LIAB") else self.double_bottom_border
+                    base_c = f"=SUM({first_ent_letter}{curr_row}:{last_ent_letter}{curr_row})+{elim_tot_letter}{curr_row}"
+                    cell_conso.value = f"{base_c}+{acq_letter}{curr_row}" if has_acq_col else base_c
+                cell_conso.border = self.thin_border if tag not in ("TOTAL_ASSETS", "TOTAL_EQUITY_LIAB") else self.double_bottom_border
 
-                # 4. Net Total column: =Consolidation
                 cell_net = ws.cell(row=curr_row, column=net_col)
                 cell_net.number_format = "#,##0.00"
                 cell_net.font = self.font_bold if is_header_or_tot else self.font_formula
                 cell_net.value = f"={conso_letter}{curr_row}"
-                cell_net.border = self.thin_border if not tag in ("TOTAL_ASSETS", "TOTAL_EQUITY_LIAB") else self.double_bottom_border
+                cell_net.border = self.thin_border if tag not in ("TOTAL_ASSETS", "TOTAL_EQUITY_LIAB") else self.double_bottom_border
 
             curr_row += 1
 
@@ -804,28 +1542,50 @@ class ExcelReportWriter:
         consolidated_tb: ConsolidatedTrialBalance,
         note_sheet_map: Optional[Dict[str, str]] = None,
     ) -> Tuple[Dict[str, int], str]:
+        pl_map, net_letter, _ = self._write_profit_and_loss_with_cols(
+            wb, consolidated_tb, note_sheet_map=note_sheet_map
+        )
+        return pl_map, net_letter
+
+    def _write_profit_and_loss_with_cols(
+        self,
+        wb: openpyxl.Workbook,
+        consolidated_tb: ConsolidatedTrialBalance,
+        note_sheet_map: Optional[Dict[str, str]] = None,
+    ) -> Tuple[Dict[str, int], str, List[str]]:
         ws = wb.create_sheet(title="Profit_and_Loss")
         ws.views.sheetView[0].showGridLines = True
 
         entity_display, elim_display = self._resolve_column_layout(consolidated_tb)
         n_ents = len(entity_display)
         n_elims = len(elim_display)
-        total_cols = 2 + n_ents + n_elims + 3
+        has_acq_col = False
+        if "Consolidated_TB" in wb.sheetnames:
+            ctb_ws = wb["Consolidated_TB"]
+            has_acq_col = any(
+                str(ctb_ws.cell(row=3, column=ci).value or "").strip() == "Acq / GW Adj"
+                for ci in range(1, ctb_ws.max_column + 1)
+            )
+        extra_cols = 4 if has_acq_col else 3
+        total_cols = 2 + n_ents + n_elims + extra_cols
         last_col_letter = get_column_letter(total_cols)
+        has_scale = "Entity_Structure" in wb.sheetnames
 
+        scale_suffix = f" ({consolidated_tb.currency} in {self.denomination_label})" if has_scale and self.denomination_label.lower() != "units" else f" ({consolidated_tb.currency})"
         apply_company_header_banner(
             ws,
-            title=f"CONSOLIDATED STATEMENT OF PROFIT AND LOSS (IND AS) - For Year Ended {consolidated_tb.period}",
+            title=f"CONSOLIDATED STATEMENT OF PROFIT AND LOSS (IND AS){scale_suffix} - For Year Ended {consolidated_tb.period}",
             last_col_letter=last_col_letter,
             company_name=self.company_name,
             logo_path=self.logo_path,
         )
 
-        # Exact headers mirroring Conso.xlsx: [Entity 1 ... Entity N, Parent, Entity 1 Elim ... Entity N Elim, Elim Total, Consolidation, Net Total]
-        headers = ["Statement of Profit and Loss", "Note"] + \
-                  entity_display + \
-                  [f"{e} Elim." for e in elim_display] + \
-                  ["Elim Total", "Consolidation", "Net Total"]
+        headers = (
+            ["Statement of Profit and Loss", "Note"]
+            + entity_display
+            + [f"{e} Elim." for e in elim_display]
+            + (["Elim Total", "Acq / GW Adj", "Consolidation", "Net Total"] if has_acq_col else ["Elim Total", "Consolidation", "Net Total"])
+        )
 
         for col_idx, h in enumerate(headers, start=1):
             cell = ws.cell(row=3, column=col_idx, value=h)
@@ -839,7 +1599,8 @@ class ExcelReportWriter:
         elim_start_col = ent_end_col + 1
         elim_end_col = elim_start_col + n_elims - 1
         elim_tot_col = elim_end_col + 1
-        conso_col = elim_tot_col + 1
+        acq_col = (elim_tot_col + 1) if has_acq_col else None
+        conso_col = (acq_col + 1) if has_acq_col else (elim_tot_col + 1)
         net_col = conso_col + 1
 
         first_ent_letter = get_column_letter(ent_start_col)
@@ -847,15 +1608,168 @@ class ExcelReportWriter:
         first_elim_letter = get_column_letter(elim_start_col)
         last_elim_letter = get_column_letter(elim_end_col)
         elim_tot_letter = get_column_letter(elim_tot_col)
+        acq_letter = get_column_letter(acq_col) if acq_col else None
         conso_letter = get_column_letter(conso_col)
         net_letter = get_column_letter(net_col)
 
-        # Apply Collapsible Column Grouping
         if n_ents > 3:
             ws.column_dimensions.group(first_ent_letter, last_ent_letter, outline_level=1, hidden=False)
         if n_elims > 2:
             ws.column_dimensions.group(first_elim_letter, last_elim_letter, outline_level=1, hidden=False)
 
+        note_map = note_sheet_map or {}
+        pl_row_map: Dict[str, int] = {}
+
+        if self.coa and self.coa.get_hierarchy_tree().get("has_hierarchy"):
+            from fs_conso.core.statement_builder import FinancialStatementBuilder
+
+            pl_data = FinancialStatementBuilder.build_profit_and_loss(
+                consolidated_tb, coa=self.coa, entity_hierarchy=self.hierarchy
+            )
+            pl_rows_meta = pl_data.get("rows") or []
+
+            curr_row = 4
+            inc_rows: List[int] = []
+            exp_rows: List[int] = []
+            tax_rows: List[int] = []
+            in_income_sec = True
+
+            for r_meta in pl_rows_meta:
+                title = str(r_meta.get("title") or "")
+                is_hdr = bool(r_meta.get("is_header", False))
+                is_tot = bool(r_meta.get("is_total", False))
+                tag = str(r_meta.get("tag") or "")
+                can_tag = str(r_meta.get("canonical_tag") or tag)
+                note_num = str(r_meta.get("note") or "")
+
+                if tag:
+                    pl_row_map[tag] = curr_row
+                if can_tag and can_tag not in pl_row_map:
+                    pl_row_map[can_tag] = curr_row
+                # Maintain legacy aliases for Cash Flow & SOCIE cross-sheet linking
+                alias_reverse = {
+                    "REV_OPS": "OPERATING_REV",
+                    "OTHER_INC": "OTHER_INCOME",
+                    "EMP_EXP": "EMPLOYEE_EXP",
+                    "FIN_EXP": "FINANCE_COSTS",
+                    "DEP_EXP": "DEPRECIATION",
+                    "OTH_EXP": "OTHER_EXPENSES",
+                    "TOTAL_EXP": "TOTAL_EXPENSES",
+                    "PBT": "PROFIT_BEFORE_TAX",
+                    "TAX_EXP": "TAX_EXPENSE",
+                    "PAT": "NET_PROFIT",
+                }
+                if can_tag in alias_reverse:
+                    pl_row_map.setdefault(alias_reverse[can_tag], curr_row)
+                if tag in alias_reverse:
+                    pl_row_map.setdefault(alias_reverse[tag], curr_row)
+
+                ws.cell(row=curr_row, column=1, value=title).font = self.font_bold if (is_hdr or is_tot) else self.font_regular
+                if is_hdr or is_tot:
+                    ws.cell(row=curr_row, column=1).fill = self.fill_subtle
+
+                if note_num:
+                    note_cell = ws.cell(row=curr_row, column=2, value=int(note_num) if note_num.isdigit() else note_num)
+                    note_cell.alignment = Alignment(horizontal="center", vertical="center")
+                    target_sheet = note_map.get(tag) or note_map.get(can_tag)
+                    if target_sheet:
+                        note_cell.hyperlink = f"#'{target_sheet}'!A1"
+                        note_cell.font = Font(name="Calibri", size=11, bold=True, color=self.kpmg_blue, underline="single")
+                    else:
+                        note_cell.font = self.font_regular
+
+                if is_hdr and not is_tot:
+                    if tag == "H_INC":
+                        in_income_sec = True
+                    elif tag == "H_EXP":
+                        in_income_sec = False
+                    curr_row += 1
+                    continue
+
+                if not is_hdr and not is_tot and tag not in ("PAT_NCI", "PAT_OWNERS"):
+                    if can_tag == "TAX_EXP" or "tax" in title.lower():
+                        tax_rows.append(curr_row)
+                    elif in_income_sec:
+                        inc_rows.append(curr_row)
+                    else:
+                        exp_rows.append(curr_row)
+
+                input_cols_end = (acq_col + 1) if acq_col else elim_tot_col
+                for col_idx in range(3, total_cols + 1):
+                    col_letter = get_column_letter(col_idx)
+                    cell = ws.cell(row=curr_row, column=col_idx)
+                    cell.number_format = "#,##0.00"
+                    cell.font = self.font_bold if is_tot else self.font_formula
+                    cell.border = self.double_bottom_border if tag == "PAT" else self.thin_border
+                    if is_tot:
+                        cell.fill = self.fill_subtle
+
+                    if tag == "TOTAL_INCOME":
+                        cell.value = f"=SUM({col_letter}{inc_rows[0]}:{col_letter}{inc_rows[-1]})" if inc_rows else "=0.00"
+                    elif tag == "TOTAL_EXP":
+                        cell.value = f"=SUM({col_letter}{exp_rows[0]}:{col_letter}{exp_rows[-1]})" if exp_rows else "=0.00"
+                    elif tag == "PBT":
+                        ti_r = pl_row_map.get("TOTAL_INCOME")
+                        te_r = pl_row_map.get("TOTAL_EXP")
+                        cell.value = f"={col_letter}{ti_r}-{col_letter}{te_r}" if (ti_r and te_r) else "=0.00"
+                    elif tag == "PAT":
+                        pbt_r = pl_row_map.get("PBT")
+                        if pbt_r and tax_rows:
+                            tx_sum = "+".join(f"{col_letter}{tr}" for tr in tax_rows)
+                            cell.value = f"={col_letter}{pbt_r}-({tx_sum})"
+                        elif pbt_r:
+                            cell.value = f"={col_letter}{pbt_r}"
+                        else:
+                            cell.value = "=0.00"
+                    elif tag == "PAT_NCI":
+                        pat_r = pl_row_map.get("PAT")
+                        if col_idx < elim_tot_col and pat_r:
+                            ent_idx = (col_idx - ent_start_col) if col_idx <= ent_end_col else (col_idx - elim_start_col)
+                            ent_code = entity_display[ent_idx]
+                            if has_scale:
+                                cell.value = f'={col_letter}{pat_r}*IFERROR(INDEX(Entity_Structure!$E:$E, MATCH("{ent_code}", Entity_Structure!$A:$A, 0)), 0)'
+                            else:
+                                cell.value = "=0.00"
+                        elif col_idx == elim_tot_col:
+                            cell.value = f"=SUM({first_elim_letter}{curr_row}:{last_elim_letter}{curr_row})"
+                        elif has_acq_col and col_idx == acq_col:
+                            cell.value = "=0.00"
+                        elif col_idx == conso_col:
+                            base_s = f"=SUM({first_ent_letter}{curr_row}:{last_ent_letter}{curr_row})+{elim_tot_letter}{curr_row}"
+                            cell.value = f"{base_s}+{acq_letter}{curr_row}" if has_acq_col else base_s
+                        elif col_idx == net_col:
+                            cell.value = f"={conso_letter}{curr_row}"
+                    elif tag == "PAT_OWNERS":
+                        pat_r = pl_row_map.get("PAT")
+                        nci_r = pl_row_map.get("PAT_NCI")
+                        cell.value = f"={col_letter}{pat_r}-{col_letter}{nci_r}" if (pat_r and nci_r) else "=0.00"
+                    elif col_idx == elim_tot_col:
+                        cell.value = f"=SUM({first_elim_letter}{curr_row}:{last_elim_letter}{curr_row})"
+                    elif col_idx == conso_col:
+                        base_s = f"=SUM({first_ent_letter}{curr_row}:{last_ent_letter}{curr_row})+{elim_tot_letter}{curr_row}"
+                        cell.value = f"{base_s}+{acq_letter}{curr_row}" if has_acq_col else base_s
+                    elif col_idx == net_col:
+                        cell.value = f"={conso_letter}{curr_row}"
+                    elif col_idx < input_cols_end:
+                        l0_codes = list(r_meta.get("l0_codes") or [])
+                        negate = bool(r_meta.get("negate_presentation", False))
+                        cell.value = self._sum_codes_formula(col_letter, l0_codes, negate=negate, use_scale=has_scale)
+
+                curr_row += 1
+
+            self._auto_fit_columns(ws)
+            return pl_row_map, net_letter, [get_column_letter(i) for i in range(3, total_cols + 1)]
+
+        # Legacy canonical fallback when COA has no L3/L2/L1 hierarchy
+        legacy_pl_prefixes: Dict[str, List[str]] = {
+            "OPERATING_REV": ["4101", "4102", "I4101", "I4102", "REV_"],
+            "OTHER_INCOME": ["4201", "4202", "I4201", "I4202", "OTH_INC"],
+            "EMPLOYEE_EXP": ["X5401", "5400", "5401", "5201", "EXP_EMP"],
+            "FINANCE_COSTS": ["X5601", "5600", "5601", "5301", "FIN_"],
+            "DEPRECIATION": ["X5501", "A11011", "5700", "5701", "X5701", "5401", "EXP_DEP"],
+            "OTHER_EXPENSES": ["5800", "5801", "X5801", "5501", "X5101", "X5102", "X5201", "EXP_"],
+            "TAX_EXPENSE": ["5950", "5951", "X5951", "5601", "TAX_"],
+        }
         pl_rows = [
             ("I. Revenue from operations", "OPERATING_REV", False),
             ("II. Other income", "OTHER_INCOME", False),
@@ -872,11 +1786,13 @@ class ExcelReportWriter:
         ]
 
         curr_row = 4
-        note_map = note_sheet_map or {}
-        pl_row_map: Dict[str, int] = {}
         for title, tag, is_tot in pl_rows:
             if tag:
                 pl_row_map[tag] = curr_row
+                if tag == "NET_PROFIT":
+                    pl_row_map["PAT"] = curr_row
+                elif tag == "PROFIT_BEFORE_TAX":
+                    pl_row_map["PBT"] = curr_row
             ws.cell(row=curr_row, column=1, value=title).font = self.font_bold if is_tot else self.font_regular
             if is_tot:
                 ws.cell(row=curr_row, column=1).fill = self.fill_subtle
@@ -893,8 +1809,17 @@ class ExcelReportWriter:
                     note_cell.font = self.font_regular
 
             if tag:
-                # 1. Fill Entity and Elimination columns
-                for col_idx in range(3, elim_tot_col):
+                matched_codes = []
+                if not is_tot:
+                    pfxs = legacy_pl_prefixes.get(tag, [])
+                    for crow in (consolidated_tb.rows or []):
+                        ccode = (crow.account_code or "").strip()
+                        cdesc = (crow.account_description or "").strip().lower()
+                        if any(ccode.startswith(p) or (len(p) > 3 and p.lower() in cdesc) for p in pfxs):
+                            matched_codes.append(ccode)
+
+                input_cols_end = (acq_col + 1) if acq_col else elim_tot_col
+                for col_idx in range(3, input_cols_end):
                     col_letter = get_column_letter(col_idx)
                     cell = ws.cell(row=curr_row, column=col_idx)
                     cell.number_format = "#,##0.00"
@@ -913,11 +1838,13 @@ class ExcelReportWriter:
                         cell.value = f"={col_letter}13-{col_letter}14"
                         cell.border = self.double_bottom_border
                     else:
-                        keyword = title.split()[0]
-                        cell.value = f'=ABS(SUMIFS(Consolidated_TB!{col_letter}:{col_letter}, Consolidated_TB!$B:$B, "*{keyword}*"))'
+                        if matched_codes:
+                            cell.value = self._sum_codes_formula(col_letter, matched_codes, use_scale=has_scale, use_abs=True)
+                        else:
+                            clean_kw = re.sub(r"^(?:[IVX]+|\d+)\.\s*", "", title).strip().split()[0]
+                            cell.value = f'=ABS(SUMIFS(Consolidated_TB!{col_letter}:{col_letter}, Consolidated_TB!$B:$B, "*{clean_kw}*"))'
                         cell.border = self.thin_border
 
-                # 2. Elim Total column formula: =SUM(first_elim:last_elim)
                 cell_et = ws.cell(row=curr_row, column=elim_tot_col)
                 cell_et.number_format = "#,##0.00"
                 cell_et.font = self.font_bold if is_tot else self.font_formula
@@ -930,7 +1857,6 @@ class ExcelReportWriter:
                     cell_et.value = f"=SUM({first_elim_letter}{curr_row}:{last_elim_letter}{curr_row})"
                 cell_et.border = self.thin_border if tag != "NET_PROFIT" else self.double_bottom_border
 
-                # 3. Consolidation column formula: =SUM(first_ent:last_ent) + Elim Total
                 cell_conso = ws.cell(row=curr_row, column=conso_col)
                 cell_conso.number_format = "#,##0.00"
                 cell_conso.font = self.font_bold if is_tot else self.font_formula
@@ -940,10 +1866,10 @@ class ExcelReportWriter:
                     elif tag == "PROFIT_BEFORE_TAX": cell_conso.value = f"={conso_letter}6-{conso_letter}12"
                     elif tag == "NET_PROFIT": cell_conso.value = f"={conso_letter}13-{conso_letter}14"
                 else:
-                    cell_conso.value = f"=SUM({first_ent_letter}{curr_row}:{last_ent_letter}{curr_row})+{elim_tot_letter}{curr_row}"
+                    base_c = f"=SUM({first_ent_letter}{curr_row}:{last_ent_letter}{curr_row})+{elim_tot_letter}{curr_row}"
+                    cell_conso.value = f"{base_c}+{acq_letter}{curr_row}" if has_acq_col else base_c
                 cell_conso.border = self.thin_border if tag != "NET_PROFIT" else self.double_bottom_border
 
-                # 4. Net Total column: =Consolidation
                 cell_net = ws.cell(row=curr_row, column=net_col)
                 cell_net.number_format = "#,##0.00"
                 cell_net.font = self.font_bold if is_tot else self.font_formula
@@ -953,7 +1879,7 @@ class ExcelReportWriter:
             curr_row += 1
 
         self._auto_fit_columns(ws)
-        return pl_row_map, net_letter
+        return pl_row_map, net_letter, [get_column_letter(i) for i in range(3, total_cols + 1)]
 
     def _write_cash_flow_statement(
         self,
@@ -976,10 +1902,12 @@ class ExcelReportWriter:
         amt_col_letter = "G" if has_period else "E"
         last_col_letter = "G" if has_period else "E"
         prior_period_lbl = str(cash_flow_statement.get("prior_run_period") or "Prior").strip()
+        has_scale = "Entity_Structure" in wb.sheetnames and abs(self.denomination_factor - 1.0) > 1e-9
+        scale_suffix = f" ({consolidated_tb.currency} in {self.denomination_label})" if has_scale and self.denomination_label.lower() != "units" else f" ({consolidated_tb.currency})"
 
         apply_company_header_banner(
             ws,
-            title=f"CONSOLIDATED CASH FLOW STATEMENT (IND AS 7) - For Year Ended {consolidated_tb.period}",
+            title=f"CONSOLIDATED CASH FLOW STATEMENT (IND AS 7){scale_suffix} - For Year Ended {consolidated_tb.period}",
             last_col_letter=last_col_letter,
             company_name=self.company_name,
             logo_path=self.logo_path,
@@ -1030,30 +1958,37 @@ class ExcelReportWriter:
                 sec = it.get("section", "CFO")
                 parents_by_sec.setdefault(sec, []).append(it)
 
+        def _scale_raw(num_val: Optional[float]) -> Any:
+            if num_val is None:
+                return None
+            if has_scale:
+                return f"={float(num_val)}/Entity_Structure!$G$4"
+            return float(num_val)
+
         def _build_leaf_excel_value(src_dict: Dict[str, Any], row_num: int) -> Tuple[str, str, Any, Any, Any, bool]:
             stype = str(src_dict.get("source_type") or "MANUAL").upper()
             p_mode = str(src_dict.get("period_comparison") or "CURRENT").upper()
             raw_prior = src_dict.get("prior_amount")
             raw_curr = src_dict.get("current_amount")
-            prior_cell_val = float(raw_prior) if raw_prior is not None else None
-            curr_cell_val: Any = float(raw_curr) if raw_curr is not None else None
+            prior_cell_val = _scale_raw(float(raw_prior)) if raw_prior is not None else None
+            curr_cell_val: Any = _scale_raw(float(raw_curr)) if raw_curr is not None else None
 
             if stype == "PRIOR_CLOSING_CASH":
                 val = float(src_dict.get("resolved_amount") or 0.0)
                 ref = f"Prior Baseline Closing Cash ({prior_period_lbl})"
                 if has_period:
-                    return ("Prior Closing Cash", ref, prior_cell_val if prior_cell_val is not None else val, None, f"=E{row_num}", True)
-                return ("Prior Closing Cash", ref, None, None, val, False)
+                    return ("Prior Closing Cash", ref, prior_cell_val if prior_cell_val is not None else _scale_raw(val), None, f"=E{row_num}", True)
+                return ("Prior Closing Cash", ref, None, None, _scale_raw(val), has_scale)
 
             if stype == "PERIOD_FORMULA":
                 pf = (src_dict.get("period_formula") or "").strip()
                 val = float(src_dict.get("resolved_amount") or 0.0)
-                return ("Period Formula", pf or "Cross-Period Formula", None, None, val, False)
+                return ("Period Formula", pf or "Cross-Period Formula", None, None, _scale_raw(val), has_scale)
 
             if stype == "BS":
                 tag = src_dict.get("statement_tag") or ""
                 r_num = bs_row_map.get(tag)
-                cur_expr: Any = f"=Balance_Sheet!{bs_net_col}{r_num}" if r_num else float(src_dict.get("resolved_amount") or 0.0)
+                cur_expr: Any = f"=Balance_Sheet!{bs_net_col}{r_num}" if r_num else _scale_raw(float(src_dict.get("resolved_amount") or 0.0))
                 if has_period and p_mode != "CURRENT":
                     mode_lbl = {"CURRENT_MINUS_PRIOR": "Cur - Prior", "PRIOR_MINUS_CURRENT": "Prior - Cur", "PRIOR_ONLY": "Prior Only"}.get(p_mode, p_mode)
                     ref = f"Balance_Sheet!{bs_net_col}{r_num} [{mode_lbl}]" if r_num else f"{tag} [{mode_lbl}]"
@@ -1067,14 +2002,14 @@ class ExcelReportWriter:
                     return ("Balance Sheet", ref, prior_cell_val, c_out, mov, True)
                 if r_num:
                     return ("Balance Sheet", f"Balance_Sheet!{bs_net_col}{r_num}", None, cur_expr if has_period else None, f"=F{row_num}" if has_period else cur_expr, True)
-                val = float(src_dict.get("resolved_amount") or 0.0)
-                return ("Balance Sheet", tag, None, val if has_period else None, f"=F{row_num}" if has_period else val, has_period)
+                val = _scale_raw(float(src_dict.get("resolved_amount") or 0.0))
+                return ("Balance Sheet", tag, None, val if has_period else None, f"=F{row_num}" if has_period else val, has_period or has_scale)
 
             if stype == "PL":
                 tag = src_dict.get("statement_tag") or ""
                 mapped_tag = pl_alias_map.get(tag, tag)
                 r_num = pl_row_map.get(mapped_tag)
-                cur_expr = f"=Profit_and_Loss!{pl_net_col}{r_num}" if r_num else float(src_dict.get("resolved_amount") or 0.0)
+                cur_expr = f"=Profit_and_Loss!{pl_net_col}{r_num}" if r_num else _scale_raw(float(src_dict.get("resolved_amount") or 0.0))
                 if has_period and p_mode != "CURRENT":
                     mode_lbl = {"CURRENT_MINUS_PRIOR": "Cur - Prior", "PRIOR_MINUS_CURRENT": "Prior - Cur", "PRIOR_ONLY": "Prior Only"}.get(p_mode, p_mode)
                     ref = f"Profit_and_Loss!{pl_net_col}{r_num} [{mode_lbl}]" if r_num else f"{tag} [{mode_lbl}]"
@@ -1088,8 +2023,8 @@ class ExcelReportWriter:
                     return ("Profit & Loss", ref, prior_cell_val, c_out, mov, True)
                 if r_num:
                     return ("Profit & Loss", f"Profit_and_Loss!{pl_net_col}{r_num}", None, cur_expr if has_period else None, f"=F{row_num}" if has_period else cur_expr, True)
-                val = float(src_dict.get("resolved_amount") or 0.0)
-                return ("Profit & Loss", tag, None, val if has_period else None, f"=F{row_num}" if has_period else val, has_period)
+                val = _scale_raw(float(src_dict.get("resolved_amount") or 0.0))
+                return ("Profit & Loss", tag, None, val if has_period else None, f"=F{row_num}" if has_period else val, has_period or has_scale)
 
             if stype == "SCHEDULE":
                 stag = src_dict.get("schedule_tag") or ""
@@ -1102,20 +2037,22 @@ class ExcelReportWriter:
                     src_factor = get_denomination_factor(src_dict.get("source_denomination"))
                     if abs(src_factor - 1.0) > 1e-6:
                         qualified = f"=({qualified[1:]})*{int(src_factor) if src_factor == int(src_factor) else src_factor}"
+                    if has_scale:
+                        qualified = f"=({qualified[1:]})/Entity_Structure!$G$4"
                     return ("Schedule", f"{stag} ({cf})", None, qualified if has_period else None, f"=F{row_num}" if has_period else qualified, True)
-                val = float(src_dict.get("resolved_amount") or 0.0)
-                return ("Schedule", f"{stag} {cf}".strip(), None, val if has_period else None, f"=F{row_num}" if has_period else val, has_period)
+                val = _scale_raw(float(src_dict.get("resolved_amount") or 0.0))
+                return ("Schedule", f"{stag} {cf}".strip(), None, val if has_period else None, f"=F{row_num}" if has_period else val, has_period or has_scale)
 
             if stype == "NON_TB":
                 sh = src_dict.get("non_tb_sheet") or ""
                 cf = src_dict.get("cell_formula") or ""
                 den = src_dict.get("source_denomination") or ""
                 ref_lbl = " | ".join(p for p in [sh, cf, den] if p)
-                val = float(src_dict.get("resolved_amount") or 0.0)
-                return ("Non-TB Excel", ref_lbl, None, val if has_period else None, f"=F{row_num}" if has_period else val, has_period)
+                val = _scale_raw(float(src_dict.get("resolved_amount") or 0.0))
+                return ("Non-TB Excel", ref_lbl, None, val if has_period else None, f"=F{row_num}" if has_period else val, has_period or has_scale)
 
-            val = float(src_dict.get("resolved_amount") or 0.0)
-            return ("Manual", "Direct Input", None, val if has_period else None, f"=F{row_num}" if has_period else val, has_period)
+            val = _scale_raw(float(src_dict.get("resolved_amount") or 0.0))
+            return ("Manual", "Direct Input", None, val if has_period else None, f"=F{row_num}" if has_period else val, has_period or has_scale)
 
         sections_meta = [
             ("CFO", "I. Cash Flow from Operating Activities (CFO)", "Net Cash Flow from Operating Activities (A)"),
@@ -1698,6 +2635,152 @@ class ExcelReportWriter:
             ws = wb.create_sheet(title=sheet_title)
             self._populate_note_worksheet(ws, disc, row_offset=2)
 
+    def _write_auto_coa_note_sheets(
+        self,
+        wb: openpyxl.Workbook,
+        auto_notes: List[Dict[str, Any]],
+        note_sheet_map: Dict[str, str],
+        consolidated_tb: ConsolidatedTrialBalance,
+        bs_row_map: Dict[str, int],
+        bs_net_col: str,
+        pl_row_map: Dict[str, int],
+        pl_net_col: str,
+    ) -> None:
+        """Writes formula-linked COA L0 breakdown tabs for populated BS/P&L Notes without custom grids."""
+        entity_display, elim_display = self._resolve_column_layout(consolidated_tb)
+        n_ents = len(entity_display)
+        n_elims = len(elim_display)
+        has_acq_col = False
+        if "Consolidated_TB" in wb.sheetnames:
+            ctb_ws = wb["Consolidated_TB"]
+            has_acq_col = any(
+                str(ctb_ws.cell(row=3, column=ci).value or "").strip() == "Acq / GW Adj"
+                for ci in range(1, ctb_ws.max_column + 1)
+            )
+        extra_cols = 4 if has_acq_col else 3
+        total_cols = 2 + n_ents + n_elims + extra_cols
+        last_col_letter = get_column_letter(total_cols)
+        has_scale = "Entity_Structure" in wb.sheetnames
+
+        ent_start_col = 3
+        ent_end_col = ent_start_col + n_ents - 1
+        elim_start_col = ent_end_col + 1
+        elim_end_col = elim_start_col + n_elims - 1
+        elim_tot_col = elim_end_col + 1
+        acq_col = (elim_tot_col + 1) if has_acq_col else None
+        conso_col = (acq_col + 1) if has_acq_col else (elim_tot_col + 1)
+        net_col = conso_col + 1
+
+        first_ent_letter = get_column_letter(ent_start_col)
+        last_ent_letter = get_column_letter(ent_end_col)
+        first_elim_letter = get_column_letter(elim_start_col)
+        last_elim_letter = get_column_letter(elim_end_col)
+        elim_tot_letter = get_column_letter(elim_tot_col)
+        acq_letter = get_column_letter(acq_col) if acq_col else None
+        conso_letter = get_column_letter(conso_col)
+        net_letter = get_column_letter(net_col)
+
+        ctb_desc_by_code = {
+            (r.account_code or "").strip(): (r.account_description or "").strip()
+            for r in (consolidated_tb.rows or [])
+        }
+        scale_suffix = f" ({consolidated_tb.currency} in {self.denomination_label})" if has_scale and self.denomination_label.lower() != "units" else f" ({consolidated_tb.currency})"
+
+        for spec in auto_notes:
+            tag = str(spec.get("line_item_tag") or "").strip()
+            sheet_title = note_sheet_map.get(tag)
+            if not sheet_title or sheet_title in wb.sheetnames:
+                continue
+            ws = wb.create_sheet(title=sheet_title)
+            ws.views.sheetView[0].showGridLines = True
+
+            note_num = str(spec.get("note_number") or "")
+            note_title = str(spec.get("line_item_title") or tag)
+            stmt_type = str(spec.get("statement_type") or "BS")
+            l0_codes = list(spec.get("l0_codes") or [])
+            negate = bool(spec.get("negate_presentation", False))
+
+            apply_company_header_banner(
+                ws,
+                title=f"Note {note_num}: {note_title}{scale_suffix}",
+                last_col_letter=last_col_letter,
+                company_name=self.company_name,
+                logo_path=self.logo_path,
+                horizontal_align="left",
+            )
+
+            stmt_sheet = "Balance_Sheet" if stmt_type == "BS" else "Profit_and_Loss"
+            stmt_row = (bs_row_map if stmt_type == "BS" else pl_row_map).get(tag)
+            stmt_net_col = bs_net_col if stmt_type == "BS" else pl_net_col
+            back_cell = ws.cell(row=2, column=1, value=f"← Back to {'Balance Sheet' if stmt_type == 'BS' else 'Profit & Loss'}")
+            back_cell.hyperlink = f"#'{stmt_sheet}'!A{stmt_row or 1}"
+            back_cell.font = Font(name="Calibri", size=10, bold=True, color=self.kpmg_blue, underline="single")
+
+            headers = (
+                ["Account Code", "Account Description"]
+                + entity_display
+                + [f"{e} Elim." for e in elim_display]
+                + (["Elim Total", "Acq / GW Adj", "Consolidation", "Net Total"] if has_acq_col else ["Elim Total", "Consolidation", "Net Total"])
+            )
+            for ci, h in enumerate(headers, start=1):
+                c = ws.cell(row=3, column=ci, value=h)
+                c.font = self.font_header
+                c.fill = self.fill_blue
+                c.alignment = Alignment(horizontal="center", vertical="center")
+            ws.row_dimensions[3].height = 22
+
+            curr_row = 4
+            input_cols_end = (acq_col + 1) if acq_col else elim_tot_col
+            for code in l0_codes:
+                coa_item = self.coa.get_item(code) if self.coa else None
+                desc = ctb_desc_by_code.get(code) or (coa_item.level_0_account or coa_item.account_name if coa_item else code)
+                ws.cell(row=curr_row, column=1, value=escape_csv_formula_injection(code)).alignment = Alignment(horizontal="center")
+                ws.cell(row=curr_row, column=2, value=escape_csv_formula_injection(desc))
+
+                for ci in range(3, total_cols + 1):
+                    col_l = get_column_letter(ci)
+                    cell = ws.cell(row=curr_row, column=ci)
+                    cell.number_format = "#,##0.00"
+                    cell.font = self.font_formula
+                    if ci == elim_tot_col:
+                        cell.value = f"=SUM({first_elim_letter}{curr_row}:{last_elim_letter}{curr_row})"
+                    elif ci == conso_col:
+                        base_s = f"=SUM({first_ent_letter}{curr_row}:{last_ent_letter}{curr_row})+{elim_tot_letter}{curr_row}"
+                        cell.value = f"{base_s}+{acq_letter}{curr_row}" if has_acq_col else base_s
+                    elif ci == net_col:
+                        cell.value = f"={conso_letter}{curr_row}"
+                    elif ci < input_cols_end:
+                        cell.value = self._sum_codes_formula(col_l, [code], negate=negate, use_scale=has_scale)
+
+                for ci in range(1, total_cols + 1):
+                    ws.cell(row=curr_row, column=ci).border = self.thin_border
+                curr_row += 1
+
+            tot_row = curr_row
+            ws.cell(row=tot_row, column=2, value=f"Total Note {note_num}").font = self.font_bold
+            for ci in range(3, total_cols + 1):
+                col_l = get_column_letter(ci)
+                tc = ws.cell(
+                    row=tot_row,
+                    column=ci,
+                    value=f"=SUM({col_l}4:{col_l}{tot_row-1})" if tot_row > 4 else "=0.00",
+                )
+                tc.number_format = "#,##0.00"
+                tc.font = self.font_bold
+            for ci in range(1, total_cols + 1):
+                ws.cell(row=tot_row, column=ci).fill = self.fill_subtle
+                ws.cell(row=tot_row, column=ci).border = self.double_bottom_border
+
+            if stmt_row:
+                chk_row = tot_row + 1
+                ws.cell(row=chk_row, column=2, value=f"Reconciliation Variance vs {stmt_sheet} (Row {stmt_row})").font = self.font_bold
+                vc = ws.cell(row=chk_row, column=net_col, value=f"={net_letter}{tot_row}-'{stmt_sheet}'!{stmt_net_col}{stmt_row}")
+                vc.number_format = "#,##0.00"
+                vc.font = self.font_bold
+                vc.border = self.thin_border
+
+            self._auto_fit_columns(ws)
+
     def write_single_note_workbook(self, output_path: Path, disclosure: Dict[str, Any]) -> Path:
         """Exports a single Note disclosure to a standalone .xlsx file preserving exact grid coordinates & formulas."""
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1709,6 +2792,7 @@ class ExcelReportWriter:
         self._populate_note_worksheet(ws, disclosure, row_offset=0)
         wb.save(output_path)
         wb.close()
+        hydrate_workbook_cached_values(output_path)
         return output_path
 
     def _auto_fit_columns(self, ws: openpyxl.worksheet.worksheet.Worksheet) -> None:

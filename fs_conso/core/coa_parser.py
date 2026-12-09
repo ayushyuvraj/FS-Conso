@@ -88,18 +88,51 @@ def _match_header_field(header_text: str) -> Optional[str]:
     return None
 
 
-def _parse_account_type(raw_val: Optional[str], fallback_text: str = "") -> AccountClassification:
-    combined = f"{raw_val or ''} {fallback_text}".strip().lower()
-    if any(k in combined for k in ("asset", "receivable", "cash", "bank", "inventory", "ppe", "goodwill")):
+def _parse_account_type(raw_val: Optional[str], fallback_text: str = "", code: str = "") -> AccountClassification:
+    raw = (raw_val or "").strip().lower()
+    if raw:
+        if any(k in raw for k in ("exp", "cost", "cogs")):
+            return AccountClassification.EXPENSE
+        if any(k in raw for k in ("inc", "rev", "sales", "turnover")):
+            return AccountClassification.INCOME
+        if any(k in raw for k in ("liab", "payable", "debt", "borrowing", "provision")):
+            return AccountClassification.LIABILITY
+        if any(k in raw for k in ("equity", "capital", "reserve", "retained", "nci", "oci", "comprehensive")):
+            return AccountClassification.EQUITY
+        if any(k in raw for k in ("asset", "receivable", "cash", "bank", "inventory", "ppe", "goodwill")):
+            return AccountClassification.ASSET
+
+    c_up = (code or "").strip().upper()
+    if c_up.startswith("I") and len(c_up) >= 4 and c_up[1:2].isdigit():
+        return AccountClassification.INCOME
+    if c_up.startswith("X") and len(c_up) >= 4 and c_up[1:2].isdigit():
+        return AccountClassification.EXPENSE
+    if c_up.startswith("O") and len(c_up) >= 4 and c_up[1:2].isdigit():
+        return AccountClassification.EQUITY
+    if c_up.startswith("E") and len(c_up) >= 4 and c_up[1:2].isdigit():
+        return AccountClassification.EQUITY
+    if c_up.startswith("L") and len(c_up) >= 4 and c_up[1:2].isdigit():
+        return AccountClassification.LIABILITY
+    if c_up.startswith("A") and len(c_up) >= 4 and c_up[1:2].isdigit():
         return AccountClassification.ASSET
+
+    combined = f"{raw} {fallback_text}".strip().lower()
+    if any(k in combined for k in ("other comprehensive", "oci", "fctr", "translation reserve", "equity", "share capital", "retained earnings")):
+        return AccountClassification.EQUITY
+    if any(k in combined for k in ("written back", "revenue", "other income", "sales", "turnover", "gain on")):
+        return AccountClassification.INCOME
+    if any(k in combined for k in ("income tax", "current tax", "deferred tax expense", "expense", "cost", "cogs", "depreciation", "amort", "salary", "wages", "rent", "interest on")):
+        return AccountClassification.EXPENSE
     if any(k in combined for k in ("liab", "payable", "debt", "borrowing", "provision")):
         return AccountClassification.LIABILITY
-    if any(k in combined for k in ("equity", "capital", "reserve", "retained", "nci")):
-        return AccountClassification.EQUITY
-    if any(k in combined for k in ("inc", "rev", "sales", "turnover", "gain")):
+    if any(k in combined for k in ("inc", "gain")):
         return AccountClassification.INCOME
-    if any(k in combined for k in ("exp", "cost", "cogs", "depreciation", "amort", "tax", "salary", "rent")):
+    if any(k in combined for k in ("tax",)):
         return AccountClassification.EXPENSE
+    if any(k in combined for k in ("capital", "reserve", "retained", "nci")):
+        return AccountClassification.EQUITY
+    if any(k in combined for k in ("asset", "receivable", "cash", "bank", "inventory", "ppe", "goodwill")):
+        return AccountClassification.ASSET
     return AccountClassification.ASSET
 
 
@@ -194,6 +227,9 @@ class COAParser:
             )
 
         coa = ChartOfAccounts()
+        ctx_l3: Optional[str] = None
+        ctx_l2: Optional[str] = None
+        ctx_l1: Optional[str] = None
         for row in rows[start_row:]:
             def _get(field: str) -> Optional[str]:
                 ci = col_map.get(field)
@@ -216,10 +252,20 @@ class COAParser:
             l2 = _get("level_2")
             l1 = _get("level_1")
             l0 = _get("level_0_account")
+            if l3:
+                ctx_l3 = l3
+                ctx_l2 = None
+                ctx_l1 = None
+            if l2:
+                ctx_l2 = l2
+                ctx_l1 = None
+            if l1:
+                ctx_l1 = l1
             name = _get("account_name") or l0 or l1 or l2 or l3 or code
 
             raw_type = _get("account_type")
-            acc_type = _parse_account_type(raw_type, fallback_text=" ".join(p for p in (l3, l2, l1, name) if p))
+            fallback_ctx = " ".join(p for p in (l3 or ctx_l3, l2 or ctx_l2, l1 or ctx_l1, name) if p)
+            acc_type = _parse_account_type(raw_type, fallback_text=fallback_ctx, code=code)
             rollup = _parse_rollup(_get("rollup_operator"))
 
             raw_stmt = (_get("fs_statement") or "").upper()
