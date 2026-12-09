@@ -6,6 +6,18 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-09 13:45] Live Chrome E2E Verification & SOCIE Focus/Escape Fix
+- **Branch**: `feature/profile-v2`
+- **Root Cause & Fix**:
+  - Live Chrome DevTools verification (`http://127.0.0.1:8000/`, run `c2_run_122_20250331`) caught focus dropping back to `BODY` on cell mouse-clicks inside SOCIE (`#socie-grid-host-PART_A` and `#socie-fullscreen-grid-host`) because `document` `mouseup` triggered `onSelectionChange()` -> `_renderActiveSocieViews()`, replacing the grid DOM node after `mousedown` focus, and pressing `Escape` did not close `#modal-socie-fullscreen`.
+  - **`fs_conso/web/static/js/excel_grid_engine.js`**: Added `evt.preventDefault()` on `handleCellMouseDown`, re-focused grid host after `onSelectionChange()` on `mouseup` when not editing or in formula mode, and added two-stage `Escape` handling (`Escape` collapses multi-cell range selection with `stopPropagation()` before letting `Escape` exit full-screen).
+  - **`fs_conso/web/static/js/socie.js`**: Added global `Escape` listener to close open popovers or `#modal-socie-fullscreen` when not editing/sub-modal active, preserved grid scroll offsets across `_paintSocieWorkspace` / `_paintSocieFullscreenModal` re-renders, and handled `Escape` in `handleSocieFormulaKeydown`.
+- **Re-Verification Results (All Passed Live in Chrome + CLI)**:
+  - **Console & Network**: `/static/js/excel_grid_engine.js?v=20261209`, `/static/js/app.js?v=20261209`, and `/static/js/socie.js?v=20261209` returned HTTP `200`; **0 application JS console errors**.
+  - **SOCIE Part A & Part B Ghost Icons + Popovers + Multi-File Append Modal**: Synced 4-button Ghost Icon Rail (`Ingestion & Templates`, `Checks`, `Export .xlsx`, `Full-Screen Pop-Out`), popover options, and `Replace` vs `Append / Stitch Continuation Page` multi-file modal verified live on both Part A and Part B.
+  - **Inline & Full-Screen Excel UX**: Verified single-click focus retention (`document.activeElement.id === "socie-grid-host-PART_A"` and `"socie-fullscreen-grid-host"`), immediate `ArrowRight` / `ArrowDown` / `Shift+ArrowDown` navigation, direct type-to-edit / `F2`, `=` point-and-click cell reference insertion, `Ctrl+B` / `Ctrl+Z`, two-stage `Escape` (range collapse -> close `#modal-socie-fullscreen`), Note 1 PPE Spreadsheet & Ingest modal (`#excel-grid-scroll`, `Σ AutoSum`, `=` insertion), and Step 7 tab switching without modifying saved run data.
+  - **Post-Fix Regression**: `node --check` passed on `excel_grid_engine.js`, `socie.js`, and `app.js`; `pytest tests/test_step7_equity_changes.py -q` -> **7 passed in 5.82s**.
+
 ### [2026-12-09 13:35] Milestone: SOCIE Ghost Icon Rail, Full-Screen Pop-Out, Multi-Page Append Ingestion & Shared ExcelGridEngine
 - **Branch**: `feature/profile-v2`
 - **Scope (Strictly Scoped — Zero Changes to Steps 1–6, BS/P&L/Cash Flow Calculations, Multi-Period, or Audit Ledger)**:

@@ -153,6 +153,27 @@ document.addEventListener("click", (e) => {
     }
 });
 
+document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (!socieWorkspace.fullscreenPartId) return;
+    const subModalOpen = ["modal-socie-ingest", "modal-socie-copy", "modal-socie-link", "modal-socie-checks"]
+        .some(id => {
+            const el = document.getElementById(id);
+            return el && !el.classList.contains("hidden");
+        });
+    if (subModalOpen || socieWorkspace.editingCell) return;
+    const tag = e.target && e.target.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    const openPopover = Array.from(document.querySelectorAll("[data-socie-ingest-popover='true']"))
+        .some(el => !el.classList.contains("hidden"));
+    if (openPopover) {
+        closeAllSociePopovers();
+        return;
+    }
+    e.preventDefault();
+    closeSocieFullscreen();
+});
+
 function toggleSocieIngestPopover(evt, partId, ctxKey) {
     if (evt) evt.stopPropagation();
     const popId = `socie-ingest-popover-${partId}-${ctxKey}`;
@@ -340,6 +361,12 @@ function _paintSocieWorkspace(containerEl) {
     if (!containerEl) containerEl = document.getElementById(socieWorkspace.containerId);
     if (!containerEl) return;
 
+    const prevScroll = {};
+    ["PART_A", "PART_B"].forEach(pid => {
+        const h = document.getElementById(`socie-grid-host-${pid}`);
+        if (h) prevScroll[pid] = { top: h.scrollTop, left: h.scrollLeft };
+    });
+
     const html = `
         <div class="space-y-4 w-full">
             ${_buildSocieHeaderBarsHtml()}
@@ -348,6 +375,14 @@ function _paintSocieWorkspace(containerEl) {
         </div>
     `;
     containerEl.innerHTML = html;
+
+    ["PART_A", "PART_B"].forEach(pid => {
+        const h = document.getElementById(`socie-grid-host-${pid}`);
+        if (h && prevScroll[pid]) {
+            h.scrollTop = prevScroll[pid].top;
+            h.scrollLeft = prevScroll[pid].left;
+        }
+    });
 }
 
 /**
@@ -651,6 +686,9 @@ function _paintSocieFullscreenModal() {
     const partId = socieWorkspace.fullscreenPartId;
     const card = document.getElementById("socie-fullscreen-card");
     if (!partId || !card) return;
+    const prevFsHost = document.getElementById("socie-fullscreen-grid-host");
+    const prevTop = prevFsHost ? prevFsHost.scrollTop : 0;
+    const prevLeft = prevFsHost ? prevFsHost.scrollLeft : 0;
     const part = _getSociePart(partId);
     const partBadge = partId === "PART_A" ? "Part A" : "Part B";
     const partTitle = partId === "PART_A" ? "Equity Share Capital" : "Other Equity";
@@ -687,6 +725,11 @@ function _paintSocieFullscreenModal() {
         </div>
         ${partChecks.length > 0 ? `<div class="max-h-[160px] overflow-y-auto flex-shrink-0">${_renderSocieChecksLedgerHtml(partId, partChecks, partResults)}</div>` : ""}
     `;
+    const nextFsHost = document.getElementById("socie-fullscreen-grid-host");
+    if (nextFsHost) {
+        nextFsHost.scrollTop = prevTop;
+        nextFsHost.scrollLeft = prevLeft;
+    }
 }
 
 function _renderSocieGridTableHtml(partId, rows, merges, partResults) {
@@ -930,6 +973,13 @@ function handleSocieFormulaKeydown(e, partId) {
         const sel = socieWorkspace.selectedCell[partId] || { r: 0, c: 0 };
         _setSocieCellValue(partId, sel.r, sel.c, e.target.value);
         saveSocieWorkspace(false);
+    } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof ExcelGridEngine !== "undefined") {
+            ExcelGridEngine.clearFormulaSession();
+            ExcelGridEngine.focusGridHost(_socieGridId(partId));
+        }
     }
 }
 

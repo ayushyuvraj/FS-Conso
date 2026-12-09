@@ -237,6 +237,10 @@
             ad.commitActiveEdit();
         }
 
+        // Prevent browser's post-mousedown default focus transfer (which drops focus to BODY
+        // when onRender() replaces table DOM nodes) and avoid accidental text selection during drag.
+        evt.preventDefault();
+
         const curSel = ad.getSelection() || { r: 0, c: 0 };
         if (evt.shiftKey) {
             ad.setSelection({ r: curSel.r, c: curSel.c, end: { r, c } });
@@ -273,6 +277,10 @@
             if (!wasFormula) {
                 const ad = adapters.get(gid);
                 if (ad && ad.onSelectionChange) ad.onSelectionChange();
+                const editing = ad && ad.getEditing ? ad.getEditing() : null;
+                if (!editing && !isInFormulaEditMode(gid)) {
+                    focusGridHost(gid);
+                }
             }
         }
     });
@@ -617,9 +625,13 @@
         }
 
         if (evt.key === "Escape") {
-            ad.setSelection({ r: cur.r, c: cur.c, end: { r: cur.r, c: cur.c } });
-            if (ad.onRender) ad.onRender();
-            focusGridHost(gridId);
+            const isMultiRange = rng.r1 !== rng.r2 || rng.c1 !== rng.c2;
+            if (isMultiRange) {
+                evt.stopPropagation();
+                ad.setSelection({ r: cur.r, c: cur.c, end: { r: cur.r, c: cur.c } });
+                if (ad.onRender) ad.onRender();
+                focusGridHost(gridId);
+            }
             return;
         }
 
@@ -687,6 +699,7 @@
             focusGridHost(gridId);
         } else if (evt.key === "Escape") {
             evt.preventDefault();
+            evt.stopPropagation();
             clearFormulaSession();
             ad.setEditing(null);
             if (ad.onRender) ad.onRender();
