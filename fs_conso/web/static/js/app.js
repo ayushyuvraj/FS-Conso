@@ -45,6 +45,11 @@ function resetRunClientCaches() {
     step7ShellSig = null;
     lastStatementTabIndex = 0;
     if (typeof closeStep7Popovers === 'function') closeStep7Popovers();
+    if (typeof customDisclosureState !== 'undefined') {
+        customDisclosureState.initialized = false;
+        customDisclosureState.activeNoteId = null;
+        customDisclosureState.notes = [];
+    }
     pendingHITLItems = [];
     if (typeof hitlPendingReviews !== 'undefined') hitlPendingReviews = [];
     if (typeof companyStmtFormatsState !== 'undefined') {
@@ -7504,9 +7509,9 @@ function toggleEntityCollapse() {
 // ============================================================================
 let statementsData = null;
 let cashFlowData = null;
-let currentStatementTab = 'BS'; // 'BS' | 'PL' | 'CFS' | 'SOCIE'
+let currentStatementTab = 'BS'; // 'BS' | 'PL' | 'CFS' | 'SOCIE' | 'DISCLOSURES'
 let step7NotesStatusMap = {};
-const STATEMENT_TAB_INDEX = { BS: 0, PL: 1, CFS: 2, SOCIE: 3 };
+const STATEMENT_TAB_INDEX = { BS: 0, PL: 1, CFS: 2, SOCIE: 3, DISCLOSURES: 4 };
 let step7ShellSig = null;
 let lastStatementTabIndex = 0;
 let _auditSealMetaRegistry = {};
@@ -7541,6 +7546,9 @@ function closeAuditSealPopover() {
 function closeStep7Popovers() {
     closeCfsCompanyFormatPopover();
     closeAuditSealPopover();
+    if (typeof closeDisclosuresDropdown === 'function') closeDisclosuresDropdown();
+    if (typeof closeSlashPalette === 'function') closeSlashPalette();
+    if (typeof closeTokenChipInspector === 'function') closeTokenChipInspector();
 }
 
 function toggleAuditSealPopover(e, metaKey) {
@@ -7783,6 +7791,7 @@ async function renderStep7(el, renderOpts = {}) {
     const isPL = currentStatementTab === 'PL';
     const isCFS = currentStatementTab === 'CFS';
     const isSOCIE = currentStatementTab === 'SOCIE';
+    const isDISCLOSURES = currentStatementTab === 'DISCLOSURES';
     const isFinalized = isRunFinalized();
     const isAuditLocked = isRunAuditLocked();
     const isPreview = Boolean(statementsData.is_format_preview);
@@ -7907,6 +7916,15 @@ async function renderStep7(el, renderOpts = {}) {
                         <button type="button" data-stmt-tab="SOCIE" onclick="switchStatementTab('SOCIE')" class="px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile">
                             Statement of Changes in Equity
                         </button>
+                        <div id="step7-disclosures-tab-wrap" class="relative inline-flex items-center shrink-0">
+                            <button type="button" data-stmt-tab="DISCLOSURES" onclick="toggleDisclosuresDropdown(event)" class="px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile inline-flex items-center space-x-1.5 whitespace-nowrap">
+                                <span id="disc-tab-btn-label">Disclosures</span>
+                                <svg class="w-3.5 h-3.5 opacity-80 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
+                                </svg>
+                            </button>
+                            <div id="step7-disclosures-dropdown" class="hidden absolute left-0 top-full mt-1.5 w-80 popover-menu-spring z-[75] overflow-hidden"></div>
+                        </div>
                     </div>
                     <div class="flex items-center space-x-1.5 shrink-0">
                         <div id="step7-contextual-slot" class="flex items-center space-x-1.5" data-ctx-mode="NONE"></div>
@@ -7930,8 +7948,10 @@ async function renderStep7(el, renderOpts = {}) {
     const tabBar = shell.querySelector("#step7-tab-bar");
     if (tabBar) {
         tabBar.querySelectorAll("[data-stmt-tab]").forEach(btn => {
-            const active = btn.getAttribute("data-stmt-tab") === currentStatementTab;
-            btn.className = `px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile ${active ? 'bg-kpmg-blue text-white shadow-xs' : 'bg-white hover:bg-gray-100 text-kpmg-navy border border-kpmg-border'}`;
+            const tabKey = btn.getAttribute("data-stmt-tab");
+            const active = tabKey === currentStatementTab;
+            const layoutCls = tabKey === "DISCLOSURES" ? "inline-flex items-center space-x-1.5 whitespace-nowrap" : "whitespace-nowrap";
+            btn.className = `px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile ${layoutCls} ${active ? 'bg-kpmg-blue text-white shadow-xs' : 'bg-white hover:bg-gray-100 text-kpmg-navy border border-kpmg-border'}`;
         });
     }
 
@@ -7988,6 +8008,32 @@ async function renderStep7(el, renderOpts = {}) {
             }
         }
         return;
+    }
+
+    if (isDISCLOSURES) {
+        if (ctxSlot && ctxSlot.dataset.ctxMode !== "DISCLOSURES_TOOLS") {
+            ctxSlot.innerHTML = typeof _buildDisclosuresToolbarSlotHtml === "function" ? _buildDisclosuresToolbarSlotHtml() : "";
+            ctxSlot.dataset.ctxMode = "DISCLOSURES_TOOLS";
+        }
+        if (ctxDivider) ctxDivider.classList.remove("hidden");
+        if (bodyEl) {
+            bodyEl.innerHTML = `
+                <div id="step7-disclosures-container" class="w-full">
+                    <div class="p-10 text-center text-xs text-slate-500 bg-white border border-kpmg-border rounded-lg">Loading Disclosures workspace...</div>
+                </div>
+            `;
+            if (typeof renderStep7CustomDisclosures === "function") {
+                await renderStep7CustomDisclosures(document.getElementById("step7-disclosures-container"));
+            }
+        }
+        return;
+    }
+
+    // Keep Disclosures tab count badge fresh in background when viewing other tabs
+    if (typeof refreshCustomDisclosures === "function" && typeof customDisclosureState !== "undefined" && !customDisclosureState.initialized) {
+        refreshCustomDisclosures().then(() => {
+            if (typeof _updateDisclosuresTabLabel === "function") _updateDisclosuresTabLabel();
+        });
     }
 
     if (isPreview) {

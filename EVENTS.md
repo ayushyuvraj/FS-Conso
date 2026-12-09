@@ -6,6 +6,28 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-09 18:15] Step 7 Fifth Section: Custom Narrative & Dynamic-Linked Disclosures (`Disclosures`)
+- **Branch**: `feature/profile-v2`
+- **Scope**: Purely additive 5th Step 7 section (`Disclosures`) alongside `Consolidated Balance Sheet`, `Statement of Profit and Loss`, `Cash Flow Statement`, and `Statement of Changes in Equity`, leaving all existing Step 7 tabs, tabular Note Schedules (`Note 1..N`), and Excel sheets completely intact.
+- **Changes**:
+  - **Models & State (`fs_conso/models/custom_disclosure.py`, `fs_conso/agent/state.py`)**: Added `CustomDisclosureNote`, `DisclosureBlock` (`paragraph`, `heading`, `bullet`, `numbered`, `table`), `DisclosureTableCell`, `InlineSegment`, `DisclosureTokenSpec`, `DisclosureTokenOperand`, and `ConsolidationState.custom_disclosures`.
+  - **Manager & Dynamic Resolution Engine (`fs_conso/core/custom_disclosure_manager.py`, `fs_conso/core/custom_disclosure_engine.py`)**:
+    - Per-company template persistence at `inputs/workspaces/<company_id>/custom_disclosures.json` with path-traversal guards, reordering, and cross-company cloning (`copy_note`).
+    - Notion-style `/` token catalog and dynamic resolver for `/date`, `/currency`, `/company`, `/code`, `/denomination`, `/run`, `/subsidiaries`, `/entity` (name, currency, ownership %, NCI %), statement line items (`/bs`, `/pl`, `/cfs`, `/socie`, `/note` with optional entity scope), and multi-item `/sum` arithmetic expressions. Supports Format Preview mode and automatic Run Denomination scaling.
+  - **API & Pipeline Hooks (`fs_conso/web/app.py`, `fs_conso/agent/nodes.py`)**:
+    - Added `/api/step7/custom-disclosures` (`GET`, `POST`, `DELETE /{note_id}`, `POST /reorder`, `GET /catalog`, `POST /copy`), auto-hydration across new runs, snapshot freezing on Finalize / Audit-Lock (`403` guard on edits), and automatic resolution during Step 7 `excel_builder_node`.
+  - **Excel Export & Hydration (`fs_conso/excel/report_writer.py`, `fs_conso/excel/formula_hydrator.py`)**:
+    - Appended Reporting Date (`G6`), Company Name (`G7`), and Run Name (`G8`) to `Entity_Structure` (preserving `F3:G5` untouched).
+    - Added `_write_custom_disclosure_sheets` emitting dedicated `Disc_<num>_<title>` worksheet tabs per note with live formulas (`Entity_Structure!$G$5/$G$6/$G$7`, `Balance_Sheet!`, `Profit_and_Loss!`, `Cash_Flow_Statement!`, `Changes_in_Equity!`, `TEXT(...)` + `&` string concatenation, and pure numeric formulas for single-token table cells).
+    - Extended `_WorkbookFormulaEvaluator` in `formula_hydrator.py` to evaluate `TEXT(val, fmt)` and `&` string concatenation for cached OOXML `<v>` values.
+  - **Frontend UI (`fs_conso/web/static/js/custom_disclosures.js`, `app.js`, `index.html`, `style.css`)**:
+    - Added 5th `Disclosures ▾` dropdown tab matching existing tab button styles (`30px` inline-flex alignment), with `+ Create new note` pinned first, company note list with reorder/delete, Notion-style Header + Block + Summary Table editor, `/` slash command palette (keyboard + mouse drilldown + `/sum` builder), token chip inspector, and cross-company copy modal.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/custom_disclosures.js` & `app.js`: Passed (exit code `0`).
+  - `pytest tests/test_step7_custom_disclosures.py -v`: **4 passed** (CRUD/cloning, token + `/sum` resolution, Excel `Disc_*` formula + cached hydration, API auto-hydration + finalize freeze).
+  - `pytest tests/test_step7_note_disclosures.py tests/test_step7_cash_flow.py tests/test_step7_equity_changes.py tests/test_formula_integrity.py tests/test_parser_and_security.py -q`: **29 passed**, 0 failed.
+  - Live Chrome E2E verification (`http://127.0.0.1:8000`, `c2_run_122_20250331`): Verified pixel-aligned 5th `Disclosures` tab (`y: 152, height: 30px`), `+ Create new note`, `/date` & `/currency` chips, `/bs` drilldown via click & `Enter`, `/sum` multi-item builder, `+ Summary Table` cell `/` trigger, 0 app JS console errors, and clean test note deletion.
+
 ### [2026-12-09 17:22] SOCIE Toolbar Simplification: Auto-Save Formula Bar & Ghost Popover Consolidation
 - **Branch**: `feature/profile-v2`
 - **Changes**:

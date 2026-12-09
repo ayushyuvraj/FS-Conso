@@ -919,6 +919,7 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
         logo_path=_logo_path,
         denomination=getattr(state, "denomination", "units") or "units",
         denomination_factor=getattr(state, "denomination_factor", 1.0) or 1.0,
+        as_on_date=state.period,
     )
 
     # Merge Company Profile reusable Note templates with run-level filled Note data
@@ -970,6 +971,46 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
             cf_for_export = computed_cf.model_dump(mode="json")
             state.cash_flow_statement = cf_for_export
 
+    # Resolve Company Profile custom Narrative & Dynamic-Linked Disclosures
+    custom_disclosures_for_export = list(getattr(state, "custom_disclosures", None) or [])
+    if not getattr(state, "is_finalized", False) and not getattr(state, "is_audit_locked", False):
+        from fs_conso.core.custom_disclosure_manager import custom_disclosure_manager
+        from fs_conso.core.custom_disclosure_engine import resolve_custom_disclosures
+        from fs_conso.core.statement_builder import FinancialStatementBuilder as _FSB
+        from fs_conso.core.note_ingestor import evaluate_grid_formulas as _eval_ng
+        from fs_conso.models.cash_flow import CashFlowStatementState as _CFState
+        from fs_conso.models.disclosure import DisclosureCell as _DCell
+        from fs_conso.models.equity_changes import EquityChangesState as _SOCIEState
+
+        _cust_tpls = custom_disclosure_manager.list_notes(state.company_id)
+        if _cust_tpls:
+            _bs_d = _FSB.build_balance_sheet(state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy)
+            _pl_d = _FSB.build_profit_and_loss(state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy)
+            _note_g = {}
+            for d_item in merged_disclosures:
+                _tag = d_item.get("line_item_tag")
+                if _tag and d_item.get("rows"):
+                    _parsed_r = [[_DCell(**c) if isinstance(c, dict) else c for c in r] for r in d_item["rows"]]
+                    _note_g[_tag] = _eval_ng(_parsed_r)
+            _cf_obj = _CFState(**cf_for_export) if cf_for_export else None
+            _socie_raw = getattr(state, "equity_changes_statement", None) or {}
+            _socie_obj = _SOCIEState(**_socie_raw) if _socie_raw else None
+            _resolved_cust = resolve_custom_disclosures(
+                notes=_cust_tpls,
+                company_profile=_prof,
+                period=state.period,
+                run_name=state.period,
+                denomination=getattr(state, "denomination", "units") or "units",
+                bs_data=_bs_d,
+                pl_data=_pl_d,
+                cf_state=_cf_obj,
+                socie_state=_socie_obj,
+                note_grids=_note_g,
+                is_preview=False,
+            )
+            custom_disclosures_for_export = [n.model_dump(mode="json") for n in _resolved_cust]
+            state.custom_disclosures = custom_disclosures_for_export
+
     out_file = config.outputs_dir / "Consolidated_Financial_Statements.xlsx"
     writer.write_workbook(
         output_path=out_file,
@@ -979,6 +1020,7 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
         consolidated_tb=state.consolidated_tb,
         audit_log=state.audit_trail,
         note_disclosures=merged_disclosures,
+        custom_disclosures=custom_disclosures_for_export,
         cash_flow_statement=cf_for_export,
         non_tb_workbooks=getattr(state, "non_tb_workbooks", None),
         equity_changes_statement=getattr(state, "equity_changes_statement", None),

@@ -437,6 +437,23 @@ class _WorkbookFormulaEvaluator:
                 return self.get_cell(sh, r1, c1 + row_idx - 1)
             return self.get_cell(sh, r1 + row_idx - 1, c1 + col_idx - 1)
 
+        if fn == "TEXT":
+            if len(args_raw) < 2:
+                return ""
+            val = self.evaluate_expr(args_raw[0], current_sheet)
+            fmt = str(self.evaluate_expr(args_raw[1], current_sheet) or "")
+            fv = _to_float(val)
+            if fv is None:
+                return "" if val is None else str(val)
+            if "%" in fmt:
+                m_dec = re.search(r"\.(0+)", fmt)
+                decs = len(m_dec.group(1)) if m_dec else 0
+                return f"{fv * 100:,.{decs}f}%"
+            m_dec = re.search(r"\.(0+)", fmt)
+            decs = len(m_dec.group(1)) if m_dec else 0
+            use_comma = "," in fmt
+            return f"{fv:,.{decs}f}" if use_comma else f"{fv:.{decs}f}"
+
         return 0.0
 
     def _eval_condition(self, expr: str, current_sheet: str) -> bool:
@@ -537,7 +554,8 @@ class _WorkbookFormulaEvaluator:
                         args_raw = self._split_args(inner)
                         res = self._eval_function(fn_name, args_raw, current_sheet)
                         if isinstance(res, str):
-                            rebuilt.append(f'"{res}"')
+                            escaped_res = res.replace('"', '""')
+                            rebuilt.append(f'"{escaped_res}"')
                         elif isinstance(res, bool):
                             rebuilt.append("1" if res else "0")
                         elif res is None:
@@ -586,13 +604,69 @@ class _WorkbookFormulaEvaluator:
             return f'"{str(val)}"'
 
         resolved_expr = token_re.sub(_repl_token, expr_no_funcs).strip()
-        if len(resolved_expr) >= 2 and resolved_expr[0] == '"' and resolved_expr[-1] == '"' and '"' not in resolved_expr[1:-1]:
-            return resolved_expr[1:-1]
+        if len(resolved_expr) >= 2 and resolved_expr[0] == '"' and resolved_expr[-1] == '"' and self._is_single_quoted_literal(resolved_expr):
+            return resolved_expr[1:-1].replace('""', '"')
+
+        # Handle Excel string concatenation (&) outside double quotes
+        concat_parts = self._split_top_level_amp(resolved_expr)
+        if len(concat_parts) > 1:
+            pieces: List[str] = []
+            for part in concat_parts:
+                ps = part.strip()
+                if not ps:
+                    continue
+                if len(ps) >= 2 and ps[0] == '"' and ps[-1] == '"' and self._is_single_quoted_literal(ps):
+                    pieces.append(ps[1:-1].replace('""', '"'))
+                else:
+                    try:
+                        sub_val = self.evaluate_expr(ps, current_sheet)
+                        pieces.append("" if sub_val is None else str(sub_val))
+                    except Exception:
+                        pieces.append(ps)
+            return "".join(pieces)
 
         # Pure numeric arithmetic evaluation via Python AST
         py_expr = resolved_expr.replace("^", "**")
         tree = ast.parse(py_expr, mode="eval")
         return self._eval_ast_node(tree.body)
+
+    @staticmethod
+    def _is_single_quoted_literal(s: str) -> bool:
+        if len(s) < 2 or s[0] != '"' or s[-1] != '"':
+            return False
+        i = 1
+        while i < len(s) - 1:
+            if s[i] == '"':
+                if i + 1 < len(s) - 1 and s[i + 1] == '"':
+                    i += 2
+                    continue
+                return False
+            i += 1
+        return True
+
+    @staticmethod
+    def _split_top_level_amp(expr: str) -> List[str]:
+        parts: List[str] = []
+        buf: List[str] = []
+        in_dq = False
+        i = 0
+        while i < len(expr):
+            ch = expr[i]
+            if ch == '"':
+                if in_dq and i + 1 < len(expr) and expr[i + 1] == '"':
+                    buf.append('""')
+                    i += 2
+                    continue
+                in_dq = not in_dq
+                buf.append(ch)
+            elif ch == "&" and not in_dq:
+                parts.append("".join(buf))
+                buf = []
+            else:
+                buf.append(ch)
+            i += 1
+        parts.append("".join(buf))
+        return parts
 
     @classmethod
     def _eval_ast_node(cls, node: ast.AST) -> Any:

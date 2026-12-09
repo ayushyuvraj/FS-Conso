@@ -39,12 +39,16 @@ class ExcelReportWriter:
         denomination: str = "units",
         denomination_factor: Optional[float] = None,
         denomination_label: Optional[str] = None,
+        as_on_date: Optional[str] = None,
+        run_name: Optional[str] = None,
     ):
         self.coa = coa or ChartOfAccounts()
         self.hierarchy = hierarchy or EntityHierarchy()
         self.fx_table = fx_table or FXRateTable()
         self.company_name = company_name
         self.logo_path = logo_path
+        self.as_on_date = as_on_date
+        self.run_name = run_name
         self.denomination = normalize_denomination(denomination)
         self.denomination_factor = float(
             denomination_factor if denomination_factor is not None else get_denomination_factor(self.denomination)
@@ -53,6 +57,7 @@ class ExcelReportWriter:
             self.denomination_factor = 1.0
         self.denomination_label = denomination_label or get_denomination_label(self.denomination)
         self._tb_sheet_map: Dict[str, str] = {}
+        self._custom_disc_ctx: Dict[str, Any] = {}
 
         # KPMG Styling Palette
         self.kpmg_navy = "001D48"
@@ -98,6 +103,7 @@ class ExcelReportWriter:
         equity_changes_statement: Optional[Dict[str, Any]] = None,
         mapping_decisions: Optional[List[Any]] = None,
         goodwill_schedule: Optional[Any] = None,
+        custom_disclosures: Optional[List[Dict[str, Any]]] = None,
     ) -> Path:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         wb = openpyxl.Workbook()
@@ -198,6 +204,18 @@ class ExcelReportWriter:
                 pl_net_col=pl_net_col,
             )
 
+        # 11b. Custom Narrative & Dynamic-Linked Disclosures (Step 7 5th Tab)
+        if custom_disclosures:
+            self._write_custom_disclosure_sheets(
+                wb=wb,
+                custom_disclosures=custom_disclosures,
+                bs_row_map=bs_row_map,
+                bs_net_col=bs_net_col,
+                pl_row_map=pl_row_map,
+                pl_net_col=pl_net_col,
+                note_sheet_map=note_sheet_map,
+            )
+
         # 12. Audit & Traceability Sheet
         self._write_audit_sheet(wb, audit_log or [])
 
@@ -249,6 +267,22 @@ class ExcelReportWriter:
         rc_cell.font = self.font_bold
         rc_cell.alignment = Alignment(horizontal="right")
         rc_cell.border = self.thin_border
+
+        # Additive Metadata Rows F6:G8 for Custom Disclosures live linking
+        meta_rows = [
+            (6, "Reporting Date", str(self.as_on_date or "")),
+            (7, "Company Name", str(self.company_name or "")),
+            (8, "Run Name", str(self.run_name or self.as_on_date or "")),
+        ]
+        for r_idx_m, lbl_m, val_m in meta_rows:
+            lc = ws.cell(row=r_idx_m, column=6, value=lbl_m)
+            lc.font = self.font_bold
+            lc.border = self.thin_border
+            lc.fill = self.fill_subtle
+            vc = ws.cell(row=r_idx_m, column=7, value=escape_csv_formula_injection(val_m))
+            vc.font = self.font_bold
+            vc.alignment = Alignment(horizontal="right")
+            vc.border = self.thin_border
 
         curr_row = 4
         for ent in self.hierarchy.entities.values():
@@ -1341,6 +1375,10 @@ class ExcelReportWriter:
                     c.fill = self.fill_subtle
                     c.border = self.thin_border
 
+            self._custom_disc_ctx["bs_entity_cols"] = {
+                ec: (get_column_letter(ent_start_col + i), get_column_letter(elim_start_col + i))
+                for i, ec in enumerate(entity_display)
+            }
             self._auto_fit_columns(ws)
             return bs_row_map, net_letter
 
@@ -1533,6 +1571,10 @@ class ExcelReportWriter:
 
             curr_row += 1
 
+        self._custom_disc_ctx["bs_entity_cols"] = {
+            ec: (get_column_letter(ent_start_col + i), get_column_letter(elim_start_col + i))
+            for i, ec in enumerate(entity_display)
+        }
         self._auto_fit_columns(ws)
         return bs_row_map, net_letter
 
@@ -1757,6 +1799,10 @@ class ExcelReportWriter:
 
                 curr_row += 1
 
+            self._custom_disc_ctx["pl_entity_cols"] = {
+                ec: (get_column_letter(ent_start_col + i), get_column_letter(elim_start_col + i))
+                for i, ec in enumerate(entity_display)
+            }
             self._auto_fit_columns(ws)
             return pl_row_map, net_letter, [get_column_letter(i) for i in range(3, total_cols + 1)]
 
@@ -1878,6 +1924,10 @@ class ExcelReportWriter:
 
             curr_row += 1
 
+        self._custom_disc_ctx["pl_entity_cols"] = {
+            ec: (get_column_letter(ent_start_col + i), get_column_letter(elim_start_col + i))
+            for i, ec in enumerate(entity_display)
+        }
         self._auto_fit_columns(ws)
         return pl_row_map, net_letter, [get_column_letter(i) for i in range(3, total_cols + 1)]
 
@@ -2062,6 +2112,7 @@ class ExcelReportWriter:
 
         curr_row = 4
         section_total_rows: Dict[str, int] = {}
+        cfs_item_rows: Dict[str, int] = {}
 
         def _fmt_num_cell(cell, is_f: bool = False, bold: bool = False):
             cell.number_format = "#,##0.00"
@@ -2075,6 +2126,8 @@ class ExcelReportWriter:
                 kids = children_by_parent.get(p_item.get("id", ""), [])
                 p_row = curr_row
                 written_parent_rows.append(p_row)
+                if p_item.get("id"):
+                    cfs_item_rows[str(p_item["id"])] = p_row
 
                 ws.cell(row=p_row, column=1, value=escape_csv_formula_injection(str(p_item.get("title") or "Untitled Line"))).font = self.font_bold
                 ws.cell(row=p_row, column=4, value=escape_csv_formula_injection(str(p_item.get("remarks") or "")))
@@ -2087,6 +2140,8 @@ class ExcelReportWriter:
                     curr_row += 1
                     first_kid_row = curr_row
                     for kid in kids:
+                        if kid.get("id"):
+                            cfs_item_rows[str(kid["id"])] = curr_row
                         ws.cell(row=curr_row, column=1, value=f"    {escape_csv_formula_injection(str(kid.get('title') or 'Child Line'))}").font = self.font_regular
                         src_lbl, ref_lbl, p_val, c_val, cell_val, is_f = _build_leaf_excel_value(kid, curr_row)
                         ws.cell(row=curr_row, column=2, value=src_lbl).alignment = Alignment(horizontal="center")
@@ -2235,6 +2290,22 @@ class ExcelReportWriter:
             for col_i in range(1, max_col + 1):
                 ws.cell(row=rec_row, column=col_i).border = self.thin_border
 
+        self._custom_disc_ctx["cfs_amt_col"] = amt_col_letter
+        self._custom_disc_ctx["cfs_rows"] = {
+            **cfs_item_rows,
+            "CFO": section_total_rows.get("CFO"),
+            "CFO_TOTAL": section_total_rows.get("CFO"),
+            "CFI": section_total_rows.get("CFI"),
+            "CFI_TOTAL": section_total_rows.get("CFI"),
+            "CFF": section_total_rows.get("CFF"),
+            "CFF_TOTAL": section_total_rows.get("CFF"),
+            "NET_CASH_FLOW": net_row,
+            "NET_CHANGE": net_row,
+            "OPENING_CASH": open_row,
+            "OPENING": open_row,
+            "CLOSING_CASH": close_row,
+            "CLOSING": close_row,
+        }
         self._auto_fit_columns(ws)
 
     def _write_equity_changes_sheet(
@@ -2435,6 +2506,7 @@ class ExcelReportWriter:
 
         _write_socie_part("PART_A", "Part A. Equity Share Capital", part_a)
         _write_socie_part("PART_B", "Part B. Other Equity", part_b)
+        self._custom_disc_ctx["socie_part_offsets"] = dict(part_offsets)
 
         # Checks & Reconciliation Summary Section
         check_results = equity_changes.get("check_results") or []
@@ -2794,6 +2866,420 @@ class ExcelReportWriter:
         wb.close()
         hydrate_workbook_cached_values(output_path)
         return output_path
+
+    def _assign_custom_disclosure_sheet_names(
+        self,
+        custom_disclosures: List[Dict[str, Any]],
+        existing_names: List[str],
+    ) -> Dict[str, str]:
+        """Assigns unique <=31-char worksheet tab titles (e.g. 'Disc_1_Basis') for custom disclosures."""
+        used = {s.lower() for s in existing_names}
+        mapping: Dict[str, str] = {}
+        for idx, disc in enumerate(custom_disclosures, start=1):
+            nid = str(disc.get("note_id") or f"disc_{idx}")
+            num = re.sub(r"[^A-Za-z0-9_]+", "", str(disc.get("note_number") or str(idx))).strip("_") or str(idx)
+            raw_title = str(disc.get("title_plain") or "Disclosure").strip()
+            clean_title = re.sub(r"[\\/*?:\[\]]+", "", raw_title)
+            clean_title = re.sub(r"[^A-Za-z0-9_]+", "_", clean_title).strip("_")
+            prefix = f"Disc_{num}"
+            candidate = f"{prefix}_{clean_title}"[:31].rstrip("_") if clean_title else prefix[:31]
+            if candidate.lower() in used:
+                suffix = f"_{idx}"
+                candidate = f"{candidate[:31 - len(suffix)]}{suffix}"
+            counter = 2
+            while candidate.lower() in used:
+                suf = f"_{counter}"
+                candidate = f"{prefix[:31 - len(suf)]}{suf}"
+                counter += 1
+            used.add(candidate.lower())
+            mapping[nid] = candidate
+        return mapping
+
+    def _resolve_stmt_operand_excel_ref(
+        self,
+        wb: openpyxl.Workbook,
+        source_type: str,
+        statement_tag: Optional[str],
+        entity_code: Optional[str],
+        cell_ref: Optional[str],
+        socie_part: Optional[str],
+        bs_row_map: Dict[str, int],
+        bs_net_col: str,
+        pl_row_map: Dict[str, int],
+        pl_net_col: str,
+        note_sheet_map: Dict[str, str],
+        use_denomination: bool = True,
+    ) -> Optional[str]:
+        """Translates a single statement/schedule token reference into an Excel cell/expression."""
+        st = (source_type or "BS").upper()
+        tag = str(statement_tag or "").strip()
+
+        if st in ("BS", "PL"):
+            row_map = bs_row_map if st == "BS" else pl_row_map
+            net_col = bs_net_col if st == "BS" else pl_net_col
+            sh_name = "Balance_Sheet" if st == "BS" else "Profit_and_Loss"
+            ent_cols = self._custom_disc_ctx.get("bs_entity_cols" if st == "BS" else "pl_entity_cols", {})
+            r_num = row_map.get(tag)
+            if r_num is None:
+                tl = tag.lower()
+                for k, v in row_map.items():
+                    if str(k).lower() == tl:
+                        r_num = v
+                        break
+            if r_num is None:
+                return None
+
+            if entity_code and str(entity_code).strip().upper() not in ("", "ALL", "CONSOLIDATED", "CONSOLIDATED_NET"):
+                ec_target = str(entity_code).strip().lower()
+                matched_pair = None
+                for ec_k, pair in ent_cols.items():
+                    if ec_k.lower() == ec_target:
+                        matched_pair = pair
+                        break
+                if matched_pair:
+                    ref = f"({sh_name}!{matched_pair[0]}{r_num}+{sh_name}!{matched_pair[1]}{r_num})"
+                else:
+                    ref = f"{sh_name}!{net_col}{r_num}"
+            else:
+                ref = f"{sh_name}!{net_col}{r_num}"
+            if not use_denomination and "Entity_Structure" in wb.sheetnames:
+                ref = f"({ref}*Entity_Structure!$G$4)"
+            return ref
+
+        if st == "CFS":
+            cfs_rows = self._custom_disc_ctx.get("cfs_rows") or {}
+            amt_col = self._custom_disc_ctx.get("cfs_amt_col") or "E"
+            r_num = cfs_rows.get(tag) or cfs_rows.get(tag.upper())
+            if r_num is None or "Cash_Flow_Statement" not in wb.sheetnames:
+                return None
+            ref = f"Cash_Flow_Statement!{amt_col}{r_num}"
+            if not use_denomination and "Entity_Structure" in wb.sheetnames:
+                ref = f"({ref}*Entity_Structure!$G$4)"
+            return ref
+
+        if st == "SOCIE":
+            offsets = self._custom_disc_ctx.get("socie_part_offsets") or {}
+            part_id = (socie_part or "PART_A").upper()
+            m_ref = re.match(r"^\$?([A-Za-z]{1,3})\$?(\d{1,5})$", str(cell_ref or "").strip())
+            if not m_ref or part_id not in offsets or "Changes_in_Equity" not in wb.sheetnames:
+                return None
+            col_l = m_ref.group(1).upper()
+            r_num = int(m_ref.group(2)) + int(offsets[part_id])
+            ref = f"Changes_in_Equity!{col_l}{r_num}"
+            if not use_denomination and "Entity_Structure" in wb.sheetnames:
+                ref = f"({ref}*Entity_Structure!$G$4)"
+            return ref
+
+        if st == "NOTE":
+            sh_title = note_sheet_map.get(tag)
+            m_ref = re.match(r"^\$?([A-Za-z]{1,3})\$?(\d{1,5})$", str(cell_ref or "").strip())
+            if not sh_title or not m_ref or sh_title not in wb.sheetnames:
+                return None
+            col_l = m_ref.group(1).upper()
+            r_num = int(m_ref.group(2)) + 2  # Note worksheets use row_offset=2
+            return f"'{sh_title}'!{col_l}{r_num}"
+
+        return None
+
+    def _resolve_custom_token_excel_expr(
+        self,
+        wb: openpyxl.Workbook,
+        token: Dict[str, Any],
+        bs_row_map: Dict[str, int],
+        bs_net_col: str,
+        pl_row_map: Dict[str, int],
+        pl_net_col: str,
+        note_sheet_map: Dict[str, str],
+    ) -> Tuple[Optional[str], bool]:
+        """Returns (excel_expr_without_equals, is_numeric) for a DisclosureTokenSpec dict."""
+        kind = str(token.get("kind") or "").upper()
+        has_es = "Entity_Structure" in wb.sheetnames
+
+        if kind == "DATE" and has_es:
+            return "Entity_Structure!$G$6", False
+        if kind == "CURRENCY" and has_es:
+            return "Entity_Structure!$G$5", False
+        if kind == "COMPANY_NAME" and has_es:
+            return "Entity_Structure!$G$7", False
+        if kind == "COMPANY_CODE":
+            cc = str(token.get("label") or self.company_name or "").replace('"', '""')
+            return f'"{cc}"', False
+        if kind == "RUN_NAME" and has_es:
+            return "Entity_Structure!$G$8", False
+        if kind == "DENOMINATION" and has_es:
+            return "Entity_Structure!$G$3", False
+        if kind == "SUBSIDIARY_COUNT":
+            cnt = sum(1 for e in self.hierarchy.entities.values() if not e.is_parent) if self.hierarchy else 0
+            return str(cnt), True
+        if kind == "ENTITY_INFO" and has_es:
+            ec = str(token.get("entity_code") or "").strip().replace('"', '""')
+            field = str(token.get("entity_field") or "name").lower()
+            col_map = {"code": "$A:$A", "name": "$B:$B", "currency": "$C:$C", "ownership_pct": "$D:$D", "nci_pct": "$E:$E"}
+            target_col = col_map.get(field, "$B:$B")
+            expr = f'IFERROR(INDEX(Entity_Structure!{target_col}, MATCH("{ec}", Entity_Structure!$A:$A, 0)), "")'
+            return expr, field in ("ownership_pct", "nci_pct")
+
+        use_denom = bool(token.get("use_denomination", True))
+        if kind == "STMT_LINE":
+            ref = self._resolve_stmt_operand_excel_ref(
+                wb=wb,
+                source_type=str(token.get("source_type") or "BS"),
+                statement_tag=token.get("statement_tag"),
+                entity_code=token.get("entity_code"),
+                cell_ref=token.get("cell_ref"),
+                socie_part=token.get("socie_part"),
+                bs_row_map=bs_row_map,
+                bs_net_col=bs_net_col,
+                pl_row_map=pl_row_map,
+                pl_net_col=pl_net_col,
+                note_sheet_map=note_sheet_map,
+                use_denomination=use_denom,
+            )
+            return ref, True
+
+        if kind == "SUM_FORMULA":
+            operands = token.get("operands") or []
+            parts: List[str] = []
+            for idx_op, op in enumerate(operands):
+                op_ref = self._resolve_stmt_operand_excel_ref(
+                    wb=wb,
+                    source_type=str(op.get("source_type") or "BS"),
+                    statement_tag=op.get("statement_tag"),
+                    entity_code=op.get("entity_code"),
+                    cell_ref=op.get("cell_ref"),
+                    socie_part=op.get("socie_part"),
+                    bs_row_map=bs_row_map,
+                    bs_net_col=bs_net_col,
+                    pl_row_map=pl_row_map,
+                    pl_net_col=pl_net_col,
+                    note_sheet_map=note_sheet_map,
+                    use_denomination=use_denom,
+                )
+                if not op_ref:
+                    return None, True
+                sign = "-" if op.get("operator") == "-" else "+"
+                if idx_op == 0:
+                    parts.append(f"-{op_ref}" if sign == "-" else op_ref)
+                else:
+                    parts.append(f"{sign}{op_ref}")
+            if not parts:
+                return None, True
+            return f"({''.join(parts)})", True
+
+        return None, False
+
+    def _build_custom_segments_excel_value(
+        self,
+        wb: openpyxl.Workbook,
+        segments: List[Dict[str, Any]],
+        bs_row_map: Dict[str, int],
+        bs_net_col: str,
+        pl_row_map: Dict[str, int],
+        pl_net_col: str,
+        note_sheet_map: Dict[str, str],
+        allow_pure_numeric: bool = False,
+        prefix_text: str = "",
+    ) -> Tuple[Any, bool, Optional[str]]:
+        """Builds either a pure numeric Excel formula, a live string-concatenation formula, or plain text."""
+        segs = segments or []
+        has_token = any(s.get("type") == "token" for s in segs)
+
+        if not has_token:
+            raw_txt = prefix_text + "".join(str(s.get("text") or "") for s in segs)
+            return escape_csv_formula_injection(raw_txt), False, None
+
+        # Pure numeric formula if a single numeric token fills the whole table cell
+        if allow_pure_numeric and not prefix_text and len(segs) == 1 and segs[0].get("type") == "token":
+            tok = segs[0].get("token") or {}
+            kind = str(tok.get("kind") or "").upper()
+            if kind in ("STMT_LINE", "SUM_FORMULA", "SUBSIDIARY_COUNT"):
+                expr, is_num = self._resolve_custom_token_excel_expr(
+                    wb, tok, bs_row_map, bs_net_col, pl_row_map, pl_net_col, note_sheet_map
+                )
+                if expr and is_num:
+                    decs = max(0, min(6, int(tok.get("decimals", 2))))
+                    num_fmt = "#,##0" if decs == 0 else f"#,##0.{'0' * decs}"
+                    return f"={expr}", True, num_fmt
+
+        concat_terms: List[str] = []
+        if prefix_text:
+            esc_p = prefix_text.replace('"', '""')
+            concat_terms.append(f'"{esc_p}"')
+
+        for seg in segs:
+            if seg.get("type") == "text":
+                t = str(seg.get("text") or "")
+                if t:
+                    concat_terms.append('"' + t.replace('"', '""') + '"')
+            elif seg.get("type") == "token":
+                tok = seg.get("token") or {}
+                expr, is_num = self._resolve_custom_token_excel_expr(
+                    wb, tok, bs_row_map, bs_net_col, pl_row_map, pl_net_col, note_sheet_map
+                )
+                if expr:
+                    kind = str(tok.get("kind") or "").upper()
+                    if is_num:
+                        if tok.get("entity_field") in ("ownership_pct", "nci_pct"):
+                            concat_terms.append(f'TEXT({expr}, "0.0%")')
+                        elif kind == "SUBSIDIARY_COUNT":
+                            concat_terms.append(f'TEXT({expr}, "0")')
+                        else:
+                            decs = max(0, min(6, int(tok.get("decimals", 2))))
+                            fmt_str = "#,##0" if decs == 0 else f"#,##0.{'0' * decs}"
+                            if tok.get("show_currency") and "Entity_Structure" in wb.sheetnames:
+                                concat_terms.append('Entity_Structure!$G$5 & " "')
+                            concat_terms.append(f'TEXT({expr}, "{fmt_str}")')
+                    else:
+                        concat_terms.append(expr)
+                else:
+                    fallback = str(seg.get("resolved_text") or tok.get("label") or "")
+                    if fallback:
+                        concat_terms.append('"' + fallback.replace('"', '""') + '"')
+
+        if not concat_terms:
+            return "", False, None
+        return "=" + " & ".join(concat_terms), False, None
+
+    def _write_custom_disclosure_sheets(
+        self,
+        wb: openpyxl.Workbook,
+        custom_disclosures: List[Dict[str, Any]],
+        bs_row_map: Dict[str, int],
+        bs_net_col: str,
+        pl_row_map: Dict[str, int],
+        pl_net_col: str,
+        note_sheet_map: Dict[str, str],
+    ) -> None:
+        """Writes each Step 7 custom Disclosure Note to its own worksheet tab with live formulas."""
+        sheet_map = self._assign_custom_disclosure_sheet_names(custom_disclosures, wb.sheetnames)
+        for disc in custom_disclosures:
+            nid = str(disc.get("note_id") or "")
+            sheet_title = sheet_map.get(nid)
+            if not sheet_title:
+                continue
+            ws = wb.create_sheet(title=sheet_title)
+            ws.views.sheetView[0].showGridLines = True
+
+            blocks = disc.get("blocks") or []
+            max_table_cols = max(
+                (max((len(r) for r in (b.get("rows") or [])), default=1) for b in blocks if b.get("block_type") == "table"),
+                default=4,
+            )
+            span_cols = max(4, max_table_cols)
+            last_col_letter = get_column_letter(span_cols)
+
+            note_num = str(disc.get("note_number") or "").strip()
+            plain_title = str(disc.get("title_plain") or "Disclosure Note").strip()
+            banner_title = f"NOTE {note_num}: {plain_title}" if note_num else f"DISCLOSURE: {plain_title}"
+
+            apply_company_header_banner(
+                ws,
+                title=banner_title,
+                last_col_letter=last_col_letter,
+                company_name=self.company_name,
+                logo_path=self.logo_path,
+                horizontal_align="left",
+            )
+
+            # Row 4: Dynamic Note Header
+            curr_row = 4
+            hdr_prefix = f"Note {note_num} — " if note_num else ""
+            hdr_val, _, _ = self._build_custom_segments_excel_value(
+                wb, disc.get("header_segments") or [], bs_row_map, bs_net_col, pl_row_map, pl_net_col, note_sheet_map,
+                allow_pure_numeric=False, prefix_text=hdr_prefix,
+            )
+            ws.merge_cells(start_row=curr_row, start_column=1, end_row=curr_row, end_column=span_cols)
+            h_cell = ws.cell(row=curr_row, column=1, value=hdr_val)
+            h_cell.font = Font(name="Calibri", size=12, bold=True, color=self.kpmg_navy)
+            h_cell.fill = PatternFill(start_color="E0F2FE", end_color="E0F2FE", fill_type="solid")
+            h_cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+            for ci in range(1, span_cols + 1):
+                ws.cell(row=curr_row, column=ci).fill = PatternFill(start_color="E0F2FE", end_color="E0F2FE", fill_type="solid")
+                ws.cell(row=curr_row, column=ci).border = self.thin_border
+            ws.row_dimensions[curr_row].height = 24
+            curr_row += 2
+
+            numbered_idx = 0
+            for blk in blocks:
+                btype = str(blk.get("block_type") or "paragraph").lower()
+                if btype == "table":
+                    numbered_idx = 0
+                    t_rows = blk.get("rows") or []
+                    for r_obj in t_rows:
+                        for c_idx, cell_obj in enumerate(r_obj):
+                            xc = ws.cell(row=curr_row, column=c_idx + 1)
+                            is_hdr = bool(cell_obj.get("is_header", False))
+                            is_tot = bool(cell_obj.get("is_total", False))
+                            align = str(cell_obj.get("align") or "left")
+                            val_out, is_num_f, num_fmt = self._build_custom_segments_excel_value(
+                                wb,
+                                cell_obj.get("segments") or [],
+                                bs_row_map,
+                                bs_net_col,
+                                pl_row_map,
+                                pl_net_col,
+                                note_sheet_map,
+                                allow_pure_numeric=True,
+                            )
+                            xc.value = val_out
+                            if is_num_f and num_fmt:
+                                xc.number_format = num_fmt
+                                xc.font = self.font_bold if is_tot else self.font_formula
+                                xc.alignment = Alignment(horizontal="right", vertical="center")
+                            else:
+                                xc.font = self.font_header if is_hdr else (self.font_bold if is_tot else self.font_regular)
+                                xc.alignment = Alignment(
+                                    horizontal=align if align in ("left", "center", "right") else ("center" if is_hdr else "left"),
+                                    vertical="center",
+                                    wrap_text=True,
+                                )
+                            if is_hdr:
+                                xc.fill = self.fill_blue
+                            elif is_tot:
+                                xc.fill = self.fill_subtle
+                                xc.border = self.double_bottom_border
+                            else:
+                                xc.border = self.thin_border
+                        curr_row += 1
+                    curr_row += 1
+                    continue
+
+                prefix = ""
+                if btype == "bullet":
+                    numbered_idx = 0
+                    prefix = "• "
+                elif btype == "numbered":
+                    numbered_idx += 1
+                    prefix = f"{numbered_idx}. "
+                else:
+                    numbered_idx = 0
+
+                val_out, _, _ = self._build_custom_segments_excel_value(
+                    wb,
+                    blk.get("segments") or [],
+                    bs_row_map,
+                    bs_net_col,
+                    pl_row_map,
+                    pl_net_col,
+                    note_sheet_map,
+                    allow_pure_numeric=False,
+                    prefix_text=prefix,
+                )
+                ws.merge_cells(start_row=curr_row, start_column=1, end_row=curr_row, end_column=span_cols)
+                b_cell = ws.cell(row=curr_row, column=1, value=val_out)
+                if btype == "heading":
+                    b_cell.font = Font(name="Calibri", size=11, bold=True, color=self.kpmg_blue)
+                    ws.row_dimensions[curr_row].height = 22
+                else:
+                    b_cell.font = self.font_regular
+                    est_len = max(40, len(str(val_out or "")))
+                    ws.row_dimensions[curr_row].height = max(20, min(120, ((est_len // 95) + 1) * 16))
+                b_cell.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+                curr_row += 1
+
+            self._auto_fit_columns(ws)
+            if ws.column_dimensions["A"].width < 34:
+                ws.column_dimensions["A"].width = 34
 
     def _auto_fit_columns(self, ws: openpyxl.worksheet.worksheet.Worksheet) -> None:
         for col in ws.columns:

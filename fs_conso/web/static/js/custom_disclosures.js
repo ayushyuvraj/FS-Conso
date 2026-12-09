@@ -1,0 +1,1910 @@
+/**
+ * Step 7 Custom Narrative & Dynamic-Linked Disclosures Workspace (5th Tab)
+ * - Notion-style Header + Rich Content Blocks (Paragraph, Subheading, Bullet, Numbered, Summary Table)
+ * - Live `/` slash command palette in Header, Content blocks, and Table cells
+ * - Dynamic tokens for Reporting Date, Base Currency, Company/Entity info, BS/PL/CFS/SOCIE/Note items, and `/sum` multi-item formulas
+ * - Auto-persists to Company Profile and freezes snapshots on Finalized / Audit-Locked runs
+ */
+
+const customDisclosureState = {
+    initialized: false,
+    loading: false,
+    saving: false,
+    companyId: null,
+    isLocked: false,
+    isPreview: false,
+    notes: [],
+    catalog: {},
+    activeNoteId: null,
+    dropdownOpen: false,
+    saveTimer: null,
+    lastFocusTarget: null, // { kind: 'header' | 'block' | 'cell', blockId, rowIdx, colIdx, range }
+    slash: {
+        open: false,
+        mode: "ROOT", // "ROOT" | "STMT" | "ENTITY" | "SUM"
+        stmtType: "BS",
+        entityScope: "",
+        query: "",
+        activeIdx: 0,
+        anchorEl: null,
+        savedRange: null,
+        slashCharLen: 1,
+        sumOperands: [],
+        sumLabel: "",
+        editingTokenTarget: null, // if editing existing SUM_FORMULA chip
+    },
+    inspector: {
+        open: false,
+        chipEl: null,
+        token: null,
+    },
+};
+
+function _discUid(prefix = "id") {
+    return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function _discGetActiveNote() {
+    if (!customDisclosureState.notes.length) return null;
+    const found = customDisclosureState.notes.find(n => n.note_id === customDisclosureState.activeNoteId);
+    if (found) return found;
+    customDisclosureState.activeNoteId = customDisclosureState.notes[0].note_id;
+    return customDisclosureState.notes[0];
+}
+
+function _discFormatPreviewNum(val, decimals = 2) {
+    if (val === null || val === undefined || Number.isNaN(Number(val))) return "—";
+    return Number(val).toLocaleString("en-IN", {
+        minimumFractionDigits: decimals,
+        maximumFractionDigits: decimals,
+    });
+}
+
+function _discTokenChipLabel(seg) {
+    const tok = seg.token || {};
+    if (seg.resolved_text && !seg.is_preview) return seg.resolved_text;
+    if (seg.is_preview) {
+        if (tok.kind === "STMT_LINE" || tok.kind === "SUM_FORMULA") {
+            const cur = customDisclosureState.catalog?.currency || "";
+            const pfx = tok.show_currency && cur ? `${cur} ` : "";
+            return `${pfx}— (${tok.label || tok.statement_tag || "Populates on run"})`;
+        }
+    }
+    return seg.resolved_text || tok.label || `/${String(tok.kind || "token").toLowerCase()}`;
+}
+
+function _discTokenBadgeTypeLabel(tok) {
+    const k = String(tok?.kind || "").toUpperCase();
+    if (k === "DATE") return "DATE";
+    if (k === "CURRENCY") return "FX";
+    if (k === "COMPANY_NAME" || k === "COMPANY_CODE" || k === "RUN_NAME" || k === "SUBSIDIARY_COUNT") return "META";
+    if (k === "DENOMINATION") return "SCALE";
+    if (k === "ENTITY_INFO") return tok.entity_code || "ENT";
+    if (k === "STMT_LINE") return tok.source_type || "STMT";
+    if (k === "SUM_FORMULA") return "SUM";
+    return "LINK";
+}
+
+function _renderSegmentsToHtml(segments) {
+    const segs = Array.isArray(segments) ? segments : [];
+    return segs.map(seg => {
+        if (seg.type === "token" && seg.token) {
+            const tok = seg.token;
+            const tokJson = escapeHtml(JSON.stringify(tok));
+            const label = escapeHtml(_discTokenChipLabel(seg));
+            const badge = escapeHtml(_discTokenBadgeTypeLabel(tok));
+            const isErr = Boolean(seg.resolve_error);
+            const isPrev = Boolean(seg.is_preview);
+            const cls = isErr
+                ? "disc-token-chip is-error"
+                : (isPrev ? "disc-token-chip is-preview" : "disc-token-chip");
+            const title = escapeHtml(
+                isErr
+                    ? `Unresolved: ${seg.resolve_error}`
+                    : `${tok.label || tok.kind} (click to inspect)`
+            );
+            return `<span contenteditable="false" class="${cls}" data-token-id="${escapeHtml(tok.token_id || "")}" data-token-json="${tokJson}" title="${title}"><span class="disc-token-tag">${badge}</span><span class="disc-token-val">${label}</span></span>`;
+        }
+        let txtHtml = escapeHtml(seg.text || "").replace(/\n/g, "<br>");
+        if (!txtHtml) return "";
+        if (seg.bold) txtHtml = `<strong>${txtHtml}</strong>`;
+        if (seg.italic) txtHtml = `<em>${txtHtml}</em>`;
+        if (seg.underline) txtHtml = `<u>${txtHtml}</u>`;
+        return txtHtml;
+    }).join("");
+}
+
+function _serializeElementToSegments(rootEl) {
+    if (!rootEl) return [];
+    const out = [];
+
+    function pushText(txt, styles) {
+        if (!txt) return;
+        const cleanTxt = txt.replace(/\u200B/g, "");
+        if (!cleanTxt) return;
+        const last = out[out.length - 1];
+        if (
+            last &&
+            last.type === "text" &&
+            Boolean(last.bold) === Boolean(styles.bold) &&
+            Boolean(last.italic) === Boolean(styles.italic) &&
+            Boolean(last.underline) === Boolean(styles.underline)
+        ) {
+            last.text += cleanTxt;
+        } else {
+            out.push({
+                type: "text",
+                text: cleanTxt,
+                bold: Boolean(styles.bold),
+                italic: Boolean(styles.italic),
+                underline: Boolean(styles.underline),
+            });
+        }
+    }
+
+    function walk(node, styles) {
+        if (!node) return;
+        if (node.nodeType === Node.TEXT_NODE) {
+            pushText(node.nodeValue || "", styles);
+            return;
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE) return;
+
+        if (node.classList && node.classList.contains("disc-token-chip")) {
+            const rawJson = node.getAttribute("data-token-json") || "{}";
+            try {
+                const tok = JSON.parse(rawJson);
+                out.push({
+                    type: "token",
+                    token: tok,
+                });
+            } catch (_) {
+                // ignore malformed chip
+            }
+            return;
+        }
+
+        const tag = node.tagName.toUpperCase();
+        if (tag === "BR") {
+            pushText("\n", styles);
+            return;
+        }
+
+        const nextStyles = {
+            bold: styles.bold || tag === "B" || tag === "STRONG",
+            italic: styles.italic || tag === "I" || tag === "EM",
+            underline: styles.underline || tag === "U",
+        };
+        const isBlock = tag === "DIV" || tag === "P";
+        if (isBlock && out.length > 0) {
+            const prev = out[out.length - 1];
+            if (prev.type !== "text" || !prev.text.endsWith("\n")) {
+                pushText("\n", styles);
+            }
+        }
+        node.childNodes.forEach(ch => walk(ch, nextStyles));
+    }
+
+    walk(rootEl, { bold: false, italic: false, underline: false });
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// Data Fetching & Synchronization
+// ---------------------------------------------------------------------------
+
+async function refreshCustomDisclosures(forceSelectNoteId = null) {
+    if (customDisclosureState.loading) return;
+    customDisclosureState.loading = true;
+    try {
+        const res = await fetch("/api/step7/custom-disclosures");
+        const data = await res.json();
+        if (data && data.success) {
+            customDisclosureState.companyId = data.company_id || null;
+            customDisclosureState.notes = Array.isArray(data.notes) ? data.notes : [];
+            customDisclosureState.catalog = data.catalog || {};
+            customDisclosureState.isLocked = Boolean(data.is_locked);
+            customDisclosureState.isPreview = Boolean(data.is_preview);
+            if (forceSelectNoteId && customDisclosureState.notes.some(n => n.note_id === forceSelectNoteId)) {
+                customDisclosureState.activeNoteId = forceSelectNoteId;
+            } else if (
+                !customDisclosureState.activeNoteId ||
+                !customDisclosureState.notes.some(n => n.note_id === customDisclosureState.activeNoteId)
+            ) {
+                customDisclosureState.activeNoteId = customDisclosureState.notes.length
+                    ? customDisclosureState.notes[0].note_id
+                    : null;
+            }
+            customDisclosureState.initialized = true;
+        }
+    } catch (err) {
+        console.error("Failed to fetch custom disclosures:", err);
+    } finally {
+        customDisclosureState.loading = false;
+    }
+}
+
+function _setDisclosuresSaveIndicator(mode) {
+    const el = document.getElementById("disc-autosave-indicator");
+    if (!el) return;
+    if (mode === "SAVING") {
+        el.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-kpmg-electric animate-pulse"></span><span>Saving...</span>`;
+        el.className = "inline-flex items-center space-x-1.5 px-2.5 py-1 rounded bg-blue-50 text-kpmg-blue text-[11px] font-medium border border-blue-200";
+    } else if (mode === "LOCKED") {
+        el.innerHTML = `<svg class="w-3 h-3 text-teal-700" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg><span>Frozen</span>`;
+        el.className = "inline-flex items-center space-x-1.5 px-2 py-1 rounded bg-teal-50 text-teal-800 text-[11px] font-medium border border-teal-200 whitespace-nowrap";
+    } else {
+        el.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-patina"></span><span>Synced</span>`;
+        el.className = "inline-flex items-center space-x-1.5 px-2 py-1 rounded bg-slate-50 text-slate-600 text-[11px] font-medium border border-slate-200 whitespace-nowrap";
+    }
+}
+
+function _syncActiveNoteFromDom() {
+    const note = _discGetActiveNote();
+    if (!note) return null;
+    const numInput = document.getElementById("disc-note-number-input");
+    if (numInput) note.note_number = numInput.value.trim();
+
+    const hdrEl = document.getElementById("disc-header-editor");
+    if (hdrEl) {
+        note.header_segments = _serializeElementToSegments(hdrEl);
+    }
+
+    (note.blocks || []).forEach(blk => {
+        if (blk.block_type === "table") {
+            (blk.rows || []).forEach((row, rIdx) => {
+                row.forEach((cell, cIdx) => {
+                    const cellEl = document.querySelector(
+                        `[data-disc-cell-block="${blk.block_id}"][data-disc-row="${rIdx}"][data-disc-col="${cIdx}"]`
+                    );
+                    if (cellEl) {
+                        cell.segments = _serializeElementToSegments(cellEl);
+                    }
+                });
+            });
+        } else {
+            const blkEl = document.querySelector(`[data-disc-block-editor="${blk.block_id}"]`);
+            if (blkEl) {
+                blk.segments = _serializeElementToSegments(blkEl);
+            }
+        }
+    });
+    return note;
+}
+
+function scheduleCustomDisclosureSave(immediate = false) {
+    if (customDisclosureState.isLocked) return;
+    _setDisclosuresSaveIndicator("SAVING");
+    if (customDisclosureState.saveTimer) {
+        clearTimeout(customDisclosureState.saveTimer);
+        customDisclosureState.saveTimer = null;
+    }
+    const runner = () => saveActiveCustomDisclosure({ reRender: false });
+    if (immediate) {
+        runner();
+    } else {
+        customDisclosureState.saveTimer = setTimeout(runner, 550);
+    }
+}
+
+async function saveActiveCustomDisclosure(opts = { reRender: true }) {
+    if (customDisclosureState.isLocked) return;
+    const note = _syncActiveNoteFromDom();
+    if (!note) return;
+    customDisclosureState.saving = true;
+    _setDisclosuresSaveIndicator("SAVING");
+    try {
+        const res = await fetch("/api/step7/custom-disclosures", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                note_id: note.note_id,
+                note_number: note.note_number || "",
+                order_index: note.order_index || 0,
+                header_segments: note.header_segments || [],
+                blocks: note.blocks || [],
+            }),
+        });
+        const data = await res.json();
+        if (data && data.success) {
+            customDisclosureState.notes = Array.isArray(data.notes) ? data.notes : customDisclosureState.notes;
+            customDisclosureState.catalog = data.catalog || customDisclosureState.catalog;
+            _renderDisclosuresDropdownMenu();
+            _updateDisclosuresTabLabel();
+            if (opts.reRender) {
+                const container = document.getElementById("step7-disclosures-container");
+                if (container) _renderCustomDisclosureWorkspace(container);
+            } else {
+                // Refresh live token values cleanly in-place without disturbing caret if user isn't mid-edit
+                _refreshDisplayedTokenValuesInDom();
+            }
+            _setDisclosuresSaveIndicator("SYNCED");
+        }
+    } catch (err) {
+        console.error("Error saving custom disclosure:", err);
+    } finally {
+        customDisclosureState.saving = false;
+    }
+}
+
+function _refreshDisplayedTokenValuesInDom() {
+    const note = _discGetActiveNote();
+    if (!note) return;
+    const tokMap = {};
+    const collect = (segs) => {
+        (segs || []).forEach(s => {
+            if (s.type === "token" && s.token && s.token.token_id) {
+                tokMap[s.token.token_id] = s;
+            }
+        });
+    };
+    collect(note.header_segments);
+    (note.blocks || []).forEach(b => {
+        collect(b.segments);
+        (b.rows || []).forEach(r => r.forEach(c => collect(c.segments)));
+    });
+    document.querySelectorAll(".disc-token-chip").forEach(chip => {
+        const tid = chip.getAttribute("data-token-id");
+        const seg = tid ? tokMap[tid] : null;
+        if (!seg) return;
+        const valSpan = chip.querySelector(".disc-token-val");
+        if (valSpan) valSpan.textContent = _discTokenChipLabel(seg);
+        chip.classList.toggle("is-error", Boolean(seg.resolve_error));
+        chip.classList.toggle("is-preview", Boolean(seg.is_preview));
+    });
+}
+
+// ---------------------------------------------------------------------------
+// 5th Tab Dropdown Control & Note Lifecycle
+// ---------------------------------------------------------------------------
+
+function _updateDisclosuresTabLabel() {
+    const btn = document.querySelector('[data-stmt-tab="DISCLOSURES"]');
+    if (!btn) return;
+    const lblSpan = btn.querySelector("#disc-tab-btn-label");
+    if (!lblSpan) return;
+    const cnt = customDisclosureState.notes.length;
+    lblSpan.textContent = cnt > 0 ? `Disclosures (${cnt})` : "Disclosures";
+}
+
+function closeDisclosuresDropdown() {
+    customDisclosureState.dropdownOpen = false;
+    const menu = document.getElementById("step7-disclosures-dropdown");
+    if (menu) menu.classList.add("hidden");
+}
+
+async function toggleDisclosuresDropdown(e) {
+    if (e) e.stopPropagation();
+    if (typeof closeCfsCompanyFormatPopover === "function") closeCfsCompanyFormatPopover();
+    if (typeof closeAuditSealPopover === "function") closeAuditSealPopover();
+
+    const menu = document.getElementById("step7-disclosures-dropdown");
+    if (!menu) return;
+    const willOpen = menu.classList.contains("hidden");
+    if (!willOpen) {
+        closeDisclosuresDropdown();
+        return;
+    }
+    if (!customDisclosureState.initialized) {
+        await refreshCustomDisclosures();
+    }
+    customDisclosureState.dropdownOpen = true;
+    _renderDisclosuresDropdownMenu();
+    menu.classList.remove("hidden");
+}
+
+function _renderDisclosuresDropdownMenu() {
+    const menu = document.getElementById("step7-disclosures-dropdown");
+    if (!menu) return;
+    const notes = customDisclosureState.notes || [];
+    const activeId = customDisclosureState.activeNoteId;
+    const locked = customDisclosureState.isLocked;
+
+    const createBtnHtml = locked
+        ? `<div class="px-3.5 py-2 text-[11px] text-slate-400 italic border-b border-slate-100">Run locked — unlock as revision to add notes</div>`
+        : `<button type="button" onclick="createNewCustomDisclosureNote(event)"
+                class="w-full px-3.5 py-2.5 text-left flex items-center space-x-2.5 text-xs font-bold text-kpmg-blue hover:bg-blue-50/80 transition border-b border-slate-100 cursor-pointer rounded-t-xl">
+                <span class="w-5 h-5 rounded-md bg-kpmg-blue text-white flex items-center justify-center text-sm leading-none shadow-2xs">+</span>
+                <span>Create new note</span>
+           </button>`;
+
+    let listHtml = "";
+    if (!notes.length) {
+        listHtml = `<div class="px-4 py-5 text-center text-[11px] text-slate-400">No disclosure notes yet for this company.<br/>Click <strong>+ Create new note</strong> above to begin.</div>`;
+    } else {
+        listHtml = `<div class="max-h-72 overflow-y-auto divide-y divide-slate-100/80 py-1">` + notes.map((n, idx) => {
+            const isActive = currentStatementTab === "DISCLOSURES" && n.note_id === activeId;
+            const numTxt = n.note_number ? `Note ${escapeHtml(n.note_number)}` : `Note ${idx + 1}`;
+            const titleTxt = escapeHtml(n.title_plain || "Untitled Disclosure Note");
+            const rowActions = locked ? "" : `
+                <div class="flex items-center space-x-0.5 opacity-0 group-hover:opacity-100 transition shrink-0" onclick="event.stopPropagation()">
+                    ${idx > 0 ? `<button type="button" onclick="moveCustomDisclosureNote('${escapeHtml(n.note_id)}', -1)" class="w-5 h-5 rounded hover:bg-slate-200 text-slate-500 text-[10px] flex items-center justify-center cursor-pointer" title="Move Up">&uarr;</button>` : ""}
+                    ${idx < notes.length - 1 ? `<button type="button" onclick="moveCustomDisclosureNote('${escapeHtml(n.note_id)}', 1)" class="w-5 h-5 rounded hover:bg-slate-200 text-slate-500 text-[10px] flex items-center justify-center cursor-pointer" title="Move Down">&darr;</button>` : ""}
+                    <button type="button" onclick="deleteCustomDisclosureNote('${escapeHtml(n.note_id)}')" class="w-5 h-5 rounded hover:bg-rose-100 text-slate-400 hover:text-rose-600 text-xs flex items-center justify-center cursor-pointer" title="Delete Note">&times;</button>
+                </div>
+            `;
+            return `
+                <div onclick="selectCustomDisclosureNote('${escapeHtml(n.note_id)}')"
+                    class="group px-3.5 py-2 flex items-center justify-between gap-2 cursor-pointer transition ${isActive ? 'bg-blue-50/90 text-kpmg-navy' : 'hover:bg-slate-50 text-slate-700'}">
+                    <div class="flex items-center space-x-2 min-w-0">
+                        <span class="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold shrink-0 ${isActive ? 'bg-kpmg-blue text-white' : 'bg-slate-100 text-kpmg-navy border border-slate-200'}">${numTxt}</span>
+                        <span class="text-xs font-medium truncate">${titleTxt}</span>
+                    </div>
+                    ${rowActions}
+                </div>
+            `;
+        }).join("") + `</div>`;
+    }
+
+    menu.innerHTML = `${createBtnHtml}${listHtml}`;
+}
+
+async function createNewCustomDisclosureNote(e) {
+    if (e) e.stopPropagation();
+    closeDisclosuresDropdown();
+    if (customDisclosureState.isLocked) return;
+
+    const nextNum = String((customDisclosureState.notes || []).length + 1);
+    const payload = {
+        note_id: _discUid("disc"),
+        note_number: nextNum,
+        order_index: (customDisclosureState.notes || []).length,
+        header_segments: [{ type: "text", text: "" }],
+        blocks: [{
+            block_id: _discUid("blk"),
+            block_type: "paragraph",
+            segments: [{ type: "text", text: "" }],
+            rows: [],
+        }],
+    };
+    try {
+        const res = await fetch("/api/step7/custom-disclosures", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (data && data.success) {
+            customDisclosureState.notes = data.notes || [];
+            customDisclosureState.catalog = data.catalog || customDisclosureState.catalog;
+            customDisclosureState.activeNoteId = data.saved_note?.note_id || payload.note_id;
+            _updateDisclosuresTabLabel();
+            if (currentStatementTab !== "DISCLOSURES") {
+                switchStatementTab("DISCLOSURES");
+            } else {
+                const container = document.getElementById("step7-disclosures-container");
+                if (container) _renderCustomDisclosureWorkspace(container);
+            }
+            setTimeout(() => {
+                const hdr = document.getElementById("disc-header-editor");
+                if (hdr) hdr.focus();
+            }, 60);
+        }
+    } catch (err) {
+        console.error("Failed to create disclosure note:", err);
+    }
+}
+
+function selectCustomDisclosureNote(noteId) {
+    closeDisclosuresDropdown();
+    customDisclosureState.activeNoteId = noteId;
+    if (currentStatementTab !== "DISCLOSURES") {
+        switchStatementTab("DISCLOSURES");
+    } else {
+        const container = document.getElementById("step7-disclosures-container");
+        if (container) _renderCustomDisclosureWorkspace(container);
+    }
+}
+
+async function deleteCustomDisclosureNote(noteId) {
+    if (customDisclosureState.isLocked) return;
+    if (!confirm("Delete this disclosure note from the Company Profile and active run?")) return;
+    try {
+        const res = await fetch(`/api/step7/custom-disclosures/${encodeURIComponent(noteId)}`, { method: "DELETE" });
+        const data = await res.json();
+        if (data && data.success) {
+            customDisclosureState.notes = data.notes || [];
+            if (customDisclosureState.activeNoteId === noteId) {
+                customDisclosureState.activeNoteId = customDisclosureState.notes.length ? customDisclosureState.notes[0].note_id : null;
+            }
+            _renderDisclosuresDropdownMenu();
+            _updateDisclosuresTabLabel();
+            const container = document.getElementById("step7-disclosures-container");
+            if (container && currentStatementTab === "DISCLOSURES") {
+                _renderCustomDisclosureWorkspace(container);
+            }
+        }
+    } catch (err) {
+        console.error("Failed to delete note:", err);
+    }
+}
+
+async function moveCustomDisclosureNote(noteId, delta) {
+    if (customDisclosureState.isLocked) return;
+    const notes = [...(customDisclosureState.notes || [])];
+    const idx = notes.findIndex(n => n.note_id === noteId);
+    const target = idx + delta;
+    if (idx < 0 || target < 0 || target >= notes.length) return;
+    const [item] = notes.splice(idx, 1);
+    notes.splice(target, 0, item);
+    const orderedIds = notes.map(n => n.note_id);
+    try {
+        const res = await fetch("/api/step7/custom-disclosures/reorder", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ordered_note_ids: orderedIds }),
+        });
+        const data = await res.json();
+        if (data && data.success) {
+            customDisclosureState.notes = data.notes || [];
+            _renderDisclosuresDropdownMenu();
+        }
+    } catch (err) {
+        console.error("Failed to reorder notes:", err);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Workspace Rendering
+// ---------------------------------------------------------------------------
+
+function _buildDisclosuresToolbarSlotHtml() {
+    const locked = customDisclosureState.isLocked;
+    return `
+        <span id="disc-autosave-indicator" title="Automatically synced with Company Profile" class="inline-flex items-center space-x-1.5 px-2 py-1 rounded bg-slate-50 text-slate-600 text-[11px] font-medium border border-slate-200 whitespace-nowrap">
+            <span class="w-1.5 h-1.5 rounded-full bg-patina"></span>
+            <span>Synced</span>
+        </span>
+        ${locked ? "" : `
+            <button type="button" onclick="openCustomDisclosureCopyModal()"
+                class="h-7 px-2.5 rounded bg-white hover:bg-slate-50 text-kpmg-navy text-[11px] font-semibold border border-slate-300 shadow-2xs transition flex items-center space-x-1 cursor-pointer btn-tactile whitespace-nowrap"
+                title="Copy a saved disclosure note from another company">
+                <svg class="w-3.5 h-3.5 text-patina" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7v8a2 2 0 002 2h6M8 7V5a2 2 0 012-2h4.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V15a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2v-2"/></svg>
+                <span>Copy Note</span>
+            </button>
+            <button type="button" onclick="createNewCustomDisclosureNote(event)"
+                class="h-7 px-2.5 rounded bg-white hover:bg-blue-50 text-kpmg-blue text-[11px] font-semibold border border-blue-200 shadow-2xs transition flex items-center space-x-1 cursor-pointer btn-tactile whitespace-nowrap">
+                <span>+ New Note</span>
+            </button>
+        `}
+    `;
+}
+
+async function renderStep7CustomDisclosures(containerEl) {
+    if (!containerEl) return;
+    await refreshCustomDisclosures();
+    _updateDisclosuresTabLabel();
+    _setDisclosuresSaveIndicator(customDisclosureState.isLocked ? "LOCKED" : "SYNCED");
+    _renderCustomDisclosureWorkspace(containerEl);
+}
+
+function _renderCustomDisclosureWorkspace(containerEl) {
+    if (!containerEl) return;
+    const note = _discGetActiveNote();
+    const locked = customDisclosureState.isLocked;
+
+    if (!note) {
+        containerEl.innerHTML = `
+            <div class="bg-white rounded-xl border border-kpmg-border p-12 text-center shadow-2xs">
+                <div class="w-12 h-12 rounded-2xl bg-blue-50 border border-blue-100 text-kpmg-blue mx-auto mb-3 flex items-center justify-center">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                    </svg>
+                </div>
+                <h4 class="font-bold text-sm text-kpmg-navy mb-1">No Custom Disclosure Notes Yet</h4>
+                <p class="text-xs text-slate-500 max-w-md mx-auto mb-4">
+                    Create dynamic company-specific Notes to Financial Statements. Type <kbd class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-[10px]">/</kbd> anywhere in a Note Header, Paragraph, or Table cell to link Dates, Base Currency, Balance Sheet / P&amp;L line items, or multi-item sums.
+                </p>
+                ${locked ? "" : `
+                    <div class="flex items-center justify-center space-x-2">
+                        <button type="button" onclick="createNewCustomDisclosureNote(event)"
+                            class="h-8 px-4 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold transition shadow-xs cursor-pointer btn-tactile">
+                            + Create new note
+                        </button>
+                        <button type="button" onclick="openCustomDisclosureCopyModal()"
+                            class="h-8 px-4 rounded-lg bg-white hover:bg-slate-50 text-kpmg-navy border border-slate-300 text-xs font-semibold transition cursor-pointer btn-tactile">
+                            Copy from another company
+                        </button>
+                    </div>
+                `}
+            </div>
+        `;
+        return;
+    }
+
+    const headerHtml = _renderSegmentsToHtml(note.header_segments || []);
+    const blocksHtml = _renderBlocksListHtml(note.blocks || [], locked);
+
+    const previewBadge = customDisclosureState.isPreview
+        ? `<span class="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-kpmg-blue font-mono text-[10px] font-semibold">Format Preview (numbers populate after Step 6)</span>`
+        : `<span class="px-2 py-0.5 rounded bg-teal-50 border border-teal-200 text-teal-800 font-mono text-[10px] font-semibold">Live Statements Connected</span>`;
+
+    const copiedBadge = note.copied_from
+        ? `<span class="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-mono">Cloned from ${escapeHtml(note.copied_from)}</span>`
+        : "";
+
+    containerEl.innerHTML = `
+        <div class="bg-white rounded-xl border border-kpmg-border shadow-2xs overflow-visible">
+            <!-- Note Document Top Bar -->
+            <div class="px-6 py-3 bg-slate-50/80 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2 rounded-t-xl">
+                <div class="flex items-center space-x-2.5 flex-wrap gap-y-1">
+                    <div class="inline-flex items-center space-x-1 bg-white border border-slate-200 rounded-lg px-2 py-1 shadow-2xs">
+                        <span class="text-[11px] font-bold text-slate-400 uppercase">Note</span>
+                        <input id="disc-note-number-input" type="text" value="${escapeHtml(note.note_number || "")}"
+                            ${locked ? "disabled" : ""}
+                            oninput="scheduleCustomDisclosureSave()"
+                            placeholder="#"
+                            class="w-10 text-xs font-mono font-bold text-kpmg-navy bg-transparent focus:outline-none text-center" />
+                    </div>
+                    ${previewBadge}
+                    ${copiedBadge}
+                </div>
+                <div class="flex items-center space-x-2 text-[11px] text-slate-500">
+                    ${locked ? "" : `
+                        <button type="button" onclick="openSlashPaletteFromToolbar(event)"
+                            class="h-7 px-2.5 rounded-md bg-blue-50 hover:bg-blue-100 text-kpmg-blue border border-blue-200 font-semibold transition cursor-pointer flex items-center space-x-1"
+                            title="Insert dynamic / link at cursor">
+                            <span class="font-mono font-bold">/</span>
+                            <span>Insert Dynamic Link</span>
+                        </button>
+                        <button type="button" onclick="addDisclosureBlock('table')"
+                            class="h-7 px-2.5 rounded-md bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-medium transition cursor-pointer">
+                            + Table
+                        </button>
+                        <button type="button" onclick="saveActiveCustomDisclosure({ reRender: true })"
+                            class="h-7 px-2.5 rounded-md bg-kpmg-blue hover:bg-kpmg-navy text-white font-semibold transition cursor-pointer btn-tactile">
+                            Save &amp; Recalculate
+                        </button>
+                    `}
+                </div>
+            </div>
+
+            <!-- Notion-style Document Canvas -->
+            <div class="px-8 py-7 max-w-5xl mx-auto space-y-5">
+                <!-- Header Section -->
+                <div class="border-b border-slate-100 pb-4">
+                    <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5 flex items-center justify-between">
+                        <span>Disclosure Header (supports <code class="font-mono text-kpmg-blue">/</code> dynamic links)</span>
+                        <span class="text-[10px] text-slate-400 font-normal">Updated ${escapeHtml(note.updated_at || "")}</span>
+                    </div>
+                    <div id="disc-header-editor"
+                        contenteditable="${locked ? "false" : "true"}"
+                        data-placeholder="Enter Note Header (type / to insert Date, Currency, or Statement value)..."
+                        class="disc-editable-area text-xl font-bold text-kpmg-navy leading-snug focus:outline-none min-h-[34px] py-1 rounded-md"
+                    >${headerHtml}</div>
+                </div>
+
+                <!-- Content Blocks Section -->
+                <div class="space-y-2.5">
+                    <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Disclosure Content &amp; Schedules (type <code class="font-mono text-kpmg-blue">/</code> in any paragraph or table cell)
+                    </div>
+                    <div id="disc-blocks-list" class="space-y-2">
+                        ${blocksHtml}
+                    </div>
+                    ${locked ? "" : `
+                        <div class="pt-3 flex flex-wrap items-center gap-2">
+                            <button type="button" onclick="addDisclosureBlock('paragraph')"
+                                class="h-7 px-3 rounded-md border border-dashed border-slate-300 hover:border-kpmg-blue hover:bg-blue-50/40 text-xs text-slate-500 hover:text-kpmg-blue font-medium transition cursor-pointer">
+                                + Add Paragraph
+                            </button>
+                            <button type="button" onclick="addDisclosureBlock('heading')"
+                                class="h-7 px-3 rounded-md border border-dashed border-slate-300 hover:border-kpmg-blue hover:bg-blue-50/40 text-xs text-slate-500 hover:text-kpmg-blue font-medium transition cursor-pointer">
+                                + Subheading
+                            </button>
+                            <button type="button" onclick="addDisclosureBlock('bullet')"
+                                class="h-7 px-3 rounded-md border border-dashed border-slate-300 hover:border-kpmg-blue hover:bg-blue-50/40 text-xs text-slate-500 hover:text-kpmg-blue font-medium transition cursor-pointer">
+                                + Bullet List
+                            </button>
+                            <button type="button" onclick="addDisclosureBlock('numbered')"
+                                class="h-7 px-3 rounded-md border border-dashed border-slate-300 hover:border-kpmg-blue hover:bg-blue-50/40 text-xs text-slate-500 hover:text-kpmg-blue font-medium transition cursor-pointer">
+                                + Numbered List
+                            </button>
+                            <button type="button" onclick="addDisclosureBlock('table')"
+                                class="h-7 px-3 rounded-md border border-dashed border-slate-300 hover:border-kpmg-blue hover:bg-blue-50/40 text-xs text-slate-500 hover:text-kpmg-blue font-medium transition cursor-pointer">
+                                + Summary Table
+                            </button>
+                        </div>
+                    `}
+                </div>
+            </div>
+        </div>
+    `;
+
+    _bindDisclosureCanvasListeners();
+}
+
+function _renderBlocksListHtml(blocks, locked) {
+    let numCounter = 0;
+    return (blocks || []).map((blk, idx) => {
+        const bid = escapeHtml(blk.block_id);
+        const btype = blk.block_type || "paragraph";
+        if (btype === "numbered") numCounter += 1;
+        else numCounter = 0;
+
+        const gutterHtml = locked ? "" : `
+            <div class="disc-block-gutter flex items-center space-x-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition pt-1 shrink-0 select-none">
+                <select onchange="changeDisclosureBlockType('${bid}', this.value)"
+                    class="h-6 px-1 rounded bg-slate-100 hover:bg-slate-200 text-[10px] font-semibold text-slate-600 border border-slate-200 cursor-pointer focus:outline-none"
+                    title="Change block type">
+                    <option value="paragraph" ${btype === "paragraph" ? "selected" : ""}>Text</option>
+                    <option value="heading" ${btype === "heading" ? "selected" : ""}>H2</option>
+                    <option value="bullet" ${btype === "bullet" ? "selected" : ""}>• List</option>
+                    <option value="numbered" ${btype === "numbered" ? "selected" : ""}>1. List</option>
+                    <option value="table" ${btype === "table" ? "selected" : ""}>Table</option>
+                </select>
+                <button type="button" onclick="deleteDisclosureBlock('${bid}')"
+                    class="w-5 h-6 rounded hover:bg-rose-100 text-slate-400 hover:text-rose-600 text-xs flex items-center justify-center cursor-pointer"
+                    title="Delete block">&times;</button>
+            </div>
+        `;
+
+        if (btype === "table") {
+            return _renderTableBlockHtml(blk, gutterHtml, locked);
+        }
+
+        const innerHtml = _renderSegmentsToHtml(blk.segments || []);
+        let prefixHtml = "";
+        let editorCls = "text-sm text-slate-800 leading-relaxed";
+        let placeholder = "Type '/' for dynamic link, or write disclosure text...";
+        if (btype === "heading") {
+            editorCls = "text-base font-bold text-kpmg-blue leading-snug pt-1";
+            placeholder = "Subheading (supports / links)...";
+        } else if (btype === "bullet") {
+            prefixHtml = `<span class="text-kpmg-blue font-bold select-none pt-0.5 pl-2 pr-1">&bull;</span>`;
+        } else if (btype === "numbered") {
+            prefixHtml = `<span class="text-kpmg-navy font-mono text-xs font-bold select-none pt-1 pl-1.5 pr-1">${numCounter}.</span>`;
+        }
+
+        return `
+            <div class="disc-block-row group flex items-start gap-2 rounded-lg px-2 py-1 hover:bg-slate-50/70 transition" data-disc-block-id="${bid}">
+                ${gutterHtml}
+                <div class="flex-1 min-w-0 flex items-start">
+                    ${prefixHtml}
+                    <div contenteditable="${locked ? "false" : "true"}"
+                        data-disc-block-editor="${bid}"
+                        data-block-type="${escapeHtml(btype)}"
+                        data-placeholder="${escapeHtml(placeholder)}"
+                        class="disc-editable-area flex-1 min-w-0 focus:outline-none py-0.5 ${editorCls}"
+                    >${innerHtml}</div>
+                </div>
+            </div>
+        `;
+    }).join("");
+}
+
+function _renderTableBlockHtml(blk, gutterHtml, locked) {
+    const bid = escapeHtml(blk.block_id);
+    const rows = blk.rows || [];
+    const tableToolbar = locked ? "" : `
+        <div class="px-3 py-1.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <span class="font-semibold text-kpmg-navy text-[10px] uppercase tracking-wider">Embedded Summary Table</span>
+            <div class="flex flex-wrap items-center gap-1">
+                <button type="button" onclick="discTableAddRow('${bid}')" class="px-2 py-0.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-medium cursor-pointer">+ Row</button>
+                <button type="button" onclick="discTableAddCol('${bid}')" class="px-2 py-0.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-medium cursor-pointer">+ Col</button>
+                <button type="button" onclick="discTableDelLastRow('${bid}')" class="px-2 py-0.5 rounded bg-white hover:bg-rose-50 border border-slate-200 text-slate-600 hover:text-rose-700 font-medium cursor-pointer">- Row</button>
+                <button type="button" onclick="discTableDelLastCol('${bid}')" class="px-2 py-0.5 rounded bg-white hover:bg-rose-50 border border-slate-200 text-slate-600 hover:text-rose-700 font-medium cursor-pointer">- Col</button>
+                <button type="button" onclick="discTableToggleRowStyle('${bid}', 'total')" class="px-2 py-0.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-medium cursor-pointer" title="Toggle Total style on last row">Total Row</button>
+            </div>
+        </div>
+    `;
+
+    const rowsHtml = rows.map((row, rIdx) => {
+        const cellsHtml = row.map((cell, cIdx) => {
+            const isHdr = Boolean(cell.is_header);
+            const isTot = Boolean(cell.is_total);
+            const align = cell.align || (cIdx > 0 && !isHdr ? "right" : "left");
+            const tdCls = isHdr
+                ? "bg-kpmg-blue text-white font-bold text-xs border border-blue-800/40"
+                : (isTot
+                    ? "bg-blue-50/50 font-bold text-kpmg-navy text-xs border-t border-b-2 border-kpmg-navy border-x border-slate-200"
+                    : "bg-white text-slate-800 text-xs border border-slate-200");
+            const alignCls = align === "right" ? "text-right font-mono" : (align === "center" ? "text-center" : "text-left");
+            return `
+                <td class="p-0 ${tdCls}">
+                    <div contenteditable="${locked ? "false" : "true"}"
+                        data-disc-cell-block="${bid}"
+                        data-disc-row="${rIdx}"
+                        data-disc-col="${cIdx}"
+                        data-placeholder="${isHdr ? "Header" : "Text or /"}"
+                        class="disc-editable-area px-2.5 py-1.5 min-h-[28px] focus:outline-none focus:bg-blue-50/40 ${alignCls}"
+                    >${_renderSegmentsToHtml(cell.segments || [])}</div>
+                </td>
+            `;
+        }).join("");
+        return `<tr>${cellsHtml}</tr>`;
+    }).join("");
+
+    return `
+        <div class="disc-block-row group flex items-start gap-2 rounded-lg px-2 py-1" data-disc-block-id="${bid}">
+            ${gutterHtml}
+            <div class="flex-1 min-w-0 rounded-lg border border-slate-200 overflow-hidden shadow-2xs bg-white">
+                ${tableToolbar}
+                <div class="overflow-x-auto">
+                    <table class="w-full border-collapse">${rowsHtml}</table>
+                </div>
+            </div>
+        </div>
+    `;
+}
+
+// ---------------------------------------------------------------------------
+// Block & Table Structural Actions
+// ---------------------------------------------------------------------------
+
+function addDisclosureBlock(blockType = "paragraph", afterBlockId = null) {
+    if (customDisclosureState.isLocked) return;
+    const note = _syncActiveNoteFromDom();
+    if (!note) return;
+    const newBlk = {
+        block_id: _discUid("blk"),
+        block_type: blockType,
+        segments: [{ type: "text", text: "" }],
+        rows: blockType === "table" ? [
+            [
+                { segments: [{ type: "text", text: "Particulars" }], is_header: true, is_total: false, align: "left" },
+                { segments: [{ type: "text", text: "Amount" }], is_header: true, is_total: false, align: "right" },
+            ],
+            [
+                { segments: [{ type: "text", text: "" }], is_header: false, is_total: false, align: "left" },
+                { segments: [{ type: "text", text: "" }], is_header: false, is_total: false, align: "right" },
+            ],
+        ] : [],
+    };
+    note.blocks = note.blocks || [];
+    if (afterBlockId) {
+        const idx = note.blocks.findIndex(b => b.block_id === afterBlockId);
+        note.blocks.splice(idx >= 0 ? idx + 1 : note.blocks.length, 0, newBlk);
+    } else {
+        note.blocks.push(newBlk);
+    }
+    const container = document.getElementById("step7-disclosures-container");
+    if (container) _renderCustomDisclosureWorkspace(container);
+    scheduleCustomDisclosureSave();
+    setTimeout(() => {
+        if (blockType === "table") {
+            const firstCell = document.querySelector(`[data-disc-cell-block="${newBlk.block_id}"][data-disc-row="1"][data-disc-col="0"]`);
+            if (firstCell) firstCell.focus();
+        } else {
+            const ed = document.querySelector(`[data-disc-block-editor="${newBlk.block_id}"]`);
+            if (ed) ed.focus();
+        }
+    }, 30);
+}
+
+function changeDisclosureBlockType(blockId, newType) {
+    if (customDisclosureState.isLocked) return;
+    const note = _syncActiveNoteFromDom();
+    if (!note) return;
+    const blk = (note.blocks || []).find(b => b.block_id === blockId);
+    if (!blk) return;
+    blk.block_type = newType;
+    if (newType === "table" && (!blk.rows || !blk.rows.length)) {
+        blk.rows = [
+            [
+                { segments: blk.segments && blk.segments.length ? blk.segments : [{ type: "text", text: "Particulars" }], is_header: true, is_total: false, align: "left" },
+                { segments: [{ type: "text", text: "Amount" }], is_header: true, is_total: false, align: "right" },
+            ],
+            [
+                { segments: [{ type: "text", text: "" }], is_header: false, is_total: false, align: "left" },
+                { segments: [{ type: "text", text: "" }], is_header: false, is_total: false, align: "right" },
+            ],
+        ];
+    }
+    const container = document.getElementById("step7-disclosures-container");
+    if (container) _renderCustomDisclosureWorkspace(container);
+    scheduleCustomDisclosureSave();
+}
+
+function deleteDisclosureBlock(blockId) {
+    if (customDisclosureState.isLocked) return;
+    const note = _syncActiveNoteFromDom();
+    if (!note) return;
+    note.blocks = (note.blocks || []).filter(b => b.block_id !== blockId);
+    if (!note.blocks.length) {
+        note.blocks.push({ block_id: _discUid("blk"), block_type: "paragraph", segments: [{ type: "text", text: "" }], rows: [] });
+    }
+    const container = document.getElementById("step7-disclosures-container");
+    if (container) _renderCustomDisclosureWorkspace(container);
+    scheduleCustomDisclosureSave();
+}
+
+function discTableAddRow(blockId) {
+    const note = _syncActiveNoteFromDom();
+    const blk = note && (note.blocks || []).find(b => b.block_id === blockId);
+    if (!blk || !blk.rows) return;
+    const cols = blk.rows[0] ? blk.rows[0].length : 2;
+    const newRow = Array.from({ length: cols }, (_, ci) => ({
+        segments: [{ type: "text", text: "" }],
+        is_header: false,
+        is_total: false,
+        align: ci === 0 ? "left" : "right",
+    }));
+    blk.rows.push(newRow);
+    _renderCustomDisclosureWorkspace(document.getElementById("step7-disclosures-container"));
+    scheduleCustomDisclosureSave();
+}
+
+function discTableAddCol(blockId) {
+    const note = _syncActiveNoteFromDom();
+    const blk = note && (note.blocks || []).find(b => b.block_id === blockId);
+    if (!blk || !blk.rows) return;
+    blk.rows.forEach((row, rIdx) => {
+        row.push({
+            segments: [{ type: "text", text: rIdx === 0 ? `Col ${row.length + 1}` : "" }],
+            is_header: Boolean(row[0]?.is_header),
+            is_total: Boolean(row[0]?.is_total),
+            align: "right",
+        });
+    });
+    _renderCustomDisclosureWorkspace(document.getElementById("step7-disclosures-container"));
+    scheduleCustomDisclosureSave();
+}
+
+function discTableDelLastRow(blockId) {
+    const note = _syncActiveNoteFromDom();
+    const blk = note && (note.blocks || []).find(b => b.block_id === blockId);
+    if (!blk || !blk.rows || blk.rows.length <= 1) return;
+    blk.rows.pop();
+    _renderCustomDisclosureWorkspace(document.getElementById("step7-disclosures-container"));
+    scheduleCustomDisclosureSave();
+}
+
+function discTableDelLastCol(blockId) {
+    const note = _syncActiveNoteFromDom();
+    const blk = note && (note.blocks || []).find(b => b.block_id === blockId);
+    if (!blk || !blk.rows || !blk.rows[0] || blk.rows[0].length <= 1) return;
+    blk.rows.forEach(r => r.pop());
+    _renderCustomDisclosureWorkspace(document.getElementById("step7-disclosures-container"));
+    scheduleCustomDisclosureSave();
+}
+
+function discTableToggleRowStyle(blockId, styleType) {
+    const note = _syncActiveNoteFromDom();
+    const blk = note && (note.blocks || []).find(b => b.block_id === blockId);
+    if (!blk || !blk.rows || !blk.rows.length) return;
+    const lastRow = blk.rows[blk.rows.length - 1];
+    const nextVal = !lastRow[0]?.is_total;
+    lastRow.forEach(c => { c.is_total = nextVal; });
+    _renderCustomDisclosureWorkspace(document.getElementById("step7-disclosures-container"));
+    scheduleCustomDisclosureSave();
+}
+
+// ---------------------------------------------------------------------------
+// Editable Area Event Binding & Slash Command Detection
+// ---------------------------------------------------------------------------
+
+function _bindDisclosureCanvasListeners() {
+    document.querySelectorAll(".disc-editable-area").forEach(el => {
+        el.addEventListener("focus", () => _recordLastFocusTarget(el));
+        el.addEventListener("mouseup", () => _recordLastFocusTarget(el));
+        el.addEventListener("click", (ev) => {
+            const chip = ev.target.closest(".disc-token-chip");
+            if (chip) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                openTokenChipInspector(chip);
+            }
+        });
+        el.addEventListener("keydown", (ev) => _handleEditableKeydown(ev, el));
+        el.addEventListener("input", () => {
+            _recordLastFocusTarget(el);
+            _detectSlashTrigger(el);
+            scheduleCustomDisclosureSave();
+        });
+    });
+}
+
+function _recordLastFocusTarget(el) {
+    const sel = window.getSelection();
+    const range = (sel && sel.rangeCount > 0) ? sel.getRangeAt(0).cloneRange() : null;
+    customDisclosureState.lastFocusTarget = { el, range };
+}
+
+function _handleEditableKeydown(ev, el) {
+    if (customDisclosureState.slash.open) {
+        if (ev.key === "ArrowDown") {
+            ev.preventDefault();
+            _moveSlashSelection(1);
+            return;
+        }
+        if (ev.key === "ArrowUp") {
+            ev.preventDefault();
+            _moveSlashSelection(-1);
+            return;
+        }
+        if (ev.key === "Enter" && customDisclosureState.slash.mode === "ROOT") {
+            const items = _getFilteredSlashItems();
+            if (items.length > 0) {
+                ev.preventDefault();
+                _triggerSlashItemByIdx(customDisclosureState.slash.activeIdx || 0);
+                return;
+            }
+        }
+        if (ev.key === "Escape") {
+            ev.preventDefault();
+            closeSlashPalette();
+            return;
+        }
+    }
+
+    const isBlock = el.hasAttribute("data-disc-block-editor");
+    const isHeader = el.id === "disc-header-editor";
+    if (ev.key === "Enter" && !ev.shiftKey && (isBlock || isHeader)) {
+        ev.preventDefault();
+        if (isHeader) {
+            const note = _discGetActiveNote();
+            if (note && note.blocks && note.blocks.length) {
+                const firstBlk = document.querySelector(`[data-disc-block-editor="${note.blocks[0].block_id}"]`);
+                if (firstBlk) firstBlk.focus();
+            } else {
+                addDisclosureBlock("paragraph");
+            }
+        } else {
+            const bid = el.getAttribute("data-disc-block-editor");
+            const btype = el.getAttribute("data-block-type");
+            const nextType = (btype === "bullet" || btype === "numbered") ? btype : "paragraph";
+            addDisclosureBlock(nextType, bid);
+        }
+        return;
+    }
+
+    if (ev.key === "Backspace" && isBlock) {
+        const segs = _serializeElementToSegments(el);
+        const isEmpty = segs.length === 0 || (segs.length === 1 && segs[0].type === "text" && !segs[0].text.trim());
+        if (isEmpty) {
+            const note = _discGetActiveNote();
+            if (note && note.blocks && note.blocks.length > 1) {
+                ev.preventDefault();
+                const bid = el.getAttribute("data-disc-block-editor");
+                const idx = note.blocks.findIndex(b => b.block_id === bid);
+                const prevBid = idx > 0 ? note.blocks[idx - 1].block_id : null;
+                deleteDisclosureBlock(bid);
+                if (prevBid) {
+                    setTimeout(() => {
+                        const prevEl = document.querySelector(`[data-disc-block-editor="${prevBid}"]`);
+                        if (prevEl) prevEl.focus();
+                    }, 30);
+                }
+            }
+        }
+    }
+}
+
+function _detectSlashTrigger(el) {
+    if (customDisclosureState.isLocked) return;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (!range.collapsed) return;
+    const node = range.startContainer;
+    if (!node || node.nodeType !== Node.TEXT_NODE) {
+        if (customDisclosureState.slash.open) closeSlashPalette();
+        return;
+    }
+    const textBefore = (node.nodeValue || "").slice(0, range.startOffset);
+    const slashIdx = textBefore.lastIndexOf("/");
+    if (slashIdx === -1) {
+        if (customDisclosureState.slash.open) closeSlashPalette();
+        return;
+    }
+    // Trigger only if '/' is at start or preceded by whitespace
+    if (slashIdx > 0 && !/\s/.test(textBefore[slashIdx - 1])) {
+        if (customDisclosureState.slash.open) closeSlashPalette();
+        return;
+    }
+    const query = textBefore.slice(slashIdx + 1);
+    if (/\s/.test(query)) {
+        if (customDisclosureState.slash.open) closeSlashPalette();
+        return;
+    }
+
+    const rClone = range.cloneRange();
+    rClone.setStart(node, slashIdx);
+    rClone.setEnd(node, range.startOffset);
+
+    const rect = rClone.getBoundingClientRect();
+    openSlashPalette({
+        anchorEl: el,
+        savedRange: rClone,
+        query,
+        rect,
+        mode: customDisclosureState.slash.open ? customDisclosureState.slash.mode : "ROOT",
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Notion-style `/` Slash Command Palette
+// ---------------------------------------------------------------------------
+
+function _ensureSlashPaletteEl() {
+    let el = document.getElementById("disc-slash-palette");
+    if (!el) {
+        el = document.createElement("div");
+        el.id = "disc-slash-palette";
+        el.className = "hidden fixed z-[95] w-[420px] max-w-[94vw] popover-menu-spring overflow-hidden text-xs";
+        el.addEventListener("mousedown", (ev) => {
+            // Keep focus from blowing away saved range unless clicking an input inside the palette
+            if (!["INPUT", "SELECT"].includes(ev.target.tagName)) {
+                ev.preventDefault();
+            }
+        });
+        el.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+        });
+        document.body.appendChild(el);
+    }
+    return el;
+}
+
+function openSlashPaletteFromToolbar(e) {
+    if (e) e.stopPropagation();
+    if (customDisclosureState.isLocked) return;
+    let target = customDisclosureState.lastFocusTarget?.el;
+    if (!target || !document.body.contains(target)) {
+        target = document.getElementById("disc-header-editor");
+    }
+    if (!target) return;
+    target.focus();
+    const sel = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(target);
+    range.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(range);
+    const rect = target.getBoundingClientRect();
+    openSlashPalette({
+        anchorEl: target,
+        savedRange: range,
+        query: "",
+        rect: { left: rect.left + 12, bottom: rect.bottom, top: rect.top },
+        mode: "ROOT",
+    });
+}
+
+function openSlashPalette({ anchorEl, savedRange, query, rect, mode = "ROOT" }) {
+    const pal = _ensureSlashPaletteEl();
+    customDisclosureState.slash.open = true;
+    customDisclosureState.slash.anchorEl = anchorEl;
+    customDisclosureState.slash.savedRange = savedRange;
+    customDisclosureState.slash.query = query || "";
+    customDisclosureState.slash.mode = mode;
+    customDisclosureState.slash.activeIdx = 0;
+
+    _renderSlashPaletteContent();
+    pal.classList.remove("hidden");
+
+    const topPos = Math.min(window.innerHeight - 360, Math.max(12, (rect?.bottom || 180) + 6));
+    const leftPos = Math.min(window.innerWidth - 440, Math.max(12, rect?.left || 180));
+    pal.style.top = `${topPos}px`;
+    pal.style.left = `${leftPos}px`;
+}
+
+function closeSlashPalette() {
+    customDisclosureState.slash.open = false;
+    customDisclosureState.slash.mode = "ROOT";
+    customDisclosureState.slash.editingTokenTarget = null;
+    const pal = document.getElementById("disc-slash-palette");
+    if (pal) pal.classList.add("hidden");
+}
+
+function _getFilteredSlashItems() {
+    const cat = customDisclosureState.catalog || {};
+    const q = (customDisclosureState.slash.query || "").trim().toLowerCase();
+    const items = [];
+
+    (cat.run_inputs || []).forEach(ri => {
+        items.push({
+            id: `RUN_${ri.kind}`,
+            group: "Run & Company Inputs",
+            cmd: ri.command,
+            label: ri.label,
+            preview: ri.preview,
+            action: () => _insertTokenFromSlash({
+                token_id: _discUid("tok"),
+                kind: ri.kind,
+                label: ri.label,
+            }),
+        });
+    });
+
+    items.push(
+        {
+            id: "STMT_BS",
+            group: "Financial Statements",
+            cmd: "/bs",
+            label: "Balance Sheet Line Item",
+            preview: `${(cat.bs_items || []).length} items`,
+            action: () => _switchSlashSubMode("STMT", "BS"),
+        },
+        {
+            id: "STMT_PL",
+            group: "Financial Statements",
+            cmd: "/pl",
+            label: "Profit & Loss Line Item",
+            preview: `${(cat.pl_items || []).length} items`,
+            action: () => _switchSlashSubMode("STMT", "PL"),
+        },
+        {
+            id: "STMT_CFS",
+            group: "Financial Statements",
+            cmd: "/cfs",
+            label: "Cash Flow Statement Item",
+            preview: `${(cat.cfs_items || []).length} items`,
+            action: () => _switchSlashSubMode("STMT", "CFS"),
+        },
+        {
+            id: "STMT_SOCIE",
+            group: "Financial Statements",
+            cmd: "/socie",
+            label: "Statement of Equity Cell",
+            preview: `${(cat.socie_cells || []).length} cells`,
+            action: () => _switchSlashSubMode("STMT", "SOCIE"),
+        },
+        {
+            id: "STMT_NOTE",
+            group: "Financial Statements",
+            cmd: "/note",
+            label: "BS / P&L Note Schedule",
+            preview: `${(cat.note_schedules || []).length} schedules`,
+            action: () => _switchSlashSubMode("STMT", "NOTE"),
+        },
+        {
+            id: "SUM_FORMULA",
+            group: "Dynamic Calculations",
+            cmd: "/sum",
+            label: "Sum / Subtract Multiple Items",
+            preview: "e.g. A + B - C",
+            action: () => _switchSlashSubMode("SUM"),
+        },
+        {
+            id: "ENTITY_INFO",
+            group: "Group Hierarchy",
+            cmd: "/entity",
+            label: "Entity Details (Name, Currency, Ownership %)",
+            preview: `${(cat.entities || []).length} entities`,
+            action: () => _switchSlashSubMode("ENTITY"),
+        }
+    );
+
+    if (!q) return items;
+    return items.filter(it =>
+        it.label.toLowerCase().includes(q) ||
+        it.cmd.toLowerCase().includes(q) ||
+        it.group.toLowerCase().includes(q)
+    );
+}
+
+function _moveSlashSelection(delta) {
+    const items = _getFilteredSlashItems();
+    if (!items.length) return;
+    customDisclosureState.slash.activeIdx = (customDisclosureState.slash.activeIdx + delta + items.length) % items.length;
+    _renderSlashPaletteContent();
+}
+
+function _switchSlashSubMode(mode, stmtType = "BS") {
+    customDisclosureState.slash.mode = mode;
+    customDisclosureState.slash.stmtType = stmtType;
+    customDisclosureState.slash.entityScope = "";
+    if (mode === "SUM" && !customDisclosureState.slash.sumOperands.length) {
+        customDisclosureState.slash.sumOperands = [];
+        customDisclosureState.slash.sumLabel = "";
+    }
+    _renderSlashPaletteContent();
+}
+
+function _renderSlashPaletteContent() {
+    const pal = _ensureSlashPaletteEl();
+    const s = customDisclosureState.slash;
+    if (s.mode === "STMT") {
+        pal.innerHTML = _buildSlashStmtSubHtml();
+        return;
+    }
+    if (s.mode === "ENTITY") {
+        pal.innerHTML = _buildSlashEntitySubHtml();
+        return;
+    }
+    if (s.mode === "SUM") {
+        pal.innerHTML = _buildSlashSumSubHtml();
+        return;
+    }
+
+    const items = _getFilteredSlashItems();
+    const qDisplay = s.query ? `<span class="font-mono text-kpmg-blue">/${escapeHtml(s.query)}</span>` : `<span class="text-slate-400">Type to filter (e.g. date, bs, sum)...</span>`;
+    let rowsHtml = "";
+    if (!items.length) {
+        rowsHtml = `<div class="p-4 text-center text-slate-400 text-[11px]">No matching commands for "/${escapeHtml(s.query)}".</div>`;
+    } else {
+        let lastGroup = "";
+        rowsHtml = items.map((it, idx) => {
+            const grpHdr = it.group !== lastGroup
+                ? `<div class="px-3 pt-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 bg-slate-50/70">${escapeHtml(it.group)}</div>`
+                : "";
+            lastGroup = it.group;
+            const isAct = idx === s.activeIdx;
+            return `
+                ${grpHdr}
+                <button type="button" data-slash-idx="${idx}" onclick="_triggerSlashItemByIdx(${idx})"
+                    class="w-full px-3 py-2 text-left flex items-center justify-between gap-2 transition cursor-pointer ${isAct ? 'bg-blue-50 text-kpmg-navy' : 'hover:bg-slate-50 text-slate-700'}">
+                    <div class="flex items-center space-x-2 min-w-0">
+                        <span class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-[10px] font-bold text-kpmg-blue shrink-0">${escapeHtml(it.cmd)}</span>
+                        <span class="font-medium truncate">${escapeHtml(it.label)}</span>
+                    </div>
+                    <span class="text-[10px] font-mono text-slate-400 truncate max-w-[120px] shrink-0">${escapeHtml(it.preview || "")}</span>
+                </button>
+            `;
+        }).join("");
+    }
+
+    pal.innerHTML = `
+        <div class="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+            <div class="text-[11px] font-semibold text-kpmg-navy">Link Dynamic Data &bull; ${qDisplay}</div>
+            <button type="button" onclick="closeSlashPalette()" class="text-slate-400 hover:text-slate-700 font-bold text-sm cursor-pointer">&times;</button>
+        </div>
+        <div class="max-h-72 overflow-y-auto">${rowsHtml}</div>
+    `;
+}
+
+function _triggerSlashItemByIdx(idx) {
+    const items = _getFilteredSlashItems();
+    const item = items[idx];
+    if (item && typeof item.action === "function") item.action();
+}
+
+function _buildSlashStmtSubHtml() {
+    const cat = customDisclosureState.catalog || {};
+    const st = customDisclosureState.slash.stmtType || "BS";
+    const entScope = customDisclosureState.slash.entityScope || "";
+    const entities = cat.entity_codes || [];
+
+    const tabs = ["BS", "PL", "CFS", "SOCIE", "NOTE"].map(k =>
+        `<button type="button" onclick="_switchSlashSubMode('STMT', '${k}')"
+            class="px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${st === k ? 'bg-kpmg-blue text-white' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'}">${k}</button>`
+    ).join("");
+
+    const entSelector = (st === "BS" || st === "PL") && entities.length ? `
+        <select id="disc-slash-ent-scope" onchange="customDisclosureState.slash.entityScope = this.value"
+            class="h-7 px-2 rounded border border-slate-200 bg-white text-[11px] font-medium text-kpmg-navy">
+            <option value="" ${!entScope ? "selected" : ""}>Consolidated Net</option>
+            ${entities.map(ec => `<option value="${escapeHtml(ec)}" ${entScope === ec ? "selected" : ""}>${escapeHtml(ec)} (Entity Net)</option>`).join("")}
+        </select>
+    ` : "";
+
+    let items = [];
+    if (st === "BS") items = cat.bs_items || [];
+    else if (st === "PL") items = cat.pl_items || [];
+    else if (st === "CFS") items = cat.cfs_items || [];
+    else if (st === "SOCIE") items = cat.socie_cells || [];
+    else if (st === "NOTE") items = cat.note_schedules || [];
+
+    const itemsHtml = !items.length
+        ? `<div class="p-4 text-center text-slate-400 text-[11px]">No items available in ${escapeHtml(st)} yet.</div>`
+        : items.map((it, i) => {
+            const pVal = it.preview_value !== null && it.preview_value !== undefined
+                ? _discFormatPreviewNum(it.preview_value)
+                : (it.total_cell_ref ? `Cell ${it.total_cell_ref}` : "—");
+            const prefix = it.note ? `Note ${it.note} &bull; ` : (it.note_number ? `Note ${it.note_number} &bull; ` : "");
+            return `
+                <button type="button" onclick="_selectSlashStmtItem('${st}', ${i})"
+                    class="w-full px-3 py-2 text-left flex items-center justify-between gap-2 hover:bg-blue-50/70 transition border-b border-slate-100/80 cursor-pointer">
+                    <div class="min-w-0">
+                        <div class="text-xs font-medium text-slate-800 truncate">${prefix}${escapeHtml(it.title)}</div>
+                        ${it.tag ? `<div class="text-[10px] font-mono text-slate-400 truncate">${escapeHtml(it.tag)}</div>` : ""}
+                    </div>
+                    <span class="font-mono text-[11px] font-semibold text-kpmg-blue shrink-0">${escapeHtml(pVal)}</span>
+                </button>
+            `;
+        }).join("");
+
+    return `
+        <div class="px-3 py-2 bg-slate-50 border-b border-slate-200 space-y-2">
+            <div class="flex items-center justify-between">
+                <button type="button" onclick="_switchSlashSubMode('ROOT')" class="text-[11px] font-semibold text-kpmg-blue hover:underline cursor-pointer">&larr; All Commands</button>
+                <div class="flex items-center space-x-1">${tabs}</div>
+            </div>
+            <div class="flex items-center gap-2">
+                <input id="disc-slash-stmt-search" type="text" oninput="_filterSlashStmtRows(this.value)"
+                    placeholder="Filter ${escapeHtml(st)} lines..."
+                    class="flex-1 h-7 px-2.5 rounded border border-slate-200 bg-white text-[11px] focus:outline-none focus:border-kpmg-blue" />
+                ${entSelector}
+            </div>
+        </div>
+        <div id="disc-slash-stmt-list" class="max-h-64 overflow-y-auto">${itemsHtml}</div>
+    `;
+}
+
+function _filterSlashStmtRows(q) {
+    const term = (q || "").trim().toLowerCase();
+    const list = document.getElementById("disc-slash-stmt-list");
+    if (!list) return;
+    list.querySelectorAll("button").forEach(btn => {
+        const txt = (btn.textContent || "").toLowerCase();
+        btn.style.display = (!term || txt.includes(term)) ? "" : "none";
+    });
+}
+
+function _selectSlashStmtItem(st, idx) {
+    const cat = customDisclosureState.catalog || {};
+    let list = [];
+    if (st === "BS") list = cat.bs_items || [];
+    else if (st === "PL") list = cat.pl_items || [];
+    else if (st === "CFS") list = cat.cfs_items || [];
+    else if (st === "SOCIE") list = cat.socie_cells || [];
+    else if (st === "NOTE") list = cat.note_schedules || [];
+
+    const item = list[idx];
+    if (!item) return;
+    const entScope = (st === "BS" || st === "PL") ? (customDisclosureState.slash.entityScope || null) : null;
+
+    if (st === "NOTE") {
+        const cellRef = item.total_cell_ref || prompt(`Enter cell coordinate in Note ${item.note_number || item.title} (e.g. D10):`, "D10");
+        if (!cellRef) return;
+        _insertTokenFromSlash({
+            token_id: _discUid("tok"),
+            kind: "STMT_LINE",
+            label: `Note ${item.note_number || ""} ${item.title}`.trim(),
+            source_type: "NOTE",
+            statement_tag: item.tag,
+            cell_ref: cellRef.trim().toUpperCase(),
+            use_denomination: true,
+            show_currency: false,
+            decimals: 2,
+        });
+        return;
+    }
+
+    if (st === "SOCIE") {
+        _insertTokenFromSlash({
+            token_id: _discUid("tok"),
+            kind: "STMT_LINE",
+            label: item.title,
+            source_type: "SOCIE",
+            socie_part: item.socie_part || "PART_A",
+            cell_ref: item.cell_ref,
+            use_denomination: true,
+            show_currency: false,
+            decimals: 2,
+        });
+        return;
+    }
+
+    const entLabel = entScope ? ` (${entScope})` : "";
+    _insertTokenFromSlash({
+        token_id: _discUid("tok"),
+        kind: "STMT_LINE",
+        label: `${item.title}${entLabel}`,
+        source_type: st,
+        statement_tag: item.tag,
+        entity_code: entScope,
+        use_denomination: true,
+        show_currency: false,
+        decimals: 2,
+    });
+}
+
+function _buildSlashEntitySubHtml() {
+    const entities = customDisclosureState.catalog?.entities || [];
+    const rows = !entities.length
+        ? `<div class="p-4 text-center text-slate-400 text-[11px]">No entities configured in hierarchy.</div>`
+        : entities.map(ent => `
+            <div class="px-3 py-2 border-b border-slate-100 space-y-1.5">
+                <div class="flex items-center justify-between">
+                    <span class="font-bold text-xs text-kpmg-navy">${escapeHtml(ent.entity_code)} &mdash; ${escapeHtml(ent.entity_name)}</span>
+                    <span class="text-[10px] font-mono text-slate-400">${ent.is_parent ? "Parent" : "Subsidiary"}</span>
+                </div>
+                <div class="flex flex-wrap gap-1.5">
+                    <button type="button" onclick="_selectEntityField('${escapeHtml(ent.entity_code)}', 'name', '${escapeHtml(ent.entity_name)}')" class="px-2 py-0.5 rounded bg-slate-100 hover:bg-blue-50 text-[10px] font-semibold text-kpmg-navy cursor-pointer">Legal Name</button>
+                    <button type="button" onclick="_selectEntityField('${escapeHtml(ent.entity_code)}', 'currency', '${escapeHtml(ent.entity_code)} Currency')" class="px-2 py-0.5 rounded bg-slate-100 hover:bg-blue-50 text-[10px] font-semibold text-kpmg-navy cursor-pointer">Currency (${escapeHtml(ent.input_currency)})</button>
+                    <button type="button" onclick="_selectEntityField('${escapeHtml(ent.entity_code)}', 'ownership_pct', '${escapeHtml(ent.entity_code)} Ownership %')" class="px-2 py-0.5 rounded bg-slate-100 hover:bg-blue-50 text-[10px] font-semibold text-kpmg-navy cursor-pointer">Ownership (${Math.round((ent.holding_percentage || 0) * 1000) / 10}%)</button>
+                    <button type="button" onclick="_selectEntityField('${escapeHtml(ent.entity_code)}', 'nci_pct', '${escapeHtml(ent.entity_code)} NCI %')" class="px-2 py-0.5 rounded bg-slate-100 hover:bg-blue-50 text-[10px] font-semibold text-kpmg-navy cursor-pointer">NCI (${ent.nci_pct}%)</button>
+                </div>
+            </div>
+        `).join("");
+
+    return `
+        <div class="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+            <button type="button" onclick="_switchSlashSubMode('ROOT')" class="text-[11px] font-semibold text-kpmg-blue hover:underline cursor-pointer">&larr; All Commands</button>
+            <span class="text-[11px] font-bold text-kpmg-navy">Insert Entity Detail</span>
+        </div>
+        <div class="max-h-64 overflow-y-auto">${rows}</div>
+    `;
+}
+
+function _selectEntityField(entityCode, field, label) {
+    _insertTokenFromSlash({
+        token_id: _discUid("tok"),
+        kind: "ENTITY_INFO",
+        entity_code: entityCode,
+        entity_field: field,
+        label,
+    });
+}
+
+function _buildSlashSumSubHtml() {
+    const cat = customDisclosureState.catalog || {};
+    const ops = customDisclosureState.slash.sumOperands || [];
+    const entities = cat.entity_codes || [];
+
+    const opsHtml = !ops.length
+        ? `<div class="p-3 text-center text-[11px] text-slate-400 bg-slate-50 rounded-lg border border-dashed border-slate-200">Add 2 or more statement items below to combine them.</div>`
+        : ops.map((op, i) => `
+            <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-slate-50 border border-slate-200 text-[11px]">
+                <div class="flex items-center space-x-1.5 min-w-0">
+                    <button type="button" onclick="_toggleSumOperandSign(${i})"
+                        class="w-5 h-5 rounded font-mono font-bold text-xs flex items-center justify-center cursor-pointer ${op.operator === '-' ? 'bg-rose-100 text-rose-700' : 'bg-blue-100 text-kpmg-blue'}">${escapeHtml(op.operator)}</button>
+                    <span class="px-1 py-0.5 rounded bg-white border border-slate-200 font-mono text-[9px] font-bold text-slate-600">${escapeHtml(op.source_type)}</span>
+                    <span class="font-medium text-slate-800 truncate">${escapeHtml(op.label)}</span>
+                </div>
+                <button type="button" onclick="_removeSumOperand(${i})" class="text-slate-400 hover:text-rose-600 font-bold px-1 cursor-pointer">&times;</button>
+            </div>
+        `).join("");
+
+    return `
+        <div class="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+            <button type="button" onclick="_switchSlashSubMode('ROOT')" class="text-[11px] font-semibold text-kpmg-blue hover:underline cursor-pointer">&larr; All Commands</button>
+            <span class="text-[11px] font-bold text-kpmg-navy">Multi-Item Sum / Formula (/sum)</span>
+        </div>
+        <div class="p-3 space-y-2.5 max-h-80 overflow-y-auto">
+            <div class="space-y-1.5">${opsHtml}</div>
+            <div class="p-2.5 rounded-lg bg-blue-50/40 border border-blue-100 space-y-2">
+                <div class="grid grid-cols-3 gap-1.5">
+                    <select id="disc-sum-src" onchange="_refreshSumLineDropdown()" class="h-7 px-1.5 rounded border border-slate-200 bg-white text-[11px] font-semibold">
+                        <option value="BS">BS</option>
+                        <option value="PL">PL</option>
+                        <option value="CFS">CFS</option>
+                    </select>
+                    <select id="disc-sum-sign" class="h-7 px-1.5 rounded border border-slate-200 bg-white text-[11px] font-mono font-bold">
+                        <option value="+">+ Add</option>
+                        <option value="-">- Subtract</option>
+                    </select>
+                    <select id="disc-sum-ent" class="h-7 px-1.5 rounded border border-slate-200 bg-white text-[11px]">
+                        <option value="">Consolidated</option>
+                        ${entities.map(ec => `<option value="${escapeHtml(ec)}">${escapeHtml(ec)}</option>`).join("")}
+                    </select>
+                </div>
+                <div class="flex items-center gap-1.5">
+                    <select id="disc-sum-tag" class="flex-1 h-7 px-2 rounded border border-slate-200 bg-white text-[11px]"></select>
+                    <button type="button" onclick="_addSumOperandFromSelect()"
+                        class="h-7 px-2.5 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold cursor-pointer shrink-0">+ Add</button>
+                </div>
+            </div>
+            <div>
+                <input id="disc-sum-label" type="text" value="${escapeHtml(customDisclosureState.slash.sumLabel || "")}"
+                    oninput="customDisclosureState.slash.sumLabel = this.value"
+                    placeholder="Optional label (e.g. Total Cash & Receivables)"
+                    class="w-full h-7 px-2.5 rounded border border-slate-200 text-[11px]" />
+            </div>
+            <div class="flex justify-end pt-1">
+                <button type="button" onclick="_commitSumToken()" ${ops.length ? "" : "disabled"}
+                    class="h-7 px-3.5 rounded bg-kpmg-blue hover:bg-kpmg-navy disabled:opacity-40 text-white text-[11px] font-semibold cursor-pointer">
+                    Insert Formula Chip
+                </button>
+            </div>
+        </div>
+    `;
+}
+
+// Populate line dropdown immediately after _renderSlashPaletteContent renders SUM
+const _origRenderSlash = _renderSlashPaletteContent;
+_renderSlashPaletteContent = function () {
+    _origRenderSlash();
+    if (customDisclosureState.slash.mode === "SUM") {
+        _refreshSumLineDropdown();
+    } else if (customDisclosureState.slash.mode === "STMT") {
+        setTimeout(() => {
+            const searchEl = document.getElementById("disc-slash-stmt-search");
+            if (searchEl) searchEl.focus();
+        }, 10);
+    }
+};
+
+function _refreshSumLineDropdown() {
+    const srcSel = document.getElementById("disc-sum-src");
+    const tagSel = document.getElementById("disc-sum-tag");
+    if (!srcSel || !tagSel) return;
+    const st = srcSel.value;
+    const cat = customDisclosureState.catalog || {};
+    const list = st === "BS" ? (cat.bs_items || []) : (st === "PL" ? (cat.pl_items || []) : (cat.cfs_items || []));
+    tagSel.innerHTML = list.map(it =>
+        `<option value="${escapeHtml(it.tag)}">${escapeHtml(it.title)}</option>`
+    ).join("");
+}
+
+function _addSumOperandFromSelect() {
+    const st = document.getElementById("disc-sum-src")?.value || "BS";
+    const opSign = document.getElementById("disc-sum-sign")?.value || "+";
+    const ent = (st === "BS" || st === "PL") ? (document.getElementById("disc-sum-ent")?.value || null) : null;
+    const tagSel = document.getElementById("disc-sum-tag");
+    const tag = tagSel?.value;
+    if (!tag) return;
+    const title = tagSel.options[tagSel.selectedIndex]?.text || tag;
+    customDisclosureState.slash.sumOperands.push({
+        operand_id: _discUid("op"),
+        operator: opSign,
+        source_type: st,
+        statement_tag: tag,
+        entity_code: ent,
+        label: ent ? `${title} (${ent})` : title,
+    });
+    _renderSlashPaletteContent();
+}
+
+function _toggleSumOperandSign(idx) {
+    const op = customDisclosureState.slash.sumOperands[idx];
+    if (!op) return;
+    op.operator = op.operator === "-" ? "+" : "-";
+    _renderSlashPaletteContent();
+}
+
+function _removeSumOperand(idx) {
+    customDisclosureState.slash.sumOperands.splice(idx, 1);
+    _renderSlashPaletteContent();
+}
+
+function _commitSumToken() {
+    const ops = [...(customDisclosureState.slash.sumOperands || [])];
+    if (!ops.length) return;
+    const lbl = (customDisclosureState.slash.sumLabel || "").trim() || ops.map((o, i) => `${i === 0 && o.operator === "+" ? "" : o.operator}${o.label}`).join(" ");
+    const editChip = customDisclosureState.slash.editingTokenTarget;
+    if (editChip) {
+        try {
+            const existing = JSON.parse(editChip.getAttribute("data-token-json") || "{}");
+            existing.kind = "SUM_FORMULA";
+            existing.label = lbl;
+            existing.operands = ops;
+            editChip.setAttribute("data-token-json", JSON.stringify(existing));
+        } catch (_) {}
+        closeSlashPalette();
+        saveActiveCustomDisclosure({ reRender: true });
+        return;
+    }
+
+    _insertTokenFromSlash({
+        token_id: _discUid("tok"),
+        kind: "SUM_FORMULA",
+        label: lbl,
+        operands: ops,
+        use_denomination: true,
+        show_currency: false,
+        decimals: 2,
+    });
+}
+
+function _insertTokenFromSlash(tokenSpec) {
+    const { anchorEl, savedRange } = customDisclosureState.slash;
+    closeSlashPalette();
+    if (!anchorEl) return;
+
+    const chip = document.createElement("span");
+    chip.contentEditable = "false";
+    chip.className = "disc-token-chip";
+    chip.setAttribute("data-token-id", tokenSpec.token_id);
+    chip.setAttribute("data-token-json", JSON.stringify(tokenSpec));
+    chip.title = `${tokenSpec.label || tokenSpec.kind} (click to inspect)`;
+    chip.innerHTML = `<span class="disc-token-tag">${escapeHtml(_discTokenBadgeTypeLabel(tokenSpec))}</span><span class="disc-token-val">${escapeHtml(tokenSpec.label || tokenSpec.kind)}</span>`;
+
+    const spaceAfter = document.createTextNode(" ");
+
+    anchorEl.focus();
+    const sel = window.getSelection();
+    if (savedRange && anchorEl.contains(savedRange.commonAncestorContainer)) {
+        savedRange.deleteContents();
+        savedRange.insertNode(spaceAfter);
+        savedRange.insertNode(chip);
+        const afterRange = document.createRange();
+        afterRange.setStartAfter(spaceAfter);
+        afterRange.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(afterRange);
+    } else {
+        anchorEl.appendChild(chip);
+        anchorEl.appendChild(spaceAfter);
+    }
+    saveActiveCustomDisclosure({ reRender: false });
+}
+
+// ---------------------------------------------------------------------------
+// Token Chip Inspector Popover
+// ---------------------------------------------------------------------------
+
+function openTokenChipInspector(chipEl) {
+    let pop = document.getElementById("disc-chip-popover");
+    if (!pop) {
+        pop = document.createElement("div");
+        pop.id = "disc-chip-popover";
+        pop.className = "hidden fixed z-[96] w-72 popover-menu-spring p-3 text-xs";
+        pop.addEventListener("click", (ev) => ev.stopPropagation());
+        document.body.appendChild(pop);
+    }
+    let tok = {};
+    try {
+        tok = JSON.parse(chipEl.getAttribute("data-token-json") || "{}");
+    } catch (_) {}
+
+    customDisclosureState.inspector = { open: true, chipEl, token: tok };
+    const isNum = tok.kind === "STMT_LINE" || tok.kind === "SUM_FORMULA";
+    const locked = customDisclosureState.isLocked;
+    const valTxt = chipEl.querySelector(".disc-token-val")?.textContent || "—";
+
+    const numOpts = (isNum && !locked) ? `
+        <div class="pt-2 border-t border-slate-100 space-y-1.5">
+            <label class="flex items-center justify-between text-[11px] text-slate-700 cursor-pointer">
+                <span>Show Currency Code</span>
+                <input type="checkbox" ${tok.show_currency ? "checked" : ""} onchange="_updateInspectedTokenOpt('show_currency', this.checked)" class="accent-kpmg-blue">
+            </label>
+            <label class="flex items-center justify-between text-[11px] text-slate-700 cursor-pointer">
+                <span>Scale to Denomination</span>
+                <input type="checkbox" ${tok.use_denomination !== false ? "checked" : ""} onchange="_updateInspectedTokenOpt('use_denomination', this.checked)" class="accent-kpmg-blue">
+            </label>
+            <div class="flex items-center justify-between text-[11px] text-slate-700">
+                <span>Decimals</span>
+                <select onchange="_updateInspectedTokenOpt('decimals', Number(this.value))" class="h-6 px-1.5 rounded border border-slate-200 bg-white text-[11px]">
+                    <option value="0" ${Number(tok.decimals) === 0 ? "selected" : ""}>0</option>
+                    <option value="2" ${Number(tok.decimals ?? 2) === 2 ? "selected" : ""}>2</option>
+                </select>
+            </div>
+        </div>
+    ` : "";
+
+    const actionBtns = locked ? "" : `
+        <div class="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+            ${tok.kind === "SUM_FORMULA" ? `<button type="button" onclick="_editInspectedSumToken()" class="h-6 px-2.5 rounded bg-blue-50 hover:bg-blue-100 text-kpmg-blue font-semibold text-[11px] cursor-pointer">Edit Formula</button>` : `<span></span>`}
+            <button type="button" onclick="_removeInspectedToken()" class="h-6 px-2.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold text-[11px] cursor-pointer">Remove</button>
+        </div>
+    `;
+
+    pop.innerHTML = `
+        <div class="flex items-start justify-between gap-2 mb-1.5">
+            <div>
+                <div class="text-[10px] font-bold uppercase tracking-wider text-kpmg-blue">${escapeHtml(_discTokenBadgeTypeLabel(tok))} Dynamic Link</div>
+                <div class="font-semibold text-kpmg-navy text-xs mt-0.5">${escapeHtml(tok.label || tok.kind)}</div>
+            </div>
+            <button type="button" onclick="closeTokenChipInspector()" class="text-slate-400 hover:text-slate-700 font-bold text-sm cursor-pointer">&times;</button>
+        </div>
+        <div class="px-2.5 py-1.5 rounded bg-slate-50 border border-slate-200 font-mono text-xs font-bold text-kpmg-navy mb-2">${escapeHtml(valTxt)}</div>
+        ${numOpts}
+        ${actionBtns}
+    `;
+
+    const rect = chipEl.getBoundingClientRect();
+    pop.classList.remove("hidden");
+    pop.style.top = `${Math.min(window.innerHeight - 230, Math.max(12, rect.bottom + 6))}px`;
+    pop.style.left = `${Math.min(window.innerWidth - 300, Math.max(12, rect.left))}px`;
+}
+
+function closeTokenChipInspector() {
+    customDisclosureState.inspector = { open: false, chipEl: null, token: null };
+    const pop = document.getElementById("disc-chip-popover");
+    if (pop) pop.classList.add("hidden");
+}
+
+function _updateInspectedTokenOpt(field, val) {
+    const { chipEl, token } = customDisclosureState.inspector;
+    if (!chipEl || !token) return;
+    token[field] = val;
+    chipEl.setAttribute("data-token-json", JSON.stringify(token));
+    saveActiveCustomDisclosure({ reRender: false });
+}
+
+function _removeInspectedToken() {
+    const { chipEl } = customDisclosureState.inspector;
+    closeTokenChipInspector();
+    if (chipEl && chipEl.parentNode) {
+        chipEl.parentNode.removeChild(chipEl);
+        saveActiveCustomDisclosure({ reRender: false });
+    }
+}
+
+function _editInspectedSumToken() {
+    const { chipEl, token } = customDisclosureState.inspector;
+    closeTokenChipInspector();
+    if (!chipEl || !token) return;
+    customDisclosureState.slash.sumOperands = Array.isArray(token.operands) ? JSON.parse(JSON.stringify(token.operands)) : [];
+    customDisclosureState.slash.sumLabel = token.label || "";
+    customDisclosureState.slash.editingTokenTarget = chipEl;
+    const rect = chipEl.getBoundingClientRect();
+    openSlashPalette({
+        anchorEl: chipEl.closest(".disc-editable-area"),
+        savedRange: null,
+        query: "",
+        rect,
+        mode: "SUM",
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Cross-Company Copy Modal
+// ---------------------------------------------------------------------------
+
+async function openCustomDisclosureCopyModal() {
+    if (customDisclosureState.isLocked) return;
+    let modal = document.getElementById("disc-copy-modal");
+    if (!modal) {
+        modal = document.createElement("div");
+        modal.id = "disc-copy-modal";
+        modal.className = "hidden fixed inset-0 z-[98] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4";
+        document.body.appendChild(modal);
+    }
+    modal.innerHTML = `
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-xl overflow-hidden">
+            <div class="px-5 py-3.5 glass-kpmg-drawer-header text-white flex items-center justify-between">
+                <h3 class="font-bold text-sm">Copy Disclosure Note From Another Company</h3>
+                <button type="button" onclick="closeCustomDisclosureCopyModal()" class="text-white/80 hover:text-white text-lg font-bold cursor-pointer">&times;</button>
+            </div>
+            <div id="disc-copy-modal-body" class="p-5 max-h-[60vh] overflow-y-auto text-xs text-slate-600">
+                Loading saved company disclosures...
+            </div>
+        </div>
+    `;
+    modal.classList.remove("hidden");
+
+    try {
+        const res = await fetch("/api/step7/custom-disclosures/catalog");
+        const data = await res.json();
+        const body = document.getElementById("disc-copy-modal-body");
+        if (!body) return;
+        const items = (data && data.catalog) || [];
+        if (!items.length) {
+            body.innerHTML = `<div class="p-6 text-center text-slate-400">No custom disclosure notes saved on other companies yet.</div>`;
+            return;
+        }
+        body.innerHTML = `<div class="space-y-2">` + items.map(it => `
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-3">
+                <div class="min-w-0">
+                    <div class="font-bold text-kpmg-navy truncate">Note ${escapeHtml(it.note_number || "?")} &mdash; ${escapeHtml(it.title_plain)}</div>
+                    <div class="text-[11px] text-slate-500 mt-0.5">${escapeHtml(it.company_name)} (${escapeHtml(it.company_code)}) &bull; ${it.block_count} block(s)</div>
+                </div>
+                <button type="button" onclick="executeCopyCustomDisclosure('${escapeHtml(it.company_id)}', '${escapeHtml(it.note_id)}')"
+                    class="h-7 px-3 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold cursor-pointer shrink-0">
+                    Clone Note
+                </button>
+            </div>
+        `).join("") + `</div>`;
+    } catch (err) {
+        console.error("Copy catalog error:", err);
+    }
+}
+
+function closeCustomDisclosureCopyModal() {
+    const modal = document.getElementById("disc-copy-modal");
+    if (modal) modal.classList.add("hidden");
+}
+
+async function executeCopyCustomDisclosure(sourceCompanyId, sourceNoteId) {
+    try {
+        const res = await fetch("/api/step7/custom-disclosures/copy", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ source_company_id: sourceCompanyId, source_note_id: sourceNoteId }),
+        });
+        const data = await res.json();
+        if (data && data.success) {
+            closeCustomDisclosureCopyModal();
+            customDisclosureState.notes = data.notes || [];
+            customDisclosureState.catalog = data.catalog || customDisclosureState.catalog;
+            if (data.copied_note?.note_id) {
+                customDisclosureState.activeNoteId = data.copied_note.note_id;
+            }
+            _updateDisclosuresTabLabel();
+            _renderCustomDisclosureWorkspace(document.getElementById("step7-disclosures-container"));
+        }
+    } catch (err) {
+        console.error("Failed to clone disclosure note:", err);
+    }
+}
+
+// Global click-outside cleanup for Disclosures dropdown, slash palette, and chip inspector
+document.addEventListener("click", (ev) => {
+    const wrap = document.getElementById("step7-disclosures-tab-wrap");
+    if (customDisclosureState.dropdownOpen && wrap && !wrap.contains(ev.target)) {
+        closeDisclosuresDropdown();
+    }
+    const pal = document.getElementById("disc-slash-palette");
+    if (customDisclosureState.slash.open && pal && !pal.contains(ev.target) && !ev.target.closest(".disc-editable-area")) {
+        closeSlashPalette();
+    }
+    const chipPop = document.getElementById("disc-chip-popover");
+    if (customDisclosureState.inspector.open && chipPop && !chipPop.contains(ev.target) && !ev.target.closest(".disc-token-chip")) {
+        closeTokenChipInspector();
+    }
+});

@@ -13,6 +13,7 @@ import math
 import os
 import re
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -72,6 +73,9 @@ from fs_conso.models.equity_changes import (
     default_part_b,
 )
 from fs_conso.models.statement_checks import StatementCheckRule
+from fs_conso.core.custom_disclosure_manager import custom_disclosure_manager
+from fs_conso.core.custom_disclosure_engine import build_slash_token_catalog, resolve_custom_disclosures
+from fs_conso.models.custom_disclosure import CustomDisclosureNote
 from fs_conso.core.step_registry import step_registry
 from fs_conso.core.translator import FXTranslationEngine
 from fs_conso.core.validator import TBValidator
@@ -2505,6 +2509,7 @@ async def finalize_pipeline():
                 status_code=400,
                 detail="Cannot finalize consolidation run: All pipeline steps through Consolidation must be completed with generated financial statements before finalizing."
             )
+        session.state.custom_disclosures = _resolve_custom_disclosures_for_export(session.state)
         session.state.is_finalized = True
         terminal_num = step_registry.get_terminal_step().step_number
         if terminal_num not in session.state.completed_steps:
@@ -2606,6 +2611,8 @@ async def audit_lock_run_endpoint(run_id: str, req: AuditLockRunRequest):
 
         if session.active_run_id == run_id and session.state:
             st = updated_rec.get("state") or {}
+            if not getattr(session.state, "custom_disclosures", None):
+                session.state.custom_disclosures = _resolve_custom_disclosures_for_export(session.state)
             session.state.is_finalized = True
             session.state.is_audit_locked = True
             session.state.audit_locked_by = updated_rec.get("audit_locked_by")
@@ -3354,8 +3361,11 @@ async def export_excel():
                 logo_path=logo_path,
                 denomination=getattr(session.state, "denomination", "units") or "units",
                 denomination_factor=getattr(session.state, "denomination_factor", 1.0) or 1.0,
+                as_on_date=session.state.period,
+                run_name=session.active_run_name,
             )
             merged_disclosures = _collect_merged_disclosures(session.state)
+            custom_disclosures_payload = _resolve_custom_disclosures_for_export(session.state)
             cf_payload = _resolve_cash_flow_for_export(session.state)
             socie_payload = _resolve_equity_changes_for_export(session.state)
             writer.write_workbook(
@@ -3366,6 +3376,7 @@ async def export_excel():
                 consolidated_tb=session.state.consolidated_tb,
                 audit_log=session.state.audit_trail,
                 note_disclosures=merged_disclosures,
+                custom_disclosures=custom_disclosures_payload,
                 cash_flow_statement=cf_payload,
                 non_tb_workbooks=getattr(session.state, "non_tb_workbooks", None),
                 equity_changes_statement=socie_payload,
@@ -6024,3 +6035,259 @@ async def save_company_statement_formats_socie(company_id: str, req: SaveSocieRe
         strip_numbers=True,
     )
     return _build_company_statement_formats_payload(prof.company_id)
+
+
+# ---------------------------------------------------------------------------
+# Step 7 Custom Narrative & Dynamic-Linked Disclosures Endpoints
+# ---------------------------------------------------------------------------
+
+
+class SaveCustomDisclosureRequest(BaseModel):
+    note_id: Optional[str] = None
+    note_number: str = ""
+    order_index: int = 0
+    header_segments: List[Dict[str, Any]] = Field(default_factory=list)
+    blocks: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class ReorderCustomDisclosuresRequest(BaseModel):
+    ordered_note_ids: List[str] = Field(default_factory=list)
+
+
+class CopyCustomDisclosureRequest(BaseModel):
+    source_company_id: str
+    source_note_id: str
+
+
+def _resolve_custom_disclosure_context(state: Optional[ConsolidationState], company_id: str) -> Dict[str, Any]:
+    prof = company_manager.get_company(company_id)
+    is_preview = not (state and state.consolidated_tb)
+    if not is_preview and state:
+        bs_data, pl_data = _build_statements_for_state(state)
+    else:
+        coa = _resolve_company_coa(company_id)
+        coa_formats = FinancialStatementBuilder.build_coa_statement_formats(coa)
+        bs_data = coa_formats["balance_sheet"]
+        pl_data = coa_formats["profit_and_loss"]
+
+    raw_cf = (getattr(state, "cash_flow_statement", None) or {}) if state else {}
+    cf_state = CashFlowStatementState(**raw_cf) if raw_cf else None
+
+    raw_socie = (getattr(state, "equity_changes_statement", None) or {}) if state else {}
+    socie_state = EquityChangesState(**raw_socie) if raw_socie else None
+
+    note_grids = _collect_note_grids_map(company_id, state)
+    run_denom = (getattr(state, "denomination", "units") if state else "units") or "units"
+    period = (state.period if state else None) or (prof.current_period if prof else None) or config.current_period
+    run_name = session.active_run_name or period
+    return {
+        "company_profile": prof,
+        "period": period,
+        "run_name": run_name,
+        "denomination": run_denom,
+        "bs_data": bs_data,
+        "pl_data": pl_data,
+        "cf_state": cf_state,
+        "socie_state": socie_state,
+        "note_grids": note_grids,
+        "is_preview": is_preview,
+    }
+
+
+def _resolve_custom_disclosures_for_export(state: ConsolidationState) -> List[Dict[str, Any]]:
+    """Returns resolved custom disclosure notes for Excel export or run snapshotting."""
+    is_locked = bool(getattr(state, "is_finalized", False) or getattr(state, "is_audit_locked", False))
+    existing_snap = getattr(state, "custom_disclosures", None) or []
+    if is_locked and existing_snap:
+        return list(existing_snap)
+
+    templates = custom_disclosure_manager.list_notes(state.company_id)
+    if not templates:
+        return list(existing_snap) if is_locked else []
+
+    ctx = _resolve_custom_disclosure_context(state, state.company_id)
+    resolved = resolve_custom_disclosures(
+        notes=templates,
+        company_profile=ctx["company_profile"],
+        period=ctx["period"],
+        run_name=ctx["run_name"],
+        denomination=ctx["denomination"],
+        bs_data=ctx["bs_data"],
+        pl_data=ctx["pl_data"],
+        cf_state=ctx["cf_state"],
+        socie_state=ctx["socie_state"],
+        note_grids=ctx["note_grids"],
+        is_preview=ctx["is_preview"],
+    )
+    return [n.model_dump(mode="json") for n in resolved]
+
+
+def _build_custom_disclosures_payload(state: Optional[ConsolidationState], company_id: str) -> Dict[str, Any]:
+    ctx = _resolve_custom_disclosure_context(state, company_id)
+    is_finalized = bool(state and getattr(state, "is_finalized", False))
+    is_audit_locked = bool(state and getattr(state, "is_audit_locked", False))
+    is_locked = is_finalized or is_audit_locked
+
+    if is_locked and state and getattr(state, "custom_disclosures", None):
+        notes_out = [CustomDisclosureNote(**n) for n in (state.custom_disclosures or [])]
+    else:
+        templates = custom_disclosure_manager.list_notes(company_id)
+        notes_out = resolve_custom_disclosures(
+            notes=templates,
+            company_profile=ctx["company_profile"],
+            period=ctx["period"],
+            run_name=ctx["run_name"],
+            denomination=ctx["denomination"],
+            bs_data=ctx["bs_data"],
+            pl_data=ctx["pl_data"],
+            cf_state=ctx["cf_state"],
+            socie_state=ctx["socie_state"],
+            note_grids=ctx["note_grids"],
+            is_preview=ctx["is_preview"],
+        )
+        if state and not is_locked:
+            state.custom_disclosures = [n.model_dump(mode="json") for n in notes_out]
+
+    note_catalog_raw = FinancialStatementBuilder.get_note_catalog()
+    templates_map = {t.line_item_tag: t for t in disclosure_manager.list_company_disclosures(company_id)}
+    note_catalog = []
+    for meta in note_catalog_raw:
+        tag = meta["line_item_tag"]
+        tpl = templates_map.get(tag)
+        note_catalog.append({
+            **meta,
+            "total_cell_ref": tpl.total_cell_ref if tpl else "",
+            "status": "TEMPLATE_ATTACHED" if tpl else "UNCONFIGURED",
+        })
+
+    catalog = build_slash_token_catalog(
+        company_profile=ctx["company_profile"],
+        period=ctx["period"],
+        run_name=ctx["run_name"],
+        denomination=ctx["denomination"],
+        bs_data=ctx["bs_data"],
+        pl_data=ctx["pl_data"],
+        cf_state=ctx["cf_state"],
+        socie_state=ctx["socie_state"],
+        note_catalog=note_catalog,
+        is_preview=ctx["is_preview"],
+    )
+
+    return {
+        "success": True,
+        "company_id": company_id,
+        "is_preview": ctx["is_preview"],
+        "is_finalized": is_finalized,
+        "is_audit_locked": is_audit_locked,
+        "is_locked": is_locked,
+        "notes": [n.model_dump(mode="json") for n in notes_out],
+        "catalog": catalog,
+    }
+
+
+@app.get("/api/step7/custom-disclosures")
+async def get_step7_custom_disclosures():
+    """Returns all company custom Disclosure Notes (live-resolved for active run) and the `/` token catalog."""
+    comp_id = (session.state.company_id if session.state else None) or session.active_company_id
+    if not comp_id:
+        return {"success": False, "message": "Select a company profile first.", "notes": [], "catalog": {}}
+    return _build_custom_disclosures_payload(session.state, comp_id)
+
+
+@app.post("/api/step7/custom-disclosures")
+async def save_step7_custom_disclosure(req: SaveCustomDisclosureRequest):
+    """Creates or updates a company-level custom Disclosure Note and refreshes live run resolution."""
+    comp_id = (session.state.company_id if session.state else None) or session.active_company_id
+    if not comp_id:
+        raise HTTPException(status_code=400, detail="No active company selected.")
+    if session.state and getattr(session.state, "is_audit_locked", False):
+        raise HTTPException(status_code=403, detail="Run is Audit-Locked and permanently sealed.")
+    if session.state and getattr(session.state, "is_finalized", False):
+        raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock as a new revision to edit disclosures.")
+
+    note_payload = CustomDisclosureNote(
+        note_id=req.note_id or f"disc_{uuid.uuid4().hex[:10]}",
+        company_id=comp_id,
+        note_number=req.note_number,
+        order_index=req.order_index,
+        header_segments=req.header_segments,
+        blocks=req.blocks,
+    )
+    saved = custom_disclosure_manager.save_note(comp_id, note_payload)
+
+    payload = _build_custom_disclosures_payload(session.state, comp_id)
+    if session.state and session.active_run_id:
+        run_manager.save_run_state(comp_id, session.active_run_id, session.state)
+    resolved_saved = next((n for n in payload["notes"] if n["note_id"] == saved.note_id), saved.model_dump(mode="json"))
+    return {**payload, "saved_note": resolved_saved}
+
+
+@app.delete("/api/step7/custom-disclosures/{note_id}")
+async def delete_step7_custom_disclosure(note_id: str):
+    """Deletes a custom Disclosure Note from the Company Profile and unfinalized run."""
+    comp_id = (session.state.company_id if session.state else None) or session.active_company_id
+    if not comp_id:
+        raise HTTPException(status_code=400, detail="No active company selected.")
+    if session.state and getattr(session.state, "is_audit_locked", False):
+        raise HTTPException(status_code=403, detail="Run is Audit-Locked and permanently sealed.")
+    if session.state and getattr(session.state, "is_finalized", False):
+        raise HTTPException(status_code=403, detail="Run is finalized and locked.")
+
+    deleted = custom_disclosure_manager.delete_note(comp_id, note_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Disclosure note '{note_id}' not found.")
+    payload = _build_custom_disclosures_payload(session.state, comp_id)
+    if session.state and session.active_run_id:
+        run_manager.save_run_state(comp_id, session.active_run_id, session.state)
+    return payload
+
+
+@app.post("/api/step7/custom-disclosures/reorder")
+async def reorder_step7_custom_disclosures(req: ReorderCustomDisclosuresRequest):
+    """Reorders custom Disclosure Notes for the active company."""
+    comp_id = (session.state.company_id if session.state else None) or session.active_company_id
+    if not comp_id:
+        raise HTTPException(status_code=400, detail="No active company selected.")
+    if session.state and (getattr(session.state, "is_audit_locked", False) or getattr(session.state, "is_finalized", False)):
+        raise HTTPException(status_code=403, detail="Run is locked.")
+
+    custom_disclosure_manager.reorder_notes(comp_id, req.ordered_note_ids)
+    payload = _build_custom_disclosures_payload(session.state, comp_id)
+    if session.state and session.active_run_id:
+        run_manager.save_run_state(comp_id, session.active_run_id, session.state)
+    return payload
+
+
+@app.get("/api/step7/custom-disclosures/catalog")
+async def list_custom_disclosures_cross_company_catalog():
+    """Lists custom Disclosure Notes saved across other companies for cloning."""
+    comp_id = (session.state.company_id if session.state else None) or session.active_company_id
+    return {
+        "success": True,
+        "catalog": custom_disclosure_manager.list_catalog(exclude_company_id=comp_id),
+    }
+
+
+@app.post("/api/step7/custom-disclosures/copy")
+async def copy_step7_custom_disclosure(req: CopyCustomDisclosureRequest):
+    """Clones a custom Disclosure Note from another company profile into the active company."""
+    comp_id = (session.state.company_id if session.state else None) or session.active_company_id
+    if not comp_id:
+        raise HTTPException(status_code=400, detail="No active company selected.")
+    if session.state and (getattr(session.state, "is_audit_locked", False) or getattr(session.state, "is_finalized", False)):
+        raise HTTPException(status_code=403, detail="Run is locked.")
+
+    try:
+        copied = custom_disclosure_manager.copy_note(
+            source_company_id=req.source_company_id,
+            source_note_id=req.source_note_id,
+            target_company_id=comp_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+    payload = _build_custom_disclosures_payload(session.state, comp_id)
+    if session.state and session.active_run_id:
+        run_manager.save_run_state(comp_id, session.active_run_id, session.state)
+    copied_resolved = next((n for n in payload["notes"] if n["note_id"] == copied.note_id), copied.model_dump(mode="json"))
+    return {**payload, "copied_note": copied_resolved}
