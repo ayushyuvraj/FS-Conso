@@ -6,6 +6,17 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-09 17:22] SOCIE Toolbar Simplification: Auto-Save Formula Bar & Ghost Popover Consolidation
+- **Branch**: `feature/profile-v2`
+- **Changes**:
+  - **`fs_conso/web/static/js/socie.js`**: Removed the top-level `Save & Evaluate` (`#btn-socie-save-all`) and `Reload Format` (`#btn-socie-reload-tpl`) buttons from `_buildSocieToolbarSlotHtml` and `_paintSocieFullscreenModal`, leaving only the compact `#socie-save-status` (`Saving...` / `Saved`) indicator.
+  - Moved `Reload Company Format` (`reloadSocieFromCompanyTemplate()`) cleanly into the **Ingestion & Templates** ghost popover in `_buildSociePartHeaderActionsHtml` (synced across Part A, Part B, and Full-Screen Pop-Out) with a subtle divider and toast feedback.
+  - **`fs_conso/web/static/js/excel_grid_engine.js` & `socie.js`**: Added `onblur="handleSocieFormulaBlur(...)"` on the formula bar input (guarded by exported `ExcelGridEngine.isInFormulaEditMode` so `=` point-and-click cell entry is uninterrupted).
+- **Verification**:
+  - `node --check fs_conso/web/static/js/excel_grid_engine.js` and `socie.js`: Passed (exit code `0`).
+  - `pytest tests/test_step7_equity_changes.py -q`: **7 passed** in 5.31s.
+  - Live Chrome E2E verification (`http://127.0.0.1:8000`, `c2_run_122_20250331`): Confirmed zero `Save & Evaluate` / `Reload Format` buttons in top-level or full-screen headers, `Reload Company Format` cleanly inside the Ingestion & Templates ghost popover, `Escape` closing fullscreen, 0 JS console errors, and all 21 HTTP requests returning `200 OK`.
+
 ### [2026-12-09 15:10] Phase 1: Full Steps 1–7 Calculation Sync, 100% Formula-Linked Excel & Cached Value Hydration
 - **Branch**: `feature/profile-v2`
 - **Root Causes Identified & Fixed**:

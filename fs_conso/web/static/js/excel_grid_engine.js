@@ -740,6 +740,7 @@
         focusGridHost,
         beginFormulaSession,
         clearFormulaSession,
+        isInFormulaEditMode,
         handleCellMouseDown,
         handleCellMouseEnter,
         handleGridKeyDown,

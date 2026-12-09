@@ -187,22 +187,10 @@ function toggleSocieIngestPopover(evt, partId, ctxKey) {
 
 function _buildSocieToolbarSlotHtml() {
     return `
-        <span id="socie-save-status" class="hidden inline-flex items-center space-x-1.5 px-2 py-0.5 rounded bg-blue-50 text-kpmg-blue text-[11px] font-medium border border-blue-200">
+        <span id="socie-save-status" class="hidden inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded bg-blue-50 text-kpmg-blue text-[11px] font-medium border border-blue-200">
             <span class="w-1.5 h-1.5 rounded-full bg-kpmg-electric"></span>
             <span>Saved</span>
         </span>
-        <button type="button" id="btn-socie-save-all" onclick="saveSocieWorkspace(true)"
-            class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-2xs btn-tactile cursor-pointer">
-            <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
-            </svg>
-            <span>Save &amp; Evaluate</span>
-        </button>
-        <button type="button" id="btn-socie-reload-tpl" onclick="reloadSocieFromCompanyTemplate()"
-            class="hidden h-7 px-2.5 rounded bg-white hover:bg-slate-50 text-kpmg-navy text-[11px] font-semibold border border-slate-200 transition btn-tactile cursor-pointer"
-            title="Reload saved Company Profile SOCIE layout &amp; checks">
-            Reload Format
-        </button>
     `;
 }
 
@@ -230,21 +218,6 @@ function _hydrateSocieFromPayload(data) {
     socieWorkspace.dirty = false;
 
     _registerSocieGridAdapters();
-
-    const reloadBtn = document.getElementById("btn-socie-reload-tpl");
-    if (reloadBtn) {
-        if (socieWorkspace.hasCompanyTemplate && !_isSocieLocked() && socieWorkspace.contextMode === "RUN") {
-            reloadBtn.classList.remove("hidden");
-        } else {
-            reloadBtn.classList.add("hidden");
-        }
-    }
-    const saveBtn = document.getElementById("btn-socie-save-all");
-    if (saveBtn) {
-        saveBtn.disabled = _isSocieLocked();
-        if (_isSocieLocked()) saveBtn.classList.add("opacity-50", "cursor-not-allowed");
-        else saveBtn.classList.remove("opacity-50", "cursor-not-allowed");
-    }
 }
 
 async function renderStep7Socie(containerEl) {
@@ -491,6 +464,17 @@ function _buildSociePartHeaderActionsHtml(partId, opts = {}) {
                             </svg>
                             <span>Copy From Company</span>
                         </button>
+                        ${socieWorkspace.contextMode === "RUN" ? `
+                        <div class="my-1 border-t border-slate-100"></div>
+                        <button type="button" ${disAttr || (!socieWorkspace.hasCompanyTemplate ? "disabled" : "")}
+                            onclick="closeAllSociePopovers(); reloadSocieFromCompanyTemplate()"
+                            class="w-full text-left px-2.5 py-2 rounded-lg flex items-center space-x-2 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-kpmg-navy transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                            title="${socieWorkspace.hasCompanyTemplate ? "Reset Part A & Part B grids and checks from saved Company Profile template" : "No Company Profile SOCIE format saved yet"}">
+                            <svg class="w-3.5 h-3.5 text-slate-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                            </svg>
+                            <span>Reload Company Format</span>
+                        </button>` : ""}
                     </div>
                 </div>
             </div>
@@ -599,6 +583,7 @@ function _buildSocieEditorBodyHtml(partId, opts = {}) {
                 onfocus="if (typeof ExcelGridEngine !== 'undefined') ExcelGridEngine.handleInlineInputFocus(event, '${gid}')"
                 onkeydown="handleSocieFormulaKeydown(event, '${partId}')"
                 oninput="handleSocieFormulaInput('${partId}', this.value, '${fxPrevId}'); if (typeof ExcelGridEngine !== 'undefined') ExcelGridEngine.handleInlineInputChange(event, '${gid}')"
+                onblur="handleSocieFormulaBlur('${partId}')"
                 class="flex-1 h-7 px-2.5 rounded-md border border-slate-200 bg-white font-mono text-xs text-slate-900 focus:ring-2 focus:ring-kpmg-electric focus:outline-none disabled:opacity-60">
             <span id="${fxPrevId}" class="text-[11px] font-mono ${selCellObj && selCellObj.link_error ? 'text-rose-600' : 'text-slate-500'} px-2 truncate max-w-[200px]">${escapeHtml(selEvalPreview)}</span>
             <button type="button" ${disAttr} onclick="openSocieLinkModal('${partId}')"
@@ -695,17 +680,6 @@ function _paintSocieFullscreenModal() {
     const st = socieWorkspace.state || {};
     const partChecks = (st.checks || []).filter(c => (c.part_id || "PART_A") === partId);
     const partResults = (st.check_results || []).filter(r => (r.part_id || "PART_A") === partId);
-    const locked = _isSocieLocked();
-
-    const saveBtnHtml = locked ? "" : `
-        <button type="button" onclick="saveSocieWorkspace(true)"
-            class="h-7 px-3 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-[11px] font-semibold transition flex items-center space-x-1.5 cursor-pointer btn-tactile">
-            <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
-            </svg>
-            <span>Save &amp; Evaluate</span>
-        </button>
-    `;
 
     card.innerHTML = `
         <div class="px-5 py-3 glass-kpmg-drawer-header text-white flex items-center justify-between gap-3 flex-shrink-0">
@@ -715,8 +689,6 @@ function _paintSocieFullscreenModal() {
                 <span class="hidden sm:inline-block">${_buildSocieProvenancePillHtml(part)}</span>
             </div>
             <div class="flex items-center space-x-2 shrink-0">
-                ${saveBtnHtml}
-                <div class="h-5 w-px bg-white/20 mx-0.5"></div>
                 ${_buildSociePartHeaderActionsHtml(partId, { isFullscreen: true, onDarkHeader: true })}
             </div>
         </div>
@@ -988,8 +960,16 @@ function handleSocieFormulaInput(partId, val, prevElId) {
     _setSocieCellValue(partId, sel.r, sel.c, val, { skipRepaint: true });
     const prevEl = document.getElementById(prevElId || `socie-fx-preview-${partId}`);
     if (prevEl && String(val || "").trim().startsWith("=")) {
-        prevEl.textContent = "Press Enter or Save to evaluate";
+        prevEl.textContent = "Press Enter or Tab to evaluate";
     }
+}
+
+function handleSocieFormulaBlur(partId) {
+    if (!socieWorkspace.dirty || _isSocieLocked()) return;
+    if (typeof ExcelGridEngine !== "undefined" && typeof ExcelGridEngine.isInFormulaEditMode === "function") {
+        if (ExcelGridEngine.isInFormulaEditMode(_socieGridId(partId))) return;
+    }
+    saveSocieWorkspace(false);
 }
 
 function _setSocieCellValue(partId, r, c, rawVal, opts = {}) {
@@ -1243,6 +1223,9 @@ async function reloadSocieFromCompanyTemplate() {
         if (!res.ok || !data.success) throw new Error(data.detail || "Unable to reload template.");
         _hydrateSocieFromPayload(data);
         _renderActiveSocieViews();
+        if (typeof showToast === "function") {
+            showToast("Format Reloaded", "Loaded saved Company Profile SOCIE format and checks.", "info");
+        }
     } catch (err) {
         if (typeof showToast === "function") showToast("Reload Failed", err.message || String(err), "error");
     }
@@ -1492,6 +1475,9 @@ async function applySocieCopyFromCompany(sourceCompanyId, sourcePartId) {
         if (!res.ok || !data.success) throw new Error(data.detail || "Failed to copy SOCIE format.");
         _hydrateSocieFromPayload(data);
         _renderActiveSocieViews();
+        if (typeof showToast === "function") {
+            showToast("Format Reloaded", "Loaded saved Company Profile SOCIE format and checks.", "info");
+        }
         closeSocieCopyModal();
     } catch (err) {
         if (typeof showToast === "function") showToast("Copy Failed", err.message || String(err), "error");
