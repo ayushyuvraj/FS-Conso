@@ -7900,10 +7900,10 @@ async function renderStep7(el, renderOpts = {}) {
     let shell = el.querySelector("#step7-persistent-shell");
     if (!shell || step7ShellSig !== shellSig) {
         el.innerHTML = `
-            <div id="step7-persistent-shell" class="space-y-3 w-full">
+            <div id="step7-persistent-shell" class="space-y-3 w-full min-w-0">
                 <div id="step7-banner-slot">${previewBannerHtml}</div>
-                <div id="step7-toolbar" class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-kpmg-border pb-3">
-                    <div id="step7-tab-bar" class="flex items-center space-x-2">
+                <div id="step7-toolbar" class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-kpmg-border pb-3 min-w-0">
+                    <div id="step7-tab-bar" class="flex flex-wrap items-center gap-2 min-w-0">
                         <button type="button" data-stmt-tab="BS" onclick="switchStatementTab('BS')" class="px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile">
                             Consolidated Balance Sheet
                         </button>

@@ -1540,6 +1540,12 @@ body.modal-resizing * {
 
 
 /* Step 7 Custom Narrative & Dynamic-Linked Disclosures */
+.disc-editable-area {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    min-width: 0;
+}
+
 .disc-editable-area:empty::before {
     content: attr(data-placeholder);
     color: #94A3B8;

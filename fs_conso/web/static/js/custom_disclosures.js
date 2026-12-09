@@ -228,14 +228,14 @@ function _setDisclosuresSaveIndicator(mode) {
     const el = document.getElementById("disc-autosave-indicator");
     if (!el) return;
     if (mode === "SAVING") {
-        el.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-kpmg-electric animate-pulse"></span><span>Saving...</span>`;
-        el.className = "inline-flex items-center space-x-1.5 px-2.5 py-1 rounded bg-blue-50 text-kpmg-blue text-[11px] font-medium border border-blue-200";
+        el.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-kpmg-electric animate-pulse shrink-0"></span><span>Saving...</span>`;
+        el.className = "inline-flex items-center justify-center space-x-1.5 w-[86px] px-2 py-1 rounded bg-blue-50 text-kpmg-blue text-[11px] font-medium border border-blue-200 whitespace-nowrap shrink-0";
     } else if (mode === "LOCKED") {
-        el.innerHTML = `<svg class="w-3 h-3 text-teal-700" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg><span>Frozen</span>`;
-        el.className = "inline-flex items-center space-x-1.5 px-2 py-1 rounded bg-teal-50 text-teal-800 text-[11px] font-medium border border-teal-200 whitespace-nowrap";
+        el.innerHTML = `<svg class="w-3 h-3 text-teal-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg><span>Frozen</span>`;
+        el.className = "inline-flex items-center justify-center space-x-1.5 w-[86px] px-2 py-1 rounded bg-teal-50 text-teal-800 text-[11px] font-medium border border-teal-200 whitespace-nowrap shrink-0";
     } else {
-        el.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-patina"></span><span>Synced</span>`;
-        el.className = "inline-flex items-center space-x-1.5 px-2 py-1 rounded bg-slate-50 text-slate-600 text-[11px] font-medium border border-slate-200 whitespace-nowrap";
+        el.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-patina shrink-0"></span><span>Synced</span>`;
+        el.className = "inline-flex items-center justify-center space-x-1.5 w-[86px] px-2 py-1 rounded bg-slate-50 text-slate-600 text-[11px] font-medium border border-slate-200 whitespace-nowrap shrink-0";
     }
 }
 
@@ -549,24 +549,11 @@ async function moveCustomDisclosureNote(noteId, delta) {
 // ---------------------------------------------------------------------------
 
 function _buildDisclosuresToolbarSlotHtml() {
-    const locked = customDisclosureState.isLocked;
     return `
-        <span id="disc-autosave-indicator" title="Automatically synced with Company Profile" class="inline-flex items-center space-x-1.5 px-2 py-1 rounded bg-slate-50 text-slate-600 text-[11px] font-medium border border-slate-200 whitespace-nowrap">
-            <span class="w-1.5 h-1.5 rounded-full bg-patina"></span>
+        <span id="disc-autosave-indicator" title="Automatically synced with Company Profile" class="inline-flex items-center justify-center space-x-1.5 w-[86px] px-2 py-1 rounded bg-slate-50 text-slate-600 text-[11px] font-medium border border-slate-200 whitespace-nowrap shrink-0">
+            <span class="w-1.5 h-1.5 rounded-full bg-patina shrink-0"></span>
             <span>Synced</span>
         </span>
-        ${locked ? "" : `
-            <button type="button" onclick="openCustomDisclosureCopyModal()"
-                class="h-7 px-2.5 rounded bg-white hover:bg-slate-50 text-kpmg-navy text-[11px] font-semibold border border-slate-300 shadow-2xs transition flex items-center space-x-1 cursor-pointer btn-tactile whitespace-nowrap"
-                title="Copy a saved disclosure note from another company">
-                <svg class="w-3.5 h-3.5 text-patina" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7v8a2 2 0 002 2h6M8 7V5a2 2 0 012-2h4.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V15a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2v-2"/></svg>
-                <span>Copy Note</span>
-            </button>
-            <button type="button" onclick="createNewCustomDisclosureNote(event)"
-                class="h-7 px-2.5 rounded bg-white hover:bg-blue-50 text-kpmg-blue text-[11px] font-semibold border border-blue-200 shadow-2xs transition flex items-center space-x-1 cursor-pointer btn-tactile whitespace-nowrap">
-                <span>+ New Note</span>
-            </button>
-        `}
     `;
 }
 
@@ -639,7 +626,7 @@ function _renderCustomDisclosureWorkspace(containerEl) {
                     ${previewBadge}
                     ${copiedBadge}
                 </div>
-                <div class="flex items-center space-x-2 text-[11px] text-slate-500">
+                <div class="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
                     ${locked ? "" : `
                         <button type="button" onclick="openSlashPaletteFromToolbar(event)"
                             class="h-7 px-2.5 rounded-md bg-blue-50 hover:bg-blue-100 text-kpmg-blue border border-blue-200 font-semibold transition cursor-pointer flex items-center space-x-1"
@@ -650,6 +637,12 @@ function _renderCustomDisclosureWorkspace(containerEl) {
                         <button type="button" onclick="addDisclosureBlock('table')"
                             class="h-7 px-2.5 rounded-md bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-medium transition cursor-pointer">
                             + Table
+                        </button>
+                        <button type="button" onclick="openCustomDisclosureCopyModal()"
+                            class="h-7 px-2.5 rounded-md bg-white hover:bg-slate-100 text-kpmg-navy border border-slate-200 font-medium transition cursor-pointer flex items-center space-x-1"
+                            title="Copy a saved disclosure note from another company">
+                            <svg class="w-3.5 h-3.5 text-patina" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7v8a2 2 0 002 2h6M8 7V5a2 2 0 012-2h4.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V15a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2v-2"/></svg>
+                            <span>Copy Note</span>
                         </button>
                         <button type="button" onclick="saveActiveCustomDisclosure({ reRender: true })"
                             class="h-7 px-2.5 rounded-md bg-kpmg-blue hover:bg-kpmg-navy text-white font-semibold transition cursor-pointer btn-tactile">
@@ -821,7 +814,7 @@ function _renderTableBlockHtml(blk, gutterHtml, locked) {
             <div class="flex-1 min-w-0 rounded-lg border border-slate-200 overflow-hidden shadow-2xs bg-white">
                 ${tableToolbar}
                 <div class="overflow-x-auto">
-                    <table class="w-full border-collapse">${rowsHtml}</table>
+                    <table class="w-full table-fixed border-collapse">${rowsHtml}</table>
                 </div>
             </div>
         </div>
@@ -1174,8 +1167,10 @@ function openSlashPalette({ anchorEl, savedRange, query, rect, mode = "ROOT" }) 
     _renderSlashPaletteContent();
     pal.classList.remove("hidden");
 
-    const topPos = Math.min(window.innerHeight - 360, Math.max(12, (rect?.bottom || 180) + 6));
-    const leftPos = Math.min(window.innerWidth - 440, Math.max(12, rect?.left || 180));
+    const cw = document.documentElement.clientWidth || window.innerWidth;
+    const ch = document.documentElement.clientHeight || window.innerHeight;
+    const topPos = Math.min(ch - 360, Math.max(12, (rect?.bottom || 180) + 6));
+    const leftPos = Math.min(cw - 436, Math.max(12, rect?.left || 180));
     pal.style.top = `${topPos}px`;
     pal.style.left = `${leftPos}px`;
 }

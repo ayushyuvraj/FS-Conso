@@ -6,6 +6,15 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-09 18:30] Step 7 Disclosures Layout Stability & Zero-Jitter Typing Hardening
+- **Branch**: `feature/profile-v2`
+- **Root Causes Diagnosed & Fixed**:
+  1. **Toolbar Overflow & Scrollbar Feedback Loop**: In `fs_conso/web/static/js/app.js` and `custom_disclosures.js`, `#step7-toolbar` exceeded the `1440px` container width when `#disc-autosave-indicator` expanded by `+9.81px` on `"Synced"` -> `"Saving..."`, triggering transient horizontal + vertical scrollbars on every keystroke and shifting the centered canvas by `7.5px`/`15px`. Fixed by locking `#disc-autosave-indicator` to `w-[86px] justify-center whitespace-nowrap`, moving `Copy Note` into the Note Document Top Bar, adding `flex-wrap` + `min-w-0` on `#step7-toolbar` / `#step7-tab-bar` / `#step7-persistent-shell`, and adding `min-w-0` on `#main-layout-container` in `fs_conso/web/templates/index.html`.
+  2. **Summary Table Reflow & Word Wrapping**: Added `table-fixed` on embedded disclosure summary tables in `custom_disclosures.js` and `overflow-wrap: anywhere; word-break: break-word; min-width: 0;` on `.disc-editable-area` in `fs_conso/web/static/css/style.css`, plus `clientWidth`-aware viewport clamping for `#disc-slash-palette`.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/custom_disclosures.js` & `app.js`: Passed (exit code `0`).
+  - Live Chrome E2E (`http://127.0.0.1:8000`) with `MutationObserver`, `PerformanceObserver` (`layout-shift`), and 25ms polling: `overflowCount: 0`, `scrollWidth === clientWidth` (`1440 === 1440` collapsed, `1120 === 1120` wrapped with expanded sidebar), `0px` toolbar width jitter across 9 `Synced` <-> `Saving...` transitions, `0` Summary Table column jumps, and zero slash palette viewport overflow.
+
 ### [2026-12-09 18:15] Step 7 Fifth Section: Custom Narrative & Dynamic-Linked Disclosures (`Disclosures`)
 - **Branch**: `feature/profile-v2`
 - **Scope**: Purely additive 5th Step 7 section (`Disclosures`) alongside `Consolidated Balance Sheet`, `Statement of Profit and Loss`, `Cash Flow Statement`, and `Statement of Changes in Equity`, leaving all existing Step 7 tabs, tabular Note Schedules (`Note 1..N`), and Excel sheets completely intact.
