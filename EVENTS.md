@@ -6,6 +6,23 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-09 13:35] Milestone: SOCIE Ghost Icon Rail, Full-Screen Pop-Out, Multi-Page Append Ingestion & Shared ExcelGridEngine
+- **Branch**: `feature/profile-v2`
+- **Scope (Strictly Scoped — Zero Changes to Steps 1–6, BS/P&L/Cash Flow Calculations, Multi-Period, or Audit Ledger)**:
+  - **Synced Ghost Icon Rail & Full-Screen Pop-Out (`fs_conso/web/static/js/socie.js`, `fs_conso/web/templates/index.html`, `fs_conso/web/static/css/style.css`)**:
+    - Replaced boxed header text buttons on both **Part A (Equity Share Capital)** and **Part B (Other Equity)** with a unified 4-button `w-8 h-8` Ghost Icon Rail (`_buildSociePartHeaderActionsHtml`): (1) **Ingestion & Templates** frosted popover (`Ingest / Append File`, `Re-read with AI Agent`, `Copy From Company`), (2) **Checks** ghost icon with live count/crimson alert dot, (3) **Export `.xlsx`** ghost icon, and (4) **Full-Screen Pop-Out** ghost icon launching `#modal-socie-fullscreen` (`96vw × 92vh`) with the exact same synced header controls, formula bar, `Σ AutoSum`, and Checks ledger.
+  - **Multi-Page Batch & One-by-One Append Ingestion (`fs_conso/core/note_ingestor.py`, `fs_conso/web/app.py`, `index.html`, `app.js`, `socie.js`)**:
+    - Added `NoteIngestor.ingest_multiple_and_stitch`, `_try_deterministic_append` (strips repeated `(CONTD.)` / header rows, aligns matching columns, shifts appended formula rows, rebuilds column `=SUM(...)` ranges), and `_extract_via_gemini_multimodal_stitch` (multi-image/PDF batch & AI continuation stitching).
+    - Enabled multi-file upload + `Replace Current Table` vs `Append / Stitch Continuation Page` mode in both SOCIE (`/api/step7/equity-changes/{part_id}/ingest`) and Step 7 Note Disclosures (`/api/step7/notes/{line_item_tag}/ingest` & `/api/companies/{company_id}/disclosures/{line_item_tag}/ingest`), while preserving backward compatibility for single-file `file` uploads.
+  - **Native Excel Keyboard Shortcuts & Formula Authoring (`fs_conso/web/static/js/excel_grid_engine.js`, `app.js`, `socie.js`, `style.css`)**:
+    - Built shared `ExcelGridEngine` wired into SOCIE (Part A & B inline + Full-Screen Pop-Out), Step 7 Note Disclosures (`modal-note-workspace`), and Cash Flow Grid Picker (`readOnly` navigation/Enter-pick).
+    - Supports single-click select + direct type-to-edit (no double-click needed), `F2` edit, `Arrow`/`Tab`/`Enter`/`Home`/`End`/`Escape`, `Shift+Arrow`/`Shift+Click`/drag range selection, `Ctrl+C`/`Ctrl+X`/`Ctrl+V` (TSV clipboard compatible with Excel), `Ctrl+Z`/`Ctrl+Y` (50-level Undo/Redo), `Ctrl+B` bold toggle (zero transition delay), `Delete`/`Backspace` clear, `Alt+=` / `Σ AutoSum`, and Point-and-Click / Drag-Range cell insertion while typing `=` formulas.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/excel_grid_engine.js`, `socie.js`, and `app.js`: Passed (exit code `0`).
+  - `pytest tests/test_step7_equity_changes.py tests/test_statement_checks_engine.py tests/test_step7_note_disclosures.py tests/test_step7_cash_flow.py tests/test_formula_integrity.py tests/test_audit_and_tracing.py -v`: **35 passed** in 14.10s (including `test_multi_file_batch_and_one_by_one_append_stitching`).
+  - Full regression suite `pytest -q`: **204 passed, 1 skipped** in 99.24s (zero failures).
+  - Live Chrome E2E (`browser` subagent): Timed out waiting for Chrome DevTools remote debugging approval dialog; server port `8000` verified active (`PID 28300`).
+
 ### [2026-12-08 21:15] Milestone: Step 7 Consolidated Statement of Changes in Equity (SOCIE), Auto Quality-Gate Reroute & Non-Blocking Checks Engine
 - **Branch**: `feature/profile-v2`
 - **Summary of Implementation (Strictly Additive — Zero Changes to Existing BS/P&L/Cash Flow/Notes/Steps 1–6)**:

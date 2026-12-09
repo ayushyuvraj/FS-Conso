@@ -10594,11 +10594,45 @@ async function openNoteWorkspace(lineItemTag, noteNumber, lineItemTitle, options
     noteWsState.noteNumber = noteNumber || "";
     noteWsState.lineItemTitle = lineItemTitle || "";
     noteWsState.pendingFile = null;
+    noteWsState.pendingFiles = [];
     noteWsState.availableSheets = [];
     noteWsState.selectedSheet = null;
     noteWsState.editingCell = null;
     noteWsState.dirty = false;
-    noteWsState.selectedCell = { r: 0, c: 0 };
+    noteWsState.selectedCell = { r: 0, c: 0, end: { r: 0, c: 0 } };
+
+    if (typeof ExcelGridEngine !== "undefined") {
+        ExcelGridEngine.registerGrid("NOTE_GRID", {
+            getRows: () => noteWsState.rows || [],
+            setRows: (newRows) => {
+                noteWsState.rows = newRows;
+                evaluateClientGridFormulas(noteWsState.rows);
+                _updateNoteReconciliationBanner();
+                _updateDirtyIndicator(true);
+            },
+            getSelection: () => noteWsState.selectedCell || { r: 0, c: 0 },
+            setSelection: (sel) => { noteWsState.selectedCell = sel; },
+            getEditing: () => noteWsState.editingCell,
+            setEditing: (ed) => { noteWsState.editingCell = ed; },
+            isReadOnly: () => Boolean(noteWsState.isFinalized),
+            getHostEl: () => document.getElementById("excel-grid-scroll"),
+            applyCellRaw: (r, c, rawVal, opts) => {
+                _applyCellValueUpdate(r, c, rawVal, { skipEval: opts && opts.silent });
+            },
+            commitActiveEdit: () => {
+                if (!noteWsState.editingCell) return;
+                const inp = document.getElementById("excel-inline-editor");
+                if (inp) _applyCellValueUpdate(noteWsState.editingCell.r, noteWsState.editingCell.c, inp.value);
+                noteWsState.editingCell = null;
+            },
+            onAfterBatchMutate: () => {
+                evaluateClientGridFormulas(noteWsState.rows);
+                _updateNoteReconciliationBanner();
+                _updateDirtyIndicator(true);
+            },
+            onRender: () => renderNoteExcelGrid(),
+        });
+    }
 
     const statusEl = document.getElementById("note-ingest-status");
     if (statusEl) { statusEl.classList.add("hidden"); statusEl.innerHTML = ""; }
@@ -10757,6 +10791,15 @@ function switchNoteWorkspacePanel(panel) {
         pIngest.classList.remove("hidden");
         if (btnIngest) btnIngest.classList.add("is-active");
         if (gridTools) gridTools.classList.add("hidden");
+        const actWrap = document.getElementById("note-ingest-action-wrap");
+        if (actWrap) {
+            const hasRows = Boolean(noteWsState.rows && noteWsState.rows.length > 0);
+            actWrap.classList.toggle("hidden", !hasRows);
+            if (!hasRows) {
+                const rep = document.querySelector('input[name="note-ingest-action"][value="replace"]');
+                if (rep) rep.checked = true;
+            }
+        }
         initNoteIngestDropzone();
     } else if (panel === "COPY") {
         pCopy.classList.remove("hidden");
@@ -10790,12 +10833,17 @@ function initNoteIngestDropzone() {
         });
     });
     dropZone.addEventListener("drop", e => {
-        const files = e.dataTransfer && e.dataTransfer.files;
-        if (files && files.length > 0) {
+        const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+        if (files.length > 0) {
             noteWsState.pendingFile = files[0];
+            noteWsState.pendingFiles = files;
             noteWsState.selectedSheet = null;
             const lbl = document.getElementById("note-ingest-file-label");
-            if (lbl) lbl.textContent = `${files[0].name} (${Math.max(1, Math.round(files[0].size / 1024))} KB)`;
+            if (lbl) {
+                lbl.textContent = files.length === 1
+                    ? `${files[0].name} (${Math.max(1, Math.round(files[0].size / 1024))} KB)`
+                    : `${files.length} pages selected: ${files.map(f => f.name).join(", ")}`;
+            }
             const sheetRow = document.getElementById("note-ingest-sheet-row");
             if (sheetRow) sheetRow.classList.add("hidden");
         }
@@ -10803,12 +10851,17 @@ function initNoteIngestDropzone() {
 }
 
 function handleNoteIngestFileSelected(input) {
-    const file = input.files && input.files[0];
-    if (!file) return;
-    noteWsState.pendingFile = file;
+    const files = Array.from((input && input.files) || []);
+    if (!files.length) return;
+    noteWsState.pendingFile = files[0];
+    noteWsState.pendingFiles = files;
     noteWsState.selectedSheet = null;
     const lbl = document.getElementById("note-ingest-file-label");
-    if (lbl) lbl.textContent = `${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`;
+    if (lbl) {
+        lbl.textContent = files.length === 1
+            ? `${files[0].name} (${Math.max(1, Math.round(files[0].size / 1024))} KB)`
+            : `${files.length} pages selected: ${files.map(f => f.name).join(", ")}`;
+    }
     const sheetRow = document.getElementById("note-ingest-sheet-row");
     if (sheetRow) sheetRow.classList.add("hidden");
 }
@@ -10819,11 +10872,14 @@ async function reingestSelectedNoteSheet(sheetName) {
 }
 
 async function submitNoteIngest() {
-    if (!noteWsState.pendingFile) {
+    const files = (noteWsState.pendingFiles && noteWsState.pendingFiles.length)
+        ? noteWsState.pendingFiles
+        : (noteWsState.pendingFile ? [noteWsState.pendingFile] : []);
+    if (!files.length) {
         const statusEl = document.getElementById("note-ingest-status");
         if (statusEl) {
             statusEl.className = "p-3 rounded-lg text-xs bg-amber-50 border border-amber-200 text-amber-800";
-            statusEl.textContent = "Please choose an Excel (.xlsx, .xls), CSV, PDF, or Image file first.";
+            statusEl.textContent = "Please choose one or more Excel (.xlsx, .xls), CSV, PDF, or Image files first.";
             statusEl.classList.remove("hidden");
         }
         return;
@@ -10833,18 +10889,23 @@ async function submitNoteIngest() {
     const statusEl = document.getElementById("note-ingest-status");
     const modeEl = document.querySelector('input[name="note-ingest-mode"]:checked');
     const mode = modeEl ? modeEl.value : "keep_numbers";
+    const actionEl = document.querySelector('input[name="note-ingest-action"]:checked');
+    const ingestAction = actionEl ? actionEl.value : "replace";
 
-    if (btn) { btn.disabled = true; btn.textContent = "Extracting Table..."; }
+    if (btn) { btn.disabled = true; btn.textContent = ingestAction === "append" ? "Appending & Stitching..." : "Extracting Table..."; }
     if (statusEl) {
         statusEl.className = "p-3 rounded-lg text-xs bg-blue-50 border border-blue-200 text-kpmg-navy";
-        statusEl.textContent = "Routing document through Deterministic / Gemini Multimodal extraction engine...";
+        statusEl.textContent = ingestAction === "append"
+            ? "Stitching continuation page(s) onto existing grid & rebuilding formulas..."
+            : "Routing document(s) through Deterministic / Gemini Multimodal extraction engine...";
         statusEl.classList.remove("hidden");
     }
 
     try {
         const fd = new FormData();
-        fd.append("file", noteWsState.pendingFile);
+        files.forEach(f => fd.append("files", f));
         fd.append("mode", noteWsState.contextMode === "COMPANY_TEMPLATE" ? "format_only" : mode);
+        fd.append("ingest_action", ingestAction);
         if (noteWsState.selectedSheet) fd.append("sheet_name", noteWsState.selectedSheet);
 
         const endpoint = noteWsState.contextMode === "COMPANY_TEMPLATE"
@@ -11095,19 +11156,22 @@ function renderNoteExcelGrid() {
     const numCols = Math.max(...rows.map(r => r.length), 1);
     const { spans, covered } = _buildMergeLookup(noteWsState.merges);
     const sel = noteWsState.selectedCell || { r: 0, c: 0 };
+    const rng = (typeof ExcelGridEngine !== "undefined")
+        ? ExcelGridEngine.getNormalizedRange({ getSelection: () => sel })
+        : { r1: sel.r, c1: sel.c, r2: sel.r, c2: sel.c };
     const totalRefParsed = _parseA1Ref(noteWsState.totalCellRef);
 
     let headHtml = `<tr><th class="excel-corner-th"></th>`;
     for (let c = 0; c < numCols; c++) {
         const w = (noteWsState.colWidths && noteWsState.colWidths[c]) || (c === 0 ? 220 : 130);
-        const isSelCol = sel.c === c;
+        const isSelCol = c >= rng.c1 && c <= rng.c2;
         headHtml += `<th class="excel-col-th ${isSelCol ? "is-selected-axis" : ""}" style="min-width:${w}px; width:${w}px;">${_colIdxToLetter(c)}</th>`;
     }
     headHtml += `</tr>`;
 
     let bodyHtml = "";
     for (let r = 0; r < rows.length; r++) {
-        const isSelRow = sel.r === r;
+        const isSelRow = r >= rng.r1 && r <= rng.r2;
         bodyHtml += `<tr><td class="excel-row-th ${isSelRow ? "is-selected-axis" : ""}">${r + 1}</td>`;
         for (let c = 0; c < numCols; c++) {
             const key = `${r}:${c}`;
@@ -11118,6 +11182,7 @@ function renderNoteExcelGrid() {
             const spanAttrs = span ? `${span.rowspan > 1 ? `rowspan="${span.rowspan}"` : ""} ${span.colspan > 1 ? `colspan="${span.colspan}"` : ""}` : "";
 
             const isSel = sel.r === r && sel.c === c;
+            const inRange = r >= rng.r1 && r <= rng.r2 && c >= rng.c1 && c <= rng.c2;
             const isEditing = noteWsState.editingCell && noteWsState.editingCell.r === r && noteWsState.editingCell.c === c;
             const isTotalTarget = totalRefParsed && totalRefParsed.r === r && totalRefParsed.c === c;
 
@@ -11126,6 +11191,7 @@ function renderNoteExcelGrid() {
                 cell.is_header ? "is-header-cell" : "",
                 cell.is_total ? "is-total-cell" : "",
                 isSel ? "is-selected-cell" : "",
+                inRange ? "in-range" : "",
                 isTotalTarget ? "is-target-total-cell" : ""
             ].filter(Boolean).join(" ");
 
@@ -11135,10 +11201,14 @@ function renderNoteExcelGrid() {
 
             let inner = "";
             if (isEditing && !noteWsState.isFinalized) {
-                const rawEdit = cell.value !== null && cell.value !== undefined ? String(cell.value) : "";
-                inner = `<input id="excel-inline-editor" type="text" value="${escapeHtml(rawEdit)}"
+                const rawEdit = (noteWsState.editingCell && noteWsState.editingCell.seed !== null && noteWsState.editingCell.seed !== undefined)
+                    ? noteWsState.editingCell.seed
+                    : (cell.value !== null && cell.value !== undefined ? String(cell.value) : "");
+                inner = `<input id="excel-inline-editor" data-excel-inline="true" data-excel-grid-id="NOTE_GRID" type="text" value="${escapeHtml(rawEdit)}"
                     class="excel-cell-input"
-                    onkeydown="handleInlineCellKeydown(event, ${r}, ${c})"
+                    onfocus="if (typeof ExcelGridEngine !== 'undefined') ExcelGridEngine.handleInlineInputFocus(event, 'NOTE_GRID')"
+                    oninput="if (typeof ExcelGridEngine !== 'undefined') ExcelGridEngine.handleInlineInputChange(event, 'NOTE_GRID')"
+                    onkeydown="if (typeof ExcelGridEngine !== 'undefined') ExcelGridEngine.handleInlineInputKeyDown(event, 'NOTE_GRID', ${r}, ${c}); else handleInlineCellKeydown(event, ${r}, ${c});"
                     onblur="commitInlineCellEdit(${r}, ${c}, this.value)">`;
             } else {
                 const disp = _formatExcelCellDisplay(cell);
@@ -11147,7 +11217,9 @@ function renderNoteExcelGrid() {
             }
 
             bodyHtml += `<td class="${cls}" ${spanAttrs}
-                onclick="selectExcelCell(${r}, ${c})"
+                data-excel-r="${r}" data-excel-c="${c}"
+                onmousedown="if (typeof ExcelGridEngine !== 'undefined') ExcelGridEngine.handleCellMouseDown(event, 'NOTE_GRID', ${r}, ${c}); else selectExcelCell(${r}, ${c});"
+                onmouseenter="if (typeof ExcelGridEngine !== 'undefined') ExcelGridEngine.handleCellMouseEnter(event, 'NOTE_GRID', ${r}, ${c})"
                 ondblclick="startInlineCellEdit(${r}, ${c})">${inner}</td>`;
         }
         bodyHtml += `</tr>`;
@@ -11160,7 +11232,12 @@ function renderNoteExcelGrid() {
         const inp = document.getElementById("excel-inline-editor");
         if (inp) {
             inp.focus();
-            inp.select();
+            if (noteWsState.editingCell.seed !== null && noteWsState.editingCell.seed !== undefined && typeof inp.setSelectionRange === "function") {
+                const len = inp.value.length;
+                inp.setSelectionRange(len, len);
+            } else {
+                inp.select();
+            }
         }
     }
 }
@@ -11209,7 +11286,7 @@ function startInlineCellEdit(r, c) {
     renderNoteExcelGrid();
 }
 
-function _applyCellValueUpdate(r, c, rawVal) {
+function _applyCellValueUpdate(r, c, rawVal, opts = {}) {
     const row = noteWsState.rows[r];
     if (!row || !row[c]) return;
     const cell = row[c];
@@ -11235,13 +11312,19 @@ function _applyCellValueUpdate(r, c, rawVal) {
             cell.data_type = "text";
         }
     }
-    evaluateClientGridFormulas(noteWsState.rows);
-    _updateNoteReconciliationBanner();
-    _updateDirtyIndicator(true);
+    if (!opts.skipEval) {
+        evaluateClientGridFormulas(noteWsState.rows);
+        _updateNoteReconciliationBanner();
+        _updateDirtyIndicator(true);
+    }
 }
 
 function commitInlineCellEdit(r, c, val) {
     if (!noteWsState.editingCell) return;
+    if (typeof ExcelGridEngine !== "undefined") {
+        ExcelGridEngine.clearFormulaSession();
+        ExcelGridEngine.pushUndo("NOTE_GRID");
+    }
     noteWsState.editingCell = null;
     _applyCellValueUpdate(r, c, val);
     renderNoteExcelGrid();
@@ -13257,13 +13340,38 @@ function switchCfsPickerSheet(sheetName) {
     _loadAndRenderCfsPickerGrid();
 }
 
+let _cfsPickerSelection = { r: 0, c: 0, end: { r: 0, c: 0 } };
+
 function _renderReadOnlyPickerGrid(container, rows, merges, colWidths) {
     if (!rows || rows.length === 0) {
         container.innerHTML = `<div class="p-10 text-center text-xs text-slate-500">No tabular data saved in this sheet yet.</div>`;
         return;
     }
+    if (typeof ExcelGridEngine !== "undefined") {
+        ExcelGridEngine.registerGrid("CFS_PICKER", {
+            getRows: () => rows,
+            setRows: () => {},
+            getSelection: () => _cfsPickerSelection,
+            setSelection: (sel) => { _cfsPickerSelection = sel; },
+            getEditing: () => null,
+            setEditing: () => {},
+            isReadOnly: () => true,
+            getHostEl: () => container,
+            onReadOnlyPickEnter: (rng) => {
+                onCfsPickerCellClick(null, rng.active.r, rng.active.c);
+            },
+            onRender: () => _renderReadOnlyPickerGrid(container, rows, merges, colWidths),
+        });
+        container.setAttribute("tabindex", "0");
+        container.classList.add("excel-grid-host");
+        container.onkeydown = (evt) => ExcelGridEngine.handleGridKeyDown(evt, "CFS_PICKER");
+    }
+
     const numCols = Math.max(...rows.map(r => r.length), 1);
     const { spans, covered } = _buildMergeLookup(merges || []);
+    const rng = (typeof ExcelGridEngine !== "undefined")
+        ? ExcelGridEngine.getNormalizedRange({ getSelection: () => _cfsPickerSelection })
+        : { r1: -1, c1: -1, r2: -1, c2: -1, active: { r: -1, c: -1 } };
 
     let headHtml = `<tr><th class="excel-corner-th"></th>`;
     for (let c = 0; c < numCols; c++) {
@@ -13281,10 +13389,14 @@ function _renderReadOnlyPickerGrid(container, rows, merges, colWidths) {
             const cell = rows[r][c] || { value: null, data_type: "blank" };
             const span = spans.get(key);
             const spanAttrs = span ? `${span.rowspan > 1 ? `rowspan="${span.rowspan}"` : ""} ${span.colspan > 1 ? `colspan="${span.colspan}"` : ""}` : "";
+            const isSel = rng.active.r === r && rng.active.c === c;
+            const inRange = r >= rng.r1 && r <= rng.r2 && c >= rng.c1 && c <= rng.c2;
             const cls = [
                 "excel-grid-cell cursor-pointer hover:bg-blue-50/70",
                 cell.is_header ? "is-header-cell" : "",
                 cell.is_total ? "is-total-cell" : "",
+                isSel ? "is-selected-cell" : "",
+                inRange ? "in-range" : "",
             ].filter(Boolean).join(" ");
             const alignCls = cell.align === "right" || cell.data_type === "number" || cell.data_type === "formula"
                 ? "align-right"
@@ -13292,7 +13404,7 @@ function _renderReadOnlyPickerGrid(container, rows, merges, colWidths) {
             const disp = _formatExcelCellDisplay(cell);
             const fxTag = cell.data_type === "formula" ? `<span class="excel-formula-chip" title="${escapeHtml(String(cell.value || ""))}">fx</span>` : "";
             bodyHtml += `
-                <td class="${cls}" ${spanAttrs} onclick="onCfsPickerCellClick(this, ${r}, ${c})">
+                <td class="${cls}" ${spanAttrs} data-excel-r="${r}" data-excel-c="${c}" onclick="_cfsPickerSelection = { r: ${r}, c: ${c}, end: { r: ${r}, c: ${c} } }; onCfsPickerCellClick(this, ${r}, ${c})">
                     <div class="excel-cell-inner ${alignCls} ${cell.bold ? 'font-bold' : ''}">${fxTag}<span>${escapeHtml(disp)}</span></div>
                 </td>
             `;

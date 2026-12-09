@@ -934,6 +934,7 @@
                     <button type="button" onclick="noteGridDeleteSelectedRow()" class="h-7 px-2.5 rounded bg-white hover:bg-rose-50 border border-slate-200 text-slate-600 hover:text-rose-700 font-medium cursor-pointer">- Row</button>
                     <button type="button" onclick="noteGridToggleSelectedStyle('header')" class="h-7 px-2.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-medium cursor-pointer" title="Toggle Header Style on Selected Row">Header</button>
                     <button type="button" onclick="noteGridToggleSelectedStyle('total')" class="h-7 px-2.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-medium cursor-pointer" title="Toggle Total Style on Selected Row">Total</button>
+                    <button type="button" onclick="ExcelGridEngine.autoSum('NOTE_GRID')" class="h-7 px-2.5 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-kpmg-blue font-bold cursor-pointer" title="AutoSum contiguous cells (Alt+=)">&Sigma; AutoSum</button>
                     <button type="button" onclick="noteGridSetReconcileCell()" class="h-7 px-2.5 rounded bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-800 font-semibold cursor-pointer" title="Designate selected cell as the Note's total for BS/P&amp;L reconciliation">Set Total Cell</button>
                     <div class="h-5 w-[1px] bg-slate-200 mx-0.5"></div>
                     <button type="button" onclick="exportCurrentNoteXlsx()" class="h-7 px-2.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-kpmg-navy font-semibold cursor-pointer flex items-center space-x-1">
@@ -974,14 +975,31 @@
                                 </label>
                             </div>
 
+                            <div id="note-ingest-action-wrap" class="hidden grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <label class="flex items-start space-x-2.5 p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-blue-50/40 cursor-pointer transition">
+                                    <input type="radio" name="note-ingest-action" value="replace" checked class="mt-0.5 accent-kpmg-blue">
+                                    <div>
+                                        <span class="block text-xs font-bold text-kpmg-navy">Replace Current Table</span>
+                                        <span class="block text-[11px] text-slate-500 mt-0.5">Builds a fresh schedule from the uploaded file(s).</span>
+                                    </div>
+                                </label>
+                                <label class="flex items-start space-x-2.5 p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-blue-50/40 cursor-pointer transition">
+                                    <input type="radio" name="note-ingest-action" value="append" class="mt-0.5 accent-kpmg-blue">
+                                    <div>
+                                        <span class="block text-xs font-bold text-kpmg-navy">Append / Stitch Continuation Page</span>
+                                        <span class="block text-[11px] text-slate-500 mt-0.5">Appends split pages onto the existing grid &amp; rebuilds SUM formulas.</span>
+                                    </div>
+                                </label>
+                            </div>
+
                             <div id="note-ingest-dropzone" class="luxury-dropzone p-8 text-center cursor-pointer"
                                 onclick="document.getElementById('note-ingest-file-input').click()">
                                 <svg class="mx-auto h-10 w-10 text-kpmg-blue" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
                                 </svg>
-                                <p id="note-ingest-file-label" class="mt-2.5 text-xs font-semibold text-kpmg-navy">Drop Excel, CSV, PDF, or Image here, or click to browse</p>
-                                <p class="text-[11px] text-slate-500 mt-1">Supports .xlsx, .xls, .csv, .pdf, .png, .jpg, .jpeg, .webp (up to 15 MB)</p>
-                                <input id="note-ingest-file-input" type="file" accept=".xlsx,.xls,.csv,.pdf,.png,.jpg,.jpeg,.webp" class="hidden"
+                                <p id="note-ingest-file-label" class="mt-2.5 text-xs font-semibold text-kpmg-navy">Drop 1 or multiple Excel, CSV, PDF, or Image pages here</p>
+                                <p class="text-[11px] text-slate-500 mt-1">Supports .xlsx, .xls, .csv, .pdf, .png, .jpg, .jpeg, .webp (select multiple split pages together or append 1-by-1)</p>
+                                <input id="note-ingest-file-input" type="file" multiple accept=".xlsx,.xls,.csv,.pdf,.png,.jpg,.jpeg,.webp" class="hidden"
                                     onclick="event.stopPropagation()" onchange="handleNoteIngestFileSelected(this)">
                             </div>
 
@@ -1038,16 +1056,20 @@
                     <div class="excel-formula-bar flex-shrink-0">
                         <span id="excel-selected-ref" class="excel-cell-badge">A1</span>
                         <span class="excel-fx-badge">fx</span>
-                        <input id="excel-formula-input" type="text"
-                            placeholder="Select a cell to view or edit text, number, or Excel formula (=SUM(B4:B8))"
+                        <input id="excel-formula-input" type="text" data-excel-grid-id="NOTE_GRID"
+                            placeholder="Type directly in any cell, or enter =SUM(B4:B8) — click cells while typing ="
+                            onfocus="if (typeof ExcelGridEngine !== 'undefined') ExcelGridEngine.handleInlineInputFocus(event, 'NOTE_GRID')"
                             onkeydown="handleFormulaBarKeydown(event)"
-                            oninput="handleFormulaBarInput(this.value)"
+                            oninput="handleFormulaBarInput(this.value); if (typeof ExcelGridEngine !== 'undefined') ExcelGridEngine.handleInlineInputChange(event, 'NOTE_GRID')"
                             class="flex-1 h-7 px-2.5 rounded-md border border-slate-200 bg-white font-mono text-xs text-slate-900 focus:ring-2 focus:ring-kpmg-electric focus:outline-none">
                         <span id="excel-formula-eval-preview" class="text-[11px] font-mono text-slate-500 px-2 hidden sm:inline"></span>
                     </div>
 
                     <!-- Spreadsheet Canvas -->
-                    <div id="excel-grid-scroll" class="excel-grid-scroll">
+                    <div id="excel-grid-scroll" tabindex="0"
+                        onkeydown="if (typeof ExcelGridEngine !== 'undefined') ExcelGridEngine.handleGridKeyDown(event, 'NOTE_GRID')"
+                        onpaste="if (typeof ExcelGridEngine !== 'undefined') ExcelGridEngine.handlePasteEvent(event, 'NOTE_GRID')"
+                        class="excel-grid-scroll excel-grid-host">
                         <div id="excel-grid-container" class="min-w-full min-h-full">
                             <!-- Rendered dynamically by app.js -->
                         </div>
@@ -1306,14 +1328,30 @@
                         </div>
                     </label>
                 </div>
+                <div id="socie-ingest-action-wrap" class="hidden grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label class="flex items-start space-x-2.5 p-2.5 rounded-xl border border-slate-200 bg-white hover:bg-blue-50/40 cursor-pointer transition">
+                        <input type="radio" name="socie-ingest-action" value="replace" checked class="mt-0.5 accent-kpmg-blue">
+                        <div>
+                            <span class="block text-xs font-bold text-kpmg-navy">Replace Current Table</span>
+                            <span class="block text-[11px] text-slate-500 mt-0.5">Replaces this part with the uploaded file(s).</span>
+                        </div>
+                    </label>
+                    <label class="flex items-start space-x-2.5 p-2.5 rounded-xl border border-slate-200 bg-white hover:bg-blue-50/40 cursor-pointer transition">
+                        <input type="radio" name="socie-ingest-action" value="append" class="mt-0.5 accent-kpmg-blue">
+                        <div>
+                            <span class="block text-xs font-bold text-kpmg-navy">Append / Stitch Continuation Page</span>
+                            <span class="block text-[11px] text-slate-500 mt-0.5">Stitches split `(CONTD.)` pages onto existing grid &amp; rebuilds SUM formulas.</span>
+                        </div>
+                    </label>
+                </div>
                 <div id="socie-ingest-dropzone" class="luxury-dropzone p-7 text-center cursor-pointer bg-white"
                     onclick="document.getElementById('socie-ingest-file-input').click()">
                     <svg class="mx-auto h-9 w-9 text-kpmg-blue" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
                     </svg>
-                    <p id="socie-ingest-file-label" class="mt-2 text-xs font-semibold text-kpmg-navy">Drop Excel, CSV, PDF, or Image here, or click to browse</p>
-                    <p class="text-[11px] text-slate-500 mt-1">Supports .xlsx, .xls, .csv, .pdf, .png, .jpg, .jpeg, .webp (up to 15 MB)</p>
-                    <input id="socie-ingest-file-input" type="file" accept=".xlsx,.xls,.csv,.pdf,.png,.jpg,.jpeg,.webp" class="hidden"
+                    <p id="socie-ingest-file-label" class="mt-2 text-xs font-semibold text-kpmg-navy">Drop 1 or multiple Excel, CSV, PDF, or Image pages here</p>
+                    <p class="text-[11px] text-slate-500 mt-1">Supports .xlsx, .xls, .csv, .pdf, .png, .jpg, .jpeg, .webp (select split pages together or append 1-by-1)</p>
+                    <input id="socie-ingest-file-input" type="file" multiple accept=".xlsx,.xls,.csv,.pdf,.png,.jpg,.jpeg,.webp" class="hidden"
                         onclick="event.stopPropagation()" onchange="handleSocieIngestFileSelected(this)">
                 </div>
                 <div id="socie-ingest-sheet-row" class="hidden flex items-center justify-between gap-3 p-3 rounded-lg bg-blue-50/70 border border-blue-200">
@@ -1567,6 +1605,14 @@
             <div class="px-6 py-3 bg-slate-50 border-t border-slate-200 flex justify-end space-x-2 text-xs flex-shrink-0">
                 <button type="button" onclick="closeSocieChecksModal()" class="px-4 h-8 rounded-lg bg-kpmg-navy text-white font-semibold hover:bg-kpmg-blue transition cursor-pointer">Done</button>
             </div>
+        </div>
+    </div>
+
+    <!-- 6f-5. SOCIE Full-Screen Pop-Out Editor Modal (Part A or Part B) -->
+    <div id="modal-socie-fullscreen"
+        class="hidden fixed inset-0 z-[71] bg-slate-900/70 backdrop-blur-md flex items-center justify-center p-2 sm:p-4">
+        <div id="socie-fullscreen-card" class="socie-fullscreen-card relative bg-white rounded-2xl border border-slate-200 w-[96vw] h-[92vh] overflow-hidden flex flex-col">
+            <!-- Populated dynamically by socie.js -->
         </div>
     </div>
 
@@ -2273,8 +2319,9 @@
 
     <!-- App Scripts -->
     <script src="/static/js/reference_data.js"></script>
-    <script src="/static/js/app.js?v=20261208"></script>
-    <script src="/static/js/socie.js?v=20261208"></script>
+    <script src="/static/js/excel_grid_engine.js?v=20261209"></script>
+    <script src="/static/js/app.js?v=20261209"></script>
+    <script src="/static/js/socie.js?v=20261209"></script>
     <script src="/static/js/multi_period.js?v=20261202b"></script>
 </body>
 

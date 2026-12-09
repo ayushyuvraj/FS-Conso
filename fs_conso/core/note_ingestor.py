@@ -1025,6 +1025,23 @@ RULES:
         except Exception as exc:
             raise ValueError(f"Gemini returned invalid structured table JSON for '{filename}': {exc}")
 
+        return cls._parse_gemini_grid_payload(
+            payload=payload,
+            filename=filename,
+            source_type=source_type,
+            model_name=model_name,
+            token_usage=token_usage,
+        )
+
+    @classmethod
+    def _parse_gemini_grid_payload(
+        cls,
+        payload: Dict[str, Any],
+        filename: str,
+        source_type: str,
+        model_name: str,
+        token_usage: Dict[str, int],
+    ) -> Dict[str, Any]:
         raw_rows = payload.get("rows") or []
         if not raw_rows:
             raise ValueError(f"No financial schedule table could be detected in '{filename}'.")
@@ -1104,4 +1121,362 @@ RULES:
             "token_usage": token_usage,
             "model_used": model_name,
             "reasoning": payload.get("reasoning") or f"Reconstructed {source_type} schedule via Gemini Multimodal ({len(grid)} rows x {max_cols} cols).",
+        }
+
+    @staticmethod
+    def _shift_grid_formula_rows(formula_str: str, row_delta: int) -> str:
+        if row_delta == 0 or not isinstance(formula_str, str):
+            return formula_str
+        return re.sub(
+            r"(\$?[A-Za-z]{1,3})(\$?)(\d{1,5})\b",
+            lambda m: f"{m.group(1)}{m.group(2)}{max(1, int(m.group(3)) + row_delta)}",
+            formula_str,
+        )
+
+    @classmethod
+    def _try_deterministic_append(
+        cls,
+        base_rows: List[List[DisclosureCell]],
+        base_merges: List[MergedRange],
+        new_rows: List[List[DisclosureCell]],
+        new_merges: List[MergedRange],
+    ) -> Optional[Tuple[List[List[DisclosureCell]], List[MergedRange]]]:
+        """Deterministically stitches new_rows onto base_rows when column count & header signatures match."""
+        if not base_rows or not new_rows:
+            return None
+        base_cols = max((len(r) for r in base_rows), default=0)
+        new_cols = max((len(r) for r in new_rows), default=0)
+        if base_cols < 2 or new_cols != base_cols:
+            return None
+
+        def _row_text(row: List[DisclosureCell]) -> str:
+            return " ".join(str(c.value or "").strip().lower() for c in row if c.value not in (None, ""))
+
+        def _norm_hdr(row: List[DisclosureCell]) -> List[str]:
+            return [re.sub(r"\s+", " ", str(c.value or "").strip().lower()) for c in row]
+
+        # Identify leading header / (CONTD.) rows in new_rows
+        base_hdr_sigs = {_norm_hdr(r)[0] if r else "" for r in base_rows if any(c.is_header for c in r)}
+        base_hdr_full = [tuple(_norm_hdr(r)) for r in base_rows if any(c.is_header for c in r)]
+
+        skip_prefix = 0
+        for idx, nr in enumerate(new_rows):
+            txt = _row_text(nr)
+            is_contd_banner = "contd" in txt or "continued" in txt or "statement of changes in equity" in txt
+            is_same_hdr = tuple(_norm_hdr(nr)) in base_hdr_full
+            if idx < 4 and (nr and any(c.is_header for c in nr) or is_contd_banner or is_same_hdr):
+                skip_prefix = idx + 1
+            else:
+                break
+
+        body_new = new_rows[skip_prefix:]
+        if not body_new:
+            return None
+
+        combined_rows: List[List[DisclosureCell]] = [[c.model_copy(deep=True) for c in r] for r in base_rows]
+        row_offset = len(combined_rows) - skip_prefix
+        for r in body_new:
+            cloned_r: List[DisclosureCell] = []
+            for c in r:
+                cc = c.model_copy(deep=True)
+                if cc.data_type == "formula" and isinstance(cc.value, str) and cc.value.strip().startswith("="):
+                    cc.value = cls._shift_grid_formula_rows(cc.value.strip(), row_offset)
+                cloned_r.append(cc)
+            while len(cloned_r) < base_cols:
+                cloned_r.append(DisclosureCell())
+            combined_rows.append(cloned_r[:base_cols])
+
+        combined_merges: List[MergedRange] = [m.model_copy(deep=True) for m in (base_merges or [])]
+        for nm in (new_merges or []):
+            if nm.start_row >= skip_prefix:
+                combined_merges.append(MergedRange(
+                    start_row=nm.start_row + row_offset,
+                    start_col=nm.start_col,
+                    end_row=nm.end_row + row_offset,
+                    end_col=nm.end_col,
+                ))
+
+        # Rebuild trailing column =SUM(...) ranges if the last row has column totals
+        last_r_idx = len(combined_rows) - 1
+        first_body_idx = 0
+        while first_body_idx < last_r_idx and any(c.is_header for c in combined_rows[first_body_idx]):
+            first_body_idx += 1
+        if last_r_idx > first_body_idx and any(c.is_total for c in combined_rows[last_r_idx]):
+            for c_idx in range(1, base_cols):
+                tc = combined_rows[last_r_idx][c_idx]
+                if tc.data_type == "formula" and isinstance(tc.value, str) and tc.value.strip().upper().startswith("=SUM("):
+                    col_l = get_column_letter(c_idx + 1)
+                    tc.value = f"=SUM({col_l}{first_body_idx + 1}:{col_l}{last_r_idx})"
+
+        return combined_rows[:MAX_GRID_ROWS], combined_merges
+
+    @classmethod
+    def _extract_via_gemini_multimodal_stitch(
+        cls,
+        parts_payload: List[Tuple[bytes, str, str]],  # (bytes, mime_type, filename)
+        note_number: str,
+        line_item_title: str,
+        format_only: bool = False,
+        existing_rows: Optional[List[List[DisclosureCell]]] = None,
+    ) -> Dict[str, Any]:
+        """Stitches multiple pages/images OR appends continuation pages onto an existing grid via Gemini Vision."""
+        clean_key = (config.gemini_api_key or os.getenv("GEMINI_API_KEY", "")).strip("'\" \t\r\n")
+        if not clean_key:
+            config.reload_environment()
+            clean_key = (config.gemini_api_key or os.getenv("GEMINI_API_KEY", "")).strip("'\" \t\r\n")
+        if not clean_key:
+            raise ValueError("Gemini API key is required to stitch multi-page PDF/Image disclosures.")
+
+        try:
+            from google import genai
+            from google.genai import types
+        except ImportError as exc:
+            raise ValueError(f"Google GenAI SDK unavailable: {exc}")
+
+        client = genai.Client(api_key=clean_key)
+        target_ctx = f"Note {note_number}: {line_item_title}".strip(": ") if (note_number or line_item_title) else "Financial Disclosure Schedule"
+
+        existing_ctx = ""
+        if existing_rows:
+            compact_rows = [
+                [
+                    {
+                        "value": c.value,
+                        "data_type": c.data_type,
+                        "is_header": c.is_header,
+                        "is_total": c.is_total,
+                        "bold": c.bold,
+                        "align": c.align,
+                    }
+                    for c in r
+                ]
+                for r in existing_rows[:MAX_GRID_ROWS]
+            ]
+            existing_ctx = (
+                "\nEXISTING PARTIAL TABLE (Page 1 already ingested — APPEND & STITCH the newly attached continuation page(s) into this exact table):\n"
+                + json.dumps(compact_rows, ensure_ascii=False)
+                + "\n"
+            )
+
+        prompt = f"""You are an expert IND AS / IFRS Chartered Accountant and Excel modeling specialist.
+Inspect the attached {len(parts_payload)} document page(s) in order for: "{target_ctx}".
+{existing_ctx}
+RULES FOR MULTI-PAGE / CONTINUATION STITCHING:
+1. Combine all pages (or append the new continuation page(s) onto the EXISTING PARTIAL TABLE) into ONE unified, seamless Excel grid.
+2. Eliminate repeated continuation banners (like "(CONTD.)") or duplicate column headers across pages — keep the unified column header structure cleanly at the top, and align every continuation row under the exact matching columns.
+3. If continuation pages introduce additional reserve/period columns side-by-side or additional rows vertically, merge them cleanly into the unified grid and record 0-indexed `merges`.
+4. Rebuild valid Excel formulas (`=SUM(...)`, `=B4+C4`, etc. using ONLY SUM, AVERAGE, MIN, MAX, ABS, ROUND) across the FULL stitched table for all Total / Subtotal / Closing rows and columns!
+5. {"User requested FORMAT ONLY — preserve header rows (is_header=true), labels, and Excel formulas while clearing static numeric body cells." if format_only else "Extract all visible numbers accurately."}
+6. Return strictly valid JSON matching:
+{{
+  "rows": [
+    [{{"value": "Particulars", "data_type": "text", "is_header": true, "is_total": false, "bold": true, "align": "left"}}]
+  ],
+  "merges": [{{"start_row": 0, "start_col": 1, "end_row": 0, "end_col": 4}}],
+  "total_cell_ref": "E10",
+  "reasoning": "Brief summary of multi-page stitching and formula reconstruction"
+}}
+"""
+        contents: List[Any] = []
+        for fbytes, mime, _fname in parts_payload:
+            contents.append(types.Part.from_bytes(data=fbytes, mime_type=mime))
+        contents.append(prompt)
+
+        model_name = config.gemini_model or "gemini-2.5-flash"
+        resp = client.models.generate_content(
+            model=model_name,
+            contents=contents,
+            config=types.GenerateContentConfig(
+                temperature=0.0,
+                response_mime_type="application/json",
+            ),
+        )
+        usage = getattr(resp, "usage_metadata", None)
+        token_usage = {
+            "prompt_tokens": int(getattr(usage, "prompt_token_count", 0) or 0),
+            "completion_tokens": int(getattr(usage, "candidates_token_count", 0) or 0),
+            "total_tokens": int(getattr(usage, "total_token_count", 0) or 0),
+        }
+        raw_text = (getattr(resp, "text", None) or "").strip()
+        if raw_text.startswith("```"):
+            raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.DOTALL).strip()
+        joined_names = ", ".join(fn for _, _, fn in parts_payload)
+        try:
+            payload = json.loads(raw_text)
+        except Exception as exc:
+            raise ValueError(f"Gemini returned invalid stitched JSON for '{joined_names}': {exc}")
+
+        src_type = "PDF" if any(m == "application/pdf" for _, m, _ in parts_payload) else "IMAGE"
+        return cls._parse_gemini_grid_payload(
+            payload=payload,
+            filename=joined_names,
+            source_type=src_type,
+            model_name=model_name,
+            token_usage=token_usage,
+        )
+
+    @classmethod
+    def ingest_multiple_and_stitch(
+        cls,
+        files: List[Tuple[bytes, str]],
+        note_number: str = "",
+        line_item_title: str = "",
+        sheet_name: Optional[str] = None,
+        mode: str = "keep_numbers",
+        ingest_action: str = "replace",
+        existing_rows: Optional[List[List[DisclosureCell]]] = None,
+        existing_merges: Optional[List[MergedRange]] = None,
+        enable_quality_gate: bool = False,
+        force_ai_agent: bool = False,
+    ) -> Dict[str, Any]:
+        """Ingests 1..N files (batch or one-by-one Append onto existing_rows) with deterministic-first stitching."""
+        if not files:
+            raise ValueError("No files uploaded.")
+        t0 = time.perf_counter()
+        action = (ingest_action or "replace").strip().lower()
+        format_only = (mode or "keep_numbers").strip().lower() == "format_only"
+
+        # Fast path: single file replace preserves exact legacy single-file contract
+        if len(files) == 1 and (action != "append" or not existing_rows):
+            fbytes, fname = files[0]
+            res = cls.ingest_file(
+                file_bytes=fbytes,
+                filename=fname,
+                note_number=note_number,
+                line_item_title=line_item_title,
+                sheet_name=sheet_name,
+                mode=mode,
+                enable_quality_gate=enable_quality_gate,
+                force_ai_agent=force_ai_agent,
+            )
+            res["stitch_mode"] = "SINGLE_REPLACE"
+            res["pages_count"] = 1
+            return res
+
+        # Validate sizes and categorize files
+        mime_map = {
+            ".pdf": "application/pdf",
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+        }
+        tabular_exts = {".xlsx", ".xlsm", ".xls", ".csv"}
+        all_tabular = all(Path(fn or "").suffix.lower() in tabular_exts for _, fn in files)
+
+        if all_tabular:
+            cur_rows = [list(r) for r in existing_rows] if (action == "append" and existing_rows) else None
+            cur_merges = list(existing_merges or []) if (action == "append" and existing_rows) else []
+            last_res: Optional[Dict[str, Any]] = None
+            all_det = True
+            for idx, (fbytes, fname) in enumerate(files):
+                parsed = cls.ingest_file(
+                    file_bytes=fbytes,
+                    filename=fname,
+                    note_number=note_number,
+                    line_item_title=line_item_title,
+                    sheet_name=sheet_name if idx == 0 else None,
+                    mode=mode,
+                    enable_quality_gate=enable_quality_gate,
+                )
+                last_res = parsed
+                if cur_rows is None:
+                    cur_rows = parsed["rows"]
+                    cur_merges = parsed["merges"]
+                else:
+                    stitched = cls._try_deterministic_append(cur_rows, cur_merges, parsed["rows"], parsed["merges"])
+                    if stitched is None:
+                        all_det = False
+                        break
+                    cur_rows, cur_merges = stitched
+
+            if all_det and cur_rows is not None and last_res is not None:
+                _mark_headers_and_totals(cur_rows)
+                cur_rows = evaluate_grid_formulas(cur_rows)
+                if format_only:
+                    cur_rows = strip_numeric_data_cells(cur_rows)
+                    cur_rows = evaluate_grid_formulas(cur_rows)
+                col_count = max((len(r) for r in cur_rows), default=0)
+                return {
+                    "source_type": last_res["source_type"],
+                    "source_filename": ", ".join(Path(fn or "upload").name for _, fn in files),
+                    "extraction_method": "DETERMINISTIC",
+                    "selected_sheet": last_res.get("selected_sheet"),
+                    "available_sheets": last_res.get("available_sheets", []),
+                    "rows": cur_rows,
+                    "merges": cur_merges,
+                    "col_widths": [220 if i == 0 else 130 for i in range(col_count)],
+                    "total_cell_ref": _infer_total_cell_ref(cur_rows),
+                    "token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                    "latency_ms": round((time.perf_counter() - t0) * 1000, 2),
+                    "mode": "format_only" if format_only else "keep_numbers",
+                    "reasoning": f"Stitched {len(files)} structured file(s) deterministically via header & column alignment.",
+                    "rerouted_to_agent": False,
+                    "quality_gate_reasons": [],
+                    "deterministic_attempted": True,
+                    "stitch_mode": "APPEND_DETERMINISTIC" if action == "append" else "BATCH_DETERMINISTIC",
+                    "pages_count": len(files),
+                }
+
+        # Multi-page PDF/Image batch OR misaligned/complex append -> Gemini Multimodal Stitcher
+        parts_payload: List[Tuple[bytes, str, str]] = []
+        for fbytes, fname in files:
+            if not fbytes:
+                raise ValueError(f"Uploaded file '{fname}' is empty.")
+            if len(fbytes) > MAX_UPLOAD_BYTES:
+                raise ValueError(f"File '{fname}' exceeds 15 MB size limit.")
+            safe_fn = Path(fname or "upload").name
+            ext = Path(safe_fn).suffix.lower()
+            if ext in mime_map:
+                if ext != ".pdf":
+                    try:
+                        with Image.open(io.BytesIO(fbytes)) as img:
+                            img.verify()
+                    except Exception as exc:
+                        raise ValueError(f"Invalid or corrupted image file '{safe_fn}': {exc}")
+                parts_payload.append((fbytes, mime_map[ext], safe_fn))
+            elif ext in tabular_exts:
+                # Convert tabular sheet into compact CSV text part for AI alignment when headers differed
+                parsed_tab = cls.ingest_file(file_bytes=fbytes, filename=safe_fn, mode=mode)
+                csv_lines = [",".join(str(c.value or "") for c in r) for r in parsed_tab["rows"]]
+                parts_payload.append(("\n".join(csv_lines).encode("utf-8"), "text/plain", safe_fn))
+            else:
+                raise ValueError(f"Unsupported file format '{ext}'.")
+
+        ai_res = cls._extract_via_gemini_multimodal_stitch(
+            parts_payload=parts_payload,
+            note_number=note_number,
+            line_item_title=line_item_title,
+            format_only=format_only,
+            existing_rows=existing_rows if action == "append" else None,
+        )
+        rows: List[List[DisclosureCell]] = ai_res["rows"]
+        merges: List[MergedRange] = ai_res.get("merges", [])
+        _mark_headers_and_totals(rows)
+        rows = evaluate_grid_formulas(rows)
+        if format_only:
+            rows = strip_numeric_data_cells(rows)
+            rows = evaluate_grid_formulas(rows)
+
+        col_count = max((len(r) for r in rows), default=0)
+        return {
+            "source_type": ai_res["source_type"],
+            "source_filename": ai_res.get("source_filename") or ", ".join(p[2] for p in parts_payload),
+            "extraction_method": "GEMINI_AI",
+            "selected_sheet": None,
+            "available_sheets": [],
+            "rows": rows,
+            "merges": merges,
+            "col_widths": [220 if i == 0 else 130 for i in range(col_count)],
+            "total_cell_ref": ai_res.get("total_cell_ref") or _infer_total_cell_ref(rows),
+            "token_usage": ai_res.get("token_usage", {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}),
+            "latency_ms": round((time.perf_counter() - t0) * 1000, 2),
+            "mode": "format_only" if format_only else "keep_numbers",
+            "reasoning": ai_res.get("reasoning", ""),
+            "rerouted_to_agent": bool(all_tabular),
+            "quality_gate_reasons": ["Column alignment mismatch across continuation sheets; routed to AI Vision Stitcher."] if all_tabular else [],
+            "deterministic_attempted": bool(all_tabular),
+            "model_used": ai_res.get("model_used"),
+            "stitch_mode": "APPEND_AI" if (action == "append" and existing_rows) else "BATCH_AI",
+            "pages_count": len(files),
         }

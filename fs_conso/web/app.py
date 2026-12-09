@@ -3690,14 +3690,34 @@ async def get_step7_note(line_item_tag: str):
     return _build_note_response_payload(company_id, line_item_tag, session.state)
 
 
+async def _collect_uploaded_file_pairs(
+    file: Optional[UploadFile],
+    files: Optional[List[UploadFile]],
+) -> List[tuple]:
+    """Collects (bytes, filename) pairs from either single `file` or multi `files` UploadFile fields."""
+    collected: List[tuple] = []
+    for uf in (files or []):
+        if uf is not None and uf.filename:
+            raw = await uf.read()
+            if raw:
+                collected.append((raw, uf.filename))
+    if not collected and file is not None:
+        raw = await file.read()
+        if raw:
+            collected.append((raw, file.filename or "upload"))
+    return collected
+
+
 @app.post("/api/step7/notes/{line_item_tag}/ingest")
 async def ingest_step7_note(
     line_item_tag: str,
-    file: UploadFile = File(...),
+    file: Optional[UploadFile] = File(None),
+    files: Optional[List[UploadFile]] = File(None),
     sheet_name: Optional[str] = Form(None),
     mode: str = Form("keep_numbers"),
+    ingest_action: str = Form("replace"),
 ):
-    """Ingests Excel, CSV, PDF, or Image/Photo into a Note disclosure schedule (Deterministic first, Gemini Multimodal fallback)."""
+    """Ingests 1..N Excel, CSV, PDF, or Image/Photo files (replace or append/stitch) into a Note disclosure schedule."""
     meta = FinancialStatementBuilder.get_note_catalog_map().get(line_item_tag)
     if not meta:
         raise HTTPException(status_code=404, detail=f"Unknown Step 7 Note tag '{line_item_tag}'.")
@@ -3710,15 +3730,30 @@ async def ingest_step7_note(
     if not prof:
         raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
 
-    raw_bytes = await file.read()
+    file_pairs = await _collect_uploaded_file_pairs(file, files)
+    if not file_pairs:
+        raise HTTPException(status_code=400, detail="Please upload at least one Excel, CSV, PDF, or Image file.")
+
+    existing_rows = None
+    existing_merges = None
+    if (ingest_action or "replace").strip().lower() == "append":
+        cur_payload = _build_note_response_payload(prof.company_id, line_item_tag, session.state)
+        raw_r = cur_payload.get("rows") or []
+        raw_m = cur_payload.get("merges") or []
+        if raw_r:
+            existing_rows = [[DisclosureCell(**c) for c in r] for r in raw_r]
+            existing_merges = [MergedRange(**m) for m in raw_m]
+
     try:
-        parsed = NoteIngestor.ingest_file(
-            file_bytes=raw_bytes,
-            filename=file.filename or "upload",
+        parsed = NoteIngestor.ingest_multiple_and_stitch(
+            files=file_pairs,
             note_number=meta["note_number"],
             line_item_title=meta["line_item_title"],
             sheet_name=sheet_name,
             mode=mode,
+            ingest_action=ingest_action,
+            existing_rows=existing_rows,
+            existing_merges=existing_merges,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -3985,10 +4020,12 @@ async def get_company_disclosure_endpoint(company_id: str, line_item_tag: str):
 async def ingest_company_disclosure_endpoint(
     company_id: str,
     line_item_tag: str,
-    file: UploadFile = File(...),
+    file: Optional[UploadFile] = File(None),
+    files: Optional[List[UploadFile]] = File(None),
     sheet_name: Optional[str] = Form(None),
+    ingest_action: str = Form("replace"),
 ):
-    """Uploads or replaces a reusable Report Format directly on a Company Profile."""
+    """Uploads, appends, or replaces a reusable Report Format directly on a Company Profile."""
     prof = company_manager.get_company(company_id)
     if not prof:
         raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
@@ -3996,15 +4033,28 @@ async def ingest_company_disclosure_endpoint(
     if not meta:
         raise HTTPException(status_code=404, detail=f"Unknown Step 7 Note tag '{line_item_tag}'.")
 
-    raw_bytes = await file.read()
+    file_pairs = await _collect_uploaded_file_pairs(file, files)
+    if not file_pairs:
+        raise HTTPException(status_code=400, detail="Please upload at least one file.")
+
+    existing_rows = None
+    existing_merges = None
+    if (ingest_action or "replace").strip().lower() == "append":
+        cur_tpl = disclosure_manager.get_disclosure(prof.company_id, line_item_tag)
+        if cur_tpl and cur_tpl.rows:
+            existing_rows = cur_tpl.rows
+            existing_merges = cur_tpl.merges
+
     try:
-        parsed = NoteIngestor.ingest_file(
-            file_bytes=raw_bytes,
-            filename=file.filename or "upload",
+        parsed = NoteIngestor.ingest_multiple_and_stitch(
+            files=file_pairs,
             note_number=meta["note_number"],
             line_item_title=meta["line_item_title"],
             sheet_name=sheet_name,
             mode="format_only",
+            ingest_action=ingest_action,
+            existing_rows=existing_rows,
+            existing_merges=existing_merges,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -5399,15 +5449,18 @@ async def save_step7_equity_changes(req: SaveSocieRequest):
 async def ingest_step7_socie_part(
     part_id: str,
     file: Optional[UploadFile] = File(None),
+    files: Optional[List[UploadFile]] = File(None),
     sheet_name: Optional[str] = Form(None),
     mode: str = Form("keep_numbers"),
+    ingest_action: str = Form("replace"),
     force_ai_agent: bool = Form(False),
     use_cached_file: bool = Form(False),
 ):
-    """Ingests Excel/CSV/PDF/Image for SOCIE Part A or Part B with automatic Deterministic Quality Gate -> AI Agent reroute."""
+    """Ingests 1..N Excel/CSV/PDF/Image files (replace or append/stitch) for SOCIE Part A or Part B."""
     pid = _normalize_socie_part_id(part_id)
     part_title = "A. Equity Share Capital" if pid == "PART_A" else "B. Other Equity"
     fmt_only = (mode or "keep_numbers").strip().lower() == "format_only"
+    action = (ingest_action or "replace").strip().lower()
 
     if session.state and session.state.is_audit_locked:
         raise HTTPException(status_code=403, detail="Run is Audit-Locked and permanently sealed.")
@@ -5424,25 +5477,38 @@ async def ingest_step7_socie_part(
 
     if use_cached_file and cache_key in _socie_upload_cache:
         cached = _socie_upload_cache[cache_key]
-        raw_bytes = cached["bytes"]
-        filename = cached["filename"]
-    elif file is not None:
-        raw_bytes = await file.read()
-        filename = file.filename or "upload"
+        file_pairs = cached.get("files") or [(cached["bytes"], cached["filename"])]
+    else:
+        file_pairs = await _collect_uploaded_file_pairs(file, files)
+        if not file_pairs:
+            raise HTTPException(status_code=400, detail="Please upload a file (.xlsx, .xls, .csv, .pdf, .png, .jpg) first.")
         if len(_socie_upload_cache) > 24:
             _socie_upload_cache.clear()
-        _socie_upload_cache[cache_key] = {"bytes": raw_bytes, "filename": filename}
-    else:
-        raise HTTPException(status_code=400, detail="Please upload a file (.xlsx, .xls, .csv, .pdf, .png, .jpg) first.")
+        _socie_upload_cache[cache_key] = {
+            "files": file_pairs,
+            "bytes": file_pairs[0][0],
+            "filename": file_pairs[0][1],
+        }
+
+    existing_rows = None
+    existing_merges = None
+    if action == "append" and session.state:
+        raw_socie_cur = getattr(session.state, "equity_changes_statement", None) or {}
+        cur_part_dict = raw_socie_cur.get("part_a" if pid == "PART_A" else "part_b") or {}
+        if cur_part_dict.get("rows"):
+            existing_rows = [[DisclosureCell(**{k: v for k, v in c.items() if k in DisclosureCell.model_fields}) for c in r] for r in cur_part_dict["rows"]]
+            existing_merges = [MergedRange(**m) for m in (cur_part_dict.get("merges") or [])]
 
     try:
-        parsed = NoteIngestor.ingest_file(
-            file_bytes=raw_bytes,
-            filename=filename,
+        parsed = NoteIngestor.ingest_multiple_and_stitch(
+            files=file_pairs,
             note_number="SOCIE",
             line_item_title=f"Statement of Changes in Equity — {part_title}",
             sheet_name=sheet_name,
             mode=mode,
+            ingest_action=action,
+            existing_rows=existing_rows,
+            existing_merges=existing_merges,
             enable_quality_gate=True,
             force_ai_agent=force_ai_agent,
         )

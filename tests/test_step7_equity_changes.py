@@ -398,3 +398,75 @@ def test_socie_api_routes_audit_telemetry_and_locks(tmp_path: Path, monkeypatch)
         session.state = prev_state
         session.active_run_id = prev_run
         session.active_company_id = prev_comp
+
+
+def test_multi_file_batch_and_one_by_one_append_stitching():
+    # 1. Deterministic Excel append: strips repeated (CONTD.) header, appends rows, rebuilds =SUM()
+    wb1 = openpyxl.Workbook()
+    ws1 = wb1.active
+    ws1.append(["Particulars", "Retained Earnings", "FCTR"])
+    ws1.append(["Opening Balance", 100.0, 10.0])
+    buf1 = io.BytesIO()
+    wb1.save(buf1)
+
+    wb2 = openpyxl.Workbook()
+    ws2 = wb2.active
+    ws2.append(["CONSOLIDATED STATEMENT OF CHANGES IN EQUITY (CONTD.)", "", ""])
+    ws2.append(["Particulars", "Retained Earnings", "FCTR"])
+    ws2.append(["Profit for the period", 50.0, 5.0])
+    ws2.append(["Total", "=SUM(B2:B2)", "=SUM(C2:C2)"])
+    buf2 = io.BytesIO()
+    wb2.save(buf2)
+
+    p1 = NoteIngestor.ingest_file(buf1.getvalue(), "page1.xlsx", mode="keep_numbers", enable_quality_gate=True)
+    stitched = NoteIngestor.ingest_multiple_and_stitch(
+        files=[(buf2.getvalue(), "page2.xlsx")],
+        mode="keep_numbers",
+        ingest_action="append",
+        existing_rows=p1["rows"],
+        existing_merges=p1["merges"],
+        enable_quality_gate=True,
+    )
+    assert stitched["extraction_method"] == "DETERMINISTIC"
+    assert stitched["stitch_mode"] == "APPEND_DETERMINISTIC"
+    # Page 1 had 2 rows (hdr + opening), Page 2 adds 2 body rows (Profit + Total) => 4 rows
+    assert len(stitched["rows"]) == 4
+    # Rebuilt =SUM(B2:B3) should equal 100 + 50 = 150
+    assert stitched["rows"][3][1].computed_value == pytest.approx(150.0)
+    assert stitched["rows"][3][2].computed_value == pytest.approx(15.0)
+
+    # 2. Multi-image batch upload routes all pages in order to Gemini Multimodal Stitcher
+    stitched_ai_grid = [
+        [DisclosureCell(value="Particulars", data_type="text", is_header=True), DisclosureCell(value="Amount", data_type="text", is_header=True)],
+        [DisclosureCell(value="Page 1 Row", data_type="text"), DisclosureCell(value=200.0, computed_value=200.0, data_type="number")],
+        [DisclosureCell(value="Page 2 Row", data_type="text"), DisclosureCell(value=300.0, computed_value=300.0, data_type="number")],
+        [DisclosureCell(value="Total", data_type="text", is_total=True), DisclosureCell(value="=SUM(B2:B3)", data_type="formula", is_total=True)],
+    ]
+    # Valid 1x1 PNG header/bytes generated via Pillow
+    from PIL import Image
+    img_buf = io.BytesIO()
+    Image.new("RGB", (4, 4), color=(255, 255, 255)).save(img_buf, format="PNG")
+    png_bytes = img_buf.getvalue()
+
+    with patch.object(NoteIngestor, "_extract_via_gemini_multimodal_stitch", return_value={
+        "source_type": "IMAGE",
+        "extraction_method": "GEMINI_AI",
+        "rows": stitched_ai_grid,
+        "merges": [],
+        "token_usage": {"prompt_tokens": 600, "completion_tokens": 250, "total_tokens": 850},
+        "model_used": "gemini-2.5-flash",
+        "reasoning": "Stitched 2 image pages seamlessly",
+    }) as mock_stitch:
+        batch_res = NoteIngestor.ingest_multiple_and_stitch(
+            files=[(png_bytes, "page1.png"), (png_bytes, "page2.png")],
+            line_item_title="Other Equity",
+            mode="keep_numbers",
+            ingest_action="replace",
+            enable_quality_gate=True,
+        )
+        assert mock_stitch.called
+        assert len(mock_stitch.call_args.kwargs["parts_payload"]) == 2
+        assert batch_res["stitch_mode"] == "BATCH_AI"
+        assert batch_res["pages_count"] == 2
+        assert batch_res["rows"][3][1].computed_value == pytest.approx(500.0)
+

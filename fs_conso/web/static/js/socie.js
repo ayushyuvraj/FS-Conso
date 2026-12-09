@@ -1,11 +1,11 @@
 /**
  * Step 7 Consolidated Statement of Changes in Equity (SOCIE) & Non-Blocking Multi-Rule Checks UI
  * Supports Part A (Equity Share Capital) & Part B (Other Equity) with:
- * - Hybrid Ingest (Excel/CSV/PDF/Image + Quality Gate auto-reroute to AI Agent)
- * - Copy From Company
- * - Inbuilt Excel Grid + Formula Bar
- * - Dynamic Cell Linking ("Flowing Numbers" from BS, P&L, Prior Baseline deltas, Notes, Non-TB)
- * - Multi-Rule Non-Blocking Checks with Red Highlighting
+ * - Synced 4-button Ghost Icon Rail (Ingestion & Format popover, Checks, Export .xlsx, Full-Screen Pop-Out)
+ * - Hybrid Batch Multi-File & One-by-One Append Ingestion (Excel/CSV/PDF/Image + Quality Gate auto-reroute)
+ * - Copy From Company & Company Profile Template Persistence
+ * - Native Excel Keyboard Shortcuts, Multi-Cell Copy/Paste, Undo/Redo, AutoSum, & Point-and-Click Formulas
+ * - Dynamic Cell Linking ("Flowing Numbers") & Non-Blocking Multi-Rule Checks with Red Highlighting
  */
 
 const socieWorkspace = {
@@ -28,19 +28,27 @@ const socieWorkspace = {
     hasCompanyTemplate: false,
     companyTemplateUpdatedAt: null,
     hasCachedUpload: { PART_A: false, PART_B: false },
-    selectedCell: { PART_A: { r: 0, c: 0 }, PART_B: { r: 0, c: 0 } },
-    editingCell: null, // { partId, r, c }
+    selectedCell: {
+        PART_A: { r: 0, c: 0, end: { r: 0, c: 0 } },
+        PART_B: { r: 0, c: 0, end: { r: 0, c: 0 } },
+    },
+    editingCell: null, // { partId, r, c, seed }
+    fullscreenPartId: null, // null | "PART_A" | "PART_B"
     dirty: false,
     saving: false,
     // Modal working state
     ingestPartId: "PART_A",
-    ingestPendingFile: null,
+    ingestPendingFiles: [],
     copyPartId: "PART_A",
     copyCatalog: [],
     linkPartId: "PART_A",
     linkCell: { r: 0, c: 0 },
     checksPartId: "PART_A",
 };
+
+function _socieGridId(partId) {
+    return partId === "PART_A" ? "SOCIE_PART_A" : "SOCIE_PART_B";
+}
 
 function _socieColLetter(idx) {
     let n = idx + 1;
@@ -81,6 +89,79 @@ function _socieFormatNumber(num) {
     if (num === null || num === undefined || Number.isNaN(Number(num))) return "0.00";
     if (typeof formatNum === "function") return formatNum(Number(num));
     return Number(num).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function _registerSocieGridAdapters() {
+    if (typeof ExcelGridEngine === "undefined") return;
+    ["PART_A", "PART_B"].forEach(partId => {
+        const gid = _socieGridId(partId);
+        ExcelGridEngine.registerGrid(gid, {
+            getRows: () => (_getSociePart(partId).rows || []),
+            setRows: (newRows) => {
+                const p = _getSociePart(partId);
+                p.rows = newRows;
+                socieWorkspace.dirty = true;
+            },
+            getSelection: () => socieWorkspace.selectedCell[partId] || { r: 0, c: 0 },
+            setSelection: (sel) => { socieWorkspace.selectedCell[partId] = sel; },
+            getEditing: () => (socieWorkspace.editingCell && socieWorkspace.editingCell.partId === partId ? socieWorkspace.editingCell : null),
+            setEditing: (ed) => { socieWorkspace.editingCell = ed ? { partId, ...ed } : null; },
+            isReadOnly: () => _isSocieLocked(),
+            getHostEl: () => {
+                if (socieWorkspace.fullscreenPartId === partId) {
+                    return document.getElementById("socie-fullscreen-grid-host");
+                }
+                return document.getElementById(`socie-grid-host-${partId}`);
+            },
+            applyCellRaw: (r, c, rawVal, opts) => _setSocieCellValue(partId, r, c, rawVal, { skipRepaint: true, ...(opts || {}) }),
+            commitActiveEdit: () => {
+                const ed = socieWorkspace.editingCell;
+                if (!ed || ed.partId !== partId) return;
+                const inp = document.getElementById(`socie-inline-editor-${partId}`);
+                if (inp) _setSocieCellValue(partId, ed.r, ed.c, inp.value, { skipRepaint: true });
+                socieWorkspace.editingCell = null;
+            },
+            onAfterBatchMutate: () => {
+                saveSocieWorkspace(false);
+            },
+            onSelectionChange: () => {
+                _renderActiveSocieViews();
+            },
+            onRender: () => {
+                _renderActiveSocieViews();
+            },
+        });
+    });
+}
+
+function _renderActiveSocieViews() {
+    _paintSocieWorkspace();
+    if (socieWorkspace.fullscreenPartId) {
+        _paintSocieFullscreenModal();
+    }
+}
+
+function closeAllSociePopovers() {
+    document.querySelectorAll("[data-socie-ingest-popover='true']").forEach(el => {
+        el.classList.add("hidden");
+    });
+}
+
+document.addEventListener("click", (e) => {
+    if (!e.target.closest("[data-socie-ingest-wrap='true']")) {
+        closeAllSociePopovers();
+    }
+});
+
+function toggleSocieIngestPopover(evt, partId, ctxKey) {
+    if (evt) evt.stopPropagation();
+    const popId = `socie-ingest-popover-${partId}-${ctxKey}`;
+    const pop = document.getElementById(popId);
+    const wasHidden = pop ? pop.classList.contains("hidden") : true;
+    closeAllSociePopovers();
+    if (pop && wasHidden) {
+        pop.classList.remove("hidden");
+    }
 }
 
 function _buildSocieToolbarSlotHtml() {
@@ -126,6 +207,8 @@ function _hydrateSocieFromPayload(data) {
     socieWorkspace.companyTemplateUpdatedAt = data.company_template_updated_at || null;
     socieWorkspace.hasCachedUpload = data.has_cached_upload || { PART_A: false, PART_B: false };
     socieWorkspace.dirty = false;
+
+    _registerSocieGridAdapters();
 
     const reloadBtn = document.getElementById("btn-socie-reload-tpl");
     if (reloadBtn) {
@@ -267,7 +350,155 @@ function _paintSocieWorkspace(containerEl) {
     containerEl.innerHTML = html;
 }
 
-function _renderSociePartCardHtml(partId) {
+/**
+ * Unified 4-button Ghost Icon Rail synced across Part A, Part B, and Full-Screen Pop-Out:
+ * 1. Ingestion & Templates Ghost Icon (Popover: Ingest/Append File, Re-read with AI, Copy From Company)
+ * 2. Checks Ghost Icon (count + red alert badge)
+ * 3. Export .xlsx Ghost Icon
+ * 4. Expand Full Screen / Exit Full Screen Ghost Icon
+ */
+function _buildSociePartHeaderActionsHtml(partId, opts = {}) {
+    const isFullscreen = Boolean(opts.isFullscreen);
+    const onDark = Boolean(opts.onDarkHeader);
+    const ctxKey = isFullscreen ? "fs" : "card";
+    const part = _getSociePart(partId);
+    const rows = part.rows || [];
+    const locked = _isSocieLocked();
+    const disAttr = locked ? "disabled" : "";
+    const st = socieWorkspace.state || {};
+    const partChecks = (st.checks || []).filter(c => (c.part_id || "PART_A") === partId);
+    const partResults = (st.check_results || []).filter(r => (r.part_id || "PART_A") === partId);
+    const failedCount = partResults.filter(r => !r.passed).length;
+    const cachedUploadAvailable = Boolean(socieWorkspace.hasCachedUpload && socieWorkspace.hasCachedUpload[partId]);
+
+    const btnBase = onDark
+        ? "w-8 h-8 rounded-lg text-white/85 hover:text-white hover:bg-white/15 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none disabled:opacity-40 disabled:cursor-not-allowed"
+        : "w-8 h-8 rounded text-slate-500 hover:text-kpmg-navy hover:bg-slate-200/70 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none disabled:opacity-40 disabled:cursor-not-allowed";
+
+    const checkBtnCls = failedCount > 0
+        ? (onDark
+            ? "w-8 h-8 rounded-lg text-rose-200 hover:text-white bg-rose-500/30 hover:bg-rose-500/45 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none"
+            : "w-8 h-8 rounded text-rose-700 bg-rose-50 hover:bg-rose-100 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none")
+        : btnBase;
+
+    const checkDotHtml = failedCount > 0
+        ? `<span class="absolute -top-0.5 -right-0.5 min-w-[15px] h-[15px] px-1 rounded-full bg-rose-600 text-white font-mono text-[9px] font-extrabold flex items-center justify-center ring-1 ring-white">${failedCount}</span>`
+        : (partChecks.length > 0
+            ? `<span class="absolute -top-0.5 -right-0.5 min-w-[15px] h-[15px] px-1 rounded-full bg-[#0D9488] text-white font-mono text-[9px] font-bold flex items-center justify-center ring-1 ring-white">${partChecks.length}</span>`
+            : "");
+
+    const exportHtml = (rows.length > 0 && socieWorkspace.contextMode === "RUN")
+        ? `<a href="/api/step7/equity-changes/${partId}/export-xlsx"
+               class="${btnBase}"
+               title="Export ${partId === "PART_A" ? "Part A" : "Part B"} to Excel (.xlsx)">
+               <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+               </svg>
+           </a>`
+        : `<button type="button" disabled class="${btnBase}" title="Add or ingest rows first to export .xlsx">
+               <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+               </svg>
+           </button>`;
+
+    const expandOrExitHtml = isFullscreen
+        ? `<button type="button" onclick="closeSocieFullscreen()"
+               class="${btnBase}"
+               title="Exit Full-Screen View (Esc)">
+               <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 9L4 4m0 0v5m0-5h5m6 5l5-5m0 0v5m0-5h-5m-6 10l-5 5m0 0v-5m0 5h5m6-5l5 5m0 0v-5m0 5h-5" />
+               </svg>
+           </button>`
+        : `<button type="button" onclick="openSocieFullscreen('${partId}')"
+               class="${btnBase}"
+               title="Pop Out Full-Screen View">
+               <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-5h-4m4 0v4m0-4l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4" />
+               </svg>
+           </button>`;
+
+    return `
+        <div class="flex items-center space-x-1 shrink-0">
+            <!-- 1. Ingestion & Templates Ghost Icon + Popover -->
+            <div class="relative inline-flex items-center" data-socie-ingest-wrap="true">
+                <button type="button" ${disAttr}
+                    onclick="toggleSocieIngestPopover(event, '${partId}', '${ctxKey}')"
+                    class="${btnBase}"
+                    title="Ingestion &amp; Format Templates (Ingest/Append, Re-read with AI, Copy From Company)">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
+                    </svg>
+                </button>
+                <div id="socie-ingest-popover-${partId}-${ctxKey}" data-socie-ingest-popover="true"
+                    class="hidden absolute right-0 top-full mt-1.5 w-60 popover-menu-spring py-1.5 z-[80] text-xs text-slate-800 select-none">
+                    <div class="px-3 py-1.5 text-[10px] font-bold text-slate-400 uppercase tracking-wider">Ingestion &amp; Templates</div>
+                    <div class="space-y-0.5 px-1">
+                        <button type="button" ${disAttr} onclick="closeAllSociePopovers(); openSocieIngestModal('${partId}')"
+                            class="w-full text-left px-2.5 py-2 rounded-lg flex items-center space-x-2 text-xs font-medium text-kpmg-navy hover:bg-blue-50 hover:text-kpmg-blue transition cursor-pointer">
+                            <svg class="w-3.5 h-3.5 text-kpmg-blue shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+                            </svg>
+                            <span>Ingest / Append File</span>
+                        </button>
+                        <button type="button" ${disAttr || (!cachedUploadAvailable ? "disabled" : "")}
+                            onclick="closeAllSociePopovers(); rerunSocieIngestWithAiAgent('${partId}')"
+                            class="w-full text-left px-2.5 py-2 rounded-lg flex items-center space-x-2 text-xs font-medium text-kpmg-navy hover:bg-blue-50 hover:text-kpmg-blue transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                            title="${cachedUploadAvailable ? "Re-read the last uploaded PDF/Image with Gemini Vision Agent" : "Ingest a file first to enable AI re-read"}">
+                            <svg class="w-3.5 h-3.5 text-[#0091DA] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                            </svg>
+                            <span>Re-read with AI Agent</span>
+                        </button>
+                        <button type="button" ${disAttr} onclick="closeAllSociePopovers(); openSocieCopyModal('${partId}')"
+                            class="w-full text-left px-2.5 py-2 rounded-lg flex items-center space-x-2 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-kpmg-navy transition cursor-pointer">
+                            <svg class="w-3.5 h-3.5 text-[#0D9488] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7v8a2 2 0 002 2h6M8 7V5a2 2 0 012-2h4.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V15a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2v-2" />
+                            </svg>
+                            <span>Copy From Company</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 2. Checks Ghost Icon -->
+            <button type="button" onclick="openSocieChecksModal('${partId}')"
+                class="${checkBtnCls}"
+                title="Reconciliation &amp; Validation Checks (${partChecks.length} configured${failedCount > 0 ? `, ${failedCount} unfulfilled` : ""})">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+                </svg>
+                ${checkDotHtml}
+            </button>
+
+            <!-- 3. Export .xlsx Ghost Icon -->
+            ${exportHtml}
+
+            <!-- 4. Pop-Out Full-Screen Ghost Icon -->
+            ${expandOrExitHtml}
+        </div>
+    `;
+}
+
+function _buildSocieProvenancePillHtml(part) {
+    const rows = part.rows || [];
+    if (!rows.length) return "";
+    const method = part.extraction_method || "MANUAL";
+    const srcType = part.source_type || "MANUAL";
+    if (part.rerouted_to_agent) {
+        const reasonsTxt = (part.quality_gate_reasons || []).join("; ") || "Complex PDF layout detected by Quality Gate";
+        return `
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-50 text-kpmg-blue border border-blue-200"
+                title="Auto-rerouted from deterministic parser: ${escapeHtml(reasonsTxt)}">
+                ${escapeHtml(srcType)} &bull; Auto-Rerouted to AI Vision
+            </span>
+        `;
+    }
+    const mLbl = method === "GEMINI_AI" ? "AI Vision Agent" : (method === "DETERMINISTIC" ? "Deterministic Code" : (srcType === "COPIED" ? "Copied" : "Manual Grid"));
+    return `<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-200">${escapeHtml(srcType)} &bull; ${escapeHtml(mLbl)}</span>`;
+}
+
+function _buildSocieEditorBodyHtml(partId, opts = {}) {
+    const isFullscreen = Boolean(opts.isFullscreen);
     const part = _getSociePart(partId);
     const rows = part.rows || [];
     const merges = part.merges || [];
@@ -277,28 +508,7 @@ function _renderSociePartCardHtml(partId) {
     const partTitle = partId === "PART_A" ? "Equity Share Capital" : "Other Equity";
 
     const st = socieWorkspace.state || {};
-    const partChecks = (st.checks || []).filter(c => (c.part_id || "PART_A") === partId);
     const partResults = (st.check_results || []).filter(r => (r.part_id || "PART_A") === partId);
-    const failedCount = partResults.filter(r => !r.passed).length;
-
-    const method = part.extraction_method || "MANUAL";
-    const srcType = part.source_type || "MANUAL";
-    let provenancePill = "";
-    if (rows.length > 0) {
-        if (part.rerouted_to_agent) {
-            const reasonsTxt = (part.quality_gate_reasons || []).join("; ") || "Complex PDF layout detected by Quality Gate";
-            provenancePill = `
-                <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-50 text-kpmg-blue border border-blue-200"
-                    title="Auto-rerouted from deterministic parser: ${escapeHtml(reasonsTxt)}">
-                    ${escapeHtml(srcType)} &bull; Auto-Rerouted to AI Vision
-                </span>
-            `;
-        } else {
-            const mLbl = method === "GEMINI_AI" ? "AI Vision Agent" : (method === "DETERMINISTIC" ? "Deterministic Code" : (srcType === "COPIED" ? `Copied` : "Manual Grid"));
-            provenancePill = `<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-200">${escapeHtml(srcType)} &bull; ${escapeHtml(mLbl)}</span>`;
-        }
-    }
-
     const sel = socieWorkspace.selectedCell[partId] || { r: 0, c: 0 };
     const selRef = _socieCellRef(sel.r, sel.c);
     const selCellObj = (rows[sel.r] && rows[sel.r][sel.c]) ? rows[sel.r][sel.c] : null;
@@ -309,15 +519,18 @@ function _renderSociePartCardHtml(partId) {
         ? `= ${_socieFormatNumber(selCellObj.computed_value)}`
         : (selCellObj && selCellObj.link_error ? `Err: ${selCellObj.link_error}` : "");
 
-    const checkBtnCls = failedCount > 0
-        ? "bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-300"
-        : "bg-white hover:bg-slate-50 text-kpmg-navy border-slate-300";
+    const gid = _socieGridId(partId);
+    const ad = typeof ExcelGridEngine !== "undefined" ? {
+        getRows: () => rows,
+        getSelection: () => sel,
+    } : null;
+    const stats = (typeof ExcelGridEngine !== "undefined" && rows.length && ad)
+        ? ExcelGridEngine.getRangeSelectionStats(ad)
+        : { ref: selRef, isMulti: false, count: 0, numCount: 0, sum: 0 };
 
-    const cachedUploadAvailable = Boolean(socieWorkspace.hasCachedUpload && socieWorkspace.hasCachedUpload[partId]);
-
-    const gridBodyHtml = rows.length === 0
-        ? `
-            <div class="p-8 text-center bg-slate-50/50 border-t border-slate-200 space-y-3">
+    if (rows.length === 0) {
+        return `
+            <div class="p-8 text-center bg-slate-50/50 border-t border-slate-200 space-y-3 ${isFullscreen ? 'flex-1 flex flex-col items-center justify-center' : ''}">
                 <p class="text-xs text-slate-600">No schedule layout configured yet for <strong>${escapeHtml(partBadge)}: ${escapeHtml(partTitle)}</strong>.</p>
                 <div class="flex flex-wrap items-center justify-center gap-2">
                     <button type="button" ${disAttr} onclick="openSocieIngestModal('${partId}')" class="h-8 px-3.5 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold transition btn-tactile cursor-pointer disabled:opacity-50">
@@ -331,97 +544,162 @@ function _renderSociePartCardHtml(partId) {
                     </button>
                 </div>
             </div>
-        `
-        : `
-            <!-- Formula Bar -->
-            <div class="excel-formula-bar border-t border-slate-200">
-                <span class="excel-cell-badge">${escapeHtml(selRef)}</span>
-                <span class="excel-fx-badge">fx</span>
-                <input id="socie-fx-input-${partId}" type="text" ${disAttr}
-                    value="${escapeHtml(selFormulaVal)}"
-                    placeholder="Enter text, number, =SUM(B4:B8), or =CUR[PL:PAT]"
-                    onkeydown="handleSocieFormulaKeydown(event, '${partId}')"
-                    oninput="handleSocieFormulaInput('${partId}', this.value)"
-                    class="flex-1 h-7 px-2.5 rounded-md border border-slate-200 bg-white font-mono text-xs text-slate-900 focus:ring-2 focus:ring-kpmg-electric focus:outline-none disabled:opacity-60">
-                <span id="socie-fx-preview-${partId}" class="text-[11px] font-mono ${selCellObj && selCellObj.link_error ? 'text-rose-600' : 'text-slate-500'} px-2 truncate max-w-[220px]">${escapeHtml(selEvalPreview)}</span>
-                <button type="button" ${disAttr} onclick="openSocieLinkModal('${partId}')"
-                    class="h-7 px-2.5 rounded-md bg-blue-50 hover:bg-blue-100 border border-blue-200 text-kpmg-blue text-[11px] font-semibold transition cursor-pointer shrink-0 disabled:opacity-50"
-                    title="Bind selected cell ${escapeHtml(selRef)} to BS, P&amp;L, Prior Baseline, Note, or Workbook">
-                    Flow / Link Cell
-                </button>
-            </div>
-            <!-- Grid Controls -->
-            <div class="px-3 py-1.5 bg-slate-50 border-t border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                <div class="flex flex-wrap items-center gap-1">
-                    <button type="button" ${disAttr} onclick="socieGridAddRow('${partId}')" class="h-6 px-2 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-medium cursor-pointer disabled:opacity-50">+ Row</button>
-                    <button type="button" ${disAttr} onclick="socieGridAddCol('${partId}')" class="h-6 px-2 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-medium cursor-pointer disabled:opacity-50">+ Col</button>
-                    <button type="button" ${disAttr} onclick="socieGridDelRow('${partId}')" class="h-6 px-2 rounded bg-white hover:bg-rose-50 border border-slate-200 text-slate-600 hover:text-rose-700 font-medium cursor-pointer disabled:opacity-50">- Row</button>
-                    <button type="button" ${disAttr} onclick="socieGridDelCol('${partId}')" class="h-6 px-2 rounded bg-white hover:bg-rose-50 border border-slate-200 text-slate-600 hover:text-rose-700 font-medium cursor-pointer disabled:opacity-50">- Col</button>
-                    <button type="button" ${disAttr} onclick="socieGridToggleRowStyle('${partId}', 'header')" class="h-6 px-2 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-medium cursor-pointer disabled:opacity-50">Header</button>
-                    <button type="button" ${disAttr} onclick="socieGridToggleRowStyle('${partId}', 'total')" class="h-6 px-2 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-medium cursor-pointer disabled:opacity-50">Total</button>
-                    <button type="button" ${disAttr} onclick="socieGridMergePrompt('${partId}')" class="h-6 px-2 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-medium cursor-pointer disabled:opacity-50" title="Merge or unmerge cells">Merge</button>
-                </div>
-                <div class="flex items-center space-x-2 text-[10px] text-slate-500">
-                    <span class="inline-flex items-center space-x-1"><span class="w-2 h-2 rounded-full bg-[#0091DA]"></span><span>Linked Flow Cell</span></span>
-                    <span class="inline-flex items-center space-x-1"><span class="w-2 h-2 rounded-full bg-[#DC2626]"></span><span>Unfulfilled Check</span></span>
-                </div>
-            </div>
-            <!-- Spreadsheet Canvas -->
-            <div class="overflow-x-auto max-h-[420px] bg-white">
-                ${_renderSocieGridTableHtml(partId, rows, merges, partResults)}
-            </div>
         `;
+    }
+
+    const hostId = isFullscreen ? "socie-fullscreen-grid-host" : `socie-grid-host-${partId}`;
+    const fxId = isFullscreen ? `socie-fx-input-${partId}-fs` : `socie-fx-input-${partId}`;
+    const fxPrevId = isFullscreen ? `socie-fx-preview-${partId}-fs` : `socie-fx-preview-${partId}`;
+    const canvasHeightCls = isFullscreen ? "flex-1 min-h-0" : "max-h-[420px]";
+
+    return `
+        <!-- Formula Bar -->
+        <div class="excel-formula-bar border-t border-slate-200 flex-shrink-0">
+            <span class="excel-cell-badge" title="Selected cell or range">${escapeHtml(stats.isMulti ? stats.ref : selRef)}</span>
+            <span class="excel-fx-badge">fx</span>
+            <input id="${fxId}" type="text" ${disAttr}
+                data-excel-grid-id="${gid}"
+                value="${escapeHtml(selFormulaVal)}"
+                placeholder="Type directly in any cell, or enter =SUM(B4:B8), =CUR[PL:PAT] (click cells while typing =)"
+                onfocus="if (typeof ExcelGridEngine !== 'undefined') ExcelGridEngine.handleInlineInputFocus(event, '${gid}')"
+                onkeydown="handleSocieFormulaKeydown(event, '${partId}')"
+                oninput="handleSocieFormulaInput('${partId}', this.value, '${fxPrevId}'); if (typeof ExcelGridEngine !== 'undefined') ExcelGridEngine.handleInlineInputChange(event, '${gid}')"
+                class="flex-1 h-7 px-2.5 rounded-md border border-slate-200 bg-white font-mono text-xs text-slate-900 focus:ring-2 focus:ring-kpmg-electric focus:outline-none disabled:opacity-60">
+            <span id="${fxPrevId}" class="text-[11px] font-mono ${selCellObj && selCellObj.link_error ? 'text-rose-600' : 'text-slate-500'} px-2 truncate max-w-[200px]">${escapeHtml(selEvalPreview)}</span>
+            <button type="button" ${disAttr} onclick="openSocieLinkModal('${partId}')"
+                class="h-7 px-2.5 rounded-md bg-blue-50 hover:bg-blue-100 border border-blue-200 text-kpmg-blue text-[11px] font-semibold transition cursor-pointer shrink-0 disabled:opacity-50"
+                title="Bind selected cell ${escapeHtml(selRef)} to BS, P&amp;L, Prior Baseline, Note, or Workbook">
+                Flow / Link Cell
+            </button>
+        </div>
+
+        <!-- Grid Controls + Excel Formula Shortcuts -->
+        <div class="px-3 py-1.5 bg-slate-50 border-t border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] flex-shrink-0">
+            <div class="flex flex-wrap items-center gap-1">
+                <button type="button" ${disAttr} onclick="socieGridAddRow('${partId}')" class="h-6 px-2 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-medium cursor-pointer disabled:opacity-50">+ Row</button>
+                <button type="button" ${disAttr} onclick="socieGridAddCol('${partId}')" class="h-6 px-2 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-medium cursor-pointer disabled:opacity-50">+ Col</button>
+                <button type="button" ${disAttr} onclick="socieGridDelRow('${partId}')" class="h-6 px-2 rounded bg-white hover:bg-rose-50 border border-slate-200 text-slate-600 hover:text-rose-700 font-medium cursor-pointer disabled:opacity-50">- Row</button>
+                <button type="button" ${disAttr} onclick="socieGridDelCol('${partId}')" class="h-6 px-2 rounded bg-white hover:bg-rose-50 border border-slate-200 text-slate-600 hover:text-rose-700 font-medium cursor-pointer disabled:opacity-50">- Col</button>
+                <button type="button" ${disAttr} onclick="socieGridToggleRowStyle('${partId}', 'header')" class="h-6 px-2 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-medium cursor-pointer disabled:opacity-50">Header</button>
+                <button type="button" ${disAttr} onclick="socieGridToggleRowStyle('${partId}', 'total')" class="h-6 px-2 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-medium cursor-pointer disabled:opacity-50">Total</button>
+                <button type="button" ${disAttr} onclick="socieGridMergePrompt('${partId}')" class="h-6 px-2 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-medium cursor-pointer disabled:opacity-50" title="Merge or unmerge selected range">Merge</button>
+                <div class="h-4 w-px bg-slate-300 mx-0.5"></div>
+                <button type="button" ${disAttr} onclick="ExcelGridEngine.autoSum('${gid}')" class="h-6 px-2 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-kpmg-blue font-bold cursor-pointer disabled:opacity-50" title="Insert =SUM() of contiguous cells above/left (Alt+=)">&Sigma; AutoSum</button>
+                <button type="button" ${disAttr} onclick="ExcelGridEngine.insertFormulaSnippet('${gid}', '=SUM(')" class="h-6 px-1.5 rounded bg-white hover:bg-slate-100 border border-slate-200 font-mono text-[10px] text-slate-700 cursor-pointer disabled:opacity-50" title="Start =SUM( and click/drag cells">=SUM</button>
+                <button type="button" ${disAttr} onclick="ExcelGridEngine.undo('${gid}')" class="h-6 px-1.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-600 cursor-pointer disabled:opacity-50" title="Undo (Ctrl+Z)">&#8630;</button>
+                <button type="button" ${disAttr} onclick="ExcelGridEngine.redo('${gid}')" class="h-6 px-1.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-600 cursor-pointer disabled:opacity-50" title="Redo (Ctrl+Y)">&#8631;</button>
+            </div>
+            <div class="flex items-center space-x-2.5 text-[10px] text-slate-500">
+                ${stats.numCount > 1 ? `<span class="font-mono font-semibold text-kpmg-navy bg-blue-50 px-1.5 py-0.5 rounded border border-blue-200">Count: ${stats.numCount} &bull; Sum: ${_socieFormatNumber(stats.sum)}</span>` : ""}
+                <span class="hidden lg:inline text-slate-400">Type directly &bull; Arrows / Tab / Enter &bull; Ctrl+C/V/Z/B &bull; Click cells during =</span>
+                <span class="inline-flex items-center space-x-1"><span class="w-2 h-2 rounded-full bg-[#0091DA]"></span><span>Linked</span></span>
+                <span class="inline-flex items-center space-x-1"><span class="w-2 h-2 rounded-full bg-[#DC2626]"></span><span>Check Fail</span></span>
+            </div>
+        </div>
+
+        <!-- Spreadsheet Canvas (Keyboard Focusable Host) -->
+        <div id="${hostId}" tabindex="0"
+            onkeydown="if (typeof ExcelGridEngine !== 'undefined') ExcelGridEngine.handleGridKeyDown(event, '${gid}')"
+            onpaste="if (typeof ExcelGridEngine !== 'undefined') ExcelGridEngine.handlePasteEvent(event, '${gid}')"
+            class="excel-grid-host overflow-auto ${canvasHeightCls} bg-white">
+            ${_renderSocieGridTableHtml(partId, rows, merges, partResults)}
+        </div>
+    `;
+}
+
+function _renderSociePartCardHtml(partId) {
+    const part = _getSociePart(partId);
+    const partBadge = partId === "PART_A" ? "Part A" : "Part B";
+    const partTitle = partId === "PART_A" ? "Equity Share Capital" : "Other Equity";
+    const st = socieWorkspace.state || {};
+    const partChecks = (st.checks || []).filter(c => (c.part_id || "PART_A") === partId);
+    const partResults = (st.check_results || []).filter(r => (r.part_id || "PART_A") === partId);
 
     const checksLedgerHtml = _renderSocieChecksLedgerHtml(partId, partChecks, partResults);
 
     return `
         <div class="bg-white rounded-xl border border-kpmg-border shadow-2xs overflow-hidden">
-            <div class="px-4 py-2.5 bg-slate-50/90 flex flex-wrap items-center justify-between gap-2">
+            <div class="px-4 py-2.5 bg-slate-50/90 flex items-center justify-between gap-2">
                 <div class="flex items-center space-x-2.5 min-w-0">
-                    <span class="px-2 py-0.5 rounded bg-kpmg-navy text-white font-mono text-[10px] font-bold">${escapeHtml(partBadge)}</span>
+                    <span class="px-2 py-0.5 rounded bg-kpmg-navy text-white font-mono text-[10px] font-bold shrink-0">${escapeHtml(partBadge)}</span>
                     <h4 class="font-bold text-xs sm:text-sm text-kpmg-navy truncate">${escapeHtml(partTitle)}</h4>
-                    ${provenancePill}
+                    ${_buildSocieProvenancePillHtml(part)}
                 </div>
-                <div class="flex flex-wrap items-center gap-1.5">
-                    <button type="button" ${disAttr} onclick="openSocieIngestModal('${partId}')"
-                        class="h-7 px-2.5 rounded bg-white hover:bg-blue-50 border border-slate-300 text-kpmg-navy text-[11px] font-semibold transition cursor-pointer disabled:opacity-50">
-                        Ingest File
-                    </button>
-                    ${cachedUploadAvailable ? `
-                        <button type="button" ${disAttr} onclick="rerunSocieIngestWithAiAgent('${partId}')"
-                            class="h-7 px-2.5 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-kpmg-blue text-[11px] font-semibold transition cursor-pointer disabled:opacity-50"
-                            title="Re-read the last uploaded PDF/Image directly using Gemini Multimodal Agent">
-                            Re-read w/ AI
-                        </button>
-                    ` : ""}
-                    <button type="button" ${disAttr} onclick="openSocieCopyModal('${partId}')"
-                        class="h-7 px-2.5 rounded bg-white hover:bg-slate-50 border border-slate-300 text-kpmg-navy text-[11px] font-semibold transition cursor-pointer disabled:opacity-50">
-                        Copy From Company
-                    </button>
-                    <button type="button" onclick="openSocieChecksModal('${partId}')"
-                        class="h-7 px-2.5 rounded border text-[11px] font-semibold transition cursor-pointer ${checkBtnCls}">
-                        Checks (${partChecks.length})${failedCount > 0 ? ` &bull; ${failedCount} Failed` : ""}
-                    </button>
-                    ${rows.length > 0 && socieWorkspace.contextMode === "RUN" ? `
-                        <a href="/api/step7/equity-changes/${partId}/export-xlsx"
-                            class="h-7 px-2.5 rounded bg-white hover:bg-slate-100 border border-slate-300 text-kpmg-navy text-[11px] font-semibold inline-flex items-center cursor-pointer">
-                            Export .xlsx
-                        </a>
-                    ` : ""}
-                </div>
+                ${_buildSociePartHeaderActionsHtml(partId, { isFullscreen: false, onDarkHeader: false })}
             </div>
-            ${gridBodyHtml}
+            ${_buildSocieEditorBodyHtml(partId, { isFullscreen: false })}
             ${checksLedgerHtml}
         </div>
     `;
 }
 
+function openSocieFullscreen(partId) {
+    socieWorkspace.fullscreenPartId = partId;
+    const modal = document.getElementById("modal-socie-fullscreen");
+    if (modal) modal.classList.remove("hidden");
+    _paintSocieFullscreenModal();
+}
+
+function closeSocieFullscreen() {
+    socieWorkspace.fullscreenPartId = null;
+    const modal = document.getElementById("modal-socie-fullscreen");
+    if (modal) modal.classList.add("hidden");
+    _paintSocieWorkspace();
+}
+
+function _paintSocieFullscreenModal() {
+    const partId = socieWorkspace.fullscreenPartId;
+    const card = document.getElementById("socie-fullscreen-card");
+    if (!partId || !card) return;
+    const part = _getSociePart(partId);
+    const partBadge = partId === "PART_A" ? "Part A" : "Part B";
+    const partTitle = partId === "PART_A" ? "Equity Share Capital" : "Other Equity";
+    const st = socieWorkspace.state || {};
+    const partChecks = (st.checks || []).filter(c => (c.part_id || "PART_A") === partId);
+    const partResults = (st.check_results || []).filter(r => (r.part_id || "PART_A") === partId);
+    const locked = _isSocieLocked();
+
+    const saveBtnHtml = locked ? "" : `
+        <button type="button" onclick="saveSocieWorkspace(true)"
+            class="h-7 px-3 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-[11px] font-semibold transition flex items-center space-x-1.5 cursor-pointer btn-tactile">
+            <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
+            </svg>
+            <span>Save &amp; Evaluate</span>
+        </button>
+    `;
+
+    card.innerHTML = `
+        <div class="px-5 py-3 glass-kpmg-drawer-header text-white flex items-center justify-between gap-3 flex-shrink-0">
+            <div class="flex items-center space-x-2.5 min-w-0">
+                <span class="px-2.5 py-0.5 rounded bg-white/15 border border-white/25 font-mono text-[11px] font-bold text-[#ACEAFF] shrink-0">${escapeHtml(partBadge)}</span>
+                <h3 class="font-bold text-sm sm:text-base text-white truncate">${escapeHtml(partTitle)} &mdash; Full-Screen Sheet</h3>
+                <span class="hidden sm:inline-block">${_buildSocieProvenancePillHtml(part)}</span>
+            </div>
+            <div class="flex items-center space-x-2 shrink-0">
+                ${saveBtnHtml}
+                <div class="h-5 w-px bg-white/20 mx-0.5"></div>
+                ${_buildSociePartHeaderActionsHtml(partId, { isFullscreen: true, onDarkHeader: true })}
+            </div>
+        </div>
+        <div class="flex-1 min-h-0 flex flex-col overflow-hidden bg-white">
+            ${_buildSocieEditorBodyHtml(partId, { isFullscreen: true })}
+        </div>
+        ${partChecks.length > 0 ? `<div class="max-h-[160px] overflow-y-auto flex-shrink-0">${_renderSocieChecksLedgerHtml(partId, partChecks, partResults)}</div>` : ""}
+    `;
+}
+
 function _renderSocieGridTableHtml(partId, rows, merges, partResults) {
     const numCols = Math.max(...rows.map(r => r.length), 1);
+    const gid = _socieGridId(partId);
     const sel = socieWorkspace.selectedCell[partId] || { r: 0, c: 0 };
     const editing = socieWorkspace.editingCell;
 
-    // Build merge lookup maps
+    const ad = { getSelection: () => sel };
+    const rng = (typeof ExcelGridEngine !== "undefined")
+        ? ExcelGridEngine.getNormalizedRange(ad)
+        : { r1: sel.r, c1: sel.c, r2: sel.r, c2: sel.c };
+
     const skipCells = new Set();
     const spanMap = {};
     (merges || []).forEach(m => {
@@ -436,7 +714,6 @@ function _renderSocieGridTableHtml(partId, rows, merges, partResults) {
         }
     });
 
-    // Index check results per cell ref (case-insensitive)
     const checksByRef = {};
     (partResults || []).forEach(res => {
         const key = String(res.target_cell_ref || "").trim().toUpperCase();
@@ -447,11 +724,13 @@ function _renderSocieGridTableHtml(partId, rows, merges, partResults) {
 
     let colHeadersHtml = `<th class="socie-col-addr w-[36px] min-w-[36px]"></th>`;
     for (let c = 0; c < numCols; c++) {
-        colHeadersHtml += `<th class="socie-col-addr min-w-[125px]">${_socieColLetter(c)}</th>`;
+        const inAxis = c >= rng.c1 && c <= rng.c2;
+        colHeadersHtml += `<th class="socie-col-addr min-w-[125px] ${inAxis ? 'bg-blue-100 text-kpmg-navy' : ''}">${_socieColLetter(c)}</th>`;
     }
 
     const bodyRowsHtml = rows.map((row, rIdx) => {
-        let cellsHtml = `<td class="socie-row-addr">${rIdx + 1}</td>`;
+        const inRowAxis = rIdx >= rng.r1 && rIdx <= rng.r2;
+        let cellsHtml = `<td class="socie-row-addr ${inRowAxis ? 'bg-blue-100 text-kpmg-navy font-bold' : ''}">${rIdx + 1}</td>`;
         for (let cIdx = 0; cIdx < numCols; cIdx++) {
             if (skipCells.has(`${rIdx},${cIdx}`)) continue;
             const cell = row[cIdx] || { value: null, data_type: "blank" };
@@ -467,6 +746,7 @@ function _renderSocieGridTableHtml(partId, rows, merges, partResults) {
             const hasPassOnly = cellChecks.length > 0 && failedChecks.length === 0;
             const isLinked = Boolean(cell.link) || (typeof cell.value === "string" && /(CUR|PREV|NOTE|NONTB|PART_A|PART_B)\s*[\[!]/i.test(cell.value));
             const isSel = sel.r === rIdx && sel.c === cIdx;
+            const inRange = rIdx >= rng.r1 && rIdx <= rng.r2 && cIdx >= rng.c1 && cIdx <= rng.c2;
             const isEditing = editing && editing.partId === partId && editing.r === rIdx && editing.c === cIdx;
 
             const classes = ["socie-cell"];
@@ -474,6 +754,7 @@ function _renderSocieGridTableHtml(partId, rows, merges, partResults) {
             else if (cell.is_total) classes.push("is-total");
             if (cell.bold && !cell.is_header && !cell.is_total) classes.push("font-bold");
             if (isSel) classes.push("is-selected");
+            if (inRange) classes.push("in-range");
             if (isLinked) classes.push("socie-cell-linked");
             if (hasFail) classes.push("socie-cell-check-fail");
             else if (hasPassOnly) classes.push("socie-cell-check-pass");
@@ -504,16 +785,24 @@ function _renderSocieGridTableHtml(partId, rows, merges, partResults) {
                 ? `<button type="button" onclick="event.stopPropagation(); openSocieChecksModal('${partId}', '${ref}')" class="socie-check-badge-btn" title="${escapeHtml(failedChecks.map(f => f.label + ': ' + f.message).join('\n'))}">! ${failedChecks.length}</button>`
                 : "";
 
+            const editVal = (editing && editing.seed !== null && editing.seed !== undefined)
+                ? editing.seed
+                : (cell.value !== null && cell.value !== undefined ? String(cell.value) : "");
+
             const innerHtml = isEditing
-                ? `<input id="socie-inline-editor" type="text" value="${escapeHtml(cell.value !== null && cell.value !== undefined ? String(cell.value) : "")}"
-                        onkeydown="handleSocieInlineKeydown(event, '${partId}', ${rIdx}, ${cIdx})"
+                ? `<input id="socie-inline-editor-${partId}" data-excel-inline="true" data-excel-grid-id="${gid}" type="text" value="${escapeHtml(editVal)}"
+                        onfocus="if (typeof ExcelGridEngine !== 'undefined') ExcelGridEngine.handleInlineInputFocus(event, '${gid}')"
+                        oninput="if (typeof ExcelGridEngine !== 'undefined') ExcelGridEngine.handleInlineInputChange(event, '${gid}')"
+                        onkeydown="if (typeof ExcelGridEngine !== 'undefined') ExcelGridEngine.handleInlineInputKeyDown(event, '${gid}', ${rIdx}, ${cIdx})"
                         onblur="commitSocieInlineEdit('${partId}', ${rIdx}, ${cIdx}, this.value)"
                         class="w-full h-6 px-1.5 rounded border border-kpmg-electric bg-white text-slate-900 font-mono text-xs focus:outline-none">`
                 : `${failBadgeHtml}<span class="block truncate">${escapeHtml(displayText)}</span>`;
 
             cellsHtml += `
                 <td ${spanAttrs} ${titleAttr}
-                    onclick="selectSocieCell('${partId}', ${rIdx}, ${cIdx})"
+                    data-excel-r="${rIdx}" data-excel-c="${cIdx}"
+                    onmousedown="if (typeof ExcelGridEngine !== 'undefined') ExcelGridEngine.handleCellMouseDown(event, '${gid}', ${rIdx}, ${cIdx})"
+                    onmouseenter="if (typeof ExcelGridEngine !== 'undefined') ExcelGridEngine.handleCellMouseEnter(event, '${gid}', ${rIdx}, ${cIdx})"
                     ondblclick="startSocieInlineEdit('${partId}', ${rIdx}, ${cIdx})"
                     class="${classes.join(" ")}">
                     ${innerHtml}
@@ -595,38 +884,37 @@ function _renderSocieChecksLedgerHtml(partId, partChecks, partResults) {
 // --- Grid Selection & Editing ---
 
 function selectSocieCell(partId, r, c) {
-    socieWorkspace.selectedCell[partId] = { r, c };
+    socieWorkspace.selectedCell[partId] = { r, c, end: { r, c } };
     if (socieWorkspace.editingCell && (socieWorkspace.editingCell.partId !== partId || socieWorkspace.editingCell.r !== r || socieWorkspace.editingCell.c !== c)) {
         socieWorkspace.editingCell = null;
     }
-    _paintSocieWorkspace();
+    _renderActiveSocieViews();
 }
 
 function startSocieInlineEdit(partId, r, c) {
     if (_isSocieLocked()) return;
-    socieWorkspace.selectedCell[partId] = { r, c };
-    socieWorkspace.editingCell = { partId, r, c };
-    _paintSocieWorkspace();
+    if (typeof ExcelGridEngine !== "undefined") {
+        ExcelGridEngine.startEditWithSeed(_socieGridId(partId), r, c, null);
+        return;
+    }
+    socieWorkspace.selectedCell[partId] = { r, c, end: { r, c } };
+    socieWorkspace.editingCell = { partId, r, c, seed: null };
+    _renderActiveSocieViews();
     setTimeout(() => {
-        const inp = document.getElementById("socie-inline-editor");
+        const inp = document.getElementById(`socie-inline-editor-${partId}`);
         if (inp) {
             inp.focus();
             inp.select();
         }
-    }, 10);
-}
-
-function handleSocieInlineKeydown(e, partId, r, c) {
-    if (e.key === "Enter") {
-        e.preventDefault();
-        commitSocieInlineEdit(partId, r, c, e.target.value);
-    } else if (e.key === "Escape") {
-        socieWorkspace.editingCell = null;
-        _paintSocieWorkspace();
-    }
+    }, 0);
 }
 
 function commitSocieInlineEdit(partId, r, c, rawVal) {
+    if (!socieWorkspace.editingCell) return;
+    if (typeof ExcelGridEngine !== "undefined") {
+        ExcelGridEngine.clearFormulaSession();
+        ExcelGridEngine.pushUndo(_socieGridId(partId));
+    }
     socieWorkspace.editingCell = null;
     _setSocieCellValue(partId, r, c, rawVal);
     saveSocieWorkspace(false);
@@ -635,16 +923,20 @@ function commitSocieInlineEdit(partId, r, c, rawVal) {
 function handleSocieFormulaKeydown(e, partId) {
     if (e.key === "Enter") {
         e.preventDefault();
+        if (typeof ExcelGridEngine !== "undefined") {
+            ExcelGridEngine.clearFormulaSession();
+            ExcelGridEngine.pushUndo(_socieGridId(partId));
+        }
         const sel = socieWorkspace.selectedCell[partId] || { r: 0, c: 0 };
         _setSocieCellValue(partId, sel.r, sel.c, e.target.value);
         saveSocieWorkspace(false);
     }
 }
 
-function handleSocieFormulaInput(partId, val) {
+function handleSocieFormulaInput(partId, val, prevElId) {
     const sel = socieWorkspace.selectedCell[partId] || { r: 0, c: 0 };
     _setSocieCellValue(partId, sel.r, sel.c, val, { skipRepaint: true });
-    const prevEl = document.getElementById(`socie-fx-preview-${partId}`);
+    const prevEl = document.getElementById(prevElId || `socie-fx-preview-${partId}`);
     if (prevEl && String(val || "").trim().startsWith("=")) {
         prevEl.textContent = "Press Enter or Save to evaluate";
     }
@@ -666,7 +958,6 @@ function _setSocieCellValue(partId, r, c, rawVal, opts = {}) {
         cell.value = s;
         cell.data_type = "formula";
         cell.align = "right";
-        // Clear structured link only if user manually overwrote with a different formula
         if (cell.link && !s.includes("CUR[") && !s.includes("PREV[") && !s.includes("NOTE[") && !s.includes("NONTB[")) {
             cell.link = null;
         }
@@ -687,7 +978,7 @@ function _setSocieCellValue(partId, r, c, rawVal, opts = {}) {
         cell.link_error = null;
     }
     socieWorkspace.dirty = true;
-    if (!opts.skipRepaint) _paintSocieWorkspace();
+    if (!opts.skipRepaint) _renderActiveSocieViews();
 }
 
 function createBlankSocieGrid(partId) {
@@ -721,18 +1012,19 @@ function createBlankSocieGrid(partId) {
     part.col_widths = [240, 140, 140, 140, 140];
     part.source_type = "MANUAL";
     part.extraction_method = "MANUAL";
-    socieWorkspace.selectedCell[partId] = { r: 0, c: 0 };
-    _paintSocieWorkspace();
+    socieWorkspace.selectedCell[partId] = { r: 0, c: 0, end: { r: 0, c: 0 } };
+    _renderActiveSocieViews();
     saveSocieWorkspace(false);
 }
 
 function socieGridAddRow(partId) {
     if (_isSocieLocked()) return;
+    if (typeof ExcelGridEngine !== "undefined") ExcelGridEngine.pushUndo(_socieGridId(partId));
     const part = _getSociePart(partId);
     const cols = Math.max(...(part.rows || []).map(r => r.length), 5);
     const newRow = Array.from({ length: cols }, () => ({ value: null, data_type: "blank", is_header: false, is_total: false, bold: false, align: "left" }));
     part.rows.push(newRow);
-    _paintSocieWorkspace();
+    _renderActiveSocieViews();
     saveSocieWorkspace(false);
 }
 
@@ -740,10 +1032,11 @@ function socieGridAddCol(partId) {
     if (_isSocieLocked()) return;
     const part = _getSociePart(partId);
     if (!part.rows.length) return createBlankSocieGrid(partId);
+    if (typeof ExcelGridEngine !== "undefined") ExcelGridEngine.pushUndo(_socieGridId(partId));
     part.rows.forEach((r, idx) => {
         r.push({ value: idx === 0 ? `Col ${r.length}` : null, data_type: idx === 0 ? "text" : "blank", is_header: idx === 0, is_total: r.some(c => c.is_total), bold: idx === 0, align: idx === 0 ? "center" : "right" });
     });
-    _paintSocieWorkspace();
+    _renderActiveSocieViews();
     saveSocieWorkspace(false);
 }
 
@@ -751,10 +1044,12 @@ function socieGridDelRow(partId) {
     if (_isSocieLocked()) return;
     const part = _getSociePart(partId);
     if (part.rows.length <= 1) return;
+    if (typeof ExcelGridEngine !== "undefined") ExcelGridEngine.pushUndo(_socieGridId(partId));
     const sel = socieWorkspace.selectedCell[partId] || { r: part.rows.length - 1, c: 0 };
     part.rows.splice(sel.r, 1);
-    socieWorkspace.selectedCell[partId].r = Math.max(0, Math.min(sel.r, part.rows.length - 1));
-    _paintSocieWorkspace();
+    const nr = Math.max(0, Math.min(sel.r, part.rows.length - 1));
+    socieWorkspace.selectedCell[partId] = { r: nr, c: sel.c, end: { r: nr, c: sel.c } };
+    _renderActiveSocieViews();
     saveSocieWorkspace(false);
 }
 
@@ -763,10 +1058,12 @@ function socieGridDelCol(partId) {
     const part = _getSociePart(partId);
     const cols = Math.max(...part.rows.map(r => r.length), 0);
     if (cols <= 2) return;
+    if (typeof ExcelGridEngine !== "undefined") ExcelGridEngine.pushUndo(_socieGridId(partId));
     const sel = socieWorkspace.selectedCell[partId] || { r: 0, c: cols - 1 };
     part.rows.forEach(r => { if (sel.c < r.length) r.splice(sel.c, 1); });
-    socieWorkspace.selectedCell[partId].c = Math.max(0, Math.min(sel.c, cols - 2));
-    _paintSocieWorkspace();
+    const nc = Math.max(0, Math.min(sel.c, cols - 2));
+    socieWorkspace.selectedCell[partId] = { r: sel.r, c: nc, end: { r: sel.r, c: nc } };
+    _renderActiveSocieViews();
     saveSocieWorkspace(false);
 }
 
@@ -776,13 +1073,14 @@ function socieGridToggleRowStyle(partId, kind) {
     const sel = socieWorkspace.selectedCell[partId] || { r: 0, c: 0 };
     const row = part.rows[sel.r];
     if (!row) return;
+    if (typeof ExcelGridEngine !== "undefined") ExcelGridEngine.pushUndo(_socieGridId(partId));
     const flag = kind === "header" ? "is_header" : "is_total";
     const nextVal = !row.some(c => c[flag]);
     row.forEach(c => {
         c[flag] = nextVal;
         c.bold = nextVal || c.is_header || c.is_total;
     });
-    _paintSocieWorkspace();
+    _renderActiveSocieViews();
     saveSocieWorkspace(false);
 }
 
@@ -790,15 +1088,27 @@ function socieGridMergePrompt(partId) {
     if (_isSocieLocked()) return;
     const part = _getSociePart(partId);
     const sel = socieWorkspace.selectedCell[partId] || { r: 0, c: 0 };
-    const curRef = _socieCellRef(sel.r, sel.c);
-    // If selected cell is already part of a merge, unmerge it; else prompt end cell
-    const existingIdx = (part.merges || []).findIndex(m => sel.r >= m.start_row && sel.r <= m.end_row && sel.c >= m.start_col && sel.c <= m.end_col);
+    const rng = (typeof ExcelGridEngine !== "undefined")
+        ? ExcelGridEngine.getNormalizedRange({ getSelection: () => sel })
+        : { r1: sel.r, c1: sel.c, r2: sel.r, c2: sel.c };
+
+    const existingIdx = (part.merges || []).findIndex(m => rng.r1 >= m.start_row && rng.r1 <= m.end_row && rng.c1 >= m.start_col && rng.c1 <= m.end_col);
     if (existingIdx >= 0) {
         part.merges.splice(existingIdx, 1);
-        _paintSocieWorkspace();
+        _renderActiveSocieViews();
         saveSocieWorkspace(false);
         return;
     }
+
+    if (rng.r2 > rng.r1 || rng.c2 > rng.c1) {
+        part.merges = part.merges || [];
+        part.merges.push({ start_row: rng.r1, start_col: rng.c1, end_row: rng.r2, end_col: rng.c2 });
+        _renderActiveSocieViews();
+        saveSocieWorkspace(false);
+        return;
+    }
+
+    const curRef = _socieCellRef(sel.r, sel.c);
     const endRef = window.prompt(`Merge from ${curRef} to end cell (e.g. D1):`, curRef);
     if (!endRef) return;
     const parsed = _parseSocieCellRef(endRef);
@@ -808,7 +1118,7 @@ function socieGridMergePrompt(partId) {
     if (er > sr || ec > sc) {
         part.merges = part.merges || [];
         part.merges.push({ start_row: sr, start_col: sc, end_row: er, end_col: ec });
-        _paintSocieWorkspace();
+        _renderActiveSocieViews();
         saveSocieWorkspace(false);
     }
 }
@@ -821,7 +1131,6 @@ async function saveSocieWorkspace(showToastMsg = false) {
     const url = socieWorkspace.contextMode === "COMPANY_PROFILE"
         ? `/api/companies/${encodeURIComponent(socieWorkspace.companyId)}/statement-formats/equity-changes`
         : "/api/step7/equity-changes";
-    const method = "PUT";
 
     const statusBadge = document.getElementById("socie-save-status");
     if (statusBadge) {
@@ -831,7 +1140,7 @@ async function saveSocieWorkspace(showToastMsg = false) {
 
     try {
         const res = await fetch(url, {
-            method,
+            method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
                 part_a: st.part_a,
@@ -848,9 +1157,10 @@ async function saveSocieWorkspace(showToastMsg = false) {
         if (socieWorkspace.contextMode === "COMPANY_PROFILE") {
             if (typeof companyStmtFormatsState !== "undefined") companyStmtFormatsState.data = data;
             renderCompanySocieFormatTab(document.getElementById(socieWorkspace.containerId), data);
+            if (socieWorkspace.fullscreenPartId) _paintSocieFullscreenModal();
         } else {
             _hydrateSocieFromPayload(data);
-            _paintSocieWorkspace();
+            _renderActiveSocieViews();
         }
         if (statusBadge) {
             statusBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-[#0D9488]"></span><span>Saved</span>`;
@@ -872,7 +1182,7 @@ function onSociePriorBaselineChange(priorRunId) {
 
 function onSocieBaselineScopeToggle(checked) {
     socieWorkspace.includeNonSealedBaselines = Boolean(checked);
-    _paintSocieWorkspace();
+    _renderActiveSocieViews();
 }
 
 async function reloadSocieFromCompanyTemplate() {
@@ -882,24 +1192,75 @@ async function reloadSocieFromCompanyTemplate() {
         const data = await res.json();
         if (!res.ok || !data.success) throw new Error(data.detail || "Unable to reload template.");
         _hydrateSocieFromPayload(data);
-        _paintSocieWorkspace();
+        _renderActiveSocieViews();
     } catch (err) {
         if (typeof showToast === "function") showToast("Reload Failed", err.message || String(err), "error");
     }
 }
 
-// --- Hybrid File Ingestion (Quality Gate -> Auto AI Agent Reroute) ---
+// --- Hybrid Batch Multi-File & Append Ingestion ---
+
+function _initSocieIngestDropzone() {
+    const dz = document.getElementById("socie-ingest-dropzone");
+    if (!dz || dz.dataset.multiDzInit) return;
+    dz.dataset.multiDzInit = "true";
+    ["dragenter", "dragover"].forEach(ev => {
+        dz.addEventListener(ev, e => {
+            e.preventDefault();
+            e.stopPropagation();
+            dz.classList.add("dragover");
+        });
+    });
+    ["dragleave", "drop"].forEach(ev => {
+        dz.addEventListener(ev, e => {
+            e.preventDefault();
+            e.stopPropagation();
+            dz.classList.remove("dragover");
+        });
+    });
+    dz.addEventListener("drop", e => {
+        const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+        if (files.length > 0) {
+            socieWorkspace.ingestPendingFiles = files;
+            _updateSocieIngestFileLabel();
+        }
+    });
+}
+
+function _updateSocieIngestFileLabel() {
+    const files = socieWorkspace.ingestPendingFiles || [];
+    const lbl = document.getElementById("socie-ingest-file-label");
+    if (!lbl) return;
+    if (!files.length) {
+        lbl.textContent = "Drop 1 or multiple Excel, CSV, PDF, or Image pages here";
+        return;
+    }
+    if (files.length === 1) {
+        lbl.textContent = `${files[0].name} (${Math.max(1, Math.round(files[0].size / 1024))} KB)`;
+    } else {
+        const names = files.map(f => f.name).join(", ");
+        lbl.textContent = `${files.length} pages selected: ${names}`;
+    }
+}
 
 function openSocieIngestModal(partId) {
     if (_isSocieLocked()) return;
     socieWorkspace.ingestPartId = partId;
-    socieWorkspace.ingestPendingFile = null;
+    socieWorkspace.ingestPendingFiles = [];
+    const part = _getSociePart(partId);
+    const hasExisting = Boolean(part.rows && part.rows.length > 0);
+
     const titleEl = document.getElementById("socie-ingest-title");
     if (titleEl) {
         titleEl.textContent = `Ingest ${partId === "PART_A" ? "Part A: Equity Share Capital" : "Part B: Other Equity"}`;
     }
-    const lbl = document.getElementById("socie-ingest-file-label");
-    if (lbl) lbl.textContent = "Drop Excel, CSV, PDF, or Image here, or click to browse";
+    const actionWrap = document.getElementById("socie-ingest-action-wrap");
+    if (actionWrap) {
+        actionWrap.classList.toggle("hidden", !hasExisting);
+        const replaceRadio = document.querySelector('input[name="socie-ingest-action"][value="replace"]');
+        if (replaceRadio && !hasExisting) replaceRadio.checked = true;
+    }
+    _updateSocieIngestFileLabel();
     const inp = document.getElementById("socie-ingest-file-input");
     if (inp) inp.value = "";
     const statusEl = document.getElementById("socie-ingest-status");
@@ -908,6 +1269,7 @@ function openSocieIngestModal(partId) {
     if (sheetRow) sheetRow.classList.add("hidden");
     const modal = document.getElementById("modal-socie-ingest");
     if (modal) modal.classList.remove("hidden");
+    _initSocieIngestDropzone();
 }
 
 function closeSocieIngestModal() {
@@ -916,23 +1278,23 @@ function closeSocieIngestModal() {
 }
 
 function handleSocieIngestFileSelected(input) {
-    if (!input.files || !input.files[0]) return;
-    socieWorkspace.ingestPendingFile = input.files[0];
-    const lbl = document.getElementById("socie-ingest-file-label");
-    if (lbl) lbl.textContent = `${input.files[0].name} (${(input.files[0].size / 1024).toFixed(1)} KB)`;
+    const files = Array.from((input && input.files) || []);
+    if (!files.length) return;
+    socieWorkspace.ingestPendingFiles = files;
+    _updateSocieIngestFileLabel();
 }
 
 async function submitSocieIngest(opts = {}) {
     const partId = opts.partId || socieWorkspace.ingestPartId || "PART_A";
     const useCached = Boolean(opts.useCachedFile);
     const forceAi = Boolean(opts.forceAiAgent);
-    const file = socieWorkspace.ingestPendingFile;
+    const files = socieWorkspace.ingestPendingFiles || [];
 
-    if (!useCached && !file) {
+    if (!useCached && files.length === 0) {
         const stEl = document.getElementById("socie-ingest-status");
         if (stEl) {
             stEl.className = "p-3 rounded-lg text-xs bg-rose-50 border border-rose-200 text-rose-800";
-            stEl.textContent = "Please select an Excel, CSV, PDF, or Image file first.";
+            stEl.textContent = "Please select one or more Excel, CSV, PDF, or Image files first.";
             stEl.classList.remove("hidden");
         }
         return;
@@ -940,6 +1302,8 @@ async function submitSocieIngest(opts = {}) {
 
     const modeRadio = document.querySelector('input[name="socie-ingest-mode"]:checked');
     const mode = modeRadio ? modeRadio.value : "keep_numbers";
+    const actionRadio = document.querySelector('input[name="socie-ingest-action"]:checked');
+    const ingestAction = (!useCached && actionRadio) ? actionRadio.value : "replace";
     const sheetSel = document.getElementById("socie-ingest-sheet-select");
     const sheetRow = document.getElementById("socie-ingest-sheet-row");
     const sheetName = (sheetSel && sheetRow && !sheetRow.classList.contains("hidden")) ? sheetSel.value : "";
@@ -947,12 +1311,15 @@ async function submitSocieIngest(opts = {}) {
     const btn = document.getElementById("btn-run-socie-ingest");
     if (btn && !useCached) {
         btn.disabled = true;
-        btn.textContent = "Processing (Quality Gate / Agent)...";
+        btn.textContent = ingestAction === "append" ? "Appending & Stitching..." : "Processing (Quality Gate / Agent)...";
     }
 
     const fd = new FormData();
-    if (!useCached && file) fd.append("file", file);
+    if (!useCached) {
+        files.forEach(f => fd.append("files", f));
+    }
     fd.append("mode", mode);
+    fd.append("ingest_action", ingestAction);
     if (sheetName) fd.append("sheet_name", sheetName);
     if (forceAi) fd.append("force_ai_agent", "true");
     if (useCached) fd.append("use_cached_file", "true");
@@ -976,7 +1343,7 @@ async function submitSocieIngest(opts = {}) {
         if (socieWorkspace.contextMode === "COMPANY_PROFILE") {
             await saveSocieWorkspace(false);
         } else {
-            _paintSocieWorkspace();
+            _renderActiveSocieViews();
         }
         closeSocieIngestModal();
     } catch (err) {
@@ -1074,7 +1441,7 @@ async function applySocieCopyFromCompany(sourceCompanyId, sourcePartId) {
         const data = await res.json();
         if (!res.ok || !data.success) throw new Error(data.detail || "Failed to copy SOCIE format.");
         _hydrateSocieFromPayload(data);
-        _paintSocieWorkspace();
+        _renderActiveSocieViews();
         closeSocieCopyModal();
     } catch (err) {
         if (typeof showToast === "function") showToast("Copy Failed", err.message || String(err), "error");
@@ -1087,7 +1454,7 @@ function openSocieLinkModal(partId) {
     if (_isSocieLocked()) return;
     socieWorkspace.linkPartId = partId;
     const sel = socieWorkspace.selectedCell[partId] || { r: 0, c: 0 };
-    socieWorkspace.linkCell = { ...sel };
+    socieWorkspace.linkCell = { r: sel.r, c: sel.c };
     const part = _getSociePart(partId);
     const cell = (part.rows[sel.r] && part.rows[sel.r][sel.c]) ? part.rows[sel.r][sel.c] : {};
     const existing = cell.link || {};
@@ -1101,7 +1468,6 @@ function openSocieLinkModal(partId) {
     document.getElementById("socie-link-part-cell").value = existing.cell_formula || "E8";
     document.getElementById("socie-link-custom-formula").value = existing.period_formula || (String(cell.value || "").startsWith("=") ? cell.value : "");
 
-    // Populate entity dropdown
     const entSel = document.getElementById("socie-link-entity");
     if (entSel) {
         entSel.innerHTML = `<option value="">Consolidated Net</option>` +
@@ -1109,7 +1475,6 @@ function openSocieLinkModal(partId) {
         entSel.value = existing.entity_code || "";
     }
 
-    // Populate Notes & Workbooks dropdowns
     const noteSel = document.getElementById("socie-link-note-tag");
     if (noteSel) {
         noteSel.innerHTML = (socieWorkspace.notesCatalog || []).map(n =>
@@ -1250,6 +1615,7 @@ function applySocieCellLink() {
     const { r, c } = socieWorkspace.linkCell;
     const part = _getSociePart(partId);
     if (!part.rows[r] || !part.rows[r][c]) return;
+    if (typeof ExcelGridEngine !== "undefined") ExcelGridEngine.pushUndo(_socieGridId(partId));
     const link = _buildSocieLinkObjectFromModal();
     const expr = _buildPreviewExprFromLink(link);
     if (!expr) return;
@@ -1267,6 +1633,7 @@ function clearSocieCellLink() {
     const { r, c } = socieWorkspace.linkCell;
     const part = _getSociePart(partId);
     if (part.rows[r] && part.rows[r][c]) {
+        if (typeof ExcelGridEngine !== "undefined") ExcelGridEngine.pushUndo(_socieGridId(partId));
         part.rows[r][c].link = null;
         part.rows[r][c].link_error = null;
         part.rows[r][c].value = null;
