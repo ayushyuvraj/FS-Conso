@@ -6,6 +6,15 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-14 21:30] Single-Line Dashboard Toolbar Alignment & Finance Controller Label
+- **Branch**: `feature/profile-v2`
+- **Scope**: Compacted Dashboard toolbar controls onto one single horizontal line at `1440px` (both expanded and collapsed sidebar) and renamed `Close Controller` to `Finance Controller`.
+- **Changes**:
+  - **`fs_conso/core/dashboard_manager.py`, `fs_conso/web/static/js/dashboards.js`, `fs_conso/web/templates/index.html`**: Updated `preset_close_controller` title (`Finance Controller`, `schema_version=4`), applied `xl:flex-nowrap` with `h-7` / `px-2.5` / `text-[11px]` sizing and `w-7 h-7` ghost icon buttons, and bumped `dashboards.js?v=20261214e`.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/dashboards.js`, `python -m py_compile fs_conso/core/dashboard_manager.py`, and `pytest tests/test_dashboards.py tests/test_run_manager.py tests/test_multi_period.py tests/test_parser_and_security.py tests/test_step_registry.py -q`: **27 passed, 0 failed in 7.05s**.
+  - Live Chrome E2E (`http://127.0.0.1:8000`, `Apollo Hospitals` -> `Overview` at `1440px`): Verified `dashboards.js?v=20261214e` (`200`), `Finance Controller` tab label, single-line toolbar bounding boxes (`barHeight: 39px`, `topSpread: 0.8px` collapsed / `1.8px` expanded, `singleLine: true`), `scrollWidth === clientWidth` (`1425 === 1425`), **0 page JS errors**, and **0 failed HTTP requests** across 27 requests.
+
 ### [2026-12-14 21:25] KPMG Theme Palette Restoration across Overview & Operational Widgets
 - **Branch**: `feature/profile-v2`
 - **Scope**: Replaced bright emerald/green accents across `Overview` and operational dashboard widgets with authentic KPMG Executive theme tokens (`#00338D` KPMG Blue, `#0091DA` KPMG Electric, `#001D48` KPMG Navy, and neutral slate for clear/0-state indicators), preserving warning/danger highlights solely for active exceptions.

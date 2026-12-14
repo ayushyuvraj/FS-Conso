@@ -63,7 +63,7 @@ def _build_company_presets(company_id: str) -> List[DashboardDefinition]:
             is_certified=True,
             is_pinned=True,
             order_index=0,
-            schema_version=3,
+            schema_version=4,
             theme=_preset_theme("kpmg_light"),
             widgets=[
                 DashboardWidgetConfig(
@@ -122,7 +122,7 @@ def _build_company_presets(company_id: str) -> List[DashboardDefinition]:
             is_certified=True,
             is_pinned=False,
             order_index=1,
-            schema_version=3,
+            schema_version=4,
             theme=_preset_theme("kpmg_light"),
             widgets=[
                 DashboardWidgetConfig(
@@ -168,13 +168,13 @@ def _build_company_presets(company_id: str) -> List[DashboardDefinition]:
             dashboard_id="preset_close_controller",
             scope="COMPANY",
             company_id=company_id,
-            name="Close & Consolidation Controller",
+            name="Finance Controller",
             description="Entity readiness, dynamic pipeline funnel, active blockers, FX FCTR, and IC matching.",
             persona="CONTROLLER",
             is_certified=True,
             is_pinned=False,
             order_index=2,
-            schema_version=3,
+            schema_version=4,
             theme=_preset_theme("kpmg_light"),
             widgets=[
                 DashboardWidgetConfig(
@@ -233,7 +233,7 @@ def _build_company_presets(company_id: str) -> List[DashboardDefinition]:
             is_certified=True,
             is_pinned=False,
             order_index=3,
-            schema_version=3,
+            schema_version=4,
             theme=_preset_theme("kpmg_light"),
             widgets=[
                 DashboardWidgetConfig(
@@ -375,7 +375,7 @@ class DashboardManager:
                 continue
 
         for p in presets:
-            p.schema_version = 3
+            p.schema_version = 4
             target = base_dir / f"{p.dashboard_id}.json"
             if not target.exists():
                 if has_any_pinned and p.is_pinned:
@@ -384,7 +384,7 @@ class DashboardManager:
             else:
                 try:
                     existing_raw = json.loads(target.read_text(encoding="utf-8"))
-                    if existing_raw.get("is_certified") and int(existing_raw.get("schema_version", 1)) < 3:
+                    if existing_raw.get("is_certified") and int(existing_raw.get("schema_version", 1)) < 4:
                         p.is_pinned = bool(existing_raw.get("is_pinned", p.is_pinned))
                         _atomic_write_json(target, p.model_dump())
                 except Exception:

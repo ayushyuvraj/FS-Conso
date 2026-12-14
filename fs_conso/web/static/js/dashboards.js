@@ -21,7 +21,7 @@
     const SHORT_TAB_NAMES = {
         preset_conso_overview: "Overview",
         preset_cfo_executive: "Group CFO",
-        preset_close_controller: "Close Controller",
+        preset_close_controller: "Finance Controller",
         preset_audit_telemetry: "Audit & Telemetry",
         preset_portfolio_overview: "Firm Portfolio",
     };
@@ -1021,9 +1021,9 @@
             const active = activeDash && d.dashboard_id === activeDash.dashboard_id;
             const shortLbl = SHORT_TAB_NAMES[d.dashboard_id] || d.name;
             return `<button type="button" data-dash-action="select-dashboard" data-dashboard-id="${esc(d.dashboard_id)}"
-                class="px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile whitespace-nowrap inline-flex items-center space-x-1.5 ${active ? "dash-accent-bg shadow-xs" : "hover:opacity-90 border"}"
+                class="px-2.5 py-1 rounded text-[11px] font-semibold transition cursor-pointer btn-tactile whitespace-nowrap inline-flex items-center space-x-1 ${active ? "dash-accent-bg shadow-xs" : "hover:opacity-90 border"}"
                 style="${active ? "" : "border-color:var(--dash-border);background:var(--dash-card);color:var(--dash-text)"}">
-                ${d.is_pinned ? `<span title="Pinned as landing dashboard" class="text-[11px]">📌</span>` : ""}
+                ${d.is_pinned ? `<span title="Pinned as landing dashboard" class="text-[10px]">📌</span>` : ""}
                 <span>${esc(shortLbl)}</span>
             </button>`;
         }).join("");
@@ -1031,9 +1031,9 @@
         const customLabel = activeIsCustom ? `${activeDash.is_pinned ? "📌 " : ""}${activeDash.name}` : `Custom${custom.length ? ` (${custom.length})` : ""}`;
         const customMenuOpen = state.openPopover === "CUSTOM_TABS";
 
-        return `<div class="flex flex-wrap items-center gap-2 min-w-0">
+        return `<div class="flex flex-wrap xl:flex-nowrap items-center gap-1 min-w-0">
             ${!state.clientSafeMode ? `<select data-dash-select="scope" aria-label="Dashboard Scope"
-                class="h-8 px-2.5 rounded border text-xs font-semibold focus:outline-none cursor-pointer"
+                class="h-7 px-2 rounded border text-[11px] font-semibold focus:outline-none cursor-pointer shrink-0"
                 style="border-color:var(--dash-border);background:var(--dash-subcard);color:var(--dash-text)">
                 <option value="COMPANY" ${state.scope === "COMPANY" ? "selected" : ""}>Company</option>
                 <option value="PORTFOLIO" ${state.scope === "PORTFOLIO" ? "selected" : ""}>Firm Portfolio</option>
@@ -1041,10 +1041,10 @@
             ${certTabs}
             <div class="relative inline-flex items-center shrink-0" data-dash-popover-scope="true">
                 <button type="button" data-dash-action="toggle-popover" data-popover="CUSTOM_TABS"
-                    class="px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile inline-flex items-center space-x-1.5 whitespace-nowrap ${activeIsCustom ? "dash-accent-bg shadow-xs" : "border"}"
+                    class="px-2.5 py-1 rounded text-[11px] font-semibold transition cursor-pointer btn-tactile inline-flex items-center space-x-1 whitespace-nowrap ${activeIsCustom ? "dash-accent-bg shadow-xs" : "border"}"
                     style="${activeIsCustom ? "" : "border-color:var(--dash-border);background:var(--dash-card);color:var(--dash-text)"}">
                     <span>${esc(customLabel)}</span>
-                    <svg class="w-3.5 h-3.5 opacity-80 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <svg class="w-3 h-3 opacity-80 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
                     </svg>
                 </button>
@@ -1078,23 +1078,23 @@
         const hasFilter = Number(state.auditVersion || 0) !== 0 || (state.entityScope && state.entityScope !== "ALL");
         const isPinned = Boolean(activeDash && activeDash.is_pinned);
 
-        const ghostBtnCls = "w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile shrink-0";
+        const ghostBtnCls = "w-7 h-7 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile shrink-0";
 
-        return `<div class="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
+        return `<div class="flex flex-wrap xl:flex-nowrap items-center justify-end gap-1 min-w-0">
             ${state.scope === "COMPANY" ? `
                 <select data-dash-select="companyId" aria-label="Company"
-                    class="h-8 px-2.5 rounded border text-xs font-medium focus:outline-none cursor-pointer max-w-[175px]"
+                    class="h-7 px-2 rounded border text-[11px] font-medium focus:outline-none cursor-pointer max-w-[132px]"
                     style="border-color:var(--dash-border);background:var(--dash-subcard);color:var(--dash-text)">
                     ${comps.length ? comps.map((c) => `<option value="${esc(c.company_id)}" ${c.company_id === state.companyId ? "selected" : ""}>${esc(c.company_name)} (${esc(c.company_code)})</option>`).join("") : `<option value="">No Companies</option>`}
                 </select>
                 <select data-dash-select="runId" aria-label="Run Period"
-                    class="h-8 px-2.5 rounded border text-xs font-medium focus:outline-none cursor-pointer max-w-[200px]"
+                    class="h-7 px-2 rounded border text-[11px] font-medium focus:outline-none cursor-pointer max-w-[148px]"
                     style="border-color:var(--dash-border);background:var(--dash-subcard);color:var(--dash-text)">
                     ${runs.length ? runs.map((r) => `<option value="${esc(r.run_id)}" ${r.run_id === state.runId ? "selected" : ""}>${esc(r.run_name)}</option>`).join("") : `<option value="">No runs yet</option>`}
                 </select>
-                <div class="relative inline-flex items-center" data-dash-popover-scope="true">
+                <div class="relative inline-flex items-center shrink-0" data-dash-popover-scope="true">
                     <button type="button" data-dash-action="toggle-popover" data-popover="FILTERS"
-                        class="h-8 px-2.5 rounded border text-xs font-medium inline-flex items-center space-x-1.5 cursor-pointer btn-tactile"
+                        class="h-7 px-2 rounded border text-[11px] font-medium inline-flex items-center space-x-1 cursor-pointer btn-tactile whitespace-nowrap"
                         style="border-color:${hasFilter ? "var(--dash-accent)" : "var(--dash-border)"};background:var(--dash-subcard);color:var(--dash-text)">
                         <span>Scope${hasFilter ? " •" : ""}</span>
                         <svg class="w-3 h-3 opacity-70" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
@@ -1458,7 +1458,7 @@
         const html = `<div id="dash-workspace" class="w-full min-w-0">
             <div id="dash-canvas-root" class="${state.fullscreen ? "min-h-screen px-6 py-4" : "min-h-[calc(100vh-7rem)]"} flex flex-col space-y-3.5">
                 <!-- Single Quiet Step-7-Aligned Toolbar -->
-                <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b pb-3 min-w-0" style="border-color:var(--dash-border)">
+                <div class="flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 border-b pb-2.5 min-w-0" style="border-color:var(--dash-border)">
                     ${renderTabsHtml(activeDash)}
                     ${renderRightControlsHtml(activeDash)}
                 </div>
