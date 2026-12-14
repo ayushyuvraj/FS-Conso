@@ -1,6 +1,6 @@
 /* Enterprise Dashboards Workspace — Scoped Bento Grid, SVG Charts & Safe Theme Tokens
- * Strictly scoped under #dash-canvas-root so custom dashboard themes never bleed into
- * existing KPMG navigation chrome, Consolidation Steps, Audit, or Multi-Period screens.
+ * Harmonized with the KPMG Executive White portal design system (Step 7 & Multi-Period)
+ * while preserving scoped CSS variables under #dash-canvas-root for opt-in themes.
  */
 
 #dash-workspace {
@@ -8,49 +8,39 @@
 }
 
 #dash-canvas-root {
-    --dash-bg: #F8FAFC;
+    --dash-bg: #FFFFFF;
     --dash-card: #FFFFFF;
+    --dash-subcard: #F8FAFC;
     --dash-text: #0F172A;
-    --dash-muted: #475569;
+    --dash-muted: #64748B;
     --dash-accent: #00338D;
+    --dash-accent-fg: #FFFFFF;
     --dash-accent-2: #0091DA;
     --dash-border: #E2E8F0;
-    --dash-stripe: rgba(15, 23, 42, 0.025);
-    --dash-chip-bg: rgba(0, 51, 141, 0.08);
+    --dash-stripe: rgba(15, 23, 42, 0.02);
+    --dash-chip-bg: rgba(0, 51, 141, 0.07);
     background-color: var(--dash-bg);
     color: var(--dash-text);
-    transition: background-color 0.28s var(--dash-spring), color 0.22s ease;
+    transition: background-color 0.24s var(--dash-spring), color 0.18s ease;
 }
 
 #dash-canvas-root[data-dash-mode="dark"] {
+    --dash-subcard: rgba(255, 255, 255, 0.04);
     --dash-stripe: rgba(255, 255, 255, 0.03);
     --dash-chip-bg: rgba(56, 189, 248, 0.14);
 }
 
-/* Fullscreen Boardroom Presentation Mode */
-#dash-workspace.dash-fullscreen {
-    position: fixed;
-    inset: 0;
-    z-index: 70;
-    background-color: var(--dash-bg, #F8FAFC);
-    overflow-y: auto;
-    padding: 0;
-}
-
-/* Top Tab Strip */
-.dash-tab-pill {
-    transition: transform 0.18s var(--dash-spring), background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
-}
-.dash-tab-pill:active {
-    transform: scale(0.97);
+/* Body-level Fullscreen Pop-Out Host */
+#dash-fullscreen-host {
+    background-color: var(--dash-bg, #FFFFFF);
 }
 
 /* 12-Column Bento Grid */
 .dash-bento-grid {
     display: grid;
     grid-template-columns: repeat(12, minmax(0, 1fr));
-    grid-auto-rows: minmax(112px, auto);
-    gap: 16px;
+    grid-auto-rows: minmax(96px, auto);
+    gap: 14px;
     align-items: stretch;
 }
 
@@ -60,24 +50,30 @@
     background-color: var(--dash-card);
     color: var(--dash-text);
     border: 1px solid var(--dash-border);
-    border-radius: 14px;
-    padding: 16px 18px;
+    border-radius: 10px;
+    padding: 14px 16px;
     display: flex;
     flex-direction: column;
     min-width: 0;
     min-height: 0;
     position: relative;
-    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05), 0 4px 16px rgba(15, 23, 42, 0.03);
-    transition: transform 0.22s var(--dash-spring), box-shadow 0.22s var(--dash-spring), border-color 0.18s ease;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    transition: transform 0.2s var(--dash-spring), box-shadow 0.2s var(--dash-spring), border-color 0.16s ease;
 }
 
 .dash-widget-card:hover {
-    box-shadow: 0 6px 22px rgba(15, 23, 42, 0.07);
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
 }
 
 #dash-canvas-root[data-dash-mode="dark"] .dash-widget-card {
     box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
     backdrop-filter: blur(8px);
+}
+
+.dash-subtile {
+    background-color: var(--dash-subcard);
+    border: 1px solid var(--dash-border);
+    border-radius: 8px;
 }
 
 /* Customize / Drag-and-Drop Visual Affordances */
@@ -137,8 +133,8 @@
 
 .dash-table th {
     text-align: left;
-    font-size: 10.5px;
-    font-weight: 600;
+    font-size: 10px;
+    font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.04em;
     color: var(--dash-muted);
@@ -170,19 +166,11 @@
     background-color: var(--dash-chip-bg);
 }
 
-/* Interactive Buttons */
-.dash-btn {
-    transition: transform 0.16s var(--dash-spring), background-color 0.15s ease, border-color 0.15s ease;
-}
-.dash-btn:active {
-    transform: scale(0.97);
-}
-
 /* Responsive Tablet (<= 1024px) & Mobile (<= 640px) Breakpoints */
 @media (max-width: 1024px) {
     .dash-bento-grid {
         grid-template-columns: repeat(6, minmax(0, 1fr));
-        grid-auto-rows: minmax(108px, auto);
+        grid-auto-rows: minmax(96px, auto);
         gap: 12px;
     }
     .dash-widget-card {
@@ -201,4 +189,3 @@
         grid-row: span 1 !important;
     }
 }
-

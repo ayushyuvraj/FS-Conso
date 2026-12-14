@@ -1355,7 +1355,7 @@ function renderHeaderStatus() {
     const wrapPeriodCurr = document.getElementById("header-period-curr-wrap");
 
     if (wrapPeriodCurr) {
-        if (activeNavSection === 'DASHBOARDS' || activeNavSection === 'AUDIT' || activeNavSection === 'COMPANIES' || activeNavSection === 'MULTI_PERIOD' || isLauncherActive || !appStatus.active_company_id) {
+        if (activeNavSection === 'AUDIT' || activeNavSection === 'COMPANIES' || activeNavSection === 'MULTI_PERIOD' || (activeNavSection === 'PIPELINE' && (isLauncherActive || !appStatus.active_company_id))) {
             wrapPeriodCurr.classList.add("hidden");
             wrapPeriodCurr.classList.remove("md:flex", "flex");
         } else {
@@ -1367,16 +1367,17 @@ function renderHeaderStatus() {
     if (appStatus.current_period) {
         activeRunPeriod = appStatus.current_period;
     }
-    if (dispPeriod) {
-        dispPeriod.textContent = (!isLauncherActive && appStatus.active_company_id) ? (appStatus.current_period ? formatDateOnly(appStatus.current_period) : "Pending Run") : "—";
-    }
-    if (dispCurr) {
-        dispCurr.textContent = (!isLauncherActive && appStatus.active_company_id) ? (appStatus.reporting_currency || "—") : "—";
-    }
-
     const topDenomSelect = document.getElementById("top-nav-denomination-select");
-    if (topDenomSelect && activeDenomination) {
-        topDenomSelect.value = activeDenomination;
+    if (activeNavSection !== 'DASHBOARDS') {
+        if (dispPeriod) {
+            dispPeriod.textContent = (!isLauncherActive && appStatus.active_company_id) ? (appStatus.current_period ? formatDateOnly(appStatus.current_period) : "Pending Run") : "—";
+        }
+        if (dispCurr) {
+            dispCurr.textContent = (!isLauncherActive && appStatus.active_company_id) ? (appStatus.reporting_currency || "—") : "—";
+        }
+        if (topDenomSelect && activeDenomination) {
+            topDenomSelect.value = activeDenomination;
+        }
     }
 
     // Active Company Titles & Badges
@@ -1517,13 +1518,18 @@ function renderHeaderStatus() {
 
     const finalized = isRunFinalized();
     if (topDenomSelect) {
-        topDenomSelect.disabled = finalized;
-        topDenomSelect.title = finalized ? "Run is finalized and locked" : "Presentation Scale / Denomination";
+        const isDash = (activeNavSection === 'DASHBOARDS');
+        topDenomSelect.disabled = isDash ? false : finalized;
+        topDenomSelect.title = (!isDash && finalized) ? "Run is finalized and locked" : "Display Presentation Denomination";
     }
 }
 
 async function onTopNavDenominationChange(val) {
     if (!val) return;
+    if (activeNavSection === 'DASHBOARDS' && typeof window.onDashboardDenominationChange === 'function') {
+        await window.onDashboardDenominationChange(val);
+        return;
+    }
     activeDenomination = val;
     try {
         const res = await fetch("/api/runs/denomination", {

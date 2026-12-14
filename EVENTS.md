@@ -6,6 +6,20 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-14 21:08] Enterprise Dashboards Look-and-Feel Synchronization, Ghost Icon Rail & True Full-Screen Pop-Out
+- **Branch**: `feature/profile-v2`
+- **Scope**: Visual & UX audit aligning Enterprise Dashboards 100% with Step 7 & Multi-Period portal patterns, eliminating button clutter, unifying theme defaults, and fixing Full-Screen Pop-Out.
+- **Changes**:
+  - **Unified KPMG Executive White Theme (`fs_conso/models/dashboard.py`, `fs_conso/core/dashboard_manager.py`)**: Aligned `kpmg_light` (`canvas_bg: #FFFFFF`) and all 4 certified presets (including `preset_audit_telemetry`, bumped via `schema_version=2`) to crisp KPMG Executive White matching `#main-layout-container`, keeping Obsidian Dark & custom color schemes strictly opt-in via Colors & Theme Studio.
+  - **Single Quiet Step-7 Toolbar & 4-Button Ghost Icon Rail (`fs_conso/web/static/js/dashboards.js`, `fs_conso/web/static/css/dashboards.css`)**: Replaced the multi-button action strip with clean Step-7 tabs (`Group CFO`, `Close Controller`, `Audit & Telemetry`, `Custom ▾` dropdown with `+ Create new dashboard`), compact `Scope ▾` popover (`Audit Version` & `Entity Scope`), and a `w-8 h-8` Ghost Icon Rail (`Pin`, `Client-Safe Mode`, `Dashboard Studio ▾`, `Pop Out Full-Screen`).
+  - **Top Navbar Units Sync (`fs_conso/web/static/js/app.js`, `dashboards.js`)**: Removed the duplicate `Units` dropdown from Dashboards and wired `#header-period-curr-wrap` + `#top-nav-denomination-select` (`onDashboardDenominationChange`) at the top-right navbar position identical to every other section.
+  - **True Body-Level Full-Screen Pop-Out (`fs_conso/web/templates/index.html`, `dashboards.js`)**: Added `#dash-fullscreen-host` (`fixed inset-0 z-[90]`) at `<body>` level covering the full `100vw × 100vh` viewport above header/sidebar, with tab switching and `Escape` exit.
+  - **Chart & KPI Polish (`dashboards.js`)**: Widened SVG combo chart `padL` to `74` (eliminating Y-axis left clipping on Crore ticks) and replaced repetitive `Pre-Audit` sub-captions with meaningful CFO ratios (`PBT Margin %`, `Tax`, `Margin % · NCI`, `Tie-out Var`, `Equity %`, `% of Total Assets`).
+- **Verification**:
+  - `node --check fs_conso/web/static/js/dashboards.js` & `app.js`, `python -m py_compile` on `dashboard.py` & `dashboard_manager.py`: Passed (`exit code 0`).
+  - `pytest tests/test_dashboards.py tests/test_run_manager.py tests/test_multi_period.py tests/test_parser_and_security.py tests/test_step_registry.py -q`: **27 passed, 0 failed in 6.61s**.
+  - Live Chrome E2E (`http://127.0.0.1:8000`, `Apollo Hospitals`): Verified top-navbar `Units` -> `Crores` live scaling, unified `#FFFFFF` theme on `Audit & Telemetry`, true full-viewport `#dash-fullscreen-host` (`1440×766`, `z-index: 90` above header/sidebar) with in-fullscreen tab switching and `Escape` teardown, and `Custom ▾` + `Dashboard Studio ▾` create -> Obsidian Dark scoped save -> clean delete. *(Note: secondary `flash` re-verification of `768px` after the toolbar overhaul timed out waiting on Chrome remote debugging permission; `768px` responsive Bento stacking passed prior to the toolbar overhaul.)*
+
 ### [2026-12-14 20:32] Enterprise Dashboards Workspace (Purely Additive Layer) & Mandatory Browser E2E Rule
 - **Branch**: `feature/profile-v2`
 - **Scope**: Purely additive Enterprise Dashboards workspace layered on top of existing Consolidation, Audit, Company Profile, and Multi-Period engines with zero mutations to existing logic, plus permanent rule persistence for Mandatory Autonomous Live Browser E2E Verification.

@@ -44,7 +44,7 @@
     <link rel="icon" href="/static/img/kpmg-logo.svg" type="image/svg+xml">
     <link rel="stylesheet" href="/static/css/style.css?v=20261208">
     <link rel="stylesheet" href="/static/css/multi_period.css?v=20261202">
-    <link rel="stylesheet" href="/static/css/dashboards.css?v=20261214">
+    <link rel="stylesheet" href="/static/css/dashboards.css?v=20261214b">
 </head>
 
 <body class="bg-kpmg-canvas text-kpmg-text font-sans antialiased min-h-screen flex flex-col">
@@ -2388,6 +2388,9 @@
     <div id="toast-container" class="hidden pointer-events-none" style="display: none !important;">
     </div>
 
+    <!-- Full-Screen Pop-Out Host for Enterprise Dashboards (body-level fixed overlay) -->
+    <div id="dash-fullscreen-host" class="hidden fixed inset-0 z-[90] overflow-y-auto"></div>
+
     <!-- App Scripts -->
     <script src="/static/js/reference_data.js"></script>
     <script src="/static/js/excel_grid_engine.js?v=20261209"></script>
@@ -2395,7 +2398,7 @@
     <script src="/static/js/socie.js?v=20261209"></script>
     <script src="/static/js/custom_disclosures.js?v=20261209"></script>
     <script src="/static/js/multi_period.js?v=20261202b"></script>
-    <script src="/static/js/dashboards.js?v=20261214"></script>
+    <script src="/static/js/dashboards.js?v=20261214b"></script>
 </body>
 
 </html>

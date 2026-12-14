@@ -172,7 +172,8 @@ def _build_company_presets(company_id: str) -> List[DashboardDefinition]:
             is_certified=True,
             is_pinned=False,
             order_index=2,
-            theme=_preset_theme("kpmg_obsidian"),
+            schema_version=2,
+            theme=_preset_theme("kpmg_light"),
             widgets=[
                 DashboardWidgetConfig(
                     widget_id="w_aud_score",
@@ -313,11 +314,20 @@ class DashboardManager:
                 continue
 
         for p in presets:
+            p.schema_version = 2
             target = base_dir / f"{p.dashboard_id}.json"
             if not target.exists():
                 if has_any_pinned and p.is_pinned:
                     p.is_pinned = False
                 _atomic_write_json(target, p.model_dump())
+            else:
+                try:
+                    existing_raw = json.loads(target.read_text(encoding="utf-8"))
+                    if existing_raw.get("is_certified") and int(existing_raw.get("schema_version", 1)) < 2:
+                        p.is_pinned = bool(existing_raw.get("is_pinned", p.is_pinned))
+                        _atomic_write_json(target, p.model_dump())
+                except Exception:
+                    pass
 
     def list_dashboards(self, scope: DashboardScope, company_id: Optional[str] = None) -> List[DashboardDefinition]:
         with _DASH_LOCK:

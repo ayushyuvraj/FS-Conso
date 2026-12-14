@@ -1,12 +1,11 @@
 /**
  * Enterprise Dashboards Workspace
  *
- * Purely additive analytical & observability layer built on top of existing
- * Consolidation, Audit, Company Profile, and Multi-Period engines.
- * - Dual-Scope: Firm Portfolio (Internal) + Company-Scoped (Certified + N Custom)
- * - 12-Col Responsive Bento Grid with Drag-Reorder & Width/Height Resizing
- * - Scoped CSS-Variable Color Scheme Studio with Live WCAG AA (4.5:1) Validation
- * - Zero-Dependency SVG Charts, Cross-Filtering, Client-Safe Mode, & Honest AI Brief
+ * Harmonized 100% with the KPMG Executive White Portal Look & Feel (Step 7 & Multi-Period):
+ * - Single quiet unified toolbar with Step-7 tabs + Custom ▾ dropdown + compact Ghost Icon Rail
+ * - Units synced strictly with top-right navbar (#top-nav-denomination-select)
+ * - True body-level Full-Screen Pop-Out (#dash-fullscreen-host)
+ * - Certified Presets + N Custom Dashboards, Bento Grid Resize/Reorder, & WCAG Theme Studio
  */
 
 (function () {
@@ -19,20 +18,14 @@
         monochrome: ["#0F172A", "#334155", "#64748B", "#94A3B8", "#475569", "#CBD5E1"],
     };
 
-    const DENOM_OPTIONS = [
-        { value: "units", label: "Units" },
-        { value: "tens", label: "Tens" },
-        { value: "hundreds", label: "Hundreds" },
-        { value: "thousand", label: "Thousands" },
-        { value: "ten_thousand", label: "Ten Thousands" },
-        { value: "lakh", label: "Lakhs" },
-        { value: "million", label: "Millions" },
-        { value: "crore", label: "Crores" },
-        { value: "ten_crores", label: "Ten Crores" },
-    ];
+    const SHORT_TAB_NAMES = {
+        preset_cfo_executive: "Group CFO",
+        preset_close_controller: "Close Controller",
+        preset_audit_telemetry: "Audit & Telemetry",
+        preset_portfolio_overview: "Firm Portfolio",
+    };
 
     const state = {
-        initialized: false,
         loading: false,
         scope: "COMPANY", // "COMPANY" | "PORTFOLIO"
         companyId: "",
@@ -43,6 +36,7 @@
         clientSafeMode: false,
         fullscreen: false,
         customizeMode: false,
+        openPopover: null, // null | "CUSTOM_TABS" | "FILTERS" | "ACTIONS"
 
         dashboards: [],
         portfolioDashboards: [],
@@ -64,8 +58,9 @@
         dragWidgetId: null,
         entityMatrixSearch: "",
         portfolioSearch: "",
-        aiBriefByKey: {}, // cache key -> { loading, status, summary, bullets, error, model }
-        statusBanner: null, // { type: "info"|"error"|"success", text }
+        aiBriefByKey: {},
+        statusBanner: null,
+        docListenersBound: false,
     };
 
     function esc(val) {
@@ -107,7 +102,7 @@
         const cDark = Math.min(wcagContrast(cardBg, "#0F172A"), wcagContrast(canvasBg, "#0F172A"));
         const cLight = Math.min(wcagContrast(cardBg, "#F8FAFC"), wcagContrast(canvasBg, "#F8FAFC"));
         if (cDark >= cLight) {
-            return { text_primary: "#0F172A", text_muted: "#475569", mode: "light" };
+            return { text_primary: "#0F172A", text_muted: "#64748B", mode: "light" };
         }
         return { text_primary: "#F8FAFC", text_muted: "#94A3B8", mode: "dark" };
     }
@@ -163,10 +158,10 @@
         return {
             preset_id: String(src.preset_id || "kpmg_light"),
             mode: src.mode === "dark" ? "dark" : "light",
-            canvas_bg: safeHex(src.canvas_bg, "#F8FAFC"),
+            canvas_bg: safeHex(src.canvas_bg, "#FFFFFF"),
             card_bg: safeHex(src.card_bg, "#FFFFFF"),
             text_primary: safeHex(src.text_primary, "#0F172A"),
-            text_muted: safeHex(src.text_muted, "#475569"),
+            text_muted: safeHex(src.text_muted, "#64748B"),
             primary_accent: safeHex(src.primary_accent, "#00338D"),
             secondary_accent: safeHex(src.secondary_accent, "#0091DA"),
             border_color: safeHex(src.border_color, "#E2E8F0"),
@@ -183,7 +178,7 @@
                     state.statusBanner = null;
                     render();
                 }
-            }, 3200);
+            }, 3000);
         }
     }
 
@@ -203,6 +198,28 @@
             return state.companyId;
         }
         return comps.length ? comps[0].company_id : "";
+    }
+
+    function syncTopNavbarHeader() {
+        if (typeof activeNavSection === "undefined" || activeNavSection !== "DASHBOARDS") return;
+        const dispPeriod = document.getElementById("disp-period");
+        const dispCurr = document.getElementById("disp-curr");
+        const topDenomSelect = document.getElementById("top-nav-denomination-select");
+        const d = state.dataPayload || {};
+        if (state.scope === "PORTFOLIO") {
+            if (dispPeriod) dispPeriod.textContent = "Portfolio";
+            if (dispCurr) dispCurr.textContent = "Multi-Curr";
+        } else {
+            const runDate = (d.active_run && d.active_run.run_date) || (d.company && d.company.current_period) || "No Run";
+            const curr = (d.company && d.company.reporting_currency) || "—";
+            if (dispPeriod) dispPeriod.textContent = typeof formatDateOnly === "function" && d.active_run ? formatDateOnly(runDate) : runDate;
+            if (dispCurr) dispCurr.textContent = curr;
+        }
+        if (topDenomSelect) {
+            topDenomSelect.disabled = false;
+            topDenomSelect.value = state.denomination || "units";
+            topDenomSelect.title = "Display Presentation Denomination";
+        }
     }
 
     async function apiFetch(url, opts = {}) {
@@ -269,6 +286,7 @@
                 state.entityScope = data.entity_scope;
             }
         }
+        syncTopNavbarHeader();
     }
 
     async function refreshAll(preserveActiveDash = true) {
@@ -322,12 +340,12 @@
                 <p class="text-xs font-medium dash-muted">No completed consolidation runs yet to chart multi-run trends.</p>
             </div>`;
         }
-        const W = 540;
-        const H = 205;
-        const padL = 52;
-        const padR = 52;
+        const W = 560;
+        const H = 198;
+        const padL = 74;
+        const padR = 24;
         const padT = 22;
-        const padB = 34;
+        const padB = 30;
         const plotW = W - padL - padR;
         const plotH = H - padT - padB;
 
@@ -338,7 +356,7 @@
         const patSpan = Math.max(1, maxPat - minPat);
 
         const slotW = plotW / points.length;
-        const barW = Math.min(44, Math.max(18, slotW * 0.5));
+        const barW = Math.min(42, Math.max(16, slotW * 0.5));
         const barCol = palette[0] || "#00338D";
         const lineCol = palette[2] || "#0D9488";
 
@@ -346,7 +364,7 @@
             const y = padT + plotH * (1 - t);
             const lbl = fmtCompact(maxRev * t);
             return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--dash-border)" stroke-dasharray="3 3" stroke-width="1"/>
-                    <text x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="var(--dash-muted)" font-size="9.5" font-family="JetBrains Mono, monospace">${esc(lbl)}</text>`;
+                    <text x="${padL - 8}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="var(--dash-muted)" font-size="9.5" font-family="JetBrains Mono, monospace">${esc(lbl)}</text>`;
         }).join("");
 
         const bars = points.map((p, i) => {
@@ -354,13 +372,13 @@
             const h = (rev / maxRev) * plotH;
             const x = padL + i * slotW + (slotW - barW) / 2;
             const y = padT + plotH - h;
-            const lbl = String(p.label || "").slice(0, 11);
+            const lbl = String(p.label || "").slice(0, 10);
             return `<g>
-                <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(2, h).toFixed(1)}" rx="5" fill="${esc(barCol)}" opacity="0.88">
+                <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(2, h).toFixed(1)}" rx="4" fill="${esc(barCol)}" opacity="0.88">
                     <title>${esc(p.run_name)}: Revenue ${esc(fmtNum(p.revenue))} | PAT ${esc(fmtNum(p.pat))}</title>
                 </rect>
-                <text x="${(x + barW / 2).toFixed(1)}" y="${(y - 5).toFixed(1)}" text-anchor="middle" fill="var(--dash-text)" font-size="9" font-weight="600" font-family="JetBrains Mono, monospace">${esc(fmtCompact(p.revenue))}</text>
-                <text x="${(x + barW / 2).toFixed(1)}" y="${H - 12}" text-anchor="middle" fill="var(--dash-muted)" font-size="9.5">${esc(lbl)}</text>
+                <text x="${(x + barW / 2).toFixed(1)}" y="${(y - 5).toFixed(1)}" text-anchor="middle" fill="var(--dash-text)" font-size="8.5" font-weight="600" font-family="JetBrains Mono, monospace">${esc(fmtCompact(p.revenue))}</text>
+                <text x="${(x + barW / 2).toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="var(--dash-muted)" font-size="9.5">${esc(lbl)}</text>
             </g>`;
         }).join("");
 
@@ -382,7 +400,7 @@
                 <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm inline-block" style="background:${esc(barCol)}"></span>Revenue</span>
                 <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:${esc(lineCol)}"></span>Net Profit (PAT)</span>
             </div>
-            <svg viewBox="0 0 ${W} ${H}" class="w-full h-full max-h-[230px]" preserveAspectRatio="xMidYMid meet">
+            <svg viewBox="0 0 ${W} ${H}" class="w-full h-full max-h-[225px]" preserveAspectRatio="xMidYMid meet">
                 ${gridLines}
                 ${bars}
                 ${lineCoords.length > 1 ? `<path d="${pathD}" fill="none" stroke="${esc(lineCol)}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>` : ""}
@@ -455,7 +473,6 @@
         const curr = (d.company && d.company.reporting_currency) || "";
         const denomLbl = d.denomination_label && d.denomination !== "units" ? ` (${d.denomination_label})` : "";
 
-        // Portfolio Widgets
         if (type === "portfolio_kpis") {
             const pk = d.portfolio_kpis || {};
             const tiles = [
@@ -464,10 +481,10 @@
                 { label: "Open Blockers", val: fmtNum(pk.total_open_blockers || 0, 0), sub: `${pk.clients_with_blockers || 0} clients needing action`, alert: (pk.total_open_blockers || 0) > 0 },
             ];
             if (!state.clientSafeMode) {
-                tiles.push({ label: "Portfolio AI Spend", val: `$${Number(pk.total_cost_usd || 0).toFixed(4)}`, sub: `₹${Number(pk.total_cost_inr || 0).toFixed(2)} | ${fmtCompact(pk.total_tokens || 0)} tok` });
+                tiles.push({ label: "Portfolio AI Spend", val: `$${Number(pk.total_cost_usd || 0).toFixed(4)}`, sub: `₹${Number(pk.total_cost_inr || 0).toFixed(2)} · ${fmtCompact(pk.total_tokens || 0)} tok` });
             }
             return `<div class="grid grid-cols-2 lg:grid-cols-4 gap-3 my-auto">
-                ${tiles.map((t) => `<div class="p-3 rounded-xl border" style="border-color:var(--dash-border);background:var(--dash-bg)">
+                ${tiles.map((t) => `<div class="p-3 dash-subtile">
                     <div class="text-[11px] font-medium dash-muted">${esc(t.label)}</div>
                     <div class="text-xl font-bold dash-num mt-0.5" style="${t.alert ? "color:#EF4444" : ""}">${esc(t.val)}</div>
                     <div class="text-[10.5px] dash-muted mt-0.5">${esc(t.sub)}</div>
@@ -483,7 +500,7 @@
             });
             return `<div class="flex items-center justify-between gap-2 mb-2">
                 <input type="text" data-dash-input="portfolioSearch" value="${esc(state.portfolioSearch)}" placeholder="Filter client engagements..."
-                    class="px-2.5 py-1 text-xs rounded-lg border w-56 focus:outline-none" style="border-color:var(--dash-border);background:var(--dash-bg);color:var(--dash-text)"/>
+                    class="px-2.5 py-1 text-xs rounded border w-56 focus:outline-none" style="border-color:var(--dash-border);background:var(--dash-subcard);color:var(--dash-text)"/>
                 <span class="text-[11px] dash-muted">${esc(clients.length)} clients</span>
             </div>
             <div class="dash-scroll-area">
@@ -510,17 +527,15 @@
             </div>`;
         }
 
-        // Custom Commentary Card (works in both Company and Portfolio scopes)
         if (type === "custom_note_card") {
-            const body = (widget.options && widget.options.markdown_body) || "Click Customize → Edit on this card to record CFO commentary, board notes, or close checklist reminders.";
+            const body = (widget.options && widget.options.markdown_body) || "Use Actions → Edit Layout to add CFO commentary, board notes, or close reminders.";
             return `<div class="flex-1 overflow-y-auto text-xs leading-relaxed whitespace-pre-wrap">${esc(body)}</div>`;
         }
 
-        // Company-Scoped Guards
         if (!d.company_found) {
             return `<div class="flex-1 flex flex-col items-center justify-center text-center p-4 space-y-2">
                 <p class="text-xs dash-muted">${esc(d.notice || "Select or create a Company Profile to populate live metrics.")}</p>
-                <button type="button" data-dash-action="go-companies" class="px-3 py-1.5 rounded-lg text-xs font-semibold dash-accent-bg dash-btn">Go to Company Profile</button>
+                <button type="button" data-dash-action="go-companies" class="px-3 py-1.5 rounded text-xs font-semibold dash-accent-bg btn-tactile">Go to Company Profile</button>
             </div>`;
         }
 
@@ -530,23 +545,29 @@
         const exc = d.exceptions || {};
 
         if (type === "kpi_strip_financials") {
+            const pbtMargin = k.revenue ? ((k.pbt / k.revenue) * 100).toFixed(1) : "0.0";
+            const patMargin = k.revenue ? ((k.pat / k.revenue) * 100).toFixed(1) : "0.0";
+            const eqLiabTot = Number(k.total_equity || 0) + Number(k.total_liabilities || 0);
+            const eqPct = eqLiabTot > 0 ? ((Number(k.total_equity || 0) / eqLiabTot) * 100).toFixed(1) : "0.0";
+            const cashPct = k.total_assets ? ((Number(k.cash || 0) / Number(k.total_assets || 1)) * 100).toFixed(1) : "0.0";
+
             const cards = [
-                { lbl: "Revenue", val: k.revenue, delta: pre ? k.revenue - pre.revenue : null },
-                { lbl: "Profit Before Tax", val: k.pbt, delta: pre ? k.pbt - pre.pbt : null },
-                { lbl: "Net Profit (PAT)", val: k.pat, delta: pre ? k.pat - pre.pat : null, sub: `Owners ${fmtCompact(k.pat_owners)} · NCI ${fmtCompact(k.pat_nci)}` },
-                { lbl: "Total Assets", val: k.total_assets, delta: pre ? k.total_assets - pre.total_assets : null },
-                { lbl: "Equity & Liabilities", val: k.total_equity_and_liabilities, sub: `Equity ${fmtCompact(k.total_equity)}` },
-                { lbl: "Cash & Equivalents", val: k.cash, sub: k.is_balanced ? "BS Balanced" : (k.has_statements ? `Var ${fmtNum(k.balance_variance)}` : "No BS yet") },
+                { lbl: "Revenue", val: k.revenue, delta: pre ? k.revenue - pre.revenue : null, sub: k.has_statements ? `PBT Margin ${pbtMargin}%` : "Awaiting Statements" },
+                { lbl: "Profit Before Tax", val: k.pbt, delta: pre ? k.pbt - pre.pbt : null, sub: k.has_statements ? `Tax ${fmtCompact(k.tax_expense)}` : "—" },
+                { lbl: "Net Profit (PAT)", val: k.pat, delta: pre ? k.pat - pre.pat : null, sub: k.has_statements ? `Margin ${patMargin}% · NCI ${fmtCompact(k.pat_nci)}` : "—" },
+                { lbl: "Total Assets", val: k.total_assets, delta: pre ? k.total_assets - pre.total_assets : null, sub: k.has_statements ? (k.is_balanced ? "BS Balanced" : `Tie-out Var ${fmtCompact(k.balance_variance)}`) : "—" },
+                { lbl: "Equity & Liabilities", val: k.total_equity_and_liabilities, sub: k.has_statements ? `Equity ${eqPct}% · ${fmtCompact(k.total_equity)}` : "—" },
+                { lbl: "Cash & Equivalents", val: k.cash, sub: k.has_statements ? `${cashPct}% of Total Assets` : "—" },
             ];
             return `<div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5 my-auto">
                 ${cards.map((c) => {
                     const hasDelta = c.delta !== null && Math.abs(c.delta) >= 0.01;
                     const deltaColor = hasDelta ? (c.delta > 0 ? "#10B981" : "#EF4444") : "var(--dash-muted)";
-                    return `<div class="p-2.5 rounded-xl border min-w-0" style="border-color:var(--dash-border);background:var(--dash-bg)">
+                    return `<div class="p-2.5 dash-subtile min-w-0">
                         <div class="text-[10.5px] font-medium dash-muted truncate">${esc(c.lbl)}${esc(denomLbl)}</div>
-                        <div class="text-base lg:text-lg font-bold dash-num mt-0.5 truncate" title="${esc(curr)} ${esc(fmtNum(c.val))}">${esc(fmtKpiVal(curr, c.val))}</div>
-                        <div class="text-[10px] mt-0.5 truncate" style="color:${deltaColor}">
-                            ${hasDelta ? `${c.delta > 0 ? "+" : ""}${esc(fmtNum(c.delta))} vs Pre-Audit` : esc(c.sub || (d.audit_version_meta && d.audit_version_meta.label) || "")}
+                        <div class="text-base lg:text-[17px] font-bold dash-num mt-0.5 truncate" title="${esc(curr)} ${esc(fmtNum(c.val))}">${esc(fmtKpiVal(curr, c.val))}</div>
+                        <div class="text-[10px] mt-0.5 truncate" style="color:${deltaColor}" title="${esc(c.sub)}">
+                            ${hasDelta ? `${c.delta > 0 ? "+" : ""}${esc(fmtCompact(c.delta))} vs Pre-Audit` : esc(c.sub)}
                         </div>
                     </div>`;
                 }).join("")}
@@ -556,19 +577,19 @@
         if (type === "kpi_strip_close") {
             const pct = Number(ck.overall_completion_pct || 0);
             return `<div class="grid grid-cols-2 lg:grid-cols-4 gap-3 my-auto">
-                <div class="p-2.5 rounded-xl border" style="border-color:var(--dash-border);background:var(--dash-bg)">
+                <div class="p-2.5 dash-subtile">
                     <div class="text-[10.5px] dash-muted">Total Entities</div>
                     <div class="text-xl font-bold dash-num">${esc(ck.total_entities || 0)}</div>
                 </div>
-                <div class="p-2.5 rounded-xl border" style="border-color:var(--dash-border);background:var(--dash-bg)">
+                <div class="p-2.5 dash-subtile">
                     <div class="text-[10.5px] dash-muted">Consolidated</div>
                     <div class="text-xl font-bold dash-num" style="color:#10B981">${esc(ck.consolidated_entities || 0)}</div>
                 </div>
-                <div class="p-2.5 rounded-xl border" style="border-color:var(--dash-border);background:var(--dash-bg)">
+                <div class="p-2.5 dash-subtile">
                     <div class="text-[10.5px] dash-muted">Pending / Attention</div>
                     <div class="text-xl font-bold dash-num" style="color:${(ck.pending_entities || 0) > 0 ? "#F59E0B" : "#10B981"}">${esc(ck.pending_entities || 0)}</div>
                 </div>
-                <div class="p-2.5 rounded-xl border" style="border-color:var(--dash-border);background:var(--dash-bg)">
+                <div class="p-2.5 dash-subtile">
                     <div class="flex items-center justify-between text-[10.5px] dash-muted"><span>Pipeline Completion</span><span class="dash-num font-bold" style="color:var(--dash-text)">${esc(pct)}%</span></div>
                     <div class="w-full h-2 rounded-full mt-2 overflow-hidden" style="background:var(--dash-border)">
                         <div class="h-full rounded-full transition-all duration-300" style="width:${pct}%;background:${pct === 100 ? "#10B981" : "var(--dash-accent)"}"></div>
@@ -580,15 +601,15 @@
         if (type === "single_kpi_tile") {
             const key = (widget.options && widget.options.metric_key) || "revenue";
             const map = {
-                revenue: { label: "Consolidated Revenue", val: `${curr} ${fmtNum(k.revenue)}` },
-                pbt: { label: "Profit Before Tax (PBT)", val: `${curr} ${fmtNum(k.pbt)}` },
-                pat: { label: "Net Profit (PAT)", val: `${curr} ${fmtNum(k.pat)}` },
-                pat_owners: { label: "PAT — Owners", val: `${curr} ${fmtNum(k.pat_owners)}` },
-                pat_nci: { label: "PAT — NCI", val: `${curr} ${fmtNum(k.pat_nci)}` },
-                total_assets: { label: "Total Assets", val: `${curr} ${fmtNum(k.total_assets)}` },
-                total_equity: { label: "Total Equity", val: `${curr} ${fmtNum(k.total_equity)}` },
-                total_liabilities: { label: "Total Liabilities", val: `${curr} ${fmtNum(k.total_liabilities)}` },
-                cash: { label: "Cash & Equivalents", val: `${curr} ${fmtNum(k.cash)}` },
+                revenue: { label: "Consolidated Revenue", val: fmtKpiVal(curr, k.revenue) },
+                pbt: { label: "Profit Before Tax (PBT)", val: fmtKpiVal(curr, k.pbt) },
+                pat: { label: "Net Profit (PAT)", val: fmtKpiVal(curr, k.pat) },
+                pat_owners: { label: "PAT — Owners", val: fmtKpiVal(curr, k.pat_owners) },
+                pat_nci: { label: "PAT — NCI", val: fmtKpiVal(curr, k.pat_nci) },
+                total_assets: { label: "Total Assets", val: fmtKpiVal(curr, k.total_assets) },
+                total_equity: { label: "Total Equity", val: fmtKpiVal(curr, k.total_equity) },
+                total_liabilities: { label: "Total Liabilities", val: fmtKpiVal(curr, k.total_liabilities) },
+                cash: { label: "Cash & Equivalents", val: fmtKpiVal(curr, k.cash) },
                 completion_pct: { label: "Close Completion", val: `${ck.overall_completion_pct || 0}%` },
                 teacher_score: { label: "Audit Quality Score", val: `${(d.audit_readiness && d.audit_readiness.teacher_score) || 0} / 100` },
             };
@@ -606,8 +627,7 @@
                 ${stages.map((s) => {
                     const stColor = s.status === "COMPLETED" ? "#10B981" : (s.status === "BLOCKED" ? "#EF4444" : (s.status === "IN_PROGRESS" ? "#0091DA" : "#94A3B8"));
                     return `<button type="button" data-dash-action="jump-step" data-step="${esc(s.step_number)}"
-                        class="p-2.5 rounded-xl border text-left hover:shadow-sm transition dash-btn"
-                        style="border-color:var(--dash-border);background:var(--dash-bg)">
+                        class="p-2.5 dash-subtile text-left hover:shadow-sm transition btn-tactile cursor-pointer">
                         <div class="flex items-center justify-between text-[10px] font-bold">
                             <span class="dash-num">S${esc(s.step_number)}</span>
                             <span class="px-1.5 py-0.5 rounded-full text-[9.5px] text-white" style="background:${stColor}">${esc(s.pct)}%</span>
@@ -625,8 +645,7 @@
                 ${items.map((it) => {
                     const col = it.count > 0 ? (it.severity === "warning" ? "#F59E0B" : "#EF4444") : "#10B981";
                     return `<button type="button" data-dash-action="jump-step" data-step="${esc(it.target_step)}" data-open-hitl="${it.open_hitl ? "1" : "0"}"
-                        class="w-full flex items-center justify-between px-3 py-2 rounded-xl border text-left dash-btn"
-                        style="border-color:var(--dash-border);background:var(--dash-bg)">
+                        class="w-full flex items-center justify-between px-3 py-2 dash-subtile text-left btn-tactile cursor-pointer">
                         <div class="min-w-0 pr-2">
                             <div class="text-xs font-semibold truncate">${esc(it.label)}</div>
                             <div class="text-[10px] dash-muted">${it.count > 0 ? `Jump to Step ${esc(it.target_step)}` : "Clear"}</div>
@@ -651,7 +670,7 @@
                 <div class="flex items-center justify-between text-[11px] pt-2 border-t" style="border-color:var(--dash-border)">
                     <span class="dash-muted">Balance Tie-Out Check</span>
                     <span class="font-semibold dash-num" style="color:${k.is_balanced ? "#10B981" : (k.has_statements ? "#EF4444" : "var(--dash-muted)")}">
-                        ${k.has_statements ? (k.is_balanced ? "Balanced (0.00)" : `Variance ${fmtNum(k.balance_variance)}`) : "Pending Step 6/7"}
+                        ${k.has_statements ? (k.is_balanced ? "Balanced (0.00)" : `Variance ${fmtCompact(k.balance_variance)}`) : "Pending Step 6/7"}
                     </span>
                 </div>
             </div>`;
@@ -694,7 +713,7 @@
             });
             return `<div class="flex items-center justify-between gap-2 mb-2">
                 <input type="text" data-dash-input="entityMatrixSearch" value="${esc(state.entityMatrixSearch)}" placeholder="Search entities..."
-                    class="px-2.5 py-1 text-xs rounded-lg border w-48 focus:outline-none" style="border-color:var(--dash-border);background:var(--dash-bg);color:var(--dash-text)"/>
+                    class="px-2.5 py-1 text-xs rounded border w-48 focus:outline-none" style="border-color:var(--dash-border);background:var(--dash-subcard);color:var(--dash-text)"/>
                 <span class="text-[11px] dash-muted">${esc(rows.length)} entities</span>
             </div>
             <div class="dash-scroll-area">
@@ -738,15 +757,15 @@
         if (type === "ic_elimination_summary") {
             const ic = d.ic_summary || {};
             return `<div class="grid grid-cols-3 gap-2.5 my-auto">
-                <div class="p-2.5 rounded-xl border" style="border-color:var(--dash-border);background:var(--dash-bg)">
+                <div class="p-2.5 dash-subtile">
                     <div class="text-[10.5px] dash-muted">Matched Pairs</div>
                     <div class="text-lg font-bold dash-num" style="color:#10B981">${esc(ic.matched_count || 0)}</div>
                 </div>
-                <div class="p-2.5 rounded-xl border" style="border-color:var(--dash-border);background:var(--dash-bg)">
+                <div class="p-2.5 dash-subtile">
                     <div class="text-[10.5px] dash-muted">Tolerance Warn</div>
                     <div class="text-lg font-bold dash-num" style="color:#F59E0B">${esc(ic.tolerance_warning_count || 0)}</div>
                 </div>
-                <div class="p-2.5 rounded-xl border" style="border-color:var(--dash-border);background:var(--dash-bg)">
+                <div class="p-2.5 dash-subtile">
                     <div class="text-[10.5px] dash-muted">Exceptions</div>
                     <div class="text-lg font-bold dash-num" style="color:${(ic.exception_count || 0) > 0 ? "#EF4444" : "#10B981"}">${esc(ic.exception_count || 0)}</div>
                 </div>
@@ -760,20 +779,20 @@
         if (type === "pre_post_audit_bridge") {
             const vm = d.audit_version_meta || {};
             return `<div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 my-auto">
-                <div class="p-2.5 rounded-xl border" style="border-color:var(--dash-border);background:var(--dash-bg)">
+                <div class="p-2.5 dash-subtile">
                     <div class="text-[10.5px] dash-muted">Active Version</div>
                     <div class="text-sm font-bold truncate">${esc(vm.label || "Pre-Audit")}</div>
                 </div>
-                <div class="p-2.5 rounded-xl border" style="border-color:var(--dash-border);background:var(--dash-bg)">
+                <div class="p-2.5 dash-subtile">
                     <div class="text-[10.5px] dash-muted">Posted JEs</div>
                     <div class="text-lg font-bold dash-num">${esc(vm.entry_count || 0)}</div>
                     <div class="text-[10px] dash-muted">${esc(vm.transactional_count || 0)} Trans · ${esc(vm.presentational_count || 0)} Reclass</div>
                 </div>
-                <div class="p-2.5 rounded-xl border" style="border-color:var(--dash-border);background:var(--dash-bg)">
+                <div class="p-2.5 dash-subtile">
                     <div class="text-[10.5px] dash-muted">Net P&L Impact</div>
                     <div class="text-sm font-bold dash-num">${esc(curr)} ${esc(fmtNum(vm.net_pnl_impact || 0))}</div>
                 </div>
-                <div class="p-2.5 rounded-xl border" style="border-color:var(--dash-border);background:var(--dash-bg)">
+                <div class="p-2.5 dash-subtile">
                     <div class="text-[10.5px] dash-muted">Reclass Volume</div>
                     <div class="text-sm font-bold dash-num">${esc(curr)} ${esc(fmtNum(vm.reclass_volume || 0))}</div>
                 </div>
@@ -796,7 +815,7 @@
                 <div class="grid grid-cols-2 gap-2">
                     ${pillarKeys.length ? pillarKeys.map((pk) => {
                         const val = Number(pillars[pk] || 0);
-                        return `<div class="p-2 rounded-lg border" style="border-color:var(--dash-border);background:var(--dash-bg)">
+                        return `<div class="p-2 dash-subtile">
                             <div class="flex justify-between text-[10.5px]"><span class="truncate capitalize dash-muted">${esc(pk.replace(/_/g, " "))}</span><span class="dash-num font-bold">${esc(val)}/25</span></div>
                             <div class="w-full h-1.5 rounded-full mt-1" style="background:var(--dash-border)"><div class="h-full rounded-full" style="width:${Math.min(100, (val / 25) * 100)}%;background:${esc(palette[0])}"></div></div>
                         </div>`;
@@ -817,15 +836,15 @@
                     <div style="width:${esc(p.unmapped_pct)}%;background:#EF4444" title="Unmapped Exception"></div>
                 </div>
                 <div class="grid grid-cols-3 gap-2 text-xs">
-                    <div class="p-2 rounded-lg border" style="border-color:var(--dash-border);background:var(--dash-bg)">
+                    <div class="p-2 dash-subtile">
                         <div class="text-[10.5px] dash-muted">Deterministic Match</div>
                         <div class="font-bold dash-num mt-0.5">${esc(p.deterministic_count)} <span class="text-[10px] font-normal">(${esc(p.deterministic_pct)}%)</span></div>
                     </div>
-                    <div class="p-2 rounded-lg border" style="border-color:var(--dash-border);background:var(--dash-bg)">
+                    <div class="p-2 dash-subtile">
                         <div class="text-[10.5px] dash-muted">AI Agent</div>
                         <div class="font-bold dash-num mt-0.5">${esc(p.ai_agent_count)} <span class="text-[10px] font-normal">(${esc(p.ai_agent_pct)}%)</span></div>
                     </div>
-                    <div class="p-2 rounded-lg border" style="border-color:var(--dash-border);background:var(--dash-bg)">
+                    <div class="p-2 dash-subtile">
                         <div class="text-[10.5px] dash-muted">Unmapped Exception</div>
                         <div class="font-bold dash-num mt-0.5" style="color:${p.unmapped_count > 0 ? "#EF4444" : "#10B981"}">${esc(p.unmapped_count)}</div>
                     </div>
@@ -842,22 +861,22 @@
             const maxMs = Math.max(1, ...steps.map((s) => Number(s.execution_time_ms || 0)));
             return `<div class="flex flex-col flex-1 min-h-0 gap-2.5">
                 <div class="grid grid-cols-3 gap-2">
-                    <div class="p-2 rounded-lg border" style="border-color:var(--dash-border);background:var(--dash-bg)">
+                    <div class="p-2 dash-subtile">
                         <div class="text-[10px] dash-muted">Tokens (${esc(t.model)})</div>
                         <div class="text-sm font-bold dash-num">${esc(fmtCompact(t.total_tokens))}</div>
                     </div>
-                    <div class="p-2 rounded-lg border" style="border-color:var(--dash-border);background:var(--dash-bg)">
+                    <div class="p-2 dash-subtile">
                         <div class="text-[10px] dash-muted">Est. Cost (USD / INR)</div>
                         <div class="text-sm font-bold dash-num">${esc(t.cost_usd_formatted)} · ${esc(t.cost_inr_formatted)}</div>
                     </div>
-                    <div class="p-2 rounded-lg border" style="border-color:var(--dash-border);background:var(--dash-bg)">
+                    <div class="p-2 dash-subtile">
                         <div class="text-[10px] dash-muted">Total Latency</div>
                         <div class="text-sm font-bold dash-num">${esc(Math.round(t.total_latency_ms || 0))} ms</div>
                     </div>
                 </div>
                 <div class="dash-scroll-area space-y-1.5 pr-1">
                     ${steps.length ? steps.map((s) => `<div class="flex items-center gap-2 text-[11px]">
-                        <span class="w-24 truncate font-medium">${esc(s.label)}</span>
+                        <span class="w-32 truncate font-medium" title="${esc(s.label)}">${esc(s.label)}</span>
                         <div class="flex-1 h-2 rounded-full overflow-hidden" style="background:var(--dash-border)"><div class="h-full rounded-full" style="width:${Math.max(4, (s.execution_time_ms / maxMs) * 100)}%;background:${esc(palette[1])}"></div></div>
                         <span class="dash-num w-16 text-right dash-muted">${esc(Math.round(s.execution_time_ms))}ms</span>
                     </div>`).join("") : `<div class="text-xs dash-muted">No agent node traces recorded for this run yet.</div>`}
@@ -870,18 +889,18 @@
             const brief = state.aiBriefByKey[cacheKey];
             if (!brief) {
                 return `<div class="flex-1 flex flex-col items-center justify-center text-center p-3 space-y-2.5">
-                    <p class="text-xs dash-muted">Generate an on-demand Gemini narrative grounded strictly in verified figures for this run.</p>
-                    <button type="button" data-dash-action="generate-ai-brief" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold dash-accent-bg dash-btn">Generate AI Brief</button>
+                    <p class="text-xs dash-muted">Generate an on-demand Gemini narrative grounded strictly in verified run figures.</p>
+                    <button type="button" data-dash-action="generate-ai-brief" class="px-3.5 py-1.5 rounded text-xs font-semibold dash-accent-bg btn-tactile cursor-pointer">Generate AI Brief</button>
                 </div>`;
             }
             if (brief.loading) {
                 return `<div class="flex-1 flex items-center justify-center text-xs dash-muted">Querying Gemini over verified consolidation metrics...</div>`;
             }
             if (brief.status !== "OK") {
-                return `<div class="flex-1 flex flex-col justify-between p-2.5 rounded-xl border" style="border-color:rgba(239,68,68,0.35);background:rgba(239,68,68,0.06)">
+                return `<div class="flex-1 flex flex-col justify-between p-2.5 rounded-lg border" style="border-color:rgba(239,68,68,0.35);background:rgba(239,68,68,0.06)">
                     <div class="text-xs font-semibold" style="color:#EF4444">AI Insights Offline / Unavailable</div>
                     <p class="text-[11px] dash-muted my-1">${esc(brief.error || "Unable to fetch Gemini narrative.")}</p>
-                    <div><button type="button" data-dash-action="generate-ai-brief" class="px-2.5 py-1 rounded text-[11px] font-semibold border dash-btn" style="border-color:var(--dash-border)">Retry AI</button></div>
+                    <div><button type="button" data-dash-action="generate-ai-brief" class="px-2.5 py-1 rounded text-[11px] font-semibold border btn-tactile cursor-pointer" style="border-color:var(--dash-border)">Retry AI</button></div>
                 </div>`;
             }
             return `<div class="dash-scroll-area space-y-2 text-xs">
@@ -900,60 +919,184 @@
     }
 
     // ------------------------------------------------------------------
-    // Shell, Drawers & Modals Renderers
+    // Single Quiet Step-7-Aligned Toolbar & Popovers
     // ------------------------------------------------------------------
-    function renderContextBar() {
-        if (state.scope === "PORTFOLIO") {
-            return `<div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b" style="border-color:var(--dash-border);background:var(--dash-card)">
-                <div class="text-xs dash-muted">Internal Cross-Client Engagement Overview</div>
-                <div class="text-xs dash-muted">${esc((state.dataPayload && state.dataPayload.portfolio_kpis && state.dataPayload.portfolio_kpis.total_clients) || 0)} registered client profiles</div>
-            </div>`;
-        }
+    function renderTabsHtml(activeDash) {
+        const list = getActiveList();
+        const certified = list.filter((d) => d.is_certified);
+        const custom = list.filter((d) => !d.is_certified);
+        const activeIsCustom = Boolean(activeDash && !activeDash.is_certified);
 
+        const certTabs = certified.map((d) => {
+            const active = activeDash && d.dashboard_id === activeDash.dashboard_id;
+            const shortLbl = SHORT_TAB_NAMES[d.dashboard_id] || d.name;
+            return `<button type="button" data-dash-action="select-dashboard" data-dashboard-id="${esc(d.dashboard_id)}"
+                class="px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile whitespace-nowrap inline-flex items-center space-x-1.5 ${active ? "dash-accent-bg shadow-xs" : "hover:opacity-90 border"}"
+                style="${active ? "" : "border-color:var(--dash-border);background:var(--dash-card);color:var(--dash-text)"}">
+                ${d.is_pinned ? `<span title="Pinned as landing dashboard" class="text-[11px]">📌</span>` : ""}
+                <span>${esc(shortLbl)}</span>
+            </button>`;
+        }).join("");
+
+        const customLabel = activeIsCustom ? `${activeDash.is_pinned ? "📌 " : ""}${activeDash.name}` : `Custom${custom.length ? ` (${custom.length})` : ""}`;
+        const customMenuOpen = state.openPopover === "CUSTOM_TABS";
+
+        return `<div class="flex flex-wrap items-center gap-2 min-w-0">
+            ${!state.clientSafeMode ? `<select data-dash-select="scope" aria-label="Dashboard Scope"
+                class="h-8 px-2.5 rounded border text-xs font-semibold focus:outline-none cursor-pointer"
+                style="border-color:var(--dash-border);background:var(--dash-subcard);color:var(--dash-text)">
+                <option value="COMPANY" ${state.scope === "COMPANY" ? "selected" : ""}>Company</option>
+                <option value="PORTFOLIO" ${state.scope === "PORTFOLIO" ? "selected" : ""}>Firm Portfolio</option>
+            </select>` : ""}
+            ${certTabs}
+            <div class="relative inline-flex items-center shrink-0" data-dash-popover-scope="true">
+                <button type="button" data-dash-action="toggle-popover" data-popover="CUSTOM_TABS"
+                    class="px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile inline-flex items-center space-x-1.5 whitespace-nowrap ${activeIsCustom ? "dash-accent-bg shadow-xs" : "border"}"
+                    style="${activeIsCustom ? "" : "border-color:var(--dash-border);background:var(--dash-card);color:var(--dash-text)"}">
+                    <span>${esc(customLabel)}</span>
+                    <svg class="w-3.5 h-3.5 opacity-80 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
+                    </svg>
+                </button>
+                ${customMenuOpen ? `<div class="absolute left-0 top-full mt-1.5 w-64 bg-white border border-slate-200 rounded-xl shadow-xl py-1.5 z-[80] text-xs text-slate-800">
+                    <button type="button" data-dash-action="open-create-modal"
+                        class="w-full text-left px-3 py-2 flex items-center space-x-2 font-semibold text-kpmg-blue hover:bg-blue-50 transition cursor-pointer">
+                        <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+                        <span>+ Create new dashboard</span>
+                    </button>
+                    ${custom.length ? `<div class="my-1 border-t border-slate-100"></div>
+                        <div class="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Custom Dashboards</div>
+                        <div class="max-h-56 overflow-y-auto px-1 space-y-0.5">
+                            ${custom.map((cd) => `<div class="flex items-center justify-between px-2 py-1.5 rounded-lg hover:bg-slate-50 ${activeDash && cd.dashboard_id === activeDash.dashboard_id ? "bg-blue-50/70 font-semibold text-kpmg-blue" : ""}">
+                                <button type="button" data-dash-action="select-dashboard" data-dashboard-id="${esc(cd.dashboard_id)}" class="flex-1 text-left truncate cursor-pointer">
+                                    ${cd.is_pinned ? "📌 " : ""}${esc(cd.name)}
+                                </button>
+                                <button type="button" data-dash-action="delete-by-id" data-dashboard-id="${esc(cd.dashboard_id)}" title="Delete" class="ml-2 text-slate-400 hover:text-rose-600 cursor-pointer">✕</button>
+                            </div>`).join("")}
+                        </div>` : `<div class="px-3 py-2 text-[11px] text-slate-400">No custom dashboards yet.</div>`}
+                </div>` : ""}
+            </div>
+        </div>`;
+    }
+
+    function renderRightControlsHtml(activeDash) {
         const d = state.dataPayload || {};
         const comps = getAvailableCompanies();
         const runs = d.runs || [];
         const versions = d.available_audit_versions || [];
         const entities = d.entities || [];
+        const hasFilter = Number(state.auditVersion || 0) !== 0 || (state.entityScope && state.entityScope !== "ALL");
+        const isPinned = Boolean(activeDash && activeDash.is_pinned);
 
-        return `<div class="flex flex-wrap items-center gap-2.5 px-4 py-2.5 border-b" style="border-color:var(--dash-border);background:var(--dash-card)">
-            <label class="flex items-center gap-1.5 text-[11px] font-medium dash-muted">
-                <span>Company</span>
-                <select data-dash-select="companyId" class="px-2 py-1 rounded-lg border text-xs font-semibold focus:outline-none" style="border-color:var(--dash-border);background:var(--dash-bg);color:var(--dash-text)">
+        const ghostBtnCls = "w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile shrink-0";
+
+        return `<div class="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
+            ${state.scope === "COMPANY" ? `
+                <select data-dash-select="companyId" aria-label="Company"
+                    class="h-8 px-2.5 rounded border text-xs font-medium focus:outline-none cursor-pointer max-w-[175px]"
+                    style="border-color:var(--dash-border);background:var(--dash-subcard);color:var(--dash-text)">
                     ${comps.length ? comps.map((c) => `<option value="${esc(c.company_id)}" ${c.company_id === state.companyId ? "selected" : ""}>${esc(c.company_name)} (${esc(c.company_code)})</option>`).join("") : `<option value="">No Companies</option>`}
                 </select>
-            </label>
-            <label class="flex items-center gap-1.5 text-[11px] font-medium dash-muted">
-                <span>Run / Period</span>
-                <select data-dash-select="runId" class="px-2 py-1 rounded-lg border text-xs font-semibold focus:outline-none" style="border-color:var(--dash-border);background:var(--dash-bg);color:var(--dash-text)">
-                    ${runs.length ? runs.map((r) => `<option value="${esc(r.run_id)}" ${r.run_id === state.runId ? "selected" : ""}>${esc(r.run_name)} (${esc(r.run_date)})</option>`).join("") : `<option value="">No runs yet</option>`}
+                <select data-dash-select="runId" aria-label="Run Period"
+                    class="h-8 px-2.5 rounded border text-xs font-medium focus:outline-none cursor-pointer max-w-[200px]"
+                    style="border-color:var(--dash-border);background:var(--dash-subcard);color:var(--dash-text)">
+                    ${runs.length ? runs.map((r) => `<option value="${esc(r.run_id)}" ${r.run_id === state.runId ? "selected" : ""}>${esc(r.run_name)}</option>`).join("") : `<option value="">No runs yet</option>`}
                 </select>
-            </label>
-            <label class="flex items-center gap-1.5 text-[11px] font-medium dash-muted">
-                <span>Version</span>
-                <select data-dash-select="auditVersion" class="px-2 py-1 rounded-lg border text-xs font-semibold focus:outline-none" style="border-color:var(--dash-border);background:var(--dash-bg);color:var(--dash-text)">
-                    ${versions.map((v) => `<option value="${esc(v.version_num)}" ${Number(v.version_num) === Number(state.auditVersion) ? "selected" : ""}>${esc(v.label)}</option>`).join("")}
-                </select>
-            </label>
-            <label class="flex items-center gap-1.5 text-[11px] font-medium dash-muted">
-                <span>Scope</span>
-                <select data-dash-select="entityScope" class="px-2 py-1 rounded-lg border text-xs font-semibold focus:outline-none" style="border-color:var(--dash-border);background:var(--dash-bg);color:var(--dash-text)">
-                    <option value="ALL" ${state.entityScope === "ALL" ? "selected" : ""}>Group Consolidated</option>
-                    ${entities.map((e) => `<option value="${esc(e.entity_code)}" ${state.entityScope === e.entity_code ? "selected" : ""}>${esc(e.entity_code)} — ${esc(e.entity_name)}</option>`).join("")}
-                </select>
-            </label>
-            <label class="flex items-center gap-1.5 text-[11px] font-medium dash-muted">
-                <span>Units</span>
-                <select data-dash-select="denomination" class="px-2 py-1 rounded-lg border text-xs font-semibold focus:outline-none" style="border-color:var(--dash-border);background:var(--dash-bg);color:var(--dash-text)">
-                    ${DENOM_OPTIONS.map((o) => `<option value="${esc(o.value)}" ${state.denomination === o.value ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
-                </select>
-            </label>
-            ${state.entityScope !== "ALL" ? `<button type="button" data-dash-action="clear-entity-filter" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold dash-accent-bg dash-btn">
-                Filtered: ${esc(state.entityScope)} <span>✕</span>
+                <div class="relative inline-flex items-center" data-dash-popover-scope="true">
+                    <button type="button" data-dash-action="toggle-popover" data-popover="FILTERS"
+                        class="h-8 px-2.5 rounded border text-xs font-medium inline-flex items-center space-x-1.5 cursor-pointer btn-tactile"
+                        style="border-color:${hasFilter ? "var(--dash-accent)" : "var(--dash-border)"};background:var(--dash-subcard);color:var(--dash-text)">
+                        <span>Scope${hasFilter ? " •" : ""}</span>
+                        <svg class="w-3 h-3 opacity-70" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+                    </button>
+                    ${state.openPopover === "FILTERS" ? `<div class="absolute right-0 top-full mt-1.5 w-64 bg-white border border-slate-200 rounded-xl shadow-xl p-3 z-[80] text-xs text-slate-800 space-y-2.5">
+                        <div>
+                            <label class="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">Audit Version</label>
+                            <select data-dash-select="auditVersion" class="w-full h-8 px-2 rounded border border-slate-200 bg-slate-50 text-xs font-medium">
+                                ${versions.map((v) => `<option value="${esc(v.version_num)}" ${Number(v.version_num) === Number(state.auditVersion) ? "selected" : ""}>${esc(v.label)}</option>`).join("")}
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">Entity Scope</label>
+                            <select data-dash-select="entityScope" class="w-full h-8 px-2 rounded border border-slate-200 bg-slate-50 text-xs font-medium">
+                                <option value="ALL" ${state.entityScope === "ALL" ? "selected" : ""}>Group Consolidated</option>
+                                ${entities.map((e) => `<option value="${esc(e.entity_code)}" ${state.entityScope === e.entity_code ? "selected" : ""}>${esc(e.entity_code)} — ${esc(e.entity_name)}</option>`).join("")}
+                            </select>
+                        </div>
+                    </div>` : ""}
+                </div>
+            ` : ""}
+
+            <div class="h-4 w-px bg-slate-200 mx-0.5 hidden sm:block"></div>
+
+            <!-- 4-Button Ghost Icon Rail (Matches Step 7 & SOCIE) -->
+            ${activeDash ? `<button type="button" data-dash-action="pin-active"
+                class="${ghostBtnCls} ${isPinned ? "text-kpmg-blue bg-blue-50" : ""}"
+                title="${isPinned ? "Pinned as default landing dashboard" : "Pin as landing dashboard"}" aria-label="Pin dashboard">
+                <svg class="w-4 h-4" fill="${isPinned ? "currentColor" : "none"}" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z"/>
+                </svg>
             </button>` : ""}
+
+            <button type="button" data-dash-action="toggle-client-safe"
+                class="${ghostBtnCls} ${state.clientSafeMode ? "text-emerald-700 bg-emerald-50" : ""}"
+                title="${state.clientSafeMode ? "Client-Safe Mode ON (internal AI telemetry hidden)" : "Enable Client-Safe Presentation Mode"}" aria-label="Toggle Client-Safe Mode">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/>
+                </svg>
+            </button>
+
+            ${activeDash ? `<div class="relative inline-flex items-center" data-dash-popover-scope="true">
+                <button type="button" data-dash-action="toggle-popover" data-popover="ACTIONS"
+                    class="${ghostBtnCls} ${state.customizeMode ? "text-kpmg-blue bg-blue-50" : ""}"
+                    title="Customize Dashboard, Widgets &amp; Color Scheme" aria-label="Dashboard studio & actions">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4"/>
+                    </svg>
+                </button>
+                ${state.openPopover === "ACTIONS" ? `<div class="absolute right-0 top-full mt-1.5 w-60 bg-white border border-slate-200 rounded-xl shadow-xl py-1.5 z-[80] text-xs text-slate-800">
+                    <div class="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Dashboard Studio</div>
+                    <div class="px-1 space-y-0.5">
+                        <button type="button" data-dash-action="open-create-modal" class="w-full text-left px-2.5 py-2 rounded-lg hover:bg-blue-50 hover:text-kpmg-blue font-medium flex items-center space-x-2 cursor-pointer">
+                            <svg class="w-3.5 h-3.5 text-kpmg-blue shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+                            <span>New Dashboard</span>
+                        </button>
+                        <button type="button" data-dash-action="clone-active" class="w-full text-left px-2.5 py-2 rounded-lg hover:bg-blue-50 hover:text-kpmg-blue font-medium flex items-center space-x-2 cursor-pointer">
+                            <svg class="w-3.5 h-3.5 text-[#0091DA] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7v8a2 2 0 002 2h6M8 7V5a2 2 0 012-2h4.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V15a2 2 0 01-2 2h-2"/></svg>
+                            <span>Clone &amp; Customize</span>
+                        </button>
+                        ${!activeDash.is_certified ? `<button type="button" data-dash-action="toggle-customize" class="w-full text-left px-2.5 py-2 rounded-lg hover:bg-blue-50 hover:text-kpmg-blue font-medium flex items-center space-x-2 cursor-pointer">
+                            <svg class="w-3.5 h-3.5 text-slate-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h7"/></svg>
+                            <span>${state.customizeMode ? "Done Editing Layout" : "Edit Layout & Resize"}</span>
+                        </button>` : ""}
+                        <button type="button" data-dash-action="open-studio" data-tab="WIDGETS" class="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-100 font-medium flex items-center space-x-2 cursor-pointer">
+                            <svg class="w-3.5 h-3.5 text-slate-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 5a1 1 0 011-1h4a1 1 0 011 1v5a1 1 0 01-1 1H5a1 1 0 01-1-1V5zM14 5a1 1 0 011-1h4a1 1 0 011 1v5a1 1 0 01-1 1h-4a1 1 0 01-1-1V5z"/></svg>
+                            <span>Widget Catalog</span>
+                        </button>
+                        <button type="button" data-dash-action="open-studio" data-tab="THEME" class="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-100 font-medium flex items-center space-x-2 cursor-pointer">
+                            <svg class="w-3.5 h-3.5 text-[#0D9488] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21a4 4 0 01-4-4V5a2 2 0 012-2h4a2 2 0 012 2v12a4 4 0 01-4 4zm0 0h12a2 2 0 002-2v-4a2 2 0 00-2-2h-2.343M11 7.343l1.657-1.657a2 2 0 012.828 0l2.829 2.829a2 2 0 010 2.828l-8.486 8.485M7 17h.01"/></svg>
+                            <span>Colors &amp; Theme</span>
+                        </button>
+                        ${!activeDash.is_certified ? `<div class="my-1 border-t border-slate-100"></div>
+                        <button type="button" data-dash-action="delete-active" class="w-full text-left px-2.5 py-2 rounded-lg hover:bg-rose-50 text-rose-600 font-medium flex items-center space-x-2 cursor-pointer">
+                            <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                            <span>Delete Dashboard</span>
+                        </button>` : ""}
+                    </div>
+                </div>` : ""}
+            </div>` : ""}
+
+            <button type="button" data-dash-action="toggle-fullscreen"
+                class="${ghostBtnCls}"
+                title="${state.fullscreen ? "Exit Full-Screen (Esc)" : "Pop Out Full-Screen View"}" aria-label="Toggle Full-Screen">
+                ${state.fullscreen ? `<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>` : `<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-5h-4m4 0v4m0-4l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4"/></svg>`}
+            </button>
         </div>`;
     }
 
+    // ------------------------------------------------------------------
+    // Studio Drawer & Modals
+    // ------------------------------------------------------------------
     function renderStudioDrawer(dash) {
         if (!state.studioOpen || !dash) return "";
         const catalog = (state.widgetCatalog || []).filter((w) => {
@@ -974,22 +1117,22 @@
         const minRatio = Math.min(cardRatio, canvasRatio);
         const wcagPass = minRatio >= 4.5;
 
-        return `<div class="fixed inset-y-0 right-0 w-96 max-w-full bg-white border-l border-slate-200 shadow-2xl z-[85] flex flex-col text-slate-900">
+        return `<div class="fixed inset-y-0 right-0 w-96 max-w-full bg-white border-l border-slate-200 shadow-2xl z-[96] flex flex-col text-slate-900">
             <div class="px-4 py-3 border-b border-slate-200 flex items-center justify-between bg-slate-50">
                 <div>
                     <div class="text-sm font-bold text-kpmg-navy">Dashboard Studio</div>
                     <div class="text-[11px] text-slate-500">${esc(dash.name)}</div>
                 </div>
-                <button type="button" data-dash-action="close-studio" class="p-1.5 rounded-lg hover:bg-slate-200 text-slate-500">✕</button>
+                <button type="button" data-dash-action="close-studio" class="p-1.5 rounded-lg hover:bg-slate-200 text-slate-500 cursor-pointer">✕</button>
             </div>
             <div class="flex border-b border-slate-200 text-xs font-semibold">
-                <button type="button" data-dash-action="studio-tab" data-tab="WIDGETS" class="flex-1 py-2.5 ${state.studioTab === "WIDGETS" ? "text-kpmg-blue border-b-2 border-kpmg-blue bg-blue-50/40" : "text-slate-500"}">Widget Catalog</button>
-                <button type="button" data-dash-action="studio-tab" data-tab="THEME" class="flex-1 py-2.5 ${state.studioTab === "THEME" ? "text-kpmg-blue border-b-2 border-kpmg-blue bg-blue-50/40" : "text-slate-500"}">Colors & Theme</button>
+                <button type="button" data-dash-action="studio-tab" data-tab="WIDGETS" class="flex-1 py-2.5 cursor-pointer ${state.studioTab === "WIDGETS" ? "text-kpmg-blue border-b-2 border-kpmg-blue bg-blue-50/40" : "text-slate-500"}">Widget Catalog</button>
+                <button type="button" data-dash-action="studio-tab" data-tab="THEME" class="flex-1 py-2.5 cursor-pointer ${state.studioTab === "THEME" ? "text-kpmg-blue border-b-2 border-kpmg-blue bg-blue-50/40" : "text-slate-500"}">Colors & Theme</button>
             </div>
             ${state.studioTab === "WIDGETS" ? `<div class="flex-1 overflow-y-auto p-4 space-y-4">
                 ${dash.is_certified ? `<div class="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-center justify-between gap-2">
                     <span>Certified preset is locked. Clone it to add or resize widgets.</span>
-                    <button type="button" data-dash-action="clone-active" class="px-2 py-1 rounded bg-kpmg-blue text-white font-semibold flex-shrink-0">Clone</button>
+                    <button type="button" data-dash-action="clone-active" class="px-2 py-1 rounded bg-kpmg-blue text-white font-semibold flex-shrink-0 cursor-pointer">Clone</button>
                 </div>` : ""}
                 <input type="text" data-dash-input="catalogSearch" value="${esc(state.catalogSearch)}" placeholder="Search widgets by metric or intent..."
                     class="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-kpmg-blue"/>
@@ -1001,19 +1144,19 @@
                             <div class="text-[11px] text-slate-500 leading-snug mt-0.5">${esc(w.description)}</div>
                         </div>
                         <button type="button" data-dash-action="add-widget" data-widget-type="${esc(w.widget_type)}" ${dash.is_certified ? "disabled" : ""}
-                            class="px-2.5 py-1 rounded-lg text-[11px] font-semibold flex-shrink-0 ${dash.is_certified ? "bg-slate-100 text-slate-400 cursor-not-allowed" : "bg-kpmg-blue text-white hover:bg-kpmg-navy dash-btn"}">+ Add</button>
+                            class="px-2.5 py-1 rounded-lg text-[11px] font-semibold flex-shrink-0 ${dash.is_certified ? "bg-slate-100 text-slate-400 cursor-not-allowed" : "bg-kpmg-blue text-white hover:bg-kpmg-navy btn-tactile cursor-pointer"}">+ Add</button>
                     </div>`).join("")}
                 </div>`).join("")}
             </div>` : `<div class="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
                 ${dash.is_certified ? `<div class="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-center justify-between gap-2">
                     <span>Certified preset theme is locked. Clone to customize colors.</span>
-                    <button type="button" data-dash-action="clone-active" class="px-2 py-1 rounded bg-kpmg-blue text-white font-semibold flex-shrink-0">Clone</button>
+                    <button type="button" data-dash-action="clone-active" class="px-2 py-1 rounded bg-kpmg-blue text-white font-semibold flex-shrink-0 cursor-pointer">Clone</button>
                 </div>` : ""}
                 <div>
                     <div class="text-[10.5px] font-bold uppercase tracking-wider text-slate-400 mb-2">Curated Institutional Presets</div>
                     <div class="grid grid-cols-2 gap-2">
                         ${(state.themePresets || []).map((p) => `<button type="button" data-dash-action="apply-theme-preset" data-preset-id="${esc(p.id)}" ${dash.is_certified ? "disabled" : ""}
-                            class="p-2 rounded-xl border text-left transition ${t.preset_id === p.id ? "border-kpmg-blue ring-1 ring-kpmg-blue" : "border-slate-200"} ${dash.is_certified ? "opacity-60 cursor-not-allowed" : "hover:bg-slate-50"}">
+                            class="p-2 rounded-xl border text-left transition ${t.preset_id === p.id ? "border-kpmg-blue ring-1 ring-kpmg-blue" : "border-slate-200"} ${dash.is_certified ? "opacity-60 cursor-not-allowed" : "hover:bg-slate-50 cursor-pointer"}">
                             <div class="flex items-center gap-1.5 mb-1">
                                 <span class="w-3.5 h-3.5 rounded-full border border-slate-300" style="background:${esc(p.theme.canvas_bg)}"></span>
                                 <span class="w-3.5 h-3.5 rounded-full" style="background:${esc(p.theme.primary_accent)}"></span>
@@ -1062,11 +1205,11 @@
                         <span>WCAG AA Contrast Check</span>
                         <span class="dash-num">${minRatio.toFixed(2)}:1 ${wcagPass ? "PASS" : "FAIL (< 4.5:1)"}</span>
                     </div>
-                    ${!wcagPass && !dash.is_certified ? `<button type="button" data-dash-action="auto-fix-contrast" class="mt-2 px-2.5 py-1 rounded bg-rose-700 text-white text-[11px] font-semibold">Auto-Fix Text Contrast</button>` : ""}
+                    ${!wcagPass && !dash.is_certified ? `<button type="button" data-dash-action="auto-fix-contrast" class="mt-2 px-2.5 py-1 rounded bg-rose-700 text-white text-[11px] font-semibold cursor-pointer">Auto-Fix Text Contrast</button>` : ""}
                 </div>
                 ${state.themeError ? `<div class="text-[11px] text-rose-600 font-medium">${esc(state.themeError)}</div>` : ""}
                 ${!dash.is_certified ? `<button type="button" data-dash-action="save-theme" ${!wcagPass ? "disabled" : ""}
-                    class="w-full py-2 rounded-lg font-semibold ${wcagPass ? "bg-kpmg-blue text-white hover:bg-kpmg-navy dash-btn" : "bg-slate-200 text-slate-400 cursor-not-allowed"}">Apply & Save Color Scheme</button>` : ""}
+                    class="w-full py-2 rounded-lg font-semibold ${wcagPass ? "bg-kpmg-blue text-white hover:bg-kpmg-navy btn-tactile cursor-pointer" : "bg-slate-200 text-slate-400 cursor-not-allowed"}">Apply & Save Color Scheme</button>` : ""}
             </div>`}
         </div>`;
     }
@@ -1074,11 +1217,11 @@
     function renderCreateModal() {
         if (!state.createModalOpen) return "";
         const templates = getActiveList();
-        return `<div class="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-[90] flex items-center justify-center p-4">
+        return `<div class="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-[98] flex items-center justify-center p-4">
             <div class="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md p-5 space-y-4 text-slate-900">
                 <div class="flex items-center justify-between">
                     <h3 class="text-sm font-bold text-kpmg-navy">Create New Dashboard</h3>
-                    <button type="button" data-dash-action="close-create-modal" class="text-slate-400 hover:text-slate-700">✕</button>
+                    <button type="button" data-dash-action="close-create-modal" class="text-slate-400 hover:text-slate-700 cursor-pointer">✕</button>
                 </div>
                 <div class="space-y-3 text-xs">
                     <div>
@@ -1110,8 +1253,8 @@
                     </label>
                 </div>
                 <div class="flex justify-end gap-2 pt-2 border-t border-slate-100">
-                    <button type="button" data-dash-action="close-create-modal" class="px-3.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700">Cancel</button>
-                    <button type="button" data-dash-action="submit-create" class="px-4 py-1.5 rounded-lg bg-kpmg-blue text-white text-xs font-semibold hover:bg-kpmg-navy dash-btn">Create Dashboard</button>
+                    <button type="button" data-dash-action="close-create-modal" class="px-3.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer">Cancel</button>
+                    <button type="button" data-dash-action="submit-create" class="px-4 py-1.5 rounded-lg bg-kpmg-blue text-white text-xs font-semibold hover:bg-kpmg-navy btn-tactile cursor-pointer">Create Dashboard</button>
                 </div>
             </div>
         </div>`;
@@ -1122,11 +1265,11 @@
         const w = (dash.widgets || []).find((x) => x.widget_id === state.editWidgetId);
         if (!w) return "";
         const catalogMeta = (state.widgetCatalog || []).find((c) => c.widget_type === w.widget_type) || {};
-        return `<div class="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-[90] flex items-center justify-center p-4">
+        return `<div class="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-[98] flex items-center justify-center p-4">
             <div class="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md p-5 space-y-4 text-slate-900">
                 <div class="flex items-center justify-between">
                     <h3 class="text-sm font-bold text-kpmg-navy">Configure Widget</h3>
-                    <button type="button" data-dash-action="close-widget-modal" class="text-slate-400 hover:text-slate-700">✕</button>
+                    <button type="button" data-dash-action="close-widget-modal" class="text-slate-400 hover:text-slate-700 cursor-pointer">✕</button>
                 </div>
                 <div class="space-y-3 text-xs">
                     <div>
@@ -1163,8 +1306,8 @@
                     </div>` : ""}
                 </div>
                 <div class="flex justify-end gap-2 pt-2 border-t border-slate-100">
-                    <button type="button" data-dash-action="close-widget-modal" class="px-3.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700">Cancel</button>
-                    <button type="button" data-dash-action="save-widget-modal" class="px-4 py-1.5 rounded-lg bg-kpmg-blue text-white text-xs font-semibold hover:bg-kpmg-navy dash-btn">Save Widget</button>
+                    <button type="button" data-dash-action="close-widget-modal" class="px-3.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer">Cancel</button>
+                    <button type="button" data-dash-action="save-widget-modal" class="px-4 py-1.5 rounded-lg bg-kpmg-blue text-white text-xs font-semibold hover:bg-kpmg-navy btn-tactile cursor-pointer">Save Widget</button>
                 </div>
             </div>
         </div>`;
@@ -1172,120 +1315,101 @@
 
     function applyScopedThemeTokens(dash) {
         const root = document.getElementById("dash-canvas-root");
+        const fsHost = document.getElementById("dash-fullscreen-host");
         if (!root || !dash) return;
         const t = (state.studioOpen && state.studioTab === "THEME" && state.themeDraft) ? state.themeDraft : pickSafeTheme(dash.theme);
-        root.setAttribute("data-dash-mode", t.mode === "dark" ? "dark" : "light");
-        root.style.setProperty("--dash-bg", safeHex(t.canvas_bg, "#F8FAFC"));
-        root.style.setProperty("--dash-card", safeHex(t.card_bg, "#FFFFFF"));
-        root.style.setProperty("--dash-text", safeHex(t.text_primary, "#0F172A"));
-        root.style.setProperty("--dash-muted", safeHex(t.text_muted, "#475569"));
+        const modeVal = t.mode === "dark" ? "dark" : "light";
         const accentHex = safeHex(t.primary_accent, "#00338D");
         const accentFg = wcagContrast(accentHex, "#FFFFFF") >= wcagContrast(accentHex, "#0F172A") ? "#FFFFFF" : "#0F172A";
+        const bgHex = safeHex(t.canvas_bg, "#FFFFFF");
+
+        root.setAttribute("data-dash-mode", modeVal);
+        root.style.setProperty("--dash-bg", bgHex);
+        root.style.setProperty("--dash-card", safeHex(t.card_bg, "#FFFFFF"));
+        root.style.setProperty("--dash-text", safeHex(t.text_primary, "#0F172A"));
+        root.style.setProperty("--dash-muted", safeHex(t.text_muted, "#64748B"));
         root.style.setProperty("--dash-accent", accentHex);
         root.style.setProperty("--dash-accent-fg", accentFg);
         root.style.setProperty("--dash-accent-2", safeHex(t.secondary_accent, "#0091DA"));
         root.style.setProperty("--dash-border", safeHex(t.border_color, "#E2E8F0"));
+        if (fsHost) {
+            fsHost.style.setProperty("--dash-bg", bgHex);
+        }
     }
 
     // ------------------------------------------------------------------
-    // Primary Render
+    // Primary Render (Renders into #view-dashboards OR #dash-fullscreen-host)
     // ------------------------------------------------------------------
     function render() {
-        const container = document.getElementById("view-dashboards");
-        if (!container) return;
-        bindEventsOnce(container);
+        const normalContainer = document.getElementById("view-dashboards");
+        const fsHost = document.getElementById("dash-fullscreen-host");
+        if (!normalContainer) return;
+
+        bindEventsOnce(normalContainer);
+        if (fsHost) bindEventsOnce(fsHost);
+        bindDocumentListenersOnce();
+
+        const targetContainer = (state.fullscreen && fsHost) ? fsHost : normalContainer;
+        if (fsHost) {
+            if (state.fullscreen) {
+                fsHost.classList.remove("hidden");
+                normalContainer.innerHTML = "";
+            } else {
+                fsHost.classList.add("hidden");
+                fsHost.innerHTML = "";
+            }
+        }
 
         const activeDash = getActiveDashboard();
-        const list = getActiveList();
         const noticeText = (state.dataPayload && state.dataPayload.notice) || "";
+        const d = state.dataPayload || {};
+        const verLabel = (d.audit_version_meta && d.audit_version_meta.label) || "Pre-Audit";
 
-        const html = `<div id="dash-workspace" class="${state.fullscreen ? "dash-fullscreen" : "w-full"}">
-            <div id="dash-canvas-root" class="min-h-[calc(100vh-4rem)] flex flex-col">
-                <!-- Unified Top Hub: Scope, All Dashboard Tabs, Pin/Clone/Customize/Client-Safe/Fullscreen -->
-                <div class="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-3" style="border-color:var(--dash-border);background:var(--dash-card)">
-                    <div class="flex flex-wrap items-center gap-2 min-w-0">
-                        ${!state.clientSafeMode ? `<div class="inline-flex rounded-lg p-0.5 border" style="border-color:var(--dash-border);background:var(--dash-bg)">
-                            <button type="button" data-dash-action="set-scope" data-scope="COMPANY" class="px-2.5 py-1 rounded-md text-xs font-semibold dash-tab-pill ${state.scope === "COMPANY" ? "dash-accent-bg" : "dash-muted"}">Company</button>
-                            <button type="button" data-dash-action="set-scope" data-scope="PORTFOLIO" class="px-2.5 py-1 rounded-md text-xs font-semibold dash-tab-pill ${state.scope === "PORTFOLIO" ? "dash-accent-bg" : "dash-muted"}">Firm Portfolio</button>
-                        </div>` : ""}
-                        <div class="flex flex-wrap items-center gap-1.5">
-                            ${list.map((d) => {
-                                const isActive = activeDash && d.dashboard_id === activeDash.dashboard_id;
-                                return `<button type="button" data-dash-action="select-dashboard" data-dashboard-id="${esc(d.dashboard_id)}"
-                                    class="dash-tab-pill inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border ${isActive ? "dash-accent-bg border-transparent" : ""}"
-                                    style="${isActive ? "" : "border-color:var(--dash-border);background:var(--dash-bg);color:var(--dash-text)"}">
-                                    ${d.is_pinned ? `<span title="Pinned as landing dashboard">📌</span>` : ""}
-                                    <span>${esc(d.name)}</span>
-                                    ${d.is_certified ? `<span class="text-[9.5px] opacity-75 uppercase tracking-wider">Certified</span>` : ""}
-                                </button>`;
-                            }).join("")}
-                            <button type="button" data-dash-action="open-create-modal" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-dashed dash-btn" style="border-color:var(--dash-accent-2);color:var(--dash-accent)">+ New</button>
-                        </div>
-                    </div>
-
-                    <div class="flex flex-wrap items-center gap-1.5">
-                        ${activeDash ? `
-                            <button type="button" data-dash-action="pin-active" title="Pin as default landing dashboard"
-                                class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border dash-btn" style="border-color:var(--dash-border);background:var(--dash-bg)">
-                                ${activeDash.is_pinned ? "Pinned" : "Pin"}
-                            </button>
-                            <button type="button" data-dash-action="clone-active" title="Clone into an editable custom dashboard"
-                                class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border dash-btn" style="border-color:var(--dash-border);background:var(--dash-bg)">
-                                Clone
-                            </button>
-                            <button type="button" data-dash-action="toggle-customize"
-                                class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border dash-btn ${state.customizeMode ? "dash-accent-bg border-transparent" : ""}"
-                                style="${state.customizeMode ? "" : "border-color:var(--dash-border);background:var(--dash-bg)"}">
-                                ${state.customizeMode ? "Done Editing" : "Customize"}
-                            </button>
-                            <button type="button" data-dash-action="open-studio" data-tab="THEME"
-                                class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border dash-btn" style="border-color:var(--dash-border);background:var(--dash-bg)">
-                                Colors & Widgets
-                            </button>
-                            ${!activeDash.is_certified ? `<button type="button" data-dash-action="delete-active" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border text-rose-600 dash-btn" style="border-color:var(--dash-border);background:var(--dash-bg)">Delete</button>` : ""}
-                        ` : ""}
-                        <button type="button" data-dash-action="toggle-client-safe" title="Hide internal AI token & cost telemetry for client presentation"
-                            class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border dash-btn ${state.clientSafeMode ? "bg-emerald-600 text-white border-transparent" : ""}"
-                            style="${state.clientSafeMode ? "" : "border-color:var(--dash-border);background:var(--dash-bg)"}">
-                            ${state.clientSafeMode ? "Client-Safe: ON" : "Client-Safe"}
-                        </button>
-                        <button type="button" data-dash-action="toggle-fullscreen" title="Boardroom Fullscreen"
-                            class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border dash-btn" style="border-color:var(--dash-border);background:var(--dash-bg)">
-                            ${state.fullscreen ? "Exit Fullscreen" : "Boardroom"}
-                        </button>
-                    </div>
+        const html = `<div id="dash-workspace" class="w-full min-w-0">
+            <div id="dash-canvas-root" class="${state.fullscreen ? "min-h-screen px-6 py-4" : "min-h-[calc(100vh-7rem)]"} flex flex-col space-y-3.5">
+                <!-- Single Quiet Step-7-Aligned Toolbar -->
+                <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b pb-3 min-w-0" style="border-color:var(--dash-border)">
+                    ${renderTabsHtml(activeDash)}
+                    ${renderRightControlsHtml(activeDash)}
                 </div>
 
-                <!-- Context Filters -->
-                ${renderContextBar()}
+                <!-- Active Filter / Context Micro-Strip (only shown when cross-filtered or in customize mode or Post-Audit) -->
+                ${(state.entityScope !== "ALL" || Number(state.auditVersion || 0) > 0 || state.customizeMode) ? `<div class="flex flex-wrap items-center gap-2 text-[11px]">
+                    ${Number(state.auditVersion || 0) > 0 ? `<span class="px-2 py-0.5 rounded bg-blue-50 text-kpmg-blue border border-blue-200 font-semibold">${esc(verLabel)}</span>` : ""}
+                    ${state.entityScope !== "ALL" ? `<button type="button" data-dash-action="clear-entity-filter" class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-semibold dash-accent-bg cursor-pointer">
+                        Entity: ${esc(state.entityScope)} <span>✕</span>
+                    </button>` : ""}
+                    ${state.customizeMode ? `<span class="px-2.5 py-0.5 rounded bg-blue-50 text-kpmg-blue border border-blue-200 font-medium">Editing Mode — Drag cards to reorder or use W/H controls</span>
+                    <button type="button" data-dash-action="toggle-customize" class="px-2.5 py-0.5 rounded bg-kpmg-blue text-white font-semibold cursor-pointer">Done Editing</button>` : ""}
+                </div>` : ""}
 
                 <!-- Status / Notice Strip -->
-                ${state.statusBanner ? `<div class="mx-4 mt-3 px-3.5 py-2 rounded-xl text-xs font-medium flex items-center justify-between border" style="border-color:${state.statusBanner.type === "error" ? "#FCA5A5" : "#93C5FD"};background:${state.statusBanner.type === "error" ? "rgba(239,68,68,0.08)" : "rgba(59,130,246,0.08)"}">
+                ${state.statusBanner ? `<div class="px-3.5 py-2 rounded-lg text-xs font-medium flex items-center justify-between border" style="border-color:${state.statusBanner.type === "error" ? "#FCA5A5" : "#93C5FD"};background:${state.statusBanner.type === "error" ? "rgba(239,68,68,0.08)" : "rgba(59,130,246,0.08)"}">
                     <span>${esc(state.statusBanner.text)}</span>
-                    <button type="button" data-dash-action="dismiss-banner" class="ml-3 font-bold">✕</button>
+                    <button type="button" data-dash-action="dismiss-banner" class="ml-3 font-bold cursor-pointer">✕</button>
                 </div>` : ""}
-                ${noticeText ? `<div class="mx-4 mt-3 px-3.5 py-2 rounded-xl text-xs border" style="border-color:var(--dash-border);background:var(--dash-card)">${esc(noticeText)}</div>` : ""}
+                ${noticeText ? `<div class="px-3.5 py-2 rounded-lg text-xs border" style="border-color:var(--dash-border);background:var(--dash-subcard)">${esc(noticeText)}</div>` : ""}
 
                 <!-- Bento Canvas -->
-                <div class="p-4 flex-1 ${state.customizeMode ? "dash-customize-active" : ""}">
+                <div class="flex-1 ${state.customizeMode ? "dash-customize-active" : ""}">
                     ${state.loading && !state.dataPayload ? `<div class="py-16 text-center text-xs dash-muted">Loading live consolidation metrics...</div>` : ""}
                     ${activeDash && activeDash.widgets && activeDash.widgets.length ? `<div class="dash-bento-grid">
                         ${activeDash.widgets.map((w) => {
                             const canMutate = state.customizeMode && !activeDash.is_certified;
                             return `<section class="dash-widget-card" data-widget-id="${esc(w.widget_id)}" draggable="${canMutate ? "true" : "false"}"
                                 style="--dash-w:${Number(w.w || 6)};--dash-h:${Number(w.h || 2)};">
-                                <header class="flex items-start justify-between gap-2 mb-2.5 flex-shrink-0">
+                                <header class="flex items-start justify-between gap-2 mb-2 flex-shrink-0">
                                     <div class="min-w-0">
                                         <h3 class="text-xs font-bold tracking-tight truncate">${esc(w.title)}</h3>
                                         ${w.subtitle ? `<p class="text-[10.5px] dash-muted truncate">${esc(w.subtitle)}</p>` : ""}
                                     </div>
                                     ${canMutate ? `<div class="flex items-center gap-1 flex-shrink-0 text-[10.5px]">
-                                        <button type="button" data-dash-action="nudge-widget" data-dir="-1" data-widget-id="${esc(w.widget_id)}" title="Move Earlier" class="px-1.5 py-0.5 rounded border" style="border-color:var(--dash-border)">←</button>
-                                        <button type="button" data-dash-action="nudge-widget" data-dir="1" data-widget-id="${esc(w.widget_id)}" title="Move Later" class="px-1.5 py-0.5 rounded border" style="border-color:var(--dash-border)">→</button>
-                                        <button type="button" data-dash-action="cycle-width" data-widget-id="${esc(w.widget_id)}" title="Resize Width (Cols)" class="px-1.5 py-0.5 rounded border dash-num" style="border-color:var(--dash-border)">W:${Number(w.w)}</button>
-                                        <button type="button" data-dash-action="cycle-height" data-widget-id="${esc(w.widget_id)}" title="Resize Height (Rows)" class="px-1.5 py-0.5 rounded border dash-num" style="border-color:var(--dash-border)">H:${Number(w.h)}</button>
-                                        <button type="button" data-dash-action="edit-widget" data-widget-id="${esc(w.widget_id)}" title="Configure Widget" class="px-1.5 py-0.5 rounded border" style="border-color:var(--dash-border)">Edit</button>
-                                        <button type="button" data-dash-action="remove-widget" data-widget-id="${esc(w.widget_id)}" title="Remove Widget" class="px-1.5 py-0.5 rounded border text-rose-600" style="border-color:var(--dash-border)">✕</button>
+                                        <button type="button" data-dash-action="nudge-widget" data-dir="-1" data-widget-id="${esc(w.widget_id)}" title="Move Earlier" class="px-1.5 py-0.5 rounded border cursor-pointer" style="border-color:var(--dash-border)">←</button>
+                                        <button type="button" data-dash-action="nudge-widget" data-dir="1" data-widget-id="${esc(w.widget_id)}" title="Move Later" class="px-1.5 py-0.5 rounded border cursor-pointer" style="border-color:var(--dash-border)">→</button>
+                                        <button type="button" data-dash-action="cycle-width" data-widget-id="${esc(w.widget_id)}" title="Resize Width (Cols)" class="px-1.5 py-0.5 rounded border dash-num cursor-pointer" style="border-color:var(--dash-border)">W:${Number(w.w)}</button>
+                                        <button type="button" data-dash-action="cycle-height" data-widget-id="${esc(w.widget_id)}" title="Resize Height (Rows)" class="px-1.5 py-0.5 rounded border dash-num cursor-pointer" style="border-color:var(--dash-border)">H:${Number(w.h)}</button>
+                                        <button type="button" data-dash-action="edit-widget" data-widget-id="${esc(w.widget_id)}" title="Configure Widget" class="px-1.5 py-0.5 rounded border cursor-pointer" style="border-color:var(--dash-border)">Edit</button>
+                                        <button type="button" data-dash-action="remove-widget" data-widget-id="${esc(w.widget_id)}" title="Remove Widget" class="px-1.5 py-0.5 rounded border text-rose-600 cursor-pointer" style="border-color:var(--dash-border)">✕</button>
                                     </div>` : ""}
                                 </header>
                                 <div class="dash-widget-body">
@@ -1293,10 +1417,10 @@
                                 </div>
                             </section>`;
                         }).join("")}
-                    </div>` : `<div class="py-16 text-center rounded-2xl border border-dashed space-y-3" style="border-color:var(--dash-border);background:var(--dash-card)">
+                    </div>` : `<div class="py-16 text-center rounded-xl border border-dashed space-y-3" style="border-color:var(--dash-border);background:var(--dash-subcard)">
                         <p class="text-sm font-semibold">This dashboard canvas is empty.</p>
-                        <p class="text-xs dash-muted">Open the Widget Catalog to add financial KPIs, trends, close funnels, or commentary cards.</p>
-                        <button type="button" data-dash-action="open-studio" data-tab="WIDGETS" class="px-4 py-2 rounded-lg text-xs font-semibold dash-accent-bg dash-btn">+ Add Widgets</button>
+                        <p class="text-xs dash-muted">Open Dashboard Studio → Widget Catalog to add financial KPIs, trends, close funnels, or commentary cards.</p>
+                        <button type="button" data-dash-action="open-studio" data-tab="WIDGETS" class="px-4 py-2 rounded text-xs font-semibold dash-accent-bg btn-tactile cursor-pointer">+ Add Widgets</button>
                     </div>`}
                 </div>
             </div>
@@ -1305,15 +1429,40 @@
             ${renderEditWidgetModal(activeDash)}
         </div>`;
 
-        container.innerHTML = html;
+        targetContainer.innerHTML = html;
         applyScopedThemeTokens(activeDash);
     }
 
     // ------------------------------------------------------------------
-    // Delegated Event Handlers (Zero Inline JS Interpolation)
+    // Delegated Event Handlers (Bound on both #view-dashboards & #dash-fullscreen-host)
     // ------------------------------------------------------------------
+    function bindDocumentListenersOnce() {
+        if (state.docListenersBound) return;
+        state.docListenersBound = true;
+
+        document.addEventListener("click", (e) => {
+            if (!state.openPopover) return;
+            if (!e.target.closest("[data-dash-popover-scope='true']")) {
+                state.openPopover = null;
+                render();
+            }
+        });
+
+        document.addEventListener("keydown", (e) => {
+            if (e.key === "Escape") {
+                if (state.openPopover) {
+                    state.openPopover = null;
+                    render();
+                } else if (state.fullscreen) {
+                    state.fullscreen = false;
+                    render();
+                }
+            }
+        });
+    }
+
     function bindEventsOnce(container) {
-        if (container.dataset.dashBound === "1") return;
+        if (!container || container.dataset.dashBound === "1") return;
         container.dataset.dashBound = "1";
 
         container.addEventListener("click", async (e) => {
@@ -1322,19 +1471,20 @@
             const action = btn.dataset.dashAction;
             const activeDash = getActiveDashboard();
 
+            if (action === "toggle-popover") {
+                e.stopPropagation();
+                const target = btn.dataset.popover || null;
+                state.openPopover = (state.openPopover === target) ? null : target;
+                render();
+                return;
+            }
             if (action === "dismiss-banner") {
                 state.statusBanner = null;
                 render();
                 return;
             }
-            if (action === "set-scope") {
-                state.scope = btn.dataset.scope === "PORTFOLIO" ? "PORTFOLIO" : "COMPANY";
-                state.customizeMode = false;
-                state.studioOpen = false;
-                await refreshAll(false);
-                return;
-            }
             if (action === "select-dashboard") {
+                state.openPopover = null;
                 state.activeDashboardId = btn.dataset.dashboardId || "";
                 const d = getActiveDashboard();
                 if (d) state.themeDraft = pickSafeTheme(d.theme);
@@ -1349,6 +1499,7 @@
                     state.companyId = cid;
                     state.runId = "";
                     state.entityScope = "ALL";
+                    state.openPopover = null;
                     if (typeof window.dashboardSwitchCompany === "function") {
                         await window.dashboardSwitchCompany(cid);
                     }
@@ -1357,6 +1508,7 @@
                 return;
             }
             if (action === "go-companies") {
+                state.fullscreen = false;
                 if (typeof switchNavSection === "function") switchNavSection("COMPANIES");
                 return;
             }
@@ -1365,6 +1517,7 @@
                 const openHitl = btn.dataset.openHitl === "1";
                 if (typeof window.dashboardNavigateToRunStep === "function" && state.companyId && state.runId) {
                     state.fullscreen = false;
+                    render();
                     await window.dashboardNavigateToRunStep(state.companyId, state.runId, stepNum, openHitl);
                 } else {
                     showBanner("info", "No active consolidation run selected yet. Create a run in Consolidation first.");
@@ -1385,6 +1538,7 @@
                 return;
             }
             if (action === "toggle-client-safe") {
+                state.openPopover = null;
                 state.clientSafeMode = !state.clientSafeMode;
                 if (state.clientSafeMode && state.scope === "PORTFOLIO") {
                     state.scope = "COMPANY";
@@ -1396,11 +1550,13 @@
                 return;
             }
             if (action === "toggle-fullscreen") {
+                state.openPopover = null;
                 state.fullscreen = !state.fullscreen;
                 render();
                 return;
             }
             if (action === "pin-active" && activeDash) {
+                state.openPopover = null;
                 try {
                     await apiFetch(`/api/dashboards/${encodeURIComponent(activeDash.dashboard_id)}/pin`, {
                         method: "POST",
@@ -1415,6 +1571,7 @@
                 return;
             }
             if (action === "clone-active" && activeDash) {
+                state.openPopover = null;
                 try {
                     const qs = new URLSearchParams({ scope: activeDash.scope });
                     if (activeDash.scope === "COMPANY" && state.companyId) qs.set("company_id", state.companyId);
@@ -1432,34 +1589,37 @@
                 }
                 return;
             }
-            if (action === "delete-active" && activeDash && !activeDash.is_certified) {
+            if ((action === "delete-active" || action === "delete-by-id")) {
+                const targetId = action === "delete-by-id" ? btn.dataset.dashboardId : (activeDash && activeDash.dashboard_id);
+                const targetDash = getActiveList().find((x) => x.dashboard_id === targetId);
+                if (!targetDash || targetDash.is_certified) return;
+                state.openPopover = null;
                 try {
-                    const qs = new URLSearchParams({ scope: activeDash.scope });
-                    if (activeDash.scope === "COMPANY" && state.companyId) qs.set("company_id", state.companyId);
-                    await apiFetch(`/api/dashboards/${encodeURIComponent(activeDash.dashboard_id)}?${qs.toString()}`, { method: "DELETE" });
+                    const qs = new URLSearchParams({ scope: targetDash.scope });
+                    if (targetDash.scope === "COMPANY" && state.companyId) qs.set("company_id", state.companyId);
+                    await apiFetch(`/api/dashboards/${encodeURIComponent(targetDash.dashboard_id)}?${qs.toString()}`, { method: "DELETE" });
                     state.customizeMode = false;
                     state.studioOpen = false;
                     await loadDashboardsList(false);
-                    showBanner("success", `Deleted '${activeDash.name}'.`);
+                    showBanner("success", `Deleted '${targetDash.name}'.`);
                 } catch (err) {
                     showBanner("error", err.message);
                 }
                 return;
             }
             if (action === "toggle-customize" && activeDash) {
+                state.openPopover = null;
                 if (activeDash.is_certified && !state.customizeMode) {
-                    showBanner("info", "Certified presets are read-only. Click 'Clone' to create your editable copy.");
-                    state.studioOpen = true;
-                    state.studioTab = "WIDGETS";
-                    render();
+                    showBanner("info", "Certified presets are read-only. Use 'Clone & Customize' from the menu.");
                     return;
                 }
                 state.customizeMode = !state.customizeMode;
-                if (state.customizeMode) state.studioOpen = true;
+                if (state.customizeMode && !state.studioOpen) state.studioOpen = true;
                 render();
                 return;
             }
             if (action === "open-studio") {
+                state.openPopover = null;
                 state.studioOpen = true;
                 state.studioTab = btn.dataset.tab === "THEME" ? "THEME" : "WIDGETS";
                 if (activeDash) state.themeDraft = pickSafeTheme(activeDash.theme);
@@ -1479,6 +1639,7 @@
                 return;
             }
             if (action === "open-create-modal") {
+                state.openPopover = null;
                 const list = getActiveList();
                 state.createForm = {
                     name: "",
@@ -1683,7 +1844,13 @@
             const sel = e.target.closest("[data-dash-select]");
             if (sel) {
                 const field = sel.dataset.dashSelect;
-                if (field === "companyId") {
+                if (field === "scope") {
+                    state.scope = sel.value === "PORTFOLIO" ? "PORTFOLIO" : "COMPANY";
+                    state.customizeMode = false;
+                    state.studioOpen = false;
+                    state.openPopover = null;
+                    await refreshAll(false);
+                } else if (field === "companyId") {
                     state.companyId = sel.value;
                     state.runId = "";
                     state.auditVersion = 0;
@@ -1699,14 +1866,12 @@
                     render();
                 } else if (field === "auditVersion") {
                     state.auditVersion = parseInt(sel.value || "0", 10);
+                    state.openPopover = null;
                     await loadDashboardData();
                     render();
                 } else if (field === "entityScope") {
                     state.entityScope = sel.value || "ALL";
-                    await loadDashboardData();
-                    render();
-                } else if (field === "denomination") {
-                    state.denomination = sel.value || "units";
+                    state.openPopover = null;
                     await loadDashboardData();
                     render();
                 }
@@ -1743,7 +1908,6 @@
             if (inp) {
                 state[inp.dataset.dashInput] = inp.value;
                 render();
-                // Restore focus to input after render
                 const nextInp = container.querySelector(`[data-dash-input="${inp.dataset.dashInput}"]`);
                 if (nextInp) {
                     nextInp.focus();
@@ -1764,8 +1928,7 @@
                     state.themeDraft[thHex.dataset.dashThemeHex] = v.toUpperCase();
                     state.themeDraft.preset_id = "custom";
                     state.themeError = "";
-                    const dash = getActiveDashboard();
-                    applyScopedThemeTokens(dash);
+                    applyScopedThemeTokens(getActiveDashboard());
                 }
             }
         });
@@ -1811,14 +1974,13 @@
                 el.classList.remove("dash-dragging", "dash-drag-over");
             });
         });
-
-        document.addEventListener("keydown", (e) => {
-            if (e.key === "Escape" && state.fullscreen) {
-                state.fullscreen = false;
-                render();
-            }
-        });
     }
+
+    window.onDashboardDenominationChange = async function (val) {
+        state.denomination = val || "units";
+        await loadDashboardData();
+        render();
+    };
 
     window.renderDashboardWorkspace = async function () {
         state.companyId = resolveInitialCompanyId() || state.companyId;

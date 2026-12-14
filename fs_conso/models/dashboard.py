@@ -134,15 +134,15 @@ class DashboardThemeConfig(BaseModel):
 THEME_PRESETS: Dict[str, Dict[str, Any]] = {
     "kpmg_light": {
         "id": "kpmg_light",
-        "name": "KPMG Executive Light",
-        "description": "Institutional clarity with KPMG Royal Navy & Electric Blue accents.",
+        "name": "KPMG Executive White",
+        "description": "Seamless portal-matched KPMG Royal Navy & Electric Blue on crisp white.",
         "theme": DashboardThemeConfig(
             preset_id="kpmg_light",
             mode="light",
-            canvas_bg="#F8FAFC",
+            canvas_bg="#FFFFFF",
             card_bg="#FFFFFF",
             text_primary="#0F172A",
-            text_muted="#475569",
+            text_muted="#64748B",
             primary_accent="#00338D",
             secondary_accent="#0091DA",
             border_color="#E2E8F0",
