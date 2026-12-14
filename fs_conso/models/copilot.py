@@ -47,6 +47,19 @@ CopilotRecentEvent = Literal[
     "settings_saved",
     "manual_refresh",
     "drawer_closed",
+    "dwell_nudge",
+    "hitl_dismissed",
+]
+CopilotDeltaKind = Literal[
+    "denomination_changed",
+    "blocker_cleared",
+    "step_unlocked",
+    "je_posted",
+    "audit_version_changed",
+    "pipeline_settled",
+    "hitl_dismissed",
+    "dwell_nudge",
+    "subtab_oscillation",
 ]
 CopilotDetailLevel = Literal["concise", "guided"]
 CopilotStakeholderLens = Literal["unified"]
@@ -60,7 +73,7 @@ CopilotActionType = Literal[
 ]
 CopilotAIStatus = Literal["READY", "PENDING", "CACHED", "OFFLINE", "RUNNING", "DISABLED"]
 CopilotSeverity = Literal["nominal", "attention", "blocker"]
-CopilotProvenanceBadge = Literal["Deterministic State", "Gemini AI + Verified State", "Verified State"]
+CopilotProvenanceBadge = Literal["Verified Figures", "AI + Verified Figures", "Verified State"]
 
 
 class CopilotSettings(BaseModel):
@@ -85,6 +98,69 @@ class CopilotSettingsUpdate(BaseModel):
     auto_client_safe: Optional[bool] = None
 
 
+class CopilotStateDelta(BaseModel):
+    """Deterministic client-observed delta between consecutive UI snapshots."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: CopilotDeltaKind
+    summary: str = Field(min_length=1, max_length=140)
+
+    @field_validator("summary", mode="before")
+    @classmethod
+    def _clean_summary(cls, v):
+        cleaned = strip_control_chars(v, max_len=140)
+        if not cleaned:
+            raise ValueError("Delta summary cannot be empty.")
+        if cleaned[0] in _FORMULA_DANGEROUS_PREFIXES:
+            raise ValueError("Delta summary cannot start with a formula prefix.")
+        return cleaned
+
+
+class CopilotSessionMove(BaseModel):
+    """Bounded semantic transition in the user's recent session arc."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    from_location: str = Field(min_length=1, max_length=64)
+    to_location: str = Field(min_length=1, max_length=64)
+    seconds_ago: int = Field(ge=0, le=86400)
+    summary: str = Field(min_length=1, max_length=100)
+
+    @field_validator("from_location", "to_location", "summary", mode="before")
+    @classmethod
+    def _clean_move_fields(cls, v):
+        cleaned = strip_control_chars(v, max_len=100)
+        if not cleaned:
+            raise ValueError("Session move field cannot be empty.")
+        if cleaned[0] in _FORMULA_DANGEROUS_PREFIXES:
+            raise ValueError("Session move field cannot start with a formula prefix.")
+        return cleaned
+
+
+class CopilotConversationTurn(BaseModel):
+    """Single validated turn inside the active Q&A conversation thread."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["user", "assistant"]
+    text: str = Field(min_length=1, max_length=700)
+
+    @field_validator("text", mode="before")
+    @classmethod
+    def _clean_turn_text(cls, v):
+        raw = _CONTROL_CHAR_RE.sub("", str(v or "")).strip()
+        if not raw:
+            raise ValueError("Conversation turn cannot be blank.")
+        if len(raw) > 700:
+            raw = raw[:700].rstrip()
+        return raw
+
+    def model_post_init(self, __context) -> None:
+        if self.role == "user" and self.text and self.text[0] in _FORMULA_DANGEROUS_PREFIXES:
+            raise ValueError("User turn cannot start with a formula prefix (=, +, @).")
+
+
 class CopilotContextRequest(BaseModel):
     """Read-only context snapshot observed from the active UI screen."""
 
@@ -104,6 +180,8 @@ class CopilotContextRequest(BaseModel):
     denomination: str = Field(default="units", max_length=32, pattern=r"^[A-Za-z0-9_.\- ]+$")
     recent_event: Optional[CopilotRecentEvent] = None
     stakeholder_lens: CopilotStakeholderLens = "unified"
+    state_delta: Optional[CopilotStateDelta] = None
+    session_arc: List[CopilotSessionMove] = Field(default_factory=list, max_length=5)
 
     @field_validator("subtab", "run_id", "company_id", "active_entity", "entity_scope", "denomination", mode="before")
     @classmethod
@@ -115,7 +193,7 @@ class CopilotContextRequest(BaseModel):
 
 
 class CopilotQuickAction(BaseModel):
-    """Strict allowlisted navigation/inspection action rendered in the strip or flyout."""
+    """Strict allowlisted navigation/inspection action rendered in the whisper or sheet."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -134,6 +212,7 @@ class CopilotResponse(BaseModel):
     severity: CopilotSeverity
     context_signature: str
     location_label: str
+    strip_text: str = ""
     ticker_text: str
     headline: str
     bullets: List[str] = Field(default_factory=list)
@@ -150,12 +229,13 @@ class CopilotResponse(BaseModel):
 
 
 class CopilotAskRequest(BaseModel):
-    """Scoped contextual Q&A request grounded strictly in current screen + run state."""
+    """Scoped multi-turn contextual Q&A request grounded strictly in current screen + run state."""
 
     model_config = ConfigDict(extra="forbid")
 
     question: str = Field(min_length=1, max_length=500)
     context: CopilotContextRequest
+    history: List[CopilotConversationTurn] = Field(default_factory=list, max_length=6)
 
     @field_validator("question", mode="before")
     @classmethod
@@ -173,7 +253,7 @@ class CopilotAskRequest(BaseModel):
 
 
 class CopilotAskResponse(BaseModel):
-    """Grounded Q&A answer returned to the Flyout Panel."""
+    """Grounded Q&A answer returned to the Liquid Glass Companion Sheet."""
 
     model_config = ConfigDict(extra="forbid")
 

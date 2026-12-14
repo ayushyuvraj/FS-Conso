@@ -1,12 +1,15 @@
 /**
- * Ambient AI Pulse Strip & Proactive Cross-Screen Copilot (Purely Additive Overlay)
- * Zero mutations to existing app.js / dashboards.js / multi_period.js / engines.
+ * Option 4: Living Chromatic Header Seam, Auto-Tucking Whisper Pill & Liquid Glass Companion
+ * Purely additive zero-interference overlay layer (0 lines modified in existing JS/CSS/engines).
  */
 (function () {
     "use strict";
 
     const LS_KEY = "fs_conso_copilot_settings_v1";
-    const MAX_RECENT_MOVES = 5;
+    const MAX_ARC_ITEMS = 5;
+    const MAX_HISTORY_TURNS = 6;
+    const WHISPER_AUTO_TUCK_MS = 5500;
+    const BLOCKER_DWELL_MS = 25000;
 
     let copilotSettings = {
         enabled: true,
@@ -34,11 +37,24 @@
     let flyoutOpen = false;
     let activeContextSignature = "";
     let lastResponse = null;
-    let lastAskResponse = null;
+    let conversationHistory = [];
     let askLoading = false;
-    let recentMoves = [];
+    let activeScopeKey = "";
+
+    let sessionArc = [];
+    let lastLocationLabel = "";
+    let prevSnapshot = null;
+    let pendingDelta = null;
+    let tabSwitchTimestamps = [];
+    let hitlOpenPendingCount = null;
 
     let observeTimer = null;
+    let whisperTimer = null;
+    let surgeTimer = null;
+    let dwellTimer = null;
+    let whisperHovered = false;
+    let trailOpen = false;
+
     let observeSeq = 0;
     let narrateSeq = 0;
     let askSeq = 0;
@@ -76,24 +92,21 @@
             document.body.classList.add("copilot-bar-active");
         } else {
             document.body.classList.remove("copilot-bar-active");
-            closeFlyout();
+            closeFlyout({ instant: true });
+            tuckWhisperImmediate();
+            clearDwellTimer();
         }
     }
 
-    function pushMove(label) {
-        if (!label) return;
-        const now = new Date();
-        const hh = String(now.getHours()).padStart(2, "0");
-        const mm = String(now.getMinutes()).padStart(2, "0");
-        const ss = String(now.getSeconds()).padStart(2, "0");
-        const entry = `${hh}:${mm}:${ss} · ${String(label).slice(0, 72)}`;
-        if (recentMoves.length > 0 && recentMoves[0].endsWith(`· ${String(label).slice(0, 72)}`)) {
-            return;
-        }
-        recentMoves.unshift(entry);
-        if (recentMoves.length > MAX_RECENT_MOVES) {
-            recentMoves = recentMoves.slice(0, MAX_RECENT_MOVES);
-        }
+    function updateWorkspaceAnchor() {
+        const main = document.getElementById("main-layout-container");
+        if (!main) return;
+        const rect = main.getBoundingClientRect();
+        if (!rect || rect.width <= 0) return;
+        const centerX = Math.round(rect.left + rect.width / 2);
+        const maxW = Math.min(560, Math.max(260, Math.floor(rect.width - 24)));
+        document.documentElement.style.setProperty("--copilot-center-x", `${centerX}px`);
+        document.documentElement.style.setProperty("--copilot-max-w", `${maxW}px`);
     }
 
     function _getDashContainer() {
@@ -111,6 +124,93 @@
         if (btn) {
             dashClientSafeSignal = btn.classList.contains("bg-emerald-50");
         }
+    }
+
+    function _describeCurrentLocation(ctx) {
+        if (ctx.screen === "PIPELINE") {
+            if (ctx.launcher_active) return "Launcher";
+            return ctx.subtab ? `Step ${ctx.step} (${ctx.subtab})` : `Step ${ctx.step}`;
+        }
+        if (ctx.screen === "COMPANIES") return "Company Profile";
+        if (ctx.screen === "AUDIT") return "Audit Ledger";
+        if (ctx.screen === "MULTI_PERIOD") return "Multi-Period";
+        return "Dashboards";
+    }
+
+    function recordTransition(ctx, label) {
+        const loc = _describeCurrentLocation(ctx);
+        const now = Date.now();
+        if (lastLocationLabel && lastLocationLabel !== loc) {
+            sessionArc.unshift({
+                from_location: lastLocationLabel,
+                to_location: loc,
+                ts: now,
+                summary: String(label || `Moved from ${lastLocationLabel} to ${loc}`).slice(0, 96),
+            });
+            if (sessionArc.length > MAX_ARC_ITEMS) {
+                sessionArc = sessionArc.slice(0, MAX_ARC_ITEMS);
+            }
+        }
+        lastLocationLabel = loc;
+    }
+
+    function computeStateDelta(ctx, statusObj) {
+        const snap = {
+            screen: ctx.screen,
+            step: ctx.step,
+            subtab: ctx.subtab,
+            denomination: ctx.denomination,
+            company_id: ctx.company_id,
+            run_id: ctx.run_id,
+            audit_version: ctx.audit_version,
+            completed_steps: Array.isArray(statusObj.completed_steps) ? [...statusObj.completed_steps] : [],
+            hitl_count: Array.isArray(statusObj.hitl_pending_reviews) ? statusObj.hitl_pending_reviews.length : 0,
+            is_blocked: Boolean(statusObj.is_blocked),
+        };
+
+        let delta = pendingDelta;
+        pendingDelta = null;
+
+        if (!delta && prevSnapshot && prevSnapshot.company_id === snap.company_id) {
+            if (prevSnapshot.denomination && snap.denomination && prevSnapshot.denomination !== snap.denomination) {
+                const pretty = snap.denomination === "crore" ? "Crores"
+                    : snap.denomination === "lakh" ? "Lakhs"
+                    : snap.denomination === "million" ? "Millions"
+                    : snap.denomination === "thousand" ? "Thousands"
+                    : "Units";
+                delta = {
+                    kind: "denomination_changed",
+                    summary: `Switched display scale to ${pretty}.`,
+                };
+            } else if (prevSnapshot.run_id === snap.run_id && prevSnapshot.hitl_count > 0 && snap.hitl_count === 0) {
+                delta = {
+                    kind: "blocker_cleared",
+                    summary: "That cleared the remaining mapping review items.",
+                };
+            } else if (
+                prevSnapshot.run_id === snap.run_id
+                && snap.completed_steps.length > prevSnapshot.completed_steps.length
+            ) {
+                const newlyDone = snap.completed_steps.filter((s) => !prevSnapshot.completed_steps.includes(s));
+                if (newlyDone.length) {
+                    const maxDone = Math.max(...newlyDone);
+                    delta = {
+                        kind: "step_unlocked",
+                        summary: `Step ${maxDone} completed and ready for the next stage.`,
+                    };
+                }
+            } else if (prevSnapshot.run_id === snap.run_id && prevSnapshot.audit_version !== snap.audit_version && snap.audit_version !== null) {
+                delta = {
+                    kind: "audit_version_changed",
+                    summary: snap.audit_version === 0
+                        ? "Switched view to Pre-Audit (v0)."
+                        : `Switched view to Post-Audit v${snap.audit_version}.0.`,
+                };
+            }
+        }
+
+        prevSnapshot = snap;
+        return delta;
     }
 
     function buildContextSnapshot(recentEvent) {
@@ -186,7 +286,7 @@
             (copilotSettings.auto_client_safe && dashClientSafeSignal)
         );
 
-        return {
+        const baseCtx = {
             screen: ["DASHBOARDS", "COMPANIES", "PIPELINE", "AUDIT", "MULTI_PERIOD"].includes(screen) ? screen : "DASHBOARDS",
             step: step >= 1 && step <= 50 ? step : 1,
             subtab: subtab || null,
@@ -202,42 +302,99 @@
             recent_event: recentEvent || null,
             stakeholder_lens: "unified",
         };
+
+        // Reset conversational Q&A thread automatically if company, run, or Client-Safe boundary changes
+        const nextScopeKey = `${baseCtx.company_id || ""}|${baseCtx.run_id || ""}|${effectiveClientSafeSignal}`;
+        if (activeScopeKey && nextScopeKey !== activeScopeKey) {
+            conversationHistory = [];
+            renderConversationThread();
+        }
+        activeScopeKey = nextScopeKey;
+
+        recordTransition(baseCtx);
+        const stateDelta = computeStateDelta(baseCtx, statusObj);
+        const now = Date.now();
+
+        return {
+            ...baseCtx,
+            state_delta: stateDelta,
+            session_arc: sessionArc.map((m) => ({
+                from_location: m.from_location,
+                to_location: m.to_location,
+                seconds_ago: Math.min(86400, Math.max(0, Math.round((now - m.ts) / 1000))),
+                summary: m.summary,
+            })),
+        };
     }
 
     // ------------------------------------------------------------------
-    // DOM Construction & Rendering (XSS-Safe, Zero Inline onclick)
+    // DOM Construction: Chromatic Seam + Handle + Whisper + Liquid Glass Sheet
     // ------------------------------------------------------------------
 
-    function ensureStripHost() {
+    function ensureSeamHost() {
         const host = document.getElementById("copilot-host");
         if (!host) return null;
-        if (!document.getElementById("copilot-pulse-strip")) {
+        updateWorkspaceAnchor();
+
+        if (!document.getElementById("copilot-chromatic-seam")) {
             host.innerHTML = `
-                <div id="copilot-pulse-strip" role="region" aria-label="Ambient AI Copilot Status Strip">
-                    <div class="copilot-strip-left">
-                        <span id="copilot-pulse-dot" class="copilot-pulse-dot"></span>
-                        <span class="copilot-brand-tag">AI Pulse</span>
-                        <span id="copilot-location-pill" class="copilot-location-pill">Initializing...</span>
-                        <span id="copilot-client-safe-pill" class="copilot-client-safe-tag hidden">Client-Safe</span>
-                        <span id="copilot-ticker-text" class="copilot-ticker-text" title="Click to inspect full executive brief & ask questions">Analyzing live workspace state...</span>
+                <div id="copilot-chromatic-seam" aria-hidden="true">
+                    <div class="copilot-seam-track">
+                        <div class="copilot-seam-gradient"></div>
                     </div>
-                    <div class="copilot-strip-right">
-                        <div id="copilot-strip-action-wrap" class="flex items-center"></div>
-                        <button type="button" id="copilot-flyout-toggle-btn" class="copilot-toggle-btn" aria-expanded="false">
-                            <span>Brief &amp; Ask</span>
-                            <span class="copilot-kbd-hint">⌘J</span>
-                            <span id="copilot-chevron-glyph">▾</span>
-                        </button>
-                    </div>
+                    <div class="copilot-seam-aura"></div>
+                </div>
+                <button type="button" id="copilot-seam-handle" aria-label="Expand AI Companion" aria-expanded="false">
+                    <span id="copilot-handle-orb" class="copilot-living-orb"></span>
+                    <span id="copilot-handle-label">Companion</span>
+                    <span class="copilot-kbd-chip">⌘J</span>
+                </button>
+                <div id="copilot-whisper-pill" data-state="tucked" role="status" aria-live="polite">
+                    <button type="button" id="copilot-whisper-trigger" class="copilot-whisper-trigger" aria-label="Expand companion insights">
+                        <span id="copilot-whisper-orb" class="copilot-living-orb"></span>
+                        <span id="copilot-whisper-text" class="copilot-whisper-text">Watching your consolidation workspace</span>
+                    </button>
+                    <div id="copilot-whisper-action-slot" class="flex items-center"></div>
+                    <button type="button" id="copilot-whisper-expand-btn" class="copilot-whisper-expand" aria-expanded="false">
+                        <span>Ask</span>
+                        <span class="copilot-kbd-chip">⌘J</span>
+                    </button>
                 </div>
             `;
-            const ticker = document.getElementById("copilot-ticker-text");
-            const toggleBtn = document.getElementById("copilot-flyout-toggle-btn");
-            if (ticker) ticker.addEventListener("click", () => toggleFlyout());
-            if (toggleBtn) toggleBtn.addEventListener("click", () => toggleFlyout());
-            const actionWrap = document.getElementById("copilot-strip-action-wrap");
-            if (actionWrap) {
-                actionWrap.addEventListener("click", (e) => {
+
+            const handle = document.getElementById("copilot-seam-handle");
+            const whisperPill = document.getElementById("copilot-whisper-pill");
+            const whisperTrig = document.getElementById("copilot-whisper-trigger");
+            const expandBtn = document.getElementById("copilot-whisper-expand-btn");
+            const actionSlot = document.getElementById("copilot-whisper-action-slot");
+
+            if (handle) {
+                handle.addEventListener("click", () => openFlyout({ triggerEl: handle }));
+                handle.addEventListener("mouseenter", () => {
+                    if (!flyoutOpen && lastResponse) showWhisper();
+                });
+            }
+            if (whisperTrig) {
+                whisperTrig.addEventListener("click", () => openFlyout({ triggerEl: whisperPill }));
+            }
+            if (expandBtn) {
+                expandBtn.addEventListener("click", () => openFlyout({ triggerEl: expandBtn }));
+            }
+            if (whisperPill) {
+                whisperPill.addEventListener("mouseenter", () => {
+                    whisperHovered = true;
+                    if (whisperTimer) {
+                        clearTimeout(whisperTimer);
+                        whisperTimer = null;
+                    }
+                });
+                whisperPill.addEventListener("mouseleave", () => {
+                    whisperHovered = false;
+                    scheduleWhisperTuck();
+                });
+            }
+            if (actionSlot) {
+                actionSlot.addEventListener("click", (e) => {
                     const btn = e.target.closest("[data-copilot-action-type]");
                     if (!btn) return;
                     executeQuickAction(
@@ -255,68 +412,95 @@
         if (panel) return panel;
         panel = document.createElement("div");
         panel.id = "copilot-flyout-panel";
-        panel.className = "copilot-flyout-hidden";
+        panel.setAttribute("data-state", "closed");
         panel.setAttribute("role", "dialog");
-        panel.setAttribute("aria-label", "Ambient AI Executive Brief & Contextual Q&A");
+        panel.setAttribute("aria-label", "Ambient Consolidation Companion");
         panel.innerHTML = `
-            <div class="copilot-flyout-header">
-                <div class="min-w-0">
-                    <div class="flex items-center gap-2">
-                        <span class="text-xs font-bold tracking-tight text-white">Ambient Consolidation Copilot</span>
-                        <span id="copilot-flyout-status-badge" class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/15 text-blue-100">Ready</span>
-                    </div>
-                    <div id="copilot-flyout-location" class="text-[11px] text-blue-100/85 font-mono truncate mt-0.5">—</div>
+            <div class="copilot-sheet-top-glow"></div>
+            <div class="copilot-sheet-header">
+                <div class="copilot-sheet-location">
+                    <span id="copilot-sheet-orb" class="copilot-living-orb orb-lg"></span>
+                    <span id="copilot-sheet-location-text" class="truncate">Workspace</span>
                 </div>
-                <div class="flex items-center gap-1.5 flex-shrink-0">
-                    <button type="button" id="copilot-flyout-refresh-btn" class="px-2 py-1 rounded text-[11px] bg-white/10 hover:bg-white/20 text-white transition cursor-pointer" title="Refresh context">↻ Refresh</button>
-                    <button type="button" id="copilot-flyout-close-btn" class="w-7 h-7 rounded hover:bg-white/15 text-white/85 hover:text-white flex items-center justify-center text-base font-bold cursor-pointer" aria-label="Close Copilot Brief">&times;</button>
-                </div>
-            </div>
-            <div class="copilot-flyout-body">
-                <div id="copilot-cross-screen-banner" class="hidden rounded-lg px-3 py-2 bg-amber-50 border border-amber-200 text-amber-900 text-[11.5px] font-medium"></div>
-                <div class="copilot-section-card">
-                    <div class="copilot-section-title">
-                        <span>Verified Ledger Facts &amp; Situation</span>
-                        <span id="copilot-provenance-badge" class="font-mono text-[10px] text-[#00338D] bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded">Deterministic State</span>
-                    </div>
-                    <div id="copilot-flyout-headline" class="font-semibold text-xs text-[#001D48] leading-snug mb-2">Analyzing context...</div>
-                    <ul id="copilot-flyout-bullets" class="copilot-bullet-list"></ul>
-                </div>
-                <div id="copilot-flyout-actions-wrap" class="hidden flex flex-wrap gap-1.5"></div>
-                <div class="copilot-section-card">
-                    <div class="copilot-section-title"><span>Recent Observed Moves</span></div>
-                    <div id="copilot-recent-moves" class="copilot-moves-list"></div>
-                </div>
-                <div class="copilot-section-card">
-                    <div class="copilot-section-title">
-                        <span>Ask Copilot (Scoped to Current Run &amp; Screen)</span>
-                        <span id="copilot-model-badge" class="font-mono text-[9.5px] text-slate-400"></span>
-                    </div>
-                    <div id="copilot-suggested-prompts" class="flex flex-wrap gap-1.5 mb-2"></div>
-                    <form id="copilot-ask-form" class="flex items-center gap-2">
-                        <input id="copilot-ask-input" type="text" maxlength="500" placeholder="Ask about this stage, blockers, or figures..." class="flex-1 h-8 px-2.5 rounded-md border border-slate-300 bg-white text-xs text-slate-800 focus:outline-none focus:border-[#0091DA] focus:ring-1 focus:ring-[#0091DA]" />
-                        <button id="copilot-ask-submit" type="submit" class="h-8 px-3 rounded-md bg-[#00338D] hover:bg-[#001D48] text-white text-xs font-semibold transition cursor-pointer">Ask</button>
-                    </form>
-                    <div id="copilot-ask-answer-box" class="hidden mt-2.5 p-2.5 rounded-md bg-white border border-slate-200 text-[11.5px] text-slate-800 space-y-1.5"></div>
+                <div class="flex items-center gap-1 flex-shrink-0">
+                    <span id="copilot-sheet-status" class="copilot-sheet-status-text mr-1">Watching</span>
+                    <button type="button" id="copilot-flyout-refresh-btn" class="copilot-icon-btn" title="Refresh context" aria-label="Refresh companion context">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M21 12a9 9 0 11-2.64-6.36" /><polyline points="21 3 21 9 15 9" />
+                        </svg>
+                    </button>
+                    <button type="button" id="copilot-flyout-close-btn" class="copilot-icon-btn" title="Shrink to seam" aria-label="Collapse companion sheet">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                            <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
+                        </svg>
+                    </button>
                 </div>
             </div>
-            <div class="copilot-flyout-footer">
-                <span>Read-Only Advisory · Does not alter statutory audit trail</span>
-                <button type="button" id="copilot-open-settings-link" class="text-[#00338D] hover:underline font-semibold cursor-pointer">Settings</button>
+
+            <div class="copilot-sheet-body">
+                <div id="copilot-cross-screen-banner" class="copilot-cross-banner hidden"></div>
+                <div id="copilot-flyout-headline" class="copilot-sheet-headline">Observing your live consolidation workspace.</div>
+                <ul id="copilot-flyout-bullets" class="copilot-observations"></ul>
+                <div id="copilot-flyout-actions-wrap" class="copilot-inline-actions hidden"></div>
+                <div>
+                    <button type="button" id="copilot-trail-toggle-btn" class="copilot-trail-toggle" aria-expanded="false">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                            <polyline points="6 9 12 15 18 9" />
+                        </svg>
+                        <span id="copilot-trail-label">Session trail</span>
+                    </button>
+                    <div id="copilot-trail-drawer" class="copilot-trail-drawer">
+                        <div id="copilot-recent-moves" class="copilot-trail-items pt-1.5"></div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="copilot-ask-zone">
+                <div id="copilot-thread" class="copilot-thread hidden"></div>
+                <div id="copilot-suggested-prompts" class="copilot-prompt-chips"></div>
+                <form id="copilot-ask-form" class="copilot-ask-form">
+                    <input id="copilot-ask-input" type="text" maxlength="500" class="copilot-ask-input" placeholder="Ask about what's on screen..." aria-label="Ask your consolidation companion" />
+                    <button id="copilot-ask-submit" type="submit" class="copilot-ask-submit" aria-label="Send question">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <line x1="22" y1="2" x2="11" y2="13" /><polygon points="22 2 15 22 11 13 2 9 22 2" />
+                        </svg>
+                    </button>
+                </form>
+            </div>
+
+            <div class="copilot-sheet-footer">
+                <span id="copilot-provenance-note">Verified figures · Advisory only</span>
+                <div class="flex items-center gap-3">
+                    <button type="button" id="copilot-open-settings-link" class="hover:text-[#001D48] font-medium cursor-pointer">Settings</button>
+                    <button type="button" id="copilot-collapse-sheet-btn" class="copilot-collapse-pill" title="Shrink back into top seam">
+                        <span>Shrink</span>
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <polyline points="18 15 12 9 6 15" />
+                        </svg>
+                    </button>
+                </div>
             </div>
         `;
         document.body.appendChild(panel);
 
         document.getElementById("copilot-flyout-close-btn")?.addEventListener("click", () => closeFlyout());
+        document.getElementById("copilot-collapse-sheet-btn")?.addEventListener("click", () => closeFlyout());
         document.getElementById("copilot-flyout-refresh-btn")?.addEventListener("click", () => {
             lastObserveHash = "";
             observeAndNarrate("manual_refresh", true);
         });
         document.getElementById("copilot-open-settings-link")?.addEventListener("click", () => {
-            closeFlyout();
+            closeFlyout({ instant: true });
             if (typeof window.toggleSettingsDrawer === "function") {
                 window.toggleSettingsDrawer(true);
             }
+        });
+        document.getElementById("copilot-trail-toggle-btn")?.addEventListener("click", () => {
+            trailOpen = !trailOpen;
+            const drw = document.getElementById("copilot-trail-drawer");
+            const btn = document.getElementById("copilot-trail-toggle-btn");
+            if (drw) drw.classList.toggle("is-open", trailOpen);
+            if (btn) btn.setAttribute("aria-expanded", trailOpen ? "true" : "false");
         });
         document.getElementById("copilot-flyout-actions-wrap")?.addEventListener("click", (e) => {
             const btn = e.target.closest("[data-copilot-action-type]");
@@ -342,126 +526,276 @@
             if (!input) return;
             const q = input.value.trim();
             if (!q) return;
+            input.value = "";
             submitAskQuestion(q);
         });
         return panel;
     }
 
-    function positionFlyout() {
-        const panel = document.getElementById("copilot-flyout-panel");
-        const strip = document.getElementById("copilot-pulse-strip");
-        if (!panel || !strip || !flyoutOpen) return;
-        const rect = strip.getBoundingClientRect();
-        const width = Math.min(540, Math.max(280, rect.width - 16), window.innerWidth - 24);
-        const top = Math.max(64, rect.bottom + 4);
-        let left = rect.right - width;
-        const minLeft = Math.max(12, rect.left + 8);
-        if (left < minLeft) left = minLeft;
-        if (left + width > window.innerWidth - 12) left = Math.max(12, window.innerWidth - width - 12);
-        const maxH = Math.max(220, window.innerHeight - top - 16);
-
-        panel.style.top = `${Math.round(top)}px`;
-        panel.style.left = `${Math.round(left)}px`;
-        panel.style.width = `${Math.round(width)}px`;
-        panel.style.maxHeight = `${Math.round(maxH)}px`;
+    function triggerSeamSurge(durationMs = 2400) {
+        const seam = document.getElementById("copilot-chromatic-seam");
+        if (!seam) return;
+        seam.classList.add("is-surging");
+        if (surgeTimer) clearTimeout(surgeTimer);
+        surgeTimer = setTimeout(() => {
+            seam.classList.remove("is-surging");
+            surgeTimer = null;
+        }, durationMs);
     }
 
-    function openFlyout() {
+    function scheduleWhisperTuck() {
+        if (whisperTimer) clearTimeout(whisperTimer);
+        if (whisperHovered || flyoutOpen) return;
+        whisperTimer = setTimeout(() => {
+            whisperTimer = null;
+            if (!whisperHovered && !flyoutOpen) {
+                tuckWhisperImmediate();
+            }
+        }, WHISPER_AUTO_TUCK_MS);
+    }
+
+    function showWhisper() {
+        if (!copilotSettings.enabled || flyoutOpen) return;
+        const pill = document.getElementById("copilot-whisper-pill");
+        const handle = document.getElementById("copilot-seam-handle");
+        if (pill) pill.setAttribute("data-state", "visible");
+        if (handle) handle.classList.add("is-hidden");
+        scheduleWhisperTuck();
+    }
+
+    function tuckWhisperImmediate() {
+        if (whisperTimer) {
+            clearTimeout(whisperTimer);
+            whisperTimer = null;
+        }
+        const pill = document.getElementById("copilot-whisper-pill");
+        const handle = document.getElementById("copilot-seam-handle");
+        if (pill) pill.setAttribute("data-state", "tucked");
+        if (handle && !flyoutOpen) handle.classList.remove("is-hidden");
+    }
+
+    function _applyOriginFromTrigger(panel, triggerEl) {
+        if (!panel) return;
+        if (!triggerEl || typeof triggerEl.getBoundingClientRect !== "function") {
+            panel.style.setProperty("--copilot-origin", "top center");
+            return;
+        }
+        const tRect = triggerEl.getBoundingClientRect();
+        const pRect = panel.getBoundingClientRect();
+        const relX = pRect.width > 0 ? Math.max(24, Math.min(pRect.width - 24, (tRect.left + tRect.width / 2) - pRect.left)) : "50%";
+        panel.style.setProperty("--copilot-origin", typeof relX === "number" ? `${Math.round(relX)}px top` : "top center");
+    }
+
+    function openFlyout(opts = {}) {
         if (!copilotSettings.enabled) return;
         const panel = ensureFlyoutPanel();
         if (!panel) return;
+        updateWorkspaceAnchor();
+        tuckWhisperImmediate();
         flyoutOpen = true;
-        panel.classList.remove("copilot-flyout-hidden");
-        positionFlyout();
-        const toggleBtn = document.getElementById("copilot-flyout-toggle-btn");
-        const chev = document.getElementById("copilot-chevron-glyph");
-        if (toggleBtn) toggleBtn.setAttribute("aria-expanded", "true");
-        if (chev) chev.textContent = "▴";
-        renderRecentMoves();
+        clearDwellTimer();
+
+        if (opts.instant) {
+            panel.setAttribute("data-instant", "true");
+        } else {
+            panel.removeAttribute("data-instant");
+        }
+        panel.setAttribute("data-state", "open");
+        _applyOriginFromTrigger(panel, opts.triggerEl);
+        if (opts.instant) {
+            requestAnimationFrame(() => panel.removeAttribute("data-instant"));
+        }
+
+        const handle = document.getElementById("copilot-seam-handle");
+        if (handle) {
+            handle.classList.add("is-hidden");
+            handle.setAttribute("aria-expanded", "true");
+        }
+        renderSessionTrail();
+        renderConversationThread();
     }
 
-    function closeFlyout() {
+    function closeFlyout(opts = {}) {
         flyoutOpen = false;
         const panel = document.getElementById("copilot-flyout-panel");
-        if (panel) panel.classList.add("copilot-flyout-hidden");
-        const toggleBtn = document.getElementById("copilot-flyout-toggle-btn");
-        const chev = document.getElementById("copilot-chevron-glyph");
-        if (toggleBtn) toggleBtn.setAttribute("aria-expanded", "false");
-        if (chev) chev.textContent = "▾";
+        if (panel) {
+            if (opts.instant) panel.setAttribute("data-instant", "true");
+            else panel.removeAttribute("data-instant");
+            panel.setAttribute("data-state", "closed");
+            if (opts.instant) {
+                requestAnimationFrame(() => panel.removeAttribute("data-instant"));
+            }
+        }
+        const handle = document.getElementById("copilot-seam-handle");
+        if (handle) {
+            handle.classList.remove("is-hidden");
+            handle.setAttribute("aria-expanded", "false");
+        }
+        scheduleBlockerDwell();
     }
 
-    function toggleFlyout() {
-        if (flyoutOpen) closeFlyout();
-        else openFlyout();
+    function toggleFlyout(opts = {}) {
+        if (flyoutOpen) closeFlyout(opts);
+        else openFlyout(opts);
     }
 
-    function renderRecentMoves() {
-        const el = document.getElementById("copilot-recent-moves");
-        if (!el) return;
-        if (!recentMoves.length) {
-            el.innerHTML = `<div class="text-slate-400">Observing navigation &amp; run transitions...</div>`;
+    function clearDwellTimer() {
+        if (dwellTimer) {
+            clearTimeout(dwellTimer);
+            dwellTimer = null;
+        }
+    }
+
+    function scheduleBlockerDwell() {
+        clearDwellTimer();
+        if (!copilotSettings.enabled || flyoutOpen || !lastResponse || lastResponse.severity !== "blocker") return;
+        dwellTimer = setTimeout(() => {
+            dwellTimer = null;
+            if (!copilotSettings.enabled || flyoutOpen || !lastResponse || lastResponse.severity !== "blocker") return;
+            const wText = document.getElementById("copilot-whisper-text");
+            if (wText) {
+                triggerCrossfade(wText, () => {
+                    wText.textContent = "Still checking this blocker? Click to walk through it together.";
+                });
+            }
+            triggerSeamSurge(2000);
+            showWhisper();
+        }, BLOCKER_DWELL_MS);
+    }
+
+    function triggerCrossfade(el, mutateFn) {
+        if (!el) {
+            mutateFn();
             return;
         }
-        el.innerHTML = recentMoves.map((m) => `<div>${escHtml(m)}</div>`).join("");
+        el.classList.add("is-crossfading");
+        mutateFn();
+        requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+                el.classList.remove("is-crossfading");
+            });
+        });
     }
 
-    function renderCopilotResponse(data) {
+    function renderSessionTrail() {
+        const el = document.getElementById("copilot-recent-moves");
+        const lbl = document.getElementById("copilot-trail-label");
+        if (lbl) lbl.textContent = sessionArc.length ? `Session trail (${sessionArc.length})` : "Session trail";
+        if (!el) return;
+        if (!sessionArc.length) {
+            el.innerHTML = `<div>No screen transitions recorded yet in this session.</div>`;
+            return;
+        }
+        const now = Date.now();
+        el.innerHTML = sessionArc.map((m) => {
+            const sec = Math.max(0, Math.round((now - m.ts) / 1000));
+            const ago = sec < 60 ? `${sec}s ago` : `${Math.round(sec / 60)}m ago`;
+            return `<div>${escHtml(m.from_location)} to ${escHtml(m.to_location)} (${escHtml(ago)})</div>`;
+        }).join("");
+    }
+
+    function _renderPhrasesHtml(text) {
+        const words = String(text || "").split(" ");
+        const chunks = [];
+        for (let i = 0; i < words.length; i += 3) {
+            chunks.push(words.slice(i, i + 3).join(" "));
+        }
+        return chunks.map((chunk, idx) =>
+            `<span class="copilot-phrase" style="animation-delay:${Math.min(idx * 24, 360)}ms">${escHtml(chunk)}${idx < chunks.length - 1 ? " " : ""}</span>`
+        ).join("");
+    }
+
+    function renderConversationThread() {
+        const box = document.getElementById("copilot-thread");
+        if (!box) return;
+        if (!conversationHistory.length && !askLoading) {
+            box.classList.add("hidden");
+            box.innerHTML = "";
+            return;
+        }
+        box.classList.remove("hidden");
+        box.innerHTML = conversationHistory.map((turn, idx) => {
+            if (turn.role === "user") {
+                return `<div class="copilot-turn-user">${escHtml(turn.text)}</div>`;
+            }
+            const isLast = idx === conversationHistory.length - 1;
+            const bodyHtml = (isLast && turn.animate) ? _renderPhrasesHtml(turn.text) : escHtml(turn.text);
+            turn.animate = false;
+            const facts = Array.isArray(turn.cited_facts) && turn.cited_facts.length
+                ? `<details class="copilot-cited-details"><summary>Sources on screen (${turn.cited_facts.length})</summary><ul class="list-disc pl-4 mt-1 space-y-0.5">${turn.cited_facts.map((f) => `<li>${escHtml(f)}</li>`).join("")}</ul></details>`
+                : "";
+            return `<div class="copilot-turn-assistant">${bodyHtml}${facts}</div>`;
+        }).join("");
+        box.scrollTop = box.scrollHeight;
+    }
+
+    function renderCopilotResponse(data, opts = {}) {
         if (!data || !data.enabled) {
             applyEnabledBodyClass();
             return;
         }
         lastResponse = data;
         activeContextSignature = data.context_signature || "";
-        ensureStripHost();
+        ensureSeamHost();
         ensureFlyoutPanel();
         applyEnabledBodyClass();
+        updateWorkspaceAnchor();
 
-        const dot = document.getElementById("copilot-pulse-dot");
-        if (dot) {
-            dot.classList.remove("severity-attention", "severity-blocker", "is-running");
-            if (data.severity === "attention") dot.classList.add("severity-attention");
-            if (data.severity === "blocker") dot.classList.add("severity-blocker");
-            if (data.is_running || data.ai_status === "PENDING") dot.classList.add("is-running");
+        const seam = document.getElementById("copilot-chromatic-seam");
+        const handleOrb = document.getElementById("copilot-handle-orb");
+        const whisperOrb = document.getElementById("copilot-whisper-orb");
+        const sheetOrb = document.getElementById("copilot-sheet-orb");
+        const panel = document.getElementById("copilot-flyout-panel");
+
+        const isSafe = Boolean(data.effective_client_safe);
+        [seam, handleOrb, whisperOrb, sheetOrb, panel].forEach((el) => {
+            if (!el) return;
+            el.classList.remove("severity-attention", "severity-blocker", "is-running", "is-client-safe");
+            if (data.severity === "attention") el.classList.add("severity-attention");
+            if (data.severity === "blocker") el.classList.add("severity-blocker");
+            if (data.is_running || data.ai_status === "PENDING") el.classList.add("is-running");
+            if (isSafe) el.classList.add("is-client-safe");
+        });
+
+        const handleLabel = document.getElementById("copilot-handle-label");
+        if (handleLabel) {
+            handleLabel.textContent = data.severity === "blocker" ? "Needs review" : (isSafe ? "Brief" : "Companion");
         }
 
-        const locPill = document.getElementById("copilot-location-pill");
-        if (locPill) locPill.textContent = data.location_label || "Workspace";
-
-        const csPill = document.getElementById("copilot-client-safe-pill");
-        if (csPill) {
-            if (data.effective_client_safe) csPill.classList.remove("hidden");
-            else csPill.classList.add("hidden");
+        const wText = document.getElementById("copilot-whisper-text");
+        const nextStrip = data.strip_text || data.ticker_text || data.headline || "";
+        if (wText && wText.textContent !== nextStrip) {
+            triggerCrossfade(wText, () => {
+                wText.textContent = nextStrip;
+            });
         }
 
-        const ticker = document.getElementById("copilot-ticker-text");
-        if (ticker) ticker.textContent = data.ticker_text || data.headline || "";
-
-        const stripActWrap = document.getElementById("copilot-strip-action-wrap");
         const actions = Array.isArray(data.quick_actions) ? data.quick_actions : [];
-        if (stripActWrap) {
+        const wActSlot = document.getElementById("copilot-whisper-action-slot");
+        if (wActSlot) {
             if (actions.length > 0) {
                 const first = actions[0];
-                stripActWrap.innerHTML = `<button type="button" class="copilot-action-chip" data-copilot-action-type="${escHtml(first.action_type)}" data-copilot-action-target="${escHtml(first.target)}">${escHtml(first.label)} →</button>`;
+                wActSlot.innerHTML = `<button type="button" class="copilot-whisper-action" data-copilot-action-type="${escHtml(first.action_type)}" data-copilot-action-target="${escHtml(first.target)}">${escHtml(first.label)}</button>`;
             } else {
-                stripActWrap.innerHTML = "";
+                wActSlot.innerHTML = "";
             }
         }
 
-        const statusBadge = document.getElementById("copilot-flyout-status-badge");
-        if (statusBadge) {
-            const labelMap = {
-                READY: "Gemini Live",
-                CACHED: "Verified Cache",
-                PENDING: "Refining...",
-                OFFLINE: data.effective_client_safe ? "Verified State" : "Deterministic Mode",
-                RUNNING: "Running",
+        const sheetLoc = document.getElementById("copilot-sheet-location-text");
+        if (sheetLoc) sheetLoc.textContent = data.location_label || "Workspace";
+
+        const sheetStatus = document.getElementById("copilot-sheet-status");
+        if (sheetStatus) {
+            const map = {
+                READY: isSafe ? "Verified" : "Live",
+                CACHED: isSafe ? "Verified" : "Watching",
+                PENDING: "Listening...",
+                OFFLINE: isSafe ? "Verified" : "Offline",
+                RUNNING: "Running...",
                 DISABLED: "Off",
             };
-            statusBadge.textContent = labelMap[data.ai_status] || "Ready";
+            sheetStatus.textContent = map[data.ai_status] || "Watching";
         }
-
-        const flyLoc = document.getElementById("copilot-flyout-location");
-        if (flyLoc) flyLoc.textContent = data.location_label || "";
 
         const csBanner = document.getElementById("copilot-cross-screen-banner");
         if (csBanner) {
@@ -474,16 +808,19 @@
             }
         }
 
-        const provBadge = document.getElementById("copilot-provenance-badge");
-        if (provBadge) provBadge.textContent = data.provenance_badge || "Deterministic State";
-
         const hlEl = document.getElementById("copilot-flyout-headline");
-        if (hlEl) hlEl.textContent = data.headline || "";
+        if (hlEl && hlEl.textContent !== (data.headline || "")) {
+            triggerCrossfade(hlEl, () => {
+                hlEl.textContent = data.headline || "";
+            });
+        }
 
         const bulletsEl = document.getElementById("copilot-flyout-bullets");
         if (bulletsEl) {
             const bullets = Array.isArray(data.bullets) ? data.bullets : [];
-            bulletsEl.innerHTML = bullets.map((b) => `<li>${escHtml(b)}</li>`).join("");
+            bulletsEl.innerHTML = bullets.map((b, i) =>
+                `<li class="copilot-brief-item" style="--i:${i}">${escHtml(b)}</li>`
+            ).join("");
         }
 
         const flyActWrap = document.getElementById("copilot-flyout-actions-wrap");
@@ -491,7 +828,7 @@
             if (actions.length > 0) {
                 flyActWrap.classList.remove("hidden");
                 flyActWrap.innerHTML = actions.map((a) =>
-                    `<button type="button" class="copilot-action-chip" data-copilot-action-type="${escHtml(a.action_type)}" data-copilot-action-target="${escHtml(a.target)}">${escHtml(a.label)} →</button>`
+                    `<button type="button" class="copilot-action-link" data-copilot-action-type="${escHtml(a.action_type)}" data-copilot-action-target="${escHtml(a.target)}">${escHtml(a.label)}</button>`
                 ).join("");
             } else {
                 flyActWrap.classList.add("hidden");
@@ -502,23 +839,37 @@
         const promptsWrap = document.getElementById("copilot-suggested-prompts");
         if (promptsWrap) {
             const prompts = Array.isArray(data.suggested_prompts) ? data.suggested_prompts : [];
-            promptsWrap.innerHTML = prompts.map((p) =>
-                `<button type="button" class="copilot-prompt-chip" data-copilot-prompt="${escHtml(p)}">${escHtml(p)}</button>`
+            promptsWrap.innerHTML = prompts.map((p, i) =>
+                `<button type="button" class="copilot-prompt-chip" style="--i:${i}" data-copilot-prompt="${escHtml(p)}">${escHtml(p)}</button>`
             ).join("");
         }
 
-        const modelBadge = document.getElementById("copilot-model-badge");
-        if (modelBadge) {
-            modelBadge.textContent = (!data.effective_client_safe && data.model) ? data.model : "";
+        const provNote = document.getElementById("copilot-provenance-note");
+        if (provNote) {
+            const modelSuffix = (!isSafe && data.model) ? ` · ${data.model}` : "";
+            provNote.textContent = `${data.provenance_badge || "Verified Figures"} · Advisory only${modelSuffix}`;
         }
 
-        renderRecentMoves();
-        if (flyoutOpen) positionFlyout();
+        const askInput = document.getElementById("copilot-ask-input");
+        if (askInput && !askInput.value) {
+            askInput.placeholder = data.severity === "blocker"
+                ? "Ask what's holding this step or how to resolve it..."
+                : "Ask about anything on this screen...";
+        }
+
+        renderSessionTrail();
+
+        if (opts.triggerWhisper) {
+            triggerSeamSurge(2400);
+            if (!flyoutOpen) showWhisper();
+        }
+        scheduleBlockerDwell();
     }
 
     function executeQuickAction(actionType, target) {
         if (!actionType) return;
         closeFlyout();
+        tuckWhisperImmediate();
         try {
             if (actionType === "NAVIGATE_STEP" && typeof window.switchStep === "function") {
                 const s = parseInt(target, 10);
@@ -544,7 +895,7 @@
     }
 
     // ------------------------------------------------------------------
-    // Two-Phase Network Cycle (/observe -> async /narrate) & /ask
+    // Two-Phase Network Cycle (/observe -> async /narrate) & Streaming /ask
     // ------------------------------------------------------------------
 
     async function observeAndNarrate(recentEvent, forceRefresh) {
@@ -553,11 +904,17 @@
             return;
         }
         const ctx = buildContextSnapshot(recentEvent);
-        const hashCheck = JSON.stringify({ ...ctx, recent_event: null });
-        if (!forceRefresh && hashCheck === lastObserveHash && lastResponse) {
+        const hashCheck = JSON.stringify({ ...ctx, recent_event: null, session_arc: null });
+        if (!forceRefresh && !ctx.state_delta && hashCheck === lastObserveHash && lastResponse) {
             return;
         }
         lastObserveHash = hashCheck;
+
+        const shouldWhisper = Boolean(
+            forceRefresh
+            || ctx.state_delta
+            || (recentEvent && ["step_switch", "denomination_change", "audit_version_change", "pipeline_settled", "pipeline_running", "nav_switch", "hitl_dismissed"].includes(recentEvent))
+        );
 
         if (observeAbort) observeAbort.abort();
         if (narrateAbort) narrateAbort.abort();
@@ -583,7 +940,7 @@
                 return;
             }
 
-            renderCopilotResponse(data);
+            renderCopilotResponse(data, { triggerWhisper: shouldWhisper });
 
             if (data.ai_status === "PENDING") {
                 narrateAbort = new AbortController();
@@ -599,7 +956,7 @@
                     .then((nData) => {
                         if (!nData || myNarrateSeq !== narrateSeq) return;
                         if (nData.context_signature !== activeContextSignature || nData.context_signature !== expectedSig) return;
-                        renderCopilotResponse(nData);
+                        renderCopilotResponse(nData, { triggerWhisper: false });
                     })
                     .catch(() => { });
             }
@@ -617,57 +974,133 @@
 
     async function submitAskQuestion(question) {
         if (!copilotSettings.enabled || askLoading) return;
-        const box = document.getElementById("copilot-ask-answer-box");
+        const thread = document.getElementById("copilot-thread");
         const submitBtn = document.getElementById("copilot-ask-submit");
-        if (!box) return;
+        if (!thread) return;
 
         if (askAbort) askAbort.abort();
         askAbort = new AbortController();
         const myAskSeq = ++askSeq;
         askLoading = true;
-        if (submitBtn) {
-            submitBtn.disabled = true;
-            submitBtn.textContent = "...";
+        if (submitBtn) submitBtn.disabled = true;
+
+        const cleanHistory = conversationHistory.slice(-MAX_HISTORY_TURNS).map((t) => ({
+            role: t.role,
+            text: String(t.text || "").slice(0, 700),
+        }));
+        conversationHistory.push({ role: "user", text: question });
+        if (conversationHistory.length > MAX_HISTORY_TURNS) {
+            conversationHistory = conversationHistory.slice(-MAX_HISTORY_TURNS);
         }
-        box.classList.remove("hidden");
-        box.innerHTML = `<div class="text-slate-500 font-mono text-[11px]">Analyzing verified context...</div>`;
+        renderConversationThread();
+
+        const thinkingNode = document.createElement("div");
+        thinkingNode.className = "copilot-turn-assistant text-slate-600";
+        const thinkingText = (lastResponse && lastResponse.severity === "blocker")
+            ? "Checking the blocked items on your screen..."
+            : "Checking what is on your screen...";
+        thinkingNode.textContent = thinkingText;
+        thread.classList.remove("hidden");
+        thread.appendChild(thinkingNode);
+        thread.scrollTop = thread.scrollHeight;
+
+        triggerSeamSurge(3000);
 
         try {
             const ctx = buildContextSnapshot("manual_refresh");
-            const res = await fetch("/api/copilot/ask", {
+            const payload = { question, context: ctx, history: cleanHistory };
+            const res = await fetch("/api/copilot/ask/stream", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ question, context: ctx }),
+                body: JSON.stringify(payload),
                 signal: askAbort.signal,
             });
-            const data = await res.json();
-            if (myAskSeq !== askSeq) return;
+
             if (!res.ok) {
-                box.innerHTML = `<div class="text-rose-700">${escHtml(data.detail || "Unable to answer right now.")}</div>`;
+                const errData = await res.json().catch(() => ({}));
+                if (myAskSeq !== askSeq) return;
+                thinkingNode.textContent = errData.detail || "Unable to answer right now.";
                 return;
             }
-            lastAskResponse = data;
-            const facts = Array.isArray(data.cited_facts) ? data.cited_facts : [];
-            const factsHtml = facts.length
-                ? `<ul class="list-disc pl-4 text-[10.5px] text-slate-600 space-y-0.5">${facts.map((f) => `<li>${escHtml(f)}</li>`).join("")}</ul>`
-                : "";
-            box.innerHTML = `
-                <div class="text-slate-900 leading-relaxed">${escHtml(data.answer || "")}</div>
-                ${factsHtml}
-                <div class="text-[10px] font-mono text-slate-400 pt-1 border-t border-slate-100 flex justify-between">
-                    <span>${escHtml(data.provenance_badge || "Verified State")}</span>
-                    <span>${(!data.effective_client_safe && data.model) ? escHtml(data.model) : ""}</span>
-                </div>
-            `;
+
+            if (res.body && typeof res.body.getReader === "function") {
+                const reader = res.body.getReader();
+                const decoder = new TextDecoder("utf-8");
+                let buffer = "";
+                let streamedText = "";
+                let finalPayload = null;
+                thinkingNode.textContent = "";
+
+                while (true) {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+                    if (myAskSeq !== askSeq) return;
+                    buffer += decoder.decode(value, { stream: true });
+                    const parts = buffer.split("\n\n");
+                    buffer = parts.pop() || "";
+                    for (const part of parts) {
+                        const lines = part.split("\n");
+                        let evType = "message";
+                        let dataStr = "";
+                        for (const line of lines) {
+                            if (line.startsWith("event:")) evType = line.slice(6).trim();
+                            else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+                        }
+                        if (!dataStr) continue;
+                        try {
+                            const parsed = JSON.parse(dataStr);
+                            if (evType === "delta" && parsed.text) {
+                                streamedText += parsed.text;
+                                const span = document.createElement("span");
+                                span.className = "copilot-phrase";
+                                span.textContent = parsed.text;
+                                thinkingNode.appendChild(span);
+                                thread.scrollTop = thread.scrollHeight;
+                            } else if (evType === "done") {
+                                finalPayload = parsed;
+                            }
+                        } catch (_) { }
+                    }
+                }
+
+                if (myAskSeq !== askSeq) return;
+                const finalAns = (finalPayload && finalPayload.answer) ? finalPayload.answer : streamedText;
+                const facts = (finalPayload && Array.isArray(finalPayload.cited_facts)) ? finalPayload.cited_facts : [];
+                conversationHistory.push({
+                    role: "assistant",
+                    text: finalAns,
+                    cited_facts: facts,
+                    animate: false,
+                });
+                if (conversationHistory.length > MAX_HISTORY_TURNS) {
+                    conversationHistory = conversationHistory.slice(-MAX_HISTORY_TURNS);
+                }
+                if (facts.length) {
+                    const det = document.createElement("details");
+                    det.className = "copilot-cited-details";
+                    det.innerHTML = `<summary>Sources on screen (${facts.length})</summary><ul class="list-disc pl-4 mt-1 space-y-0.5">${facts.map((f) => `<li>${escHtml(f)}</li>`).join("")}</ul>`;
+                    thinkingNode.appendChild(det);
+                }
+            } else {
+                const data = await res.json();
+                if (myAskSeq !== askSeq) return;
+                conversationHistory.push({
+                    role: "assistant",
+                    text: data.answer || "",
+                    cited_facts: Array.isArray(data.cited_facts) ? data.cited_facts : [],
+                    animate: true,
+                });
+                if (conversationHistory.length > MAX_HISTORY_TURNS) {
+                    conversationHistory = conversationHistory.slice(-MAX_HISTORY_TURNS);
+                }
+                renderConversationThread();
+            }
         } catch (err) {
             if (err && err.name === "AbortError") return;
-            box.innerHTML = `<div class="text-rose-700">Unable to reach Copilot endpoint.</div>`;
+            thinkingNode.textContent = "Unable to reach companion endpoint right now.";
         } finally {
             askLoading = false;
-            if (submitBtn) {
-                submitBtn.disabled = false;
-                submitBtn.textContent = "Ask";
-            }
+            if (submitBtn) submitBtn.disabled = false;
         }
     }
 
@@ -684,8 +1117,8 @@
             slot.innerHTML = `
                 <div class="flex items-center justify-between">
                     <div>
-                        <label class="font-bold text-kpmg-navy block">Ambient AI Copilot Strip</label>
-                        <span class="text-[11px] text-slate-500">Proactive top-bar brief across all 7+ stages &amp; screens</span>
+                        <label class="font-bold text-kpmg-navy block">Ambient AI Companion</label>
+                        <span class="text-[11px] text-slate-500">Living header seam &amp; Liquid Glass companion across all stages</span>
                     </div>
                     <label class="inline-flex items-center cursor-pointer select-none">
                         <input id="setting-copilot-enabled" type="checkbox" class="sr-only peer" />
@@ -702,7 +1135,7 @@
                 <label class="flex items-start gap-2 cursor-pointer select-none pt-1">
                     <input id="setting-copilot-client-safe" type="checkbox" class="mt-0.5 rounded border-slate-300 text-kpmg-blue focus:ring-kpmg-electric" />
                     <span class="text-[11px] text-slate-600 leading-snug">
-                        <strong class="text-slate-800">Client-Safe Presentation Mode</strong> — Redact internal AI models, token/INR costs, teacher scores, and cross-client summaries across all screens.
+                        <strong class="text-slate-800">Client-Safe Presentation Mode</strong>: Redact internal AI models, token costs, teacher scores, and cross-client summaries across all screens.
                     </span>
                 </label>
             `;
@@ -748,9 +1181,9 @@
         syncSettingsDrawerControls();
         applyEnabledBodyClass();
         if (copilotSettings.enabled) {
-            ensureStripHost();
+            ensureSeamHost();
             ensureFlyoutPanel();
-            scheduleObserve("nav_switch", 80);
+            observeAndNarrate("nav_switch", true);
         }
     }
 
@@ -783,114 +1216,96 @@
         window[fnName] = wrapped;
     }
 
+    function _checkOscillation() {
+        const now = Date.now();
+        tabSwitchTimestamps = tabSwitchTimestamps.filter((t) => now - t < 25000);
+        tabSwitchTimestamps.push(now);
+        if (tabSwitchTimestamps.length >= 3) {
+            tabSwitchTimestamps = [];
+            pendingDelta = {
+                kind: "subtab_oscillation",
+                summary: "Comparing tabs back and forth? Ask me for a quick reconciliation summary.",
+            };
+        }
+    }
+
     function installWrappers() {
-        wrapGlobalFn("switchNavSection", (section) => {
-            pushMove(`Switched view → ${section}`);
+        wrapGlobalFn("switchNavSection", () => {
             closeFlyout();
             scheduleObserve("nav_switch", 80);
         });
-        wrapGlobalFn("switchStep", (step) => {
-            pushMove(`Opened Step ${step}`);
+        wrapGlobalFn("switchStep", () => {
             scheduleObserve("step_switch", 90);
         });
-        wrapGlobalFn("switchStep6Tab", (tab) => {
-            pushMove(`Step 6 tab → ${tab}`);
+        wrapGlobalFn("switchStep6Tab", () => {
+            _checkOscillation();
             scheduleObserve("tab_switch", 90);
         });
-        wrapGlobalFn("switchStatementTab", (tab) => {
-            pushMove(`Step 7 tab → ${tab}`);
+        wrapGlobalFn("switchStatementTab", () => {
+            _checkOscillation();
             scheduleObserve("tab_switch", 90);
         });
         wrapGlobalFn("openStep6JournalEntryComposer", () => {
-            pushMove("Opened Step 6B Journal Composer");
             scheduleObserve("tab_switch", 90);
         });
-        wrapGlobalFn("switchStep2EntityTab", (ent) => {
-            pushMove(`Step 2 entity → ${ent}`);
-            scheduleObserve("entity_switch", 90);
-        });
-        wrapGlobalFn("switchStep3EntityTab", (ent) => {
-            pushMove(`Step 3 entity → ${ent}`);
-            scheduleObserve("entity_switch", 90);
-        });
-        wrapGlobalFn("switchStep4Tab", (tab) => {
-            pushMove(`Step 4 view → ${tab}`);
+        wrapGlobalFn("switchStep2EntityTab", () => scheduleObserve("entity_switch", 90));
+        wrapGlobalFn("switchStep3EntityTab", () => scheduleObserve("entity_switch", 90));
+        wrapGlobalFn("switchStep4Tab", () => {
+            _checkOscillation();
             scheduleObserve("tab_switch", 90);
         });
-        wrapGlobalFn("onStep7EntityFilterChange", () => {
-            pushMove("Filtered Step 7 entity scope");
-            scheduleObserve("entity_switch", 90);
-        });
-        wrapGlobalFn("handleSelectAuditVersion", (ver) => {
-            pushMove(`Selected Audit Version v${ver}`);
-            scheduleObserve("audit_version_change", 120);
-        });
+        wrapGlobalFn("onStep7EntityFilterChange", () => scheduleObserve("entity_switch", 90));
+        wrapGlobalFn("handleSelectAuditVersion", () => scheduleObserve("audit_version_change", 120));
         wrapGlobalFn("handleFreezeAuditVersion", () => {
-            pushMove("Froze Audit Version");
+            pendingDelta = { kind: "audit_version_changed", summary: "Froze this audit version cleanly." };
             scheduleObserve("audit_version_change", 150);
         });
         wrapGlobalFn("handleStartNextAuditVersion", () => {
-            pushMove("Started next Audit Draft");
+            pendingDelta = { kind: "audit_version_changed", summary: "Started a fresh Post-Audit draft version." };
             scheduleObserve("audit_version_change", 150);
         });
-        wrapGlobalFn("handleDiscardDraftVersion", () => {
-            pushMove("Discarded Audit Draft");
-            scheduleObserve("audit_version_change", 150);
-        });
-        wrapGlobalFn("onTopNavDenominationChange", (val) => {
-            pushMove(`Scale → ${val}`);
-            scheduleObserve("denomination_change", 100);
-        });
-        wrapGlobalFn("dashboardSwitchCompany", (cid) => {
-            pushMove(`Switched company → ${cid}`);
-            scheduleObserve("entity_switch", 140);
-        });
-        wrapGlobalFn("dashboardNavigateToRunStep", (_cid, _rid, step) => {
-            pushMove(`Jumped from Dashboard → Step ${step}`);
-            scheduleObserve("step_switch", 140);
-        });
-        wrapGlobalFn("selectCustomDisclosureNote", () => {
-            pushMove("Opened Custom Disclosure Note");
-            scheduleObserve("tab_switch", 100);
-        });
-        wrapGlobalFn("createNewCustomDisclosureNote", () => {
-            pushMove("Created Custom Disclosure Note");
-            scheduleObserve("tab_switch", 120);
-        });
-        wrapGlobalFn("deleteCustomDisclosureNote", () => {
-            pushMove("Deleted Custom Disclosure Note");
-            scheduleObserve("tab_switch", 120);
-        });
+        wrapGlobalFn("handleDiscardDraftVersion", () => scheduleObserve("audit_version_change", 150));
+        wrapGlobalFn("onTopNavDenominationChange", () => scheduleObserve("denomination_change", 100));
+        wrapGlobalFn("dashboardSwitchCompany", () => scheduleObserve("entity_switch", 140));
+        wrapGlobalFn("dashboardNavigateToRunStep", () => scheduleObserve("step_switch", 140));
+        wrapGlobalFn("selectCustomDisclosureNote", () => scheduleObserve("tab_switch", 100));
+        wrapGlobalFn("createNewCustomDisclosureNote", () => scheduleObserve("tab_switch", 120));
+        wrapGlobalFn("deleteCustomDisclosureNote", () => scheduleObserve("tab_switch", 120));
         wrapGlobalFn("approveAllMappedAccountsForActiveEntity", () => {
-            pushMove("Batch approved Step 2 mappings");
+            pendingDelta = { kind: "blocker_cleared", summary: "Batch-approved the suggested Step 2 mappings." };
             scheduleObserve("pipeline_settled", 140);
         });
-        wrapGlobalFn("approveMappingItem", () => {
-            pushMove("Approved mapping decision");
-            scheduleObserve("pipeline_settled", 140);
-        });
+        wrapGlobalFn("approveMappingItem", () => scheduleObserve("pipeline_settled", 140));
         wrapGlobalFn("approveHITLItem", () => {
-            pushMove("Resolved HITL item");
+            hitlOpenPendingCount = null;
             scheduleObserve("pipeline_settled", 140);
         });
         wrapGlobalFn("loadPipelineData", () => {
             if (copilotSettings.enabled) scheduleObserve("pipeline_settled", 120);
         });
-        wrapGlobalFn("triggerStartFreshRun", () => {
-            pushMove("Started fresh consolidation run");
-            scheduleObserve("step_switch", 150);
-        });
-        wrapGlobalFn("returnToLauncher", () => {
-            pushMove("Returned to Consolidation Launcher");
-            scheduleObserve("nav_switch", 120);
-        });
-        wrapGlobalFn("triggerResumeRun", () => {
-            pushMove("Resumed consolidation run");
-            scheduleObserve("step_switch", 150);
-        });
-        wrapGlobalFn("triggerViewRun", () => {
-            pushMove("Opened consolidation run");
-            scheduleObserve("step_switch", 150);
+        wrapGlobalFn("triggerStartFreshRun", () => scheduleObserve("step_switch", 150));
+        wrapGlobalFn("returnToLauncher", () => scheduleObserve("nav_switch", 120));
+        wrapGlobalFn("triggerResumeRun", () => scheduleObserve("step_switch", 150));
+        wrapGlobalFn("triggerViewRun", () => scheduleObserve("step_switch", 150));
+
+        // Detect HITL drawer open -> close with unresolved items
+        wrapGlobalFn("toggleHITLDrawer", () => {
+            const hDrawer = document.getElementById("hitl-drawer");
+            const st = (typeof appStatus !== "undefined" && appStatus) ? appStatus : {};
+            const cnt = Array.isArray(st.hitl_pending_reviews) ? st.hitl_pending_reviews.length : 0;
+            if (hDrawer && !hDrawer.classList.contains("translate-x-full")) {
+                hitlOpenPendingCount = cnt;
+                closeFlyout({ instant: true });
+            } else if (hitlOpenPendingCount !== null && cnt > 0 && cnt === hitlOpenPendingCount) {
+                hitlOpenPendingCount = null;
+                pendingDelta = {
+                    kind: "hitl_dismissed",
+                    summary: `Closed review with ${cnt} item(s) still waiting. Ask me about any line.`,
+                };
+                scheduleObserve("hitl_dismissed", 120);
+            } else {
+                hitlOpenPendingCount = null;
+            }
         });
 
         wrapGlobalFn("fetchStatus", () => {
@@ -898,7 +1313,12 @@
             const nowRunning = Boolean(st.is_running);
             if (isPipelinePolling && !nowRunning) {
                 isPipelinePolling = false;
-                pushMove("Pipeline run settled");
+                pendingDelta = {
+                    kind: "pipeline_settled",
+                    summary: st.is_blocked
+                        ? `Paused at ${st.halted_stage || `Step ${st.current_step}`} for your review.`
+                        : "Consolidation finished cleanly through the active steps.",
+                };
                 if (copilotSettings.enabled) scheduleObserve("pipeline_settled", 80);
             } else if (copilotSettings.enabled && !nowRunning) {
                 scheduleObserve("nav_switch", 160);
@@ -907,12 +1327,11 @@
 
         wrapGlobalFn("triggerRunPipeline", () => {
             isPipelinePolling = true;
-            pushMove("Started Run-to-Blocker consolidation");
             if (copilotSettings.enabled) {
                 observeAndNarrate("pipeline_running", true);
             }
             if (pollWatchTimer) clearInterval(pollWatchTimer);
-            pollWatchTimer = setInterval(async () => {
+            pollWatchTimer = setInterval(() => {
                 if (!isPipelinePolling) {
                     clearInterval(pollWatchTimer);
                     pollWatchTimer = null;
@@ -928,16 +1347,16 @@
             }, 650);
         });
 
-        // Save-Only Settings semantics: sync pending controls on open, save on Save & Apply Settings click
         wrapGlobalFn("toggleSettingsDrawer", () => {
             const drawer = document.getElementById("settings-drawer");
             if (drawer && !drawer.classList.contains("translate-x-full")) {
-                closeFlyout();
+                closeFlyout({ instant: true });
+                tuckWhisperImmediate();
                 syncSettingsDrawerControls();
             }
         });
         wrapGlobalFn("closeAllDrawers", () => {
-            closeFlyout();
+            closeFlyout({ instant: true });
         });
 
         const origSaveSettings = window.saveSettings;
@@ -961,10 +1380,9 @@
                         };
                         saveSettingsHintToLocalStorage(copilotSettings);
                         applyEnabledBodyClass();
-                        pushMove(`Copilot Settings saved (${copilotSettings.enabled ? "ON" : "OFF"})`);
                         if (copilotSettings.enabled) {
                             lastObserveHash = "";
-                            ensureStripHost();
+                            ensureSeamHost();
                             ensureFlyoutPanel();
                             setTimeout(() => {
                                 if (copilotSettings.enabled) observeAndNarrate("settings_saved", true);
@@ -978,14 +1396,12 @@
             window.saveSettings = wrappedSave;
         }
 
-        // Wrap window.mpActions methods if present
         if (window.mpActions && typeof window.mpActions === "object") {
             Object.keys(window.mpActions).forEach((key) => {
                 const fn = window.mpActions[key];
                 if (typeof fn === "function" && !fn.__copilotWrapped) {
                     const w = function () {
                         const r = fn.apply(this, arguments);
-                        pushMove(`Multi-Period · ${key}`);
                         scheduleObserve("tab_switch", 180);
                         return r;
                     };
@@ -1004,7 +1420,8 @@
             const mo = new MutationObserver(() => {
                 if (!copilotSettings.enabled) return;
                 if (id === "dash-fullscreen-host" && !el.classList.contains("hidden")) {
-                    closeFlyout();
+                    closeFlyout({ instant: true });
+                    tuckWhisperImmediate();
                 }
                 if (id === "view-dashboards" || id === "dash-fullscreen-host") {
                     _syncDashClientSafeSignal();
@@ -1034,32 +1451,28 @@
             });
         });
 
-        // Auto-close flyout when drawers/modals open or sidebar transitions
         const mainLayout = document.getElementById("main-layout-container");
         if (mainLayout) {
-            mainLayout.addEventListener("transitionend", () => {
-                if (flyoutOpen) positionFlyout();
-            });
+            if (typeof ResizeObserver === "function") {
+                const ro = new ResizeObserver(() => updateWorkspaceAnchor());
+                ro.observe(mainLayout);
+            }
+            mainLayout.addEventListener("transitionend", () => updateWorkspaceAnchor());
         }
-        window.addEventListener("resize", () => {
-            if (flyoutOpen) positionFlyout();
-        });
-        window.addEventListener("scroll", () => {
-            if (flyoutOpen) positionFlyout();
-        }, { passive: true });
+        window.addEventListener("resize", () => updateWorkspaceAnchor());
 
         document.addEventListener("click", (e) => {
             if (!flyoutOpen) return;
             const panel = document.getElementById("copilot-flyout-panel");
-            const strip = document.getElementById("copilot-pulse-strip");
+            const host = document.getElementById("copilot-host");
             if (panel && panel.contains(e.target)) return;
-            if (strip && strip.contains(e.target)) return;
+            if (host && host.contains(e.target)) return;
             closeFlyout();
         });
 
         document.addEventListener("keydown", (e) => {
             if (e.key === "Escape" && flyoutOpen) {
-                closeFlyout();
+                closeFlyout({ instant: true });
                 return;
             }
             if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "j") {
@@ -1078,7 +1491,7 @@
                     return;
                 }
                 e.preventDefault();
-                toggleFlyout();
+                toggleFlyout({ instant: true });
             }
         });
 
@@ -1097,14 +1510,14 @@
         });
     }
 
-    // Install function wrappers immediately at script evaluation (before DOMContentLoaded!)
     installWrappers();
 
     document.addEventListener("DOMContentLoaded", () => {
+        updateWorkspaceAnchor();
         ensureSettingsSlot();
         applyEnabledBodyClass();
         if (copilotSettings.enabled) {
-            ensureStripHost();
+            ensureSeamHost();
             ensureFlyoutPanel();
         }
         installPassiveObservers();

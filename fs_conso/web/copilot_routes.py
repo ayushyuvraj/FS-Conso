@@ -10,6 +10,7 @@ from typing import Any, Deque, Dict, Optional
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 
 from fs_conso.core.ambient_copilot import ambient_copilot_engine, sanitize_copilot_text
@@ -23,6 +24,7 @@ from fs_conso.models.copilot import (
 router = APIRouter(prefix="/api/copilot", tags=["copilot"])
 
 _MAX_BYTES_CONTEXT = 16 * 1024
+_MAX_BYTES_ASK = 12 * 1024
 _MAX_BYTES_SMALL = 4 * 1024
 
 _RATE_LIMITS = {
@@ -159,10 +161,10 @@ async def narrate_context(request: Request) -> Dict[str, Any]:
 
 @router.post("/ask")
 async def ask_copilot(request: Request) -> Dict[str, Any]:
-    """Scoped contextual Q&A grounded strictly in verified screen + run facts."""
+    """Scoped multi-turn contextual Q&A grounded strictly in verified screen + run facts."""
     _verify_local_origin(request)
     _check_rate_limit("ask", request)
-    ask_req = await _parse_json_body(request, _MAX_BYTES_SMALL, CopilotAskRequest)
+    ask_req = await _parse_json_body(request, _MAX_BYTES_ASK, CopilotAskRequest)
     try:
         resp = await ambient_copilot_engine.ask(ask_req, _get_session())
         return resp.model_dump()
@@ -170,3 +172,16 @@ async def ask_copilot(request: Request) -> Dict[str, Any]:
         raise
     except Exception:
         raise HTTPException(status_code=500, detail="Unable to answer Copilot query.")
+
+
+@router.post("/ask/stream")
+async def ask_copilot_stream(request: Request) -> StreamingResponse:
+    """Streams validated, sanitized phrase chunks over SSE for organic conversational reveal."""
+    _verify_local_origin(request)
+    _check_rate_limit("ask", request)
+    ask_req = await _parse_json_body(request, _MAX_BYTES_ASK, CopilotAskRequest)
+    return StreamingResponse(
+        ambient_copilot_engine.ask_stream(ask_req, _get_session()),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

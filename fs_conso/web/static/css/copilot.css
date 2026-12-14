@@ -1,25 +1,29 @@
-/* Ambient AI Pulse Strip & Contextual Copilot Flyout (Purely Additive Overlay)
- * Matches KPMG Executive White design system, Emil Kowalski spring physics,
- * and strict zero-interference geometry.
+/* Option 4: Living Chromatic Header Seam, Auto-Tucking Whisper Pill & Liquid Glass Companion
+ * Governed by Emil Kowalski motion physics, Taste anti-boxy discipline,
+ * Impeccable Liquid Glass materiality, and UI/UX Pro Max accessibility.
  */
+
+:root {
+    --copilot-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+    --copilot-ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
+    --copilot-center-x: 50vw;
+    --copilot-max-w: 560px;
+}
 
 #copilot-host {
     display: none;
-    width: 100%;
-    max-width: 100%;
-    min-width: 0;
 }
 
+/* 0px vertical push: anchored directly onto the bottom seam of <header> (y = 62px) */
 body.copilot-bar-active #copilot-host {
     display: block;
-    position: sticky;
-    top: 4rem; /* Directly below h-16 (64px) <header> */
-    z-index: 35; /* Above sidebar/stepper (z-30), below <header> (z-40) and z-50 modals */
-}
-
-/* Shift Stepper sticky offset seamlessly when the 36px strip is active; reverts automatically when OFF */
-body.copilot-bar-active #pipeline-stepper-container nav {
-    top: 6.25rem; /* 4rem (64px) + 2.25rem (36px) = 100px */
+    position: fixed;
+    top: 62px;
+    left: 0;
+    right: 0;
+    height: 0;
+    z-index: 41; /* Above <header> (z-40) bottom hairline & #sidebar-nav (z-30), below z-50 modals & z-90 fullscreen */
+    pointer-events: none;
 }
 
 /* Keep #settings-drawer header & footer locked on short viewports so #copilot-settings-slot scrolls cleanly */
@@ -32,349 +36,846 @@ body.copilot-bar-active #pipeline-stepper-container nav {
     min-height: 0;
 }
 
-#copilot-pulse-strip {
-    height: 36px;
-    min-height: 36px;
-    max-height: 36px;
-    box-sizing: border-box;
-    overflow: hidden;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 0 16px;
-    background: rgba(248, 250, 252, 0.94);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-    border-bottom: 1px solid #E2E8F0;
-    color: #0F172A;
-    font-size: 12px;
-    line-height: 1;
+/* ============================================================================
+ * 1. Living Google-Style Chromatic Header Seam
+ * ============================================================================ */
+
+#copilot-chromatic-seam {
+    position: relative;
     width: 100%;
-    max-width: 100%;
-}
-
-.copilot-strip-left {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    flex: 1 1 0%;
-    overflow: hidden;
-}
-
-.copilot-pulse-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 9999px;
-    flex-shrink: 0;
-    background-color: #0091DA;
-    box-shadow: 0 0 0 3px rgba(0, 145, 218, 0.16);
-    transition: background-color 0.2s ease, box-shadow 0.2s ease;
-}
-
-.copilot-pulse-dot.severity-attention {
-    background-color: #D97706;
-    box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.18);
-}
-
-.copilot-pulse-dot.severity-blocker {
-    background-color: #E11D48;
-    box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.18);
-}
-
-.copilot-pulse-dot.is-running {
-    animation: copilotPulseBeat 1.5s cubic-bezier(0.16, 1, 0.3, 1) infinite;
-}
-
-@keyframes copilotPulseBeat {
-    0%, 100% {
-        transform: scale(1);
-        opacity: 1;
-    }
-    50% {
-        transform: scale(1.22);
-        opacity: 0.72;
-    }
-}
-
-.copilot-brand-tag {
-    font-size: 10.5px;
-    font-weight: 700;
-    letter-spacing: 0.03em;
-    text-transform: uppercase;
-    color: #00338D;
-    background: rgba(0, 51, 141, 0.08);
-    border: 1px solid rgba(0, 51, 141, 0.16);
-    padding: 3px 7px;
-    border-radius: 9999px;
-    flex-shrink: 0;
-    white-space: nowrap;
-}
-
-.copilot-location-pill {
-    font-family: var(--font-mono, 'JetBrains Mono', monospace);
-    font-variant-numeric: tabular-nums;
-    font-size: 11px;
-    font-weight: 600;
-    color: #001D48;
-    background: #FFFFFF;
-    border: 1px solid #CBD5E1;
-    padding: 3px 8px;
-    border-radius: 6px;
-    flex-shrink: 0;
-    max-width: 240px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.copilot-ticker-text {
-    min-width: 0;
-    flex: 1 1 0%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: #334155;
-    font-weight: 500;
-    font-size: 12px;
-    line-height: 1.3;
-    cursor: pointer;
-}
-
-.copilot-strip-right {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-shrink: 0;
-}
-
-.copilot-action-chip {
-    height: 24px;
-    padding: 0 9px;
-    border-radius: 6px;
-    border: 1px solid rgba(0, 51, 141, 0.24);
-    background: #FFFFFF;
-    color: #00338D;
-    font-size: 11px;
-    font-weight: 600;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    cursor: pointer;
-    white-space: nowrap;
-    max-width: 180px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.15s ease, border-color 0.15s ease;
-}
-
-.copilot-action-chip:hover {
-    background: #EFF6FF;
-    border-color: #00338D;
-}
-
-.copilot-action-chip:active {
-    transform: scale(0.97);
-}
-
-.copilot-toggle-btn {
-    height: 25px;
-    padding: 0 10px;
-    border-radius: 6px;
-    border: 1px solid #CBD5E1;
-    background: #001D48;
-    color: #FFFFFF;
-    font-size: 11px;
-    font-weight: 600;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    cursor: pointer;
-    white-space: nowrap;
-    transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.15s ease;
-}
-
-.copilot-toggle-btn:hover {
-    background: #00338D;
-}
-
-.copilot-toggle-btn:active {
-    transform: scale(0.97);
-}
-
-.copilot-kbd-hint {
-    font-family: var(--font-mono, 'JetBrains Mono', monospace);
-    font-size: 9.5px;
-    padding: 1px 4px;
-    border-radius: 4px;
-    background: rgba(255, 255, 255, 0.16);
-    color: #E2E8F0;
-}
-
-.copilot-client-safe-tag {
-    font-size: 10px;
-    font-weight: 700;
-    color: #0F766E;
-    background: #F0FDFA;
-    border: 1px solid #99F6E4;
-    padding: 2px 6px;
-    border-radius: 9999px;
-    flex-shrink: 0;
-    white-space: nowrap;
-}
-
-/* Body-mounted Flyout Panel (Escapes sticky context, z-45 > header z-40 & strip z-35, < modals z-50) */
-#copilot-flyout-panel {
-    position: fixed;
-    z-index: 45;
-    background: rgba(255, 255, 255, 0.98);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
-    border: 1px solid #CBD5E1;
-    border-radius: 12px;
-    box-shadow: 0 20px 45px -12px rgba(0, 29, 72, 0.22), 0 4px 12px rgba(15, 23, 42, 0.08);
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    transform-origin: top right;
-    transition: opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1), transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-#copilot-flyout-panel.copilot-flyout-hidden {
-    display: none;
-    opacity: 0;
+    height: 3px;
     pointer-events: none;
 }
 
-.copilot-flyout-header {
-    padding: 12px 16px;
-    background: linear-gradient(135deg, #001D48 0%, #00338D 100%);
+.copilot-seam-track {
+    position: relative;
+    width: 100%;
+    height: 2.5px;
+    overflow: hidden;
+    opacity: 0.62;
+    transition: opacity 280ms var(--copilot-ease-out), height 220ms var(--copilot-ease-out);
+}
+
+#copilot-chromatic-seam.is-surging .copilot-seam-track,
+#copilot-chromatic-seam.is-running .copilot-seam-track {
+    height: 3.5px;
+    opacity: 1;
+}
+
+.copilot-seam-gradient {
+    position: absolute;
+    inset: 0;
+    width: 200%;
+    height: 100%;
+    background: linear-gradient(
+        90deg,
+        #4285F4 0%,
+        #00D2FF 18%,
+        #34A853 36%,
+        #FBBC05 54%,
+        #EA4335 72%,
+        #4285F4 90%,
+        #00D2FF 100%
+    );
+    will-change: transform;
+    animation: copilotSeamDrift 11s linear infinite;
+}
+
+#copilot-chromatic-seam.is-surging .copilot-seam-gradient,
+#copilot-chromatic-seam.is-running .copilot-seam-gradient {
+    animation-duration: 2.2s;
+}
+
+#copilot-chromatic-seam.severity-blocker .copilot-seam-gradient {
+    background: linear-gradient(
+        90deg,
+        #EA4335 0%,
+        #FBBC05 28%,
+        #4285F4 52%,
+        #FBBC05 76%,
+        #EA4335 100%
+    );
+    animation-duration: 3.2s;
+}
+
+#copilot-chromatic-seam.is-client-safe .copilot-seam-gradient {
+    background: linear-gradient(
+        90deg,
+        #00338D 0%,
+        #0091DA 30%,
+        #0D9488 60%,
+        #0091DA 85%,
+        #00338D 100%
+    );
+}
+
+/* Soft downward ambient light bloom (non-blocking) */
+.copilot-seam-aura {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 200%;
+    height: 12px;
+    background: linear-gradient(
+        90deg,
+        rgba(66, 133, 244, 0.38) 0%,
+        rgba(0, 210, 255, 0.36) 20%,
+        rgba(52, 168, 83, 0.32) 40%,
+        rgba(251, 188, 5, 0.30) 60%,
+        rgba(234, 67, 53, 0.32) 80%,
+        rgba(66, 133, 244, 0.38) 100%
+    );
+    filter: blur(7px);
+    opacity: 0.36;
+    transform: translateZ(0);
+    will-change: transform, opacity;
+    animation: copilotSeamDrift 11s linear infinite;
+    transition: opacity 300ms var(--copilot-ease-out);
+}
+
+#copilot-chromatic-seam.is-surging .copilot-seam-aura,
+#copilot-chromatic-seam.is-running .copilot-seam-aura {
+    opacity: 0.85;
+    animation-duration: 2.2s;
+}
+
+#copilot-chromatic-seam.is-client-safe .copilot-seam-aura {
+    background: linear-gradient(
+        90deg,
+        rgba(0, 51, 141, 0.32) 0%,
+        rgba(0, 145, 218, 0.34) 40%,
+        rgba(13, 148, 136, 0.30) 75%,
+        rgba(0, 51, 141, 0.32) 100%
+    );
+}
+
+@keyframes copilotSeamDrift {
+    0% {
+        transform: translate3d(0, 0, 0);
+    }
+    100% {
+        transform: translate3d(-50%, 0, 0);
+    }
+}
+
+/* ============================================================================
+ * 2. Idle Seam Handle & Auto-Tucking Liquid Glass Whisper Pill
+ * ============================================================================ */
+
+#copilot-seam-handle {
+    position: fixed;
+    top: 56px; /* Straddles bottom edge of header (y = 56..74px) without colliding with center lockup */
+    left: var(--copilot-center-x);
+    transform: translateX(-50%) scale(1);
+    height: 19px;
+    padding: 0 11px;
+    border-radius: 9999px;
+    background: rgba(255, 255, 255, 0.88);
+    backdrop-filter: blur(18px) saturate(180%);
+    -webkit-backdrop-filter: blur(18px) saturate(180%);
+    border: 1px solid rgba(15, 23, 42, 0.10);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 4px 12px rgba(0, 29, 72, 0.10);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #001D48;
+    cursor: pointer;
+    pointer-events: auto;
+    z-index: 42;
+    opacity: 1;
+    transition: transform 180ms var(--copilot-ease-out), opacity 180ms var(--copilot-ease-out), background-color 150ms ease;
+}
+
+/* Expanded invisible 28px touch/click target without adding visual height */
+#copilot-seam-handle::after {
+    content: "";
+    position: absolute;
+    inset: -5px -6px;
+}
+
+#copilot-seam-handle.is-hidden {
+    opacity: 0;
+    transform: translateX(-50%) scale(0.95);
+    pointer-events: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+    #copilot-seam-handle:hover {
+        background: rgba(255, 255, 255, 0.98);
+        transform: translateX(-50%) translateY(1px);
+    }
+}
+
+#copilot-seam-handle:active {
+    transform: translateX(-50%) scale(0.97);
+}
+
+#copilot-seam-handle:focus-visible,
+#copilot-whisper-pill button:focus-visible,
+#copilot-flyout-panel button:focus-visible,
+#copilot-flyout-panel input:focus-visible {
+    outline: 2px solid #0091DA;
+    outline-offset: 2px;
+}
+
+.copilot-living-orb {
+    width: 10px;
+    height: 10px;
+    border-radius: 9999px;
+    flex-shrink: 0;
+    position: relative;
+    background: conic-gradient(from 0deg, #4285F4, #00D2FF, #34A853, #FBBC05, #EA4335, #4285F4);
+    animation: copilotOrbSpin 5s linear infinite;
+}
+
+.copilot-living-orb.orb-lg {
+    width: 14px;
+    height: 14px;
+}
+
+.copilot-living-orb.is-client-safe {
+    background: conic-gradient(from 0deg, #00338D, #0091DA, #0D9488, #ACEAFF, #00338D);
+}
+
+.copilot-living-orb.severity-blocker::after {
+    content: "";
+    position: absolute;
+    inset: -3px;
+    border-radius: 9999px;
+    border: 1.5px solid rgba(225, 29, 72, 0.65);
+    animation: copilotOrbPing 1.8s var(--copilot-ease-out) infinite;
+}
+
+@keyframes copilotOrbSpin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+@keyframes copilotOrbPing {
+    0% {
+        transform: scale(0.9);
+        opacity: 0.85;
+    }
+    100% {
+        transform: scale(1.65);
+        opacity: 0;
+    }
+}
+
+/* Auto-Tucking Frosted Whisper Pill */
+#copilot-whisper-pill {
+    position: fixed;
+    top: 68px;
+    left: var(--copilot-center-x);
+    transform: translateX(-50%) translateY(0) scale(1);
+    max-width: min(var(--copilot-max-w, 560px), calc(100vw - 32px));
+    width: max-content;
+    min-width: 260px;
+    height: 36px;
+    padding: 0 12px;
+    border-radius: 9999px;
+    background: linear-gradient(135deg, rgba(255, 255, 255, 0.90), rgba(248, 250, 252, 0.84));
+    backdrop-filter: blur(24px) saturate(180%);
+    -webkit-backdrop-filter: blur(24px) saturate(180%);
+    border: 1px solid rgba(15, 23, 42, 0.10);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.94), 0 12px 30px -8px rgba(0, 29, 72, 0.18);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    z-index: 43;
+    pointer-events: auto;
+    opacity: 1;
+    transition: opacity 200ms var(--copilot-ease-out), transform 220ms var(--copilot-ease-out), visibility 0s linear 0s;
+}
+
+#copilot-whisper-pill[data-state="tucked"] {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-8px) scale(0.95);
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 150ms var(--copilot-ease-out), transform 180ms var(--copilot-ease-out), visibility 0s linear 180ms;
+}
+
+.copilot-whisper-trigger {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: transparent;
+    border: none;
+    padding: 4px 2px;
+    cursor: pointer;
+    text-align: left;
+    color: #0F172A;
+}
+
+.copilot-whisper-text {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: #1E293B;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition: filter 180ms var(--copilot-ease-out), opacity 180ms var(--copilot-ease-out);
+}
+
+.is-crossfading {
+    filter: blur(2px);
+    opacity: 0.65;
+}
+
+.copilot-whisper-action {
+    font-size: 12px;
+    font-weight: 600;
+    color: #00338D;
+    background: rgba(0, 51, 141, 0.08);
+    border-radius: 9999px;
+    padding: 4px 10px;
+    min-height: 26px;
+    white-space: nowrap;
+    flex-shrink: 0;
+    cursor: pointer;
+    transition: transform 150ms var(--copilot-ease-out), background-color 150ms ease;
+}
+
+.copilot-whisper-action:active {
+    transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+    .copilot-whisper-action:hover {
+        background: rgba(0, 51, 141, 0.14);
+    }
+}
+
+.copilot-whisper-expand {
+    font-size: 12px;
+    font-weight: 600;
     color: #FFFFFF;
+    background: #001D48;
+    border-radius: 9999px;
+    padding: 4px 10px;
+    min-height: 26px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    flex-shrink: 0;
+    cursor: pointer;
+    transition: transform 150ms var(--copilot-ease-out), background-color 150ms ease;
+}
+
+.copilot-whisper-expand:active {
+    transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+    .copilot-whisper-expand:hover {
+        background: #00338D;
+    }
+}
+
+/* ============================================================================
+ * 3. Borderless Liquid Glass Expanded Companion Sheet (z-45, zero nested cards)
+ * ============================================================================ */
+
+#copilot-flyout-panel {
+    position: fixed;
+    top: 66px;
+    left: var(--copilot-center-x);
+    transform: translateX(-50%) scale(1) translateY(0);
+    transform-origin: var(--copilot-origin, top center);
+    width: min(var(--copilot-max-w, 560px), calc(100vw - 24px));
+    max-height: calc(100dvh - 82px);
+    z-index: 45; /* Above <header> (z-40) & seam (z-41); below modals (z-50), drawers (z-62), fullscreen (z-90) */
+    border-radius: 18px;
+    background: rgba(255, 255, 255, 0.87);
+    backdrop-filter: blur(28px) saturate(185%);
+    -webkit-backdrop-filter: blur(28px) saturate(185%);
+    border: 1px solid rgba(15, 23, 42, 0.09);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.94),
+        0 24px 56px -14px rgba(0, 29, 72, 0.22),
+        0 6px 18px rgba(15, 23, 42, 0.07);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition:
+        opacity 180ms var(--copilot-ease-out),
+        transform 220ms var(--copilot-ease-out),
+        visibility 0s linear 0s;
+}
+
+@starting-style {
+    #copilot-flyout-panel[data-state="open"] {
+        opacity: 0;
+        transform: translateX(-50%) scale(0.95) translateY(-6px);
+    }
+}
+
+#copilot-flyout-panel[data-state="closed"] {
+    opacity: 0;
+    transform: translateX(-50%) scale(0.95) translateY(-6px);
+    visibility: hidden;
+    pointer-events: none;
+    transition:
+        opacity 150ms var(--copilot-ease-out),
+        transform 180ms var(--copilot-ease-out),
+        visibility 0s linear 180ms;
+}
+
+#copilot-flyout-panel[data-instant="true"] {
+    transition-duration: 0ms !important;
+    animation-duration: 0ms !important;
+}
+
+/* Chromatic top shimmer hairline inside the expanded Liquid Glass sheet */
+.copilot-sheet-top-glow {
+    height: 2.5px;
+    width: 100%;
+    flex-shrink: 0;
+    background: linear-gradient(90deg, #4285F4, #00D2FF, #34A853, #FBBC05, #EA4335);
+    opacity: 0.9;
+}
+
+#copilot-flyout-panel.is-client-safe .copilot-sheet-top-glow {
+    background: linear-gradient(90deg, #00338D, #0091DA, #0D9488);
+}
+
+.copilot-sheet-header {
+    padding: 14px 18px 10px;
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 12px;
+    flex-shrink: 0;
+}
+
+.copilot-sheet-location {
+    font-size: 13px;
+    font-weight: 600;
+    color: #001D48;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.copilot-sheet-status-text {
+    font-size: 12px;
+    font-weight: 500;
+    color: #475569;
+    white-space: nowrap;
+}
+
+.copilot-icon-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: 9999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #334155;
+    background: transparent;
+    cursor: pointer;
+    transition: transform 150ms var(--copilot-ease-out), background-color 150ms ease;
+}
+
+.copilot-icon-btn:active {
+    transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+    .copilot-icon-btn:hover {
+        background: rgba(15, 23, 42, 0.06);
+        color: #001D48;
+    }
+}
+
+.copilot-sheet-body {
+    padding: 4px 18px 14px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    color: #0F172A;
+}
+
+.copilot-cross-banner {
+    padding: 8px 12px;
+    border-left: 2.5px solid #D97706;
+    background: rgba(255, 251, 235, 0.72);
+    border-radius: 0 10px 10px 0;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: #78350F;
+}
+
+.copilot-sheet-headline {
+    font-size: 14.5px;
+    font-weight: 600;
+    line-height: 1.45;
+    color: #001D48;
+    transition: filter 180ms var(--copilot-ease-out), opacity 180ms var(--copilot-ease-out);
+}
+
+.copilot-observations {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.copilot-brief-item {
+    font-size: 13px;
+    line-height: 1.5;
+    color: #334155;
+    padding-left: 14px;
+    position: relative;
+    opacity: 0;
+    transform: translateY(5px);
+    animation: copilotStaggerIn 220ms var(--copilot-ease-out) forwards;
+    animation-delay: calc(var(--i, 0) * 40ms);
+}
+
+.copilot-brief-item::before {
+    content: "";
+    position: absolute;
+    left: 2px;
+    top: 8px;
+    width: 4px;
+    height: 4px;
+    border-radius: 9999px;
+    background: #0091DA;
+}
+
+@keyframes copilotStaggerIn {
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.copilot-inline-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.copilot-action-link {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #00338D;
+    background: rgba(0, 51, 141, 0.07);
+    border-radius: 9999px;
+    padding: 6px 12px;
+    min-height: 30px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    transition: transform 150ms var(--copilot-ease-out), background-color 150ms ease;
+}
+
+.copilot-action-link:active {
+    transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+    .copilot-action-link:hover {
+        background: rgba(0, 51, 141, 0.14);
+    }
+}
+
+.copilot-trail-toggle {
+    font-size: 12px;
+    font-weight: 500;
+    color: #475569;
+    background: transparent;
+    padding: 4px 0;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    align-self: flex-start;
+}
+
+@media (hover: hover) and (pointer: fine) {
+    .copilot-trail-toggle:hover {
+        color: #001D48;
+    }
+}
+
+.copilot-trail-drawer {
+    clip-path: inset(0 0 100% 0);
+    opacity: 0;
+    max-height: 0;
+    overflow: hidden;
+    transition: clip-path 220ms var(--copilot-ease-out), opacity 180ms var(--copilot-ease-out), max-height 220ms var(--copilot-ease-out);
+}
+
+.copilot-trail-drawer.is-open {
+    clip-path: inset(0 0 0 0);
+    opacity: 1;
+    max-height: 160px;
+}
+
+.copilot-trail-items {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-left: 10px;
+    border-left: 1.5px solid rgba(15, 23, 42, 0.12);
+    font-size: 12px;
+    color: #475569;
+}
+
+/* Prompt & Conversation Zone (Separated cleanly by a single hairline, zero boxes) */
+.copilot-ask-zone {
+    border-top: 1px solid rgba(15, 23, 42, 0.08);
+    padding: 12px 18px 10px;
+    background: rgba(248, 250, 252, 0.56);
+    display: flex;
+    flex-direction: column;
     gap: 10px;
     flex-shrink: 0;
 }
 
-.copilot-flyout-body {
-    padding: 14px 16px;
+.copilot-thread {
+    max-height: 210px;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    font-size: 12px;
-    color: #0F172A;
+    gap: 10px;
+    clip-path: inset(0 0 0 0);
 }
 
-.copilot-section-card {
-    background: #F8FAFC;
-    border: 1px solid #E2E8F0;
-    border-radius: 8px;
-    padding: 10px 12px;
-}
-
-.copilot-section-title {
-    font-size: 10px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: #64748B;
-    margin-bottom: 6px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-}
-
-.copilot-bullet-list {
-    margin: 0;
-    padding-left: 16px;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    color: #334155;
-    font-size: 11.5px;
+.copilot-turn-user {
+    align-self: flex-end;
+    max-width: 86%;
+    padding: 7px 12px;
+    border-radius: 14px;
+    background: #001D48;
+    color: #FFFFFF;
+    font-size: 13px;
     line-height: 1.45;
 }
 
-.copilot-moves-list {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    font-family: var(--font-mono, 'JetBrains Mono', monospace);
-    font-variant-numeric: tabular-nums;
-    font-size: 10.5px;
+.copilot-turn-assistant {
+    padding-left: 12px;
+    border-left: 2px solid #0091DA;
+    font-size: 13px;
+    line-height: 1.55;
+    color: #0F172A;
+}
+
+.copilot-phrase {
+    display: inline;
+    opacity: 0;
+    animation: copilotPhraseIn 200ms var(--copilot-ease-out) forwards;
+}
+
+@keyframes copilotPhraseIn {
+    to {
+        opacity: 1;
+    }
+}
+
+.copilot-cited-details {
+    margin-top: 6px;
+    font-size: 12px;
     color: #475569;
 }
 
+.copilot-cited-details summary {
+    cursor: pointer;
+    font-weight: 500;
+    color: #334155;
+}
+
+.copilot-prompt-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
 .copilot-prompt-chip {
-    font-size: 11px;
-    padding: 4px 8px;
-    border-radius: 6px;
-    border: 1px solid #CBD5E1;
-    background: #FFFFFF;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 5px 11px;
+    min-height: 28px;
+    border-radius: 9999px;
+    border: 1px solid rgba(15, 23, 42, 0.12);
+    background: rgba(255, 255, 255, 0.85);
     color: #00338D;
     cursor: pointer;
     text-align: left;
-    transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.15s ease;
-}
-
-.copilot-prompt-chip:hover {
-    background: #EFF6FF;
-    border-color: #0091DA;
+    opacity: 0;
+    transform: translateY(4px);
+    animation: copilotStaggerIn 200ms var(--copilot-ease-out) forwards;
+    animation-delay: calc(var(--i, 0) * 40ms);
+    transition: transform 150ms var(--copilot-ease-out), background-color 150ms ease, border-color 150ms ease;
 }
 
 .copilot-prompt-chip:active {
     transform: scale(0.97);
 }
 
-.copilot-flyout-footer {
-    padding: 8px 16px;
-    background: #F8FAFC;
-    border-top: 1px solid #E2E8F0;
+@media (hover: hover) and (pointer: fine) {
+    .copilot-prompt-chip:hover {
+        background: #EFF6FF;
+        border-color: #0091DA;
+    }
+}
+
+.copilot-ask-form {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.copilot-ask-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 38px;
+    padding: 0 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(15, 23, 42, 0.14);
+    background: #FFFFFF;
+    color: #0F172A;
+    font-size: 14px;
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.copilot-ask-input::placeholder {
+    color: #475569;
+}
+
+.copilot-ask-input:focus {
+    outline: none;
+    border-color: #0091DA;
+    box-shadow: 0 0 0 3px rgba(0, 145, 218, 0.14);
+}
+
+.copilot-ask-submit {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    background: #00338D;
+    color: #FFFFFF;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    cursor: pointer;
+    transition: transform 150ms var(--copilot-ease-out), background-color 150ms ease;
+}
+
+.copilot-ask-submit:active {
+    transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+    .copilot-ask-submit:hover {
+        background: #001D48;
+    }
+}
+
+.copilot-ask-submit:disabled {
+    opacity: 0.55;
+    cursor: wait;
+}
+
+.copilot-sheet-footer {
+    padding: 7px 18px 9px;
+    background: rgba(248, 250, 252, 0.72);
+    border-top: 1px solid rgba(15, 23, 42, 0.06);
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 10.5px;
-    color: #64748B;
+    font-size: 12px;
+    color: #475569;
     flex-shrink: 0;
 }
 
-/* Responsive Tablet (768px) Guards: guarantee zero horizontal overflow with expanded or collapsed sidebar */
-@media (max-width: 1024px) {
-    #copilot-pulse-strip {
-        padding: 0 12px;
-        gap: 8px;
-    }
-    .copilot-location-pill {
-        max-width: 135px;
-    }
-    .copilot-kbd-hint {
-        display: none;
-    }
-    .copilot-action-chip {
-        max-width: 130px;
+.copilot-collapse-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #00338D;
+    cursor: pointer;
+    padding: 2px 8px;
+    border-radius: 9999px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+    .copilot-collapse-pill:hover {
+        background: rgba(0, 51, 141, 0.08);
     }
 }
 
+.copilot-kbd-chip {
+    font-family: var(--font-mono, 'JetBrains Mono', monospace);
+    font-size: 12px;
+    opacity: 0.85;
+}
+
+/* ============================================================================
+ * 4. Responsive Tablet (768px) & Accessibility Media Queries
+ * ============================================================================ */
+
 @media (max-width: 900px) {
-    #copilot-strip-action-wrap {
+    #copilot-whisper-pill {
+        max-width: calc(100vw - 24px);
+        min-width: 220px;
+        padding: 0 10px;
+        gap: 6px;
+    }
+    .copilot-kbd-chip {
         display: none;
     }
-    .copilot-brand-tag {
-        display: none;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+    #copilot-seam-handle,
+    #copilot-whisper-pill,
+    #copilot-flyout-panel {
+        background: #FFFFFF !important;
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
     }
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .copilot-pulse-dot.is-running {
-        animation: none;
+    .copilot-seam-gradient,
+    .copilot-seam-aura,
+    .copilot-living-orb,
+    .copilot-living-orb.severity-blocker::after {
+        animation: none !important;
+    }
+    .copilot-brief-item,
+    .copilot-prompt-chip,
+    .copilot-phrase {
+        animation: none !important;
+        opacity: 1 !important;
+        transform: none !important;
     }
     #copilot-flyout-panel,
-    .copilot-action-chip,
-    .copilot-toggle-btn,
-    .copilot-prompt-chip {
-        transition: none;
+    #copilot-whisper-pill,
+    #copilot-seam-handle {
+        transition-property: opacity !important;
+        transition-duration: 150ms !important;
     }
 }
