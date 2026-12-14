@@ -91,9 +91,28 @@ def _find_row_val(
     return 0.0
 
 
+def _build_live_fs_from_ctb(state_dict: Dict[str, Any], prof: Any = None) -> Optional[Dict[str, Any]]:
+    """Dynamically builds COA-driven BS & PL from ConsolidatedTrialBalance (matching app.py _build_statements_for_state)."""
+    ctb_dict = state_dict.get("consolidated_tb")
+    if not isinstance(ctb_dict, dict) or not ctb_dict.get("rows"):
+        return None
+    try:
+        from fs_conso.core.aggregator import ConsolidatedTrialBalance
+        from fs_conso.core.statement_builder import FinancialStatementBuilder
+        ctb = ConsolidatedTrialBalance(**ctb_dict)
+        coa = getattr(prof, "group_coa", None) if prof else None
+        hierarchy = getattr(prof, "entity_hierarchy", None) if prof else None
+        bs = FinancialStatementBuilder.build_balance_sheet(ctb, coa=coa, entity_hierarchy=hierarchy)
+        pl = FinancialStatementBuilder.build_profit_and_loss(ctb, coa=coa, entity_hierarchy=hierarchy)
+        return {"balance_sheet": bs, "profit_and_loss": pl}
+    except Exception:
+        return None
+
+
 def _resolve_statements_and_version_meta(
     state_dict: Dict[str, Any],
     requested_version: Optional[int],
+    prof: Any = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any], int, List[Dict[str, Any]]]:
     """Resolves BS/PL statements and Step 6B audit version metadata cleanly."""
     audit_versions_raw = state_dict.get("audit_versions") or {}
@@ -128,11 +147,11 @@ def _resolve_statements_and_version_meta(
         })
 
     snap_match = audit_versions_raw.get(str(target_ver)) if isinstance(audit_versions_raw, dict) else None
-    if isinstance(snap_match, dict) and snap_match.get("financial_statements"):
+    if isinstance(snap_match, dict) and snap_match.get("financial_statements") and target_ver > 0:
         fs = snap_match.get("financial_statements") or {}
         ver_meta = {
             "version_num": target_ver,
-            "label": snap_match.get("version_label") or ("Pre-Audit" if target_ver == 0 else f"Post-Audit v{target_ver}.0"),
+            "label": snap_match.get("version_label") or f"Post-Audit v{target_ver}.0",
             "status": snap_match.get("status", "FROZEN"),
             "entry_count": int(snap_match.get("entry_count", 0)),
             "transactional_count": int(snap_match.get("transactional_count", 0)),
@@ -143,8 +162,14 @@ def _resolve_statements_and_version_meta(
         }
         return fs, ver_meta, target_ver, available_versions
 
-    # Fallback to live state financial_statements (and Pre-Audit if v0 requested without snapshot)
-    fs = state_dict.get("financial_statements") or {}
+    # Live COA-driven statements (exact match to Step 7 /api/financial-statements), fallback to saved dict
+    live_fs = _build_live_fs_from_ctb(state_dict, prof=prof)
+    fs = live_fs or (state_dict.get("financial_statements") or {})
+    if isinstance(snap_match, dict) and target_ver == 0 and snap_match.get("financial_statements"):
+        # Pre-Audit snapshot exists alongside Post-Audit JEs
+        snap_fs = snap_match.get("financial_statements") or {}
+        if snap_fs.get("balance_sheet", {}).get("is_coa_driven"):
+            fs = snap_fs
     journal_entries = [j for j in (state_dict.get("journal_entries") or []) if isinstance(j, dict)]
     active_jes = [j for j in journal_entries if j.get("status") != "REVERSED"]
     trans_cnt = sum(1 for j in active_jes if j.get("entry_type") == "TRANSACTIONAL")
@@ -244,9 +269,10 @@ class DashboardMetricsEngine:
             return None, [], None
 
         if not run_id:
-            # Prefer latest completed/finalized run, else latest active run
+            # Prefer latest finalized run, then completed run, else latest active run
+            finalized = [r for r in runs if r.get("is_finalized")]
             completed = [r for r in runs if r.get("is_completed")]
-            chosen_summary = completed[0] if completed else runs[0]
+            chosen_summary = finalized[0] if finalized else (completed[0] if completed else runs[0])
             rec = self.run_manager.get_run(chosen_summary["run_id"], company_id)
             if rec and str(rec.get("company_id", "")).strip().lower() == company_id.lower():
                 return rec, runs, None
@@ -338,7 +364,7 @@ class DashboardMetricsEngine:
             })
         return stages
 
-    def _compute_exceptions(self, state_dict: Dict[str, Any], total_entities: int) -> Dict[str, Any]:
+    def _compute_exceptions(self, state_dict: Dict[str, Any], total_entities: int, live_fs: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Counts real actionable blockers across Steps 1-7."""
         missing_prereqs = state_dict.get("missing_prerequisites") or []
         raw_tbs = state_dict.get("raw_tbs") or []
@@ -367,7 +393,7 @@ class DashboardMetricsEngine:
         gw_hitl = sum(1 for v in gw_data.values() if isinstance(v, dict) and v.get("needs_hitl"))
 
         ctb = state_dict.get("consolidated_tb") or {}
-        bs = (state_dict.get("financial_statements") or {}).get("balance_sheet") or {}
+        bs = ((live_fs or state_dict.get("financial_statements") or {}).get("balance_sheet")) or {}
         bs_var = abs(_safe_float(bs.get("variance", 0.0)))
         balance_errors = 1 if (ctb and bs and bs_var >= 0.05) else 0
         validation_issues = val_errors + balance_errors
@@ -481,6 +507,7 @@ class DashboardMetricsEngine:
         runs_list: List[Dict[str, Any]],
         entity_scope: str,
         scale_factor: float,
+        prof: Any = None,
     ) -> List[Dict[str, Any]]:
         """Builds chronological Revenue & PAT trend across completed runs (plus latest multi-period if available)."""
         points: List[Dict[str, Any]] = []
@@ -492,7 +519,7 @@ class DashboardMetricsEngine:
             if not rec or str(rec.get("company_id", "")).strip().lower() != company_id.lower():
                 continue
             st = rec.get("state") or {}
-            fs, _, _, _ = _resolve_statements_and_version_meta(st, None)
+            fs, _, _, _ = _resolve_statements_and_version_meta(st, None, prof=prof)
             kpis = _extract_statement_kpis(fs, entity_scope=entity_scope, scale_factor=scale_factor)
             points.append({
                 "label": r.get("run_date") or r.get("run_name") or r["run_id"],
@@ -569,13 +596,13 @@ class DashboardMetricsEngine:
                 notice = notice or f"Entity '{entity_scope}' is no longer in '{prof.company_name}'; reset to Group Consolidated."
 
         total_entities = len(entities_list)
-        fs, ver_meta, resolved_ver, available_versions = _resolve_statements_and_version_meta(state_dict, audit_version)
+        fs, ver_meta, resolved_ver, available_versions = _resolve_statements_and_version_meta(state_dict, audit_version, prof=prof)
         prefer_pre = resolved_ver == 0 and bool(state_dict.get("journal_entries")) and not (state_dict.get("audit_versions") or {}).get("0")
 
         kpis = _extract_statement_kpis(fs, entity_scope=resolved_entity_scope, scale_factor=scale_factor, prefer_pre_audit=prefer_pre)
         pre_kpis = _extract_statement_kpis(fs, entity_scope=resolved_entity_scope, scale_factor=scale_factor, prefer_pre_audit=True) if resolved_ver > 0 else None
 
-        exceptions = self._compute_exceptions(state_dict, total_entities)
+        exceptions = self._compute_exceptions(state_dict, total_entities, live_fs=fs)
         stages = self._build_pipeline_funnel(state_dict, total_entities, exceptions)
         completed_stages = sum(1 for s in stages if s["status"] == "COMPLETED")
         total_stages = max(1, len(stages))
@@ -680,7 +707,7 @@ class DashboardMetricsEngine:
         }
 
         # Trends across runs (and Multi-Period comparison count)
-        trend_points = self._compute_trends(prof.company_id, runs_list, resolved_entity_scope, scale_factor)
+        trend_points = self._compute_trends(prof.company_id, runs_list, resolved_entity_scope, scale_factor, prof=prof)
 
         # Internal-only telemetry (masked in client_safe_mode)
         provenance = None if client_safe_mode else self._compute_mapping_provenance(state_dict)
@@ -783,7 +810,9 @@ class DashboardMetricsEngine:
                 rec = self.run_manager.get_run(latest["run_id"], cid)
                 if rec and str(rec.get("company_id", "")).strip().lower() == cid.lower():
                     st = rec.get("state") or {}
-                    exc = self._compute_exceptions(st, int(comp.get("entity_count", 1) or 1))
+                    c_prof = self.company_manager.get_company(cid)
+                    live_fs = _build_live_fs_from_ctb(st, prof=c_prof)
+                    exc = self._compute_exceptions(st, int(comp.get("entity_count", 1) or 1), live_fs=live_fs)
                     c_blockers = exc["total_open"]
                     c_score = round(_safe_float(st.get("teacher_score", 0.0)), 1)
                     if not client_safe_mode:

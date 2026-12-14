@@ -6,6 +6,17 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-14 21:20] Group Consolidation Overview Preset (Reference Screenshot Parity) & Live Statement Tie-Out
+- **Branch**: `feature/profile-v2`
+- **Scope**: Added `preset_conso_overview` ("Group Consolidation Overview") modeled directly on the executive consolidation overview layout and wired live `FinancialStatementBuilder` computation for 100% Step 7 tie-out accuracy.
+- **Changes**:
+  - **Live COA-Driven Statement Hydration (`fs_conso/core/dashboard_metrics.py`)**: Added `_build_live_fs_from_ctb` using `FinancialStatementBuilder` (matching `app.py` `_build_statements_for_state`), prioritized finalized runs first in `_get_strict_company_run` (selecting `c2_run_122_20250331` automatically), and passed live BS variance into `_compute_exceptions` (`0` blockers, `is_balanced: True`, `variance: 0.0` on completed Apollo runs).
+  - **Overview Preset & Compact Highlights (`fs_conso/models/dashboard.py`, `fs_conso/core/dashboard_manager.py`, `fs_conso/web/static/js/dashboards.js`)**: Added `financial_highlights_card` widget, `preset_conso_overview` (`Overview` tab, `schema_version=3`), icon-enhanced `kpi_strip_close` & `exceptions_alerts_panel`, connected circular-node horizontal `pipeline_stage_funnel` stepper (`1..N` dynamic `StepRegistry` steps), and widened `w-40` latency labels.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/dashboards.js` & `python -m py_compile`: Passed (`exit code 0`).
+  - `pytest tests/test_dashboards.py tests/test_run_manager.py tests/test_multi_period.py tests/test_parser_and_security.py tests/test_step_registry.py -q`: **27 passed, 0 failed in 7.31s**.
+  - Live Chrome E2E (`http://127.0.0.1:8000`, `Apollo Hospitals` finalized run `c2_run_122_20250331`): Verified all 6 `Overview` zones (`4` entities, `100%` 7-stage horizontal funnel, `Revenue 1,00,269.10 Cr` / `PAT 49,686.15 Cr` / `Assets 2,48,512.40 Cr`, Trend SVG, `0` Clear exceptions, Subsidiaries table), top-navbar `Units -> Crores` dynamic scaling, Full-Screen Pop-Out, `1440px` (`1425 === 1425`) & `1440px` fullscreen (`1440 === 1440`) & `768px` (`753 === 753`) zero overflow, **0 page JS errors**, and **0 failed HTTP requests** across 49 requests.
+
 ### [2026-12-14 21:08] Enterprise Dashboards Look-and-Feel Synchronization, Ghost Icon Rail & True Full-Screen Pop-Out
 - **Branch**: `feature/profile-v2`
 - **Scope**: Visual & UX audit aligning Enterprise Dashboards 100% with Step 7 & Multi-Period portal patterns, eliminating button clutter, unifying theme defaults, and fixing Full-Screen Pop-Out.

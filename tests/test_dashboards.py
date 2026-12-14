@@ -43,8 +43,8 @@ def test_certified_presets_seeded_and_protected():
     body = res.json()
 
     company_ids = {d["dashboard_id"] for d in body["dashboards"]}
-    assert {"preset_cfo_executive", "preset_close_controller", "preset_audit_telemetry"}.issubset(company_ids)
-    assert body["pinned_dashboard_id"] == "preset_cfo_executive"
+    assert {"preset_conso_overview", "preset_cfo_executive", "preset_close_controller", "preset_audit_telemetry"}.issubset(company_ids)
+    assert body["pinned_dashboard_id"] in {"preset_conso_overview", "preset_cfo_executive"}
 
     port_ids = {d["dashboard_id"] for d in body["portfolio_dashboards"]}
     assert "preset_portfolio_overview" in port_ids

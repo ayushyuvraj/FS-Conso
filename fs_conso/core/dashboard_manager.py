@@ -54,6 +54,65 @@ def _build_company_presets(company_id: str) -> List[DashboardDefinition]:
     now = _now_str()
     return [
         DashboardDefinition(
+            dashboard_id="preset_conso_overview",
+            scope="COMPANY",
+            company_id=company_id,
+            name="Group Consolidation Overview",
+            description="Unified close status, 7-stage funnel, financial highlights, trends, exceptions & subsidiary contribution.",
+            persona="CFO",
+            is_certified=True,
+            is_pinned=True,
+            order_index=0,
+            schema_version=3,
+            theme=_preset_theme("kpmg_light"),
+            widgets=[
+                DashboardWidgetConfig(
+                    widget_id="w_ov_close",
+                    widget_type="kpi_strip_close",
+                    title="Consolidation Perimeter & Completion",
+                    subtitle="Entity readiness & pipeline progress",
+                    x=0, y=0, w=12, h=1,
+                ),
+                DashboardWidgetConfig(
+                    widget_id="w_ov_funnel",
+                    widget_type="pipeline_stage_funnel",
+                    title="Consolidation Process — Stage Progress",
+                    subtitle="Dynamic StepRegistry execution funnel",
+                    x=0, y=1, w=8, h=2,
+                ),
+                DashboardWidgetConfig(
+                    widget_id="w_ov_fin",
+                    widget_type="financial_highlights_card",
+                    title="Financial Highlights — Consolidated",
+                    subtitle="Revenue, PAT, Assets, Liabilities & Equity",
+                    x=8, y=1, w=4, h=2,
+                ),
+                DashboardWidgetConfig(
+                    widget_id="w_ov_trend",
+                    widget_type="revenue_pat_trend",
+                    title="Revenue & PAT Trend",
+                    subtitle="Trajectory across completed consolidation runs",
+                    x=0, y=3, w=8, h=3,
+                ),
+                DashboardWidgetConfig(
+                    widget_id="w_ov_exc",
+                    widget_type="exceptions_alerts_panel",
+                    title="Exceptions & Alerts",
+                    subtitle="Click any item to jump directly to resolution",
+                    x=8, y=3, w=4, h=3,
+                ),
+                DashboardWidgetConfig(
+                    widget_id="w_ov_subs",
+                    widget_type="subsidiary_contribution_table",
+                    title="Subsidiaries — Financial Contribution",
+                    subtitle="Ownership, Revenue, PAT, % Group Share & Status (Click row to cross-filter)",
+                    x=0, y=6, w=12, h=3,
+                ),
+            ],
+            created_at=now,
+            updated_at=now,
+        ),
+        DashboardDefinition(
             dashboard_id="preset_cfo_executive",
             scope="COMPANY",
             company_id=company_id,
@@ -61,8 +120,9 @@ def _build_company_presets(company_id: str) -> List[DashboardDefinition]:
             description="Consolidated financial performance, multi-period trajectory, subsidiary share, and AI brief.",
             persona="CFO",
             is_certified=True,
-            is_pinned=True,
-            order_index=0,
+            is_pinned=False,
+            order_index=1,
+            schema_version=3,
             theme=_preset_theme("kpmg_light"),
             widgets=[
                 DashboardWidgetConfig(
@@ -113,7 +173,8 @@ def _build_company_presets(company_id: str) -> List[DashboardDefinition]:
             persona="CONTROLLER",
             is_certified=True,
             is_pinned=False,
-            order_index=1,
+            order_index=2,
+            schema_version=3,
             theme=_preset_theme("kpmg_light"),
             widgets=[
                 DashboardWidgetConfig(
@@ -171,8 +232,8 @@ def _build_company_presets(company_id: str) -> List[DashboardDefinition]:
             persona="AUDIT",
             is_certified=True,
             is_pinned=False,
-            order_index=2,
-            schema_version=2,
+            order_index=3,
+            schema_version=3,
             theme=_preset_theme("kpmg_light"),
             widgets=[
                 DashboardWidgetConfig(
@@ -314,7 +375,7 @@ class DashboardManager:
                 continue
 
         for p in presets:
-            p.schema_version = 2
+            p.schema_version = 3
             target = base_dir / f"{p.dashboard_id}.json"
             if not target.exists():
                 if has_any_pinned and p.is_pinned:
@@ -323,7 +384,7 @@ class DashboardManager:
             else:
                 try:
                     existing_raw = json.loads(target.read_text(encoding="utf-8"))
-                    if existing_raw.get("is_certified") and int(existing_raw.get("schema_version", 1)) < 2:
+                    if existing_raw.get("is_certified") and int(existing_raw.get("schema_version", 1)) < 3:
                         p.is_pinned = bool(existing_raw.get("is_pinned", p.is_pinned))
                         _atomic_write_json(target, p.model_dump())
                 except Exception:
