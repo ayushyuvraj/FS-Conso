@@ -4333,6 +4333,9 @@ async def delete_company_disclosure_endpoint(company_id: str, line_item_tag: str
 from fs_conso.web.multi_period_routes import router as multi_period_router
 app.include_router(multi_period_router)
 
+from fs_conso.web.dashboard_routes import router as dashboard_router
+app.include_router(dashboard_router)
+
 
 # ---------------------------------------------------------------------------
 # Step 7 Cash Flow Statement & Non-TB Multi-Sheet Workbook Endpoints

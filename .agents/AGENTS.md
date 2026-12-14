@@ -53,6 +53,9 @@ In every implementation task, the agent MUST autonomously execute exhaustive end
 6. **Git Checkpoint & Push**:
    - Create clean, atomic commits for every milestone.
    - Push verified changes directly to the remote repository (`git push origin <branch>`).
+7. **Autonomous Live Browser E2E Verification (MANDATORY — NEVER WAIT FOR A REMINDER)**:
+   - After every UI, frontend, or full-stack feature change, the agent MUST autonomously take control of Chrome (via the `browser` subagent on `http://127.0.0.1:8000`) before reporting completion.
+   - Verify every new and adjacent interactive workflow end-to-end (button clicks, modals/drawers, form saves, reloads, cross-screen navigation), inspect desktop (`1440px`) and tablet (`768px`) viewports (`scrollWidth <= clientWidth`, zero overlapping elements), and confirm `0` application JS console errors and `0` unexpected HTTP 4xx/5xx network responses.
 
 ---
 

@@ -8,7 +8,7 @@ let appStatus = {};
 let pipelineData = {};
 let activeStep = 1;
 let activeSection = 'RUN'; // 'RUN' or 'AUDIT'
-let activeNavSection = localStorage.getItem("fs_conso_active_nav_section") || 'COMPANIES';
+let activeNavSection = localStorage.getItem("fs_conso_active_nav_section") || 'DASHBOARDS';
 let isLauncherActive = true;
 let isNavigatingDirectly = false;
 let activeRunId = null;
@@ -129,7 +129,14 @@ document.addEventListener("DOMContentLoaded", async () => {
     await fetchStatus();
     await loadPipelineStepsMetadata();
     await syncCachedApiKeyIfAvailable();
-    const savedNav = localStorage.getItem("fs_conso_active_nav_section") || 'COMPANIES';
+    let isFreshSession = false;
+    try {
+        if (!sessionStorage.getItem("fs_conso_session_active")) {
+            sessionStorage.setItem("fs_conso_session_active", "1");
+            isFreshSession = true;
+        }
+    } catch (_) { }
+    const savedNav = isFreshSession ? 'DASHBOARDS' : (localStorage.getItem("fs_conso_active_nav_section") || 'DASHBOARDS');
     if (savedNav === 'PIPELINE' && !isLauncherActive && activeRunId) {
         await loadPipelineData();
         let savedStep = null;
@@ -1348,7 +1355,7 @@ function renderHeaderStatus() {
     const wrapPeriodCurr = document.getElementById("header-period-curr-wrap");
 
     if (wrapPeriodCurr) {
-        if (activeNavSection === 'AUDIT' || activeNavSection === 'COMPANIES' || activeNavSection === 'MULTI_PERIOD' || isLauncherActive || !appStatus.active_company_id) {
+        if (activeNavSection === 'DASHBOARDS' || activeNavSection === 'AUDIT' || activeNavSection === 'COMPANIES' || activeNavSection === 'MULTI_PERIOD' || isLauncherActive || !appStatus.active_company_id) {
             wrapPeriodCurr.classList.add("hidden");
             wrapPeriodCurr.classList.remove("md:flex", "flex");
         } else {
@@ -1386,7 +1393,7 @@ function renderHeaderStatus() {
     const sidebarEntityBadge = document.getElementById("sidebar-entity-badge");
     const miniCompanyCode = document.getElementById("sidebar-mini-company-code");
 
-    const hideHeaderCenter = (activeNavSection === 'AUDIT' || activeNavSection === 'COMPANIES' || activeNavSection === 'MULTI_PERIOD' || isLauncherActive || !appStatus.active_company_id);
+    const hideHeaderCenter = (activeNavSection === 'DASHBOARDS' || activeNavSection === 'AUDIT' || activeNavSection === 'COMPANIES' || activeNavSection === 'MULTI_PERIOD' || isLauncherActive || !appStatus.active_company_id);
 
     if (headerCenterContainer) {
         if (hideHeaderCenter) {
@@ -1598,14 +1605,17 @@ function switchNavSection(section) {
         localStorage.setItem("fs_conso_active_nav_section", section);
     } catch (_) { }
 
+    const itemDashboards = document.getElementById("nav-item-dashboards");
     const itemCompanies = document.getElementById("nav-item-companies");
     const itemPipeline = document.getElementById("nav-item-pipeline");
     const itemAudit = document.getElementById("nav-item-audit");
     const itemMultiPeriod = document.getElementById("nav-item-multi-period");
 
-    [itemCompanies, itemPipeline, itemAudit, itemMultiPeriod].forEach(el => el?.classList.remove("active"));
+    [itemDashboards, itemCompanies, itemPipeline, itemAudit, itemMultiPeriod].forEach(el => el?.classList.remove("active"));
 
-    if (section === 'COMPANIES') {
+    if (section === 'DASHBOARDS') {
+        itemDashboards?.classList.add("active");
+    } else if (section === 'COMPANIES') {
         itemCompanies?.classList.add("active");
     } else if (section === 'PIPELINE') {
         itemPipeline?.classList.add("active");
@@ -1622,6 +1632,7 @@ function switchNavSection(section) {
 
     renderHeaderStatus();
 
+    const viewDashboards = document.getElementById("view-dashboards");
     const viewCompanies = document.getElementById("view-companies");
     const viewLauncher = document.getElementById("view-conso-launcher");
     const viewPipeline = document.getElementById("view-pipeline-run");
@@ -1629,7 +1640,19 @@ function switchNavSection(section) {
     const viewMultiPeriod = document.getElementById("view-multi-period");
     const stepperContainer = document.getElementById("pipeline-stepper-container");
 
-    if (section === 'COMPANIES') {
+    if (section === 'DASHBOARDS') {
+        viewDashboards?.classList.remove("hidden");
+        viewCompanies?.classList.add("hidden");
+        viewLauncher?.classList.add("hidden");
+        viewPipeline?.classList.add("hidden");
+        viewAudit?.classList.add("hidden");
+        viewMultiPeriod?.classList.add("hidden");
+        stepperContainer?.classList.add("hidden");
+        if (typeof window.renderDashboardWorkspace === "function") {
+            window.renderDashboardWorkspace();
+        }
+    } else if (section === 'COMPANIES') {
+        viewDashboards?.classList.add("hidden");
         viewCompanies?.classList.remove("hidden");
         viewLauncher?.classList.add("hidden");
         viewPipeline?.classList.add("hidden");
@@ -1638,6 +1661,7 @@ function switchNavSection(section) {
         stepperContainer?.classList.add("hidden");
         renderCompanyWorkspace();
     } else if (section === 'PIPELINE') {
+        viewDashboards?.classList.add("hidden");
         viewCompanies?.classList.add("hidden");
         viewAudit?.classList.add("hidden");
         viewMultiPeriod?.classList.add("hidden");
@@ -1654,6 +1678,7 @@ function switchNavSection(section) {
             renderActiveStepContent();
         }
     } else if (section === 'AUDIT') {
+        viewDashboards?.classList.add("hidden");
         viewCompanies?.classList.add("hidden");
         viewLauncher?.classList.add("hidden");
         viewPipeline?.classList.add("hidden");
@@ -1662,6 +1687,7 @@ function switchNavSection(section) {
         stepperContainer?.classList.add("hidden");
         fetchAndRenderAuditRuns();
     } else if (section === 'MULTI_PERIOD') {
+        viewDashboards?.classList.add("hidden");
         viewCompanies?.classList.add("hidden");
         viewLauncher?.classList.add("hidden");
         viewPipeline?.classList.add("hidden");
@@ -16497,3 +16523,35 @@ function applyCfsPeriodFormulaModal() {
     _paintStep7CashFlowTable(document.getElementById(cfsWorkspace.containerId || "step7-cfs-container"));
     _scheduleCfsSave(true);
 }
+
+// Additive Dashboard Navigation Bridges (never mutates existing pipeline behavior)
+window.dashboardSwitchCompany = async function (companyId) {
+    if (!companyId || (appStatus && companyId === appStatus.active_company_id)) return;
+    try {
+        const res = await fetch("/api/companies/switch", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ company_id: companyId })
+        });
+        const data = await res.json();
+        if (data.success) {
+            resetRunClientCaches();
+            await fetchCompanies();
+            await fetchStatus();
+        }
+    } catch (_) { }
+};
+
+window.dashboardNavigateToRunStep = async function (companyId, runId, targetStep, openHitl) {
+    if (!runId) return;
+    if (companyId) {
+        await window.dashboardSwitchCompany(companyId);
+    }
+    await triggerResumeRun(runId);
+    const totalSteps = getTotalPipelineSteps();
+    const stepNum = Math.max(1, Math.min(totalSteps, Number(targetStep || 1)));
+    switchStep(stepNum);
+    if (openHitl && typeof toggleHITLDrawer === "function") {
+        setTimeout(() => { try { toggleHITLDrawer(); } catch (_) { } }, 200);
+    }
+};

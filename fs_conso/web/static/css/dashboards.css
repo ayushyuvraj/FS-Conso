@@ -1,0 +1,204 @@
+/* Enterprise Dashboards Workspace — Scoped Bento Grid, SVG Charts & Safe Theme Tokens
+ * Strictly scoped under #dash-canvas-root so custom dashboard themes never bleed into
+ * existing KPMG navigation chrome, Consolidation Steps, Audit, or Multi-Period screens.
+ */
+
+#dash-workspace {
+    --dash-spring: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+#dash-canvas-root {
+    --dash-bg: #F8FAFC;
+    --dash-card: #FFFFFF;
+    --dash-text: #0F172A;
+    --dash-muted: #475569;
+    --dash-accent: #00338D;
+    --dash-accent-2: #0091DA;
+    --dash-border: #E2E8F0;
+    --dash-stripe: rgba(15, 23, 42, 0.025);
+    --dash-chip-bg: rgba(0, 51, 141, 0.08);
+    background-color: var(--dash-bg);
+    color: var(--dash-text);
+    transition: background-color 0.28s var(--dash-spring), color 0.22s ease;
+}
+
+#dash-canvas-root[data-dash-mode="dark"] {
+    --dash-stripe: rgba(255, 255, 255, 0.03);
+    --dash-chip-bg: rgba(56, 189, 248, 0.14);
+}
+
+/* Fullscreen Boardroom Presentation Mode */
+#dash-workspace.dash-fullscreen {
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    background-color: var(--dash-bg, #F8FAFC);
+    overflow-y: auto;
+    padding: 0;
+}
+
+/* Top Tab Strip */
+.dash-tab-pill {
+    transition: transform 0.18s var(--dash-spring), background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+.dash-tab-pill:active {
+    transform: scale(0.97);
+}
+
+/* 12-Column Bento Grid */
+.dash-bento-grid {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    grid-auto-rows: minmax(112px, auto);
+    gap: 16px;
+    align-items: stretch;
+}
+
+.dash-widget-card {
+    grid-column: span var(--dash-w, 6);
+    grid-row: span var(--dash-h, 2);
+    background-color: var(--dash-card);
+    color: var(--dash-text);
+    border: 1px solid var(--dash-border);
+    border-radius: 14px;
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    position: relative;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05), 0 4px 16px rgba(15, 23, 42, 0.03);
+    transition: transform 0.22s var(--dash-spring), box-shadow 0.22s var(--dash-spring), border-color 0.18s ease;
+}
+
+.dash-widget-card:hover {
+    box-shadow: 0 6px 22px rgba(15, 23, 42, 0.07);
+}
+
+#dash-canvas-root[data-dash-mode="dark"] .dash-widget-card {
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
+    backdrop-filter: blur(8px);
+}
+
+/* Customize / Drag-and-Drop Visual Affordances */
+.dash-customize-active .dash-widget-card {
+    border-style: dashed;
+    border-color: var(--dash-accent-2);
+    cursor: grab;
+}
+.dash-customize-active .dash-widget-card.dash-dragging {
+    opacity: 0.45;
+    transform: scale(0.985);
+}
+.dash-customize-active .dash-widget-card.dash-drag-over {
+    outline: 2px solid var(--dash-accent);
+    outline-offset: 2px;
+}
+
+.dash-widget-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+}
+
+.dash-scroll-area {
+    overflow-y: auto;
+    overflow-x: auto;
+    min-height: 0;
+    flex: 1 1 auto;
+}
+
+/* High-Density Tabular Figures */
+.dash-num {
+    font-family: 'JetBrains Mono', Menlo, monospace;
+    font-variant-numeric: tabular-nums;
+}
+
+.dash-muted {
+    color: var(--dash-muted);
+}
+
+.dash-accent-text {
+    color: var(--dash-accent);
+}
+
+.dash-accent-bg {
+    background-color: var(--dash-accent);
+    color: var(--dash-accent-fg, #FFFFFF);
+}
+
+.dash-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+}
+
+.dash-table th {
+    text-align: left;
+    font-size: 10.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--dash-muted);
+    padding: 7px 8px;
+    border-bottom: 1px solid var(--dash-border);
+    position: sticky;
+    top: 0;
+    background-color: var(--dash-card);
+    z-index: 2;
+    white-space: nowrap;
+}
+
+.dash-table td {
+    padding: 7px 8px;
+    border-bottom: 1px solid var(--dash-border);
+    vertical-align: middle;
+}
+
+.dash-table tbody tr:nth-child(even) {
+    background-color: var(--dash-stripe);
+}
+
+.dash-table tbody tr.dash-clickable-row {
+    cursor: pointer;
+    transition: background-color 0.14s ease;
+}
+
+.dash-table tbody tr.dash-clickable-row:hover {
+    background-color: var(--dash-chip-bg);
+}
+
+/* Interactive Buttons */
+.dash-btn {
+    transition: transform 0.16s var(--dash-spring), background-color 0.15s ease, border-color 0.15s ease;
+}
+.dash-btn:active {
+    transform: scale(0.97);
+}
+
+/* Responsive Tablet (<= 1024px) & Mobile (<= 640px) Breakpoints */
+@media (max-width: 1024px) {
+    .dash-bento-grid {
+        grid-template-columns: repeat(6, minmax(0, 1fr));
+        grid-auto-rows: minmax(108px, auto);
+        gap: 12px;
+    }
+    .dash-widget-card {
+        grid-column: span min(var(--dash-w, 6), 6);
+    }
+}
+
+@media (max-width: 640px) {
+    .dash-bento-grid {
+        grid-template-columns: minmax(0, 1fr);
+        grid-auto-rows: auto;
+        gap: 12px;
+    }
+    .dash-widget-card {
+        grid-column: span 1 !important;
+        grid-row: span 1 !important;
+    }
+}
+

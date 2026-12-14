@@ -6,6 +6,26 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-14 20:32] Enterprise Dashboards Workspace (Purely Additive Layer) & Mandatory Browser E2E Rule
+- **Branch**: `feature/profile-v2`
+- **Scope**: Purely additive Enterprise Dashboards workspace layered on top of existing Consolidation, Audit, Company Profile, and Multi-Period engines with zero mutations to existing logic, plus permanent rule persistence for Mandatory Autonomous Live Browser E2E Verification.
+- **Changes**:
+  - **Models & Governed Semantic Metrics (`fs_conso/models/dashboard.py`, `fs_conso/core/dashboard_metrics.py`)**:
+    - Strict Pydantic v2 schemas (`extra="forbid"`, `#RRGGBB` hex validation, server-side WCAG AA `>= 4.5:1` contrast validation, formula-prefix rejection, and max `25` custom dashboards / `24` widgets caps).
+    - Governed 19-widget catalog (`WIDGET_CATALOG`) and `DashboardMetricsEngine` computing real metrics across Company & Portfolio scopes: dynamic `StepRegistry` 1..N funnel, Pre/Post-Audit `vN.0` KPIs, multi-run trends, FCTR plugs (`O620102`), IC elimination health, `StrictTeacherAuditor` 4-pillar scores, strict 2-path COA provenance, and Gemini token/USD/INR telemetry (suppressed in `client_safe_mode`).
+    - On-demand `generate_ai_executive_brief` returning explicit `OFFLINE` status when Gemini is unavailable—never fabricating deterministic fallback text.
+  - **Persistence & FastAPI Router (`fs_conso/core/dashboard_manager.py`, `fs_conso/web/dashboard_routes.py`, `fs_conso/web/app.py`)**:
+    - Isolated per-company persistence (`inputs/workspaces/<company_id>/dashboards/`) + separate `inputs/portfolio_dashboards/`, atomic `.tmp` + `os.replace` writes, lazy seeding of 4 Certified Presets (*Group CFO Executive*, *Close & Consolidation Controller*, *Audit, Governance & AI Telemetry*, *Firm Engagement Portfolio*), `Clone`, `Pin`, `PUT`/`DELETE` protection on certified presets (`403`), and 2-line router mount in `fs_conso/web/app.py`.
+  - **Frontend Bento Grid, SVG Charts & Safe Color Studio (`fs_conso/web/static/css/dashboards.css`, `fs_conso/web/static/js/dashboards.js`, `fs_conso/web/templates/index.html`, `fs_conso/web/static/js/app.js`)**:
+    - Added `#nav-item-dashboards` at the top of `#sidebar-nav` and `#view-dashboards` container. Fresh browser opens (`!sessionStorage["fs_conso_session_active"]`) land on `DASHBOARDS`, while soft/hard reloads preserve the user's active screen untouched.
+    - Built 12-column responsive Bento grid, drag-reorder & W/H resize controls, Widget Catalog & Color Theme Studio (4 curated presets + custom token pickers with live WCAG AA contrast check & Auto-Fix, scoped strictly to `#dash-canvas-root` with `--dash-accent-fg`), custom SVG Combo Trend & Donut & Score Ring charts, subsidiary cross-filtering, `Client-Safe Mode`, and `Boardroom` fullscreen.
+  - **Governance Rule Persistence (`AGENTS.md`, `.agent/AGENTS.md`, `.agents/AGENTS.md`)**:
+    - Added Section 6.7 mandating autonomous live Chrome E2E verification (`http://127.0.0.1:8000`) after every UI/feature change without requiring reminders.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/dashboards.js` & `app.js`, plus `python -m py_compile` across all 5 Python modules: Passed (`exit code 0`).
+  - `pytest tests/test_dashboards.py tests/test_run_manager.py tests/test_multi_period.py tests/test_parser_and_security.py tests/test_step_registry.py -q`: **27 passed, 0 failed in 12.07s**.
+  - Live Chrome E2E (`http://127.0.0.1:8000` in isolated fresh browser context): Verified fresh landing on `Dashboards`, reload preservation on `Consolidation`, all 4 Certified Presets (`Apollo Hospitals`, `ANthropic`, `Google`), scoped Obsidian Dark theme (`#0B0F17` + `#0F172A` on `#38BDF8`), KPI formatting (`INR 99862.9Cr`), cross-filtering, `Client-Safe` suppression, `Boardroom` fullscreen + `Escape`, live Gemini AI Brief (`200 OK`), N-dashboard create/clone/resize/reorder/WCAG-theme/pin/reload/delete cleanup, `1440px` (`scrollWidth 1425 <= 1425`) & `768px` (`scrollWidth 753 <= 753`) zero-overlap layouts, **0 JS console errors**, and **0 unexpected 4xx/5xx responses**.
+
 ### [2026-12-14 19:10] Step 6B / Post-Audit Multi-Stakeholder Hardening, Security Audit & Responsive Verification
 - **Branch**: `feature/profile-v2`
 - **Scope**: Multi-angle hardening across KPMG Partner, Statutory Controller, Client CFO, Security/Formula Injection, and Tablet/Desktop Browser UX requirements while preserving 100% of Pre-Audit outputs.

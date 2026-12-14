@@ -44,6 +44,7 @@
     <link rel="icon" href="/static/img/kpmg-logo.svg" type="image/svg+xml">
     <link rel="stylesheet" href="/static/css/style.css?v=20261208">
     <link rel="stylesheet" href="/static/css/multi_period.css?v=20261202">
+    <link rel="stylesheet" href="/static/css/dashboards.css?v=20261214">
 </head>
 
 <body class="bg-kpmg-canvas text-kpmg-text font-sans antialiased min-h-screen flex flex-col">
@@ -159,6 +160,21 @@
         class="fixed top-16 left-0 bottom-0 bg-white border-r border-slate-200/90 shadow-xs text-slate-800 flex flex-col z-30 select-none">
         <!-- Primary 3-Option Navigation List -->
         <nav class="flex-1 p-2 space-y-1.5 overflow-y-auto overflow-x-hidden">
+            <!-- Option 0: Dashboards (Landing Hub) -->
+            <button id="nav-item-dashboards" onclick="switchNavSection('DASHBOARDS')" data-tooltip="Dashboards"
+                class="sidebar-nav-item w-full h-11 px-3 rounded-lg text-xs font-medium flex items-center text-slate-700 transition">
+                <div
+                    class="sidebar-icon-box flex-shrink-0 w-6 h-6 flex items-center justify-center text-slate-400 mr-3">
+                    <svg class="w-5 h-5 nav-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                            d="M4 5a1 1 0 011-1h4a1 1 0 011 1v5a1 1 0 01-1 1H5a1 1 0 01-1-1V5zM14 5a1 1 0 011-1h4a1 1 0 011 1v2a1 1 0 01-1 1h-4a1 1 0 01-1-1V5zM4 15a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1H5a1 1 0 01-1-1v-4zM14 11a1 1 0 011-1h4a1 1 0 011 1v8a1 1 0 01-1 1h-4a1 1 0 01-1-1v-8z" />
+                    </svg>
+                </div>
+                <div class="sidebar-label flex-1 flex items-center justify-between text-left">
+                    <span class="font-semibold text-slate-800 text-sm">Dashboards</span>
+                </div>
+            </button>
+
             <!-- Option 1: Company Profile -->
             <button id="nav-item-companies" onclick="switchNavSection('COMPANIES')" data-tooltip="Company Profile"
                 class="sidebar-nav-item w-full h-11 px-3 rounded-lg text-xs font-medium flex items-center text-slate-700 transition">
@@ -668,6 +684,9 @@
                     </div>
                 </div>
             </div>
+
+            <!-- Section 0: Enterprise Dashboards (Isolated Workspace) -->
+            <div id="view-dashboards" class="hidden w-full min-w-0"></div>
 
             <!-- Section D: Multi-Period Financial Statements (Isolated Workspace) -->
             <div id="view-multi-period" class="hidden space-y-4 w-full"></div>
@@ -2376,6 +2395,7 @@
     <script src="/static/js/socie.js?v=20261209"></script>
     <script src="/static/js/custom_disclosures.js?v=20261209"></script>
     <script src="/static/js/multi_period.js?v=20261202b"></script>
+    <script src="/static/js/dashboards.js?v=20261214"></script>
 </body>
 
 </html>
