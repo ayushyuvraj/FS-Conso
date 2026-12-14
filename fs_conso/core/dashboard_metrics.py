@@ -777,9 +777,16 @@ class DashboardMetricsEngine:
             "telemetry": telemetry,
         }
 
-    def build_portfolio_dashboard_data(self, client_safe_mode: bool = False) -> Dict[str, Any]:
+    def build_portfolio_dashboard_data(
+        self,
+        client_safe_mode: bool = False,
+        allowed_company_ids: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
         """Aggregates cross-client engagement status for internal Firm Portfolio views."""
         companies = self.company_manager.list_companies()
+        if allowed_company_ids is not None:
+            allowed_set = {str(cid).strip().lower() for cid in allowed_company_ids}
+            companies = [c for c in companies if str(c.get("company_id", "")).strip().lower() in allowed_set]
         client_rows: List[Dict[str, Any]] = []
 
         total_runs = 0

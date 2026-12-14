@@ -122,9 +122,14 @@ async def update_copilot_settings(request: Request) -> Dict[str, Any]:
 
 @router.get("/usage")
 async def get_copilot_usage(client_safe_mode: bool = Query(default=False)) -> Dict[str, Any]:
-    """Returns isolated Copilot token/cost stats (suppressed in Client-Safe Mode)."""
+    """Returns isolated Copilot token/cost stats (suppressed in Client-Safe Mode or non-CFO restricted scope)."""
     try:
-        return ambient_copilot_engine.get_usage_stats(client_safe_mode=client_safe_mode)
+        from fs_conso.web.rbac_deps import get_current_auth_ctx_var
+        ctx = get_current_auth_ctx_var()
+        effective_safe = bool(client_safe_mode)
+        if ctx is not None and not (ctx.is_master_controller and not ctx.is_preview_active):
+            effective_safe = True
+        return ambient_copilot_engine.get_usage_stats(client_safe_mode=effective_safe)
     except Exception:
         raise HTTPException(status_code=500, detail="Unable to read Copilot usage telemetry.")
 

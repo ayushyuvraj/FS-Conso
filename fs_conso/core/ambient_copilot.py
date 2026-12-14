@@ -234,6 +234,11 @@ class AmbientCopilotEngine:
         if not target_cid and req.screen == "PIPELINE" and not req.launcher_active:
             target_cid = sess_company_id
 
+        from fs_conso.web.rbac_deps import assert_company_access, get_current_auth_ctx_var
+        auth_ctx = get_current_auth_ctx_var()
+        if auth_ctx is not None and target_cid:
+            assert_company_access(auth_ctx, target_cid)
+
         prof = company_manager.get_company(target_cid) if target_cid else None
         resolved_cid = prof.company_id if prof else None
 
@@ -544,6 +549,12 @@ class AmbientCopilotEngine:
         suggested_prompts: List[str] = []
         cross_screen_note = ctx.get("active_session_note")
         all_companies = company_manager.list_companies() if not effective_client_safe else []
+        if all_companies:
+            from fs_conso.web.rbac_deps import get_current_auth_ctx_var
+            _actx = get_current_auth_ctx_var()
+            if _actx is not None and not (_actx.is_master_controller and not _actx.is_preview_active):
+                _allowed = {str(c).strip().lower() for c in (_actx.allowed_company_ids or [])}
+                all_companies = [c for c in all_companies if str(c.get("company_id", "")).strip().lower() in _allowed]
 
         delta_lead = strip_control_chars(req.state_delta.summary, 130) if req.state_delta else None
         arc_hint = self._arc_context_phrase(req)

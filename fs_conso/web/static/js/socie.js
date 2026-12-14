@@ -82,6 +82,10 @@ function _getSociePart(partId) {
 }
 
 function _isSocieLocked() {
+    if (typeof window.hasPerm === "function") {
+        if (socieWorkspace.contextMode === "RUN" && !window.hasPerm("pipeline.step_7.edit_statements")) return true;
+        if (socieWorkspace.contextMode === "COMPANY" && !window.hasPerm("companies.formats")) return true;
+    }
     return Boolean(socieWorkspace.isFinalized || socieWorkspace.isAuditLocked) && socieWorkspace.contextMode === "RUN";
 }
 

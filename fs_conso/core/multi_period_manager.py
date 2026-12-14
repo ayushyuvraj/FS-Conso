@@ -173,7 +173,7 @@ class MultiPeriodManager:
             r_meta = eligible_map.get(rid)
             if not r_meta:
                 rec = self.run_manager.get_run(rid, prof.company_id)
-                if not rec:
+                if not rec or str(rec.get("company_id", "")).strip().lower() != prof.company_id.lower():
                     raise ValueError(f"Consolidation run '{rid}' not found for '{prof.company_name}'.")
                 r_meta = {
                     "run_id": rec["run_id"],

@@ -19,6 +19,7 @@ from fs_conso.core.company_manager import company_manager
 from fs_conso.core.multi_period_builder import MultiPeriodBuilder
 from fs_conso.core.multi_period_ingestor import MultiPeriodIngestor
 from fs_conso.core.multi_period_manager import MultiPeriodManager, multi_period_manager
+from fs_conso.web.rbac_deps import assert_company_access, get_current_auth_ctx_var
 from fs_conso.excel.multi_period_writer import MultiPeriodExcelWriter
 from fs_conso.models.denomination import get_denomination_factor, get_denomination_label, normalize_denomination
 from fs_conso.models.multi_period import (
@@ -83,11 +84,17 @@ class CommitUploadRequest(BaseModel):
 
 @router.get("/runs")
 async def list_eligible_runs_endpoint(company_id: Optional[str] = None):
+    ctx = get_current_auth_ctx_var()
     if not company_id:
         companies = company_manager.list_companies()
+        if ctx is not None and not (ctx.is_master_controller and not ctx.is_preview_active):
+            allowed = set(ctx.allowed_company_ids or [])
+            companies = [c for c in companies if c.get("company_id") in allowed]
         if not companies:
             return {"success": True, "runs": [], "company_id": None}
         company_id = companies[0]["company_id"]
+    elif ctx is not None:
+        assert_company_access(ctx, company_id)
     prof = company_manager.get_company(company_id)
     if not prof:
         raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
@@ -97,12 +104,21 @@ async def list_eligible_runs_endpoint(company_id: Optional[str] = None):
 
 @router.get("/comparisons")
 async def list_comparisons_endpoint(company_id: Optional[str] = None):
+    ctx = get_current_auth_ctx_var()
+    if company_id and ctx is not None:
+        assert_company_access(ctx, company_id)
     items = multi_period_manager.list_comparisons(company_id)
+    if ctx is not None and not (ctx.is_master_controller and not ctx.is_preview_active):
+        allowed = set(ctx.allowed_company_ids or [])
+        items = [it for it in items if it.get("company_id") in allowed]
     return {"success": True, "comparisons": items}
 
 
 @router.post("/comparisons")
 async def create_comparison_endpoint(req: CreateComparisonRequest):
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, req.company_id)
     prof = company_manager.get_company(req.company_id)
     if not prof:
         raise HTTPException(status_code=404, detail=f"Company profile '{req.company_id}' not found.")
@@ -130,6 +146,11 @@ async def get_comparison_endpoint(comparison_id: str, company_id: Optional[str] 
         raise HTTPException(status_code=400, detail=str(exc))
     if not comp:
         raise HTTPException(status_code=404, detail=f"Comparison '{comparison_id}' not found.")
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        if not comp.company_id:
+            raise HTTPException(status_code=403, detail="Access denied: Missing company ownership on comparison.")
+        assert_company_access(ctx, comp.company_id)
 
     built = MultiPeriodBuilder.build_comparison_matrices(comp)
     built["catalogs"] = {
@@ -147,6 +168,11 @@ async def update_comparison_endpoint(comparison_id: str, req: UpdateComparisonRe
         raise HTTPException(status_code=400, detail=str(exc))
     if not comp:
         raise HTTPException(status_code=404, detail=f"Comparison '{comparison_id}' not found.")
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        if not comp.company_id:
+            raise HTTPException(status_code=403, detail="Access denied: Missing company ownership on comparison.")
+        assert_company_access(ctx, comp.company_id)
 
     if req.title is not None and req.title.strip():
         comp.title = req.title.strip()
@@ -180,8 +206,8 @@ async def update_comparison_endpoint(comparison_id: str, req: UpdateComparisonRe
             r_meta = eligible_map.get(rid)
             if not r_meta:
                 rec = multi_period_manager.run_manager.get_run(rid, comp.company_id)
-                if not rec:
-                    raise HTTPException(status_code=404, detail=f"Run '{rid}' not found.")
+                if not rec or str(rec.get("company_id", "")).strip().lower() != comp.company_id.lower():
+                    raise HTTPException(status_code=404, detail=f"Run '{rid}' not found in this company workspace.")
                 r_meta = {
                     "run_id": rec["run_id"],
                     "run_name": rec.get("run_name", rid),
@@ -252,6 +278,13 @@ async def update_comparison_endpoint(comparison_id: str, req: UpdateComparisonRe
 
 @router.delete("/comparisons/{comparison_id}")
 async def delete_comparison_endpoint(comparison_id: str, company_id: Optional[str] = None):
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        comp = multi_period_manager.get_comparison(comparison_id, company_id)
+        if comp:
+            if not comp.company_id:
+                raise HTTPException(status_code=403, detail="Access denied: Missing company ownership on comparison.")
+            assert_company_access(ctx, comp.company_id)
     try:
         deleted = multi_period_manager.delete_comparison(comparison_id, company_id)
     except ValueError as exc:
@@ -276,6 +309,11 @@ async def upload_preview_endpoint(
     comp = multi_period_manager.get_comparison(comparison_id, company_id)
     if not comp:
         raise HTTPException(status_code=404, detail=f"Comparison '{comparison_id}' not found.")
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        if not comp.company_id:
+            raise HTTPException(status_code=403, detail="Access denied: Missing company ownership on comparison.")
+        assert_company_access(ctx, comp.company_id)
 
     built_existing = MultiPeriodBuilder.build_comparison_matrices(comp)
     custom_catalog = built_existing.get("custom_lines_catalog") or []
@@ -311,6 +349,11 @@ async def commit_upload_endpoint(comparison_id: str, req: CommitUploadRequest):
     comp = multi_period_manager.get_comparison(comparison_id, req.company_id)
     if not comp:
         raise HTTPException(status_code=404, detail=f"Comparison '{comparison_id}' not found.")
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        if not comp.company_id:
+            raise HTTPException(status_code=403, detail="Access denied: Missing company ownership on comparison.")
+        assert_company_access(ctx, comp.company_id)
     if not req.statements:
         raise HTTPException(status_code=400, detail="No statement data provided to commit.")
 
@@ -432,6 +475,11 @@ async def get_period_reconciliation_endpoint(
     comp = multi_period_manager.get_comparison(comparison_id, company_id)
     if not comp:
         raise HTTPException(status_code=404, detail="Comparison not found.")
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        if not comp.company_id:
+            raise HTTPException(status_code=403, detail="Access denied: Missing company ownership on comparison.")
+        assert_company_access(ctx, comp.company_id)
     col = next((p for p in comp.periods if p.column_id == column_id), None)
     if not col or col.source_type != "UPLOADED":
         raise HTTPException(status_code=404, detail="Uploaded period column not found.")
@@ -489,6 +537,11 @@ async def export_multi_period_excel_endpoint(comparison_id: str, company_id: Opt
         raise HTTPException(status_code=400, detail=str(exc))
     if not comp:
         raise HTTPException(status_code=404, detail=f"Comparison '{comparison_id}' not found.")
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        if not comp.company_id:
+            raise HTTPException(status_code=403, detail="Access denied: Missing company ownership on comparison.")
+        assert_company_access(ctx, comp.company_id)
 
     built = MultiPeriodBuilder.build_comparison_matrices(comp)
     safe_id = re.sub(r"[^a-zA-Z0-9_-]+", "_", comp.comparison_id)

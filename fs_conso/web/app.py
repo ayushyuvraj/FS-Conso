@@ -5,6 +5,7 @@ Zero simulations: all operations execute real accounting and agent workflows.
 """
 
 import asyncio
+from collections import OrderedDict
 import copy
 import csv
 from datetime import datetime
@@ -92,6 +93,16 @@ from fs_conso.models.denomination import (
     get_denomination_label,
     get_denomination_choices,
 )
+from fs_conso.core.rbac_manager import SESSION_COOKIE_NAME, rbac_manager
+from fs_conso.web.rbac_deps import (
+    _active_auth_ctx_var,
+    _active_ws_session_var,
+    assert_company_access,
+    get_current_auth_ctx_var,
+    is_public_path,
+    resolve_route_permissions,
+    verify_same_origin,
+)
 
 app = FastAPI(
     title="Enterprise Financial Consolidation Portal",
@@ -114,15 +125,115 @@ app.add_middleware(
     allow_headers=["Content-Type", "Authorization"],
 )
 
-# 2. Defense-in-Depth Security Headers Middleware
+# 2. Defense-in-Depth Security Headers + Fail-Closed RBAC Middleware
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
-    response: Response = await call_next(request)
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
-    response.headers["X-XSS-Protection"] = "1; mode=block"
-    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    return response
+    path = request.url.path
+    method = request.method.upper()
+
+    if method == "OPTIONS":
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-XSS-Protection"] = "1; mode=block"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        return response
+
+    cookie_val = request.cookies.get(SESSION_COOKIE_NAME)
+    sid = rbac_manager.verify_session_cookie(cookie_val)
+    ws_token = None
+    auth_token = None
+    ctx_probe = None
+    if sid:
+        rbac_manager.ensure_env_bootstrap()
+        ctx_probe = rbac_manager.resolve_auth_context(cookie_val)
+        if ctx_probe and ctx_probe.is_master_controller and not ctx_probe.is_preview_active:
+            ws_mgr = _default_session
+        else:
+            ws_mgr = _get_or_create_ws_session(sid)
+        ws_token = _active_ws_session_var.set(ws_mgr)
+
+    try:
+        if path.startswith("/api/") and not is_public_path(path):
+            try:
+                verify_same_origin(request)
+            except HTTPException as exc:
+                return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+            rbac_manager.ensure_env_bootstrap()
+            active_cid = getattr(session, "active_company_id", None)
+            if ctx_probe is not None and active_cid == ctx_probe.active_company_id:
+                ctx = ctx_probe
+            else:
+                ctx = rbac_manager.resolve_auth_context(cookie_val, requested_company_id=active_cid)
+            if not ctx:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Authentication required. Please sign in."},
+                )
+
+            auth_token = _active_auth_ctx_var.set(ctx)
+
+            # Enforce company workspace containment per authenticated session
+            if not (ctx.is_master_controller and not ctx.is_preview_active):
+                allowed = ctx.allowed_company_ids or []
+                if not allowed:
+                    if session.active_company_id is not None:
+                        session.initialize_company(None, load_samples=False)
+                        session.is_launcher_active = True
+                elif session.active_company_id not in allowed:
+                    session.initialize_company(allowed[0], load_samples=False)
+                    session.is_launcher_active = True
+
+            required = resolve_route_permissions(method, path)
+            if required is None:
+                if not ctx.effective_permissions.get("rbac.manage", False):
+                    rbac_manager.record_audit_event(
+                        action="ACCESS_DENIED",
+                        actor_user_id=ctx.user_id,
+                        actor_username=ctx.username,
+                        target=f"{method} {path}",
+                        company_id=ctx.active_company_id,
+                        details="Unmapped API route failed closed.",
+                    )
+                    return JSONResponse(status_code=403, content={"detail": "Permission denied."})
+            elif required == ("__master_only_preview__",):
+                if not ctx.is_master_controller:
+                    rbac_manager.record_audit_event(
+                        action="ACCESS_DENIED",
+                        actor_user_id=ctx.user_id,
+                        actor_username=ctx.username,
+                        target=f"{method} {path}",
+                        company_id=ctx.active_company_id,
+                        details="Non-CFO attempted preview mode toggle.",
+                    )
+                    return JSONResponse(status_code=403, content={"detail": "Restricted to Product Controller (CFO)."})
+            elif required != ("__authenticated__",):
+                if not any(ctx.effective_permissions.get(k, False) for k in required):
+                    rbac_manager.record_audit_event(
+                        action="ACCESS_DENIED",
+                        actor_user_id=ctx.user_id,
+                        actor_username=ctx.username,
+                        target=f"{method} {path} ({'|'.join(required)})",
+                        company_id=ctx.active_company_id,
+                        details=f"Denied under persona '{ctx.active_persona_name}'.",
+                    )
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": f"Permission denied under persona '{ctx.active_persona_name}'."},
+                    )
+
+        response: Response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-XSS-Protection"] = "1; mode=block"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        return response
+    finally:
+        if auth_token is not None:
+            _active_auth_ctx_var.reset(auth_token)
+        if ws_token is not None:
+            _active_ws_session_var.reset(ws_token)
 
 # Credential Redaction Helper
 def sanitize_error_message(msg: str) -> str:
@@ -183,6 +294,11 @@ class SessionManager:
                 return
             prof = company_manager.get_company(companies[0]["company_id"])
 
+        prev_cid = self.active_company_id
+        if prev_cid and prev_cid.lower() != prof.company_id.lower():
+            self.active_run_id = None
+            self.active_run_name = None
+
         self.active_company_id = prof.company_id
         self.state = ConsolidationState(
             company_id=self.active_company_id,
@@ -204,7 +320,41 @@ class SessionManager:
         """Completely restores pristine baseline state for active company."""
         self.initialize_company(self.active_company_id, load_samples=False)
 
-session = SessionManager()
+_default_session = SessionManager()
+_session_registry: "OrderedDict[str, SessionManager]" = OrderedDict()
+
+
+def _get_or_create_ws_session(session_id: str) -> SessionManager:
+    mgr = _session_registry.get(session_id)
+    if mgr is None:
+        mgr = SessionManager()
+        _session_registry[session_id] = mgr
+        while len(_session_registry) > 512:
+            _session_registry.popitem(last=False)
+    else:
+        _session_registry.move_to_end(session_id)
+    return mgr
+
+
+def cleanup_ws_session(session_id: Optional[str]) -> None:
+    if session_id:
+        _session_registry.pop(session_id, None)
+
+
+class _SessionProxy:
+    """Transparently routes `session` attributes to the active authenticated session's SessionManager."""
+    def _target(self) -> SessionManager:
+        mgr = _active_ws_session_var.get()
+        return mgr if mgr is not None else _default_session
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._target(), name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self._target(), name, value)
+
+
+session = _SessionProxy()
 
 # Mount static files and templates
 STATIC_DIR = Path(__file__).parent / "static"
@@ -225,9 +375,11 @@ async def get_status():
     prof = company_manager.get_company(session.active_company_id) if session.active_company_id else None
 
     if session.is_launcher_active or prof is None:
+        ctx = get_current_auth_ctx_var()
+        can_view_ai_settings = True if ctx is None else bool(ctx.effective_permissions.get("settings.ai_engine", False))
         return {
             "has_active_api_key": has_key,
-            "masked_api_key": config.get_masked_api_key(),
+            "masked_api_key": config.get_masked_api_key() if can_view_ai_settings else "[RESTRICTED]",
             "active_company_id": None,
             "active_company_code": None,
             "active_company_name": None,
@@ -350,10 +502,12 @@ async def get_status():
                 session.state.error_message = None
 
     active_logo_exists = company_manager.get_logo_path(prof.company_id) is not None
+    ctx = get_current_auth_ctx_var()
+    can_view_ai_settings = True if ctx is None else bool(ctx.effective_permissions.get("settings.ai_engine", False))
 
     return {
         "has_active_api_key": has_key,
-        "masked_api_key": config.get_masked_api_key(),
+        "masked_api_key": config.get_masked_api_key() if can_view_ai_settings else "[RESTRICTED]",
         "active_company_id": session.active_company_id,
         "active_company_code": prof.company_code or prof.company_id.upper(),
         "active_company_name": prof.company_name,
@@ -459,6 +613,16 @@ class SettingsUpdate(BaseModel):
 
 @app.post("/api/settings")
 async def update_settings(update: SettingsUpdate):
+    ctx = get_current_auth_ctx_var()
+    touches_ai = (
+        update.gemini_api_key is not None
+        or update.ai_confidence_threshold is not None
+        or update.ic_absolute_tolerance is not None
+        or update.ic_percent_tolerance is not None
+    )
+    if touches_ai and ctx is not None and not ctx.effective_permissions.get("settings.ai_engine", False):
+        raise HTTPException(status_code=403, detail="Permission denied: AI & Matching Engine settings are disabled for your persona.")
+
     if update.gemini_api_key is not None:
         raw_val = update.gemini_api_key.strip().strip("'\"").strip()
         # Only overwrite if non-empty or if user explicitly wants to unset an unconfigured key
@@ -475,10 +639,11 @@ async def update_settings(update: SettingsUpdate):
     if update.ic_percent_tolerance is not None:
         config.ic_percent_tolerance = update.ic_percent_tolerance
 
+    can_ai_settings = True if ctx is None else bool(ctx.effective_permissions.get("settings.ai_engine", False))
     return {
         "success": True,
-        "has_active_api_key": config.validate_api_key_strict(),
-        "masked_api_key": config.get_masked_api_key(),
+        "has_active_api_key": config.validate_api_key_strict() if can_ai_settings else False,
+        "masked_api_key": config.get_masked_api_key() if can_ai_settings else None,
         "ai_confidence_threshold": config.ai_confidence_threshold,
         "ic_absolute_tolerance": config.ic_absolute_tolerance,
         "ic_percent_tolerance": config.ic_percent_tolerance
@@ -705,8 +870,12 @@ class ResumeRunRequest(BaseModel):
 
 @app.get("/api/companies")
 async def list_companies():
-    """Lists all available client company profiles."""
+    """Lists all available client company profiles scoped to active user permissions."""
     companies = company_manager.list_companies()
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None and not (ctx.is_master_controller and not ctx.is_preview_active):
+        allowed = set(ctx.allowed_company_ids or [])
+        companies = [c for c in companies if c.get("company_id") in allowed]
     return {"companies": companies, "active_company_id": session.active_company_id}
 
 @app.get("/api/companies/coa-template")
@@ -725,6 +894,9 @@ async def download_coa_template():
 @app.post("/api/companies/switch")
 async def switch_company(req: CompanySwitchRequest):
     """Switches active company workspace."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, req.company_id)
     prof = company_manager.get_company(req.company_id)
     if not prof:
         raise HTTPException(status_code=404, detail=f"Company profile '{req.company_id}' not found.")
@@ -735,12 +907,21 @@ async def switch_company(req: CompanySwitchRequest):
 @app.get("/api/runs")
 async def list_consolidation_runs(company_id: Optional[str] = None):
     """Lists consolidation runs across companies or for a specific company."""
+    ctx = get_current_auth_ctx_var()
+    if company_id and ctx is not None:
+        assert_company_access(ctx, company_id)
     runs = run_manager.list_runs(company_id)
+    if ctx is not None and not (ctx.is_master_controller and not ctx.is_preview_active):
+        allowed = set(ctx.allowed_company_ids or [])
+        runs = [r for r in runs if r.get("company_id") in allowed]
     return {"runs": runs, "active_run_id": session.active_run_id}
 
 @app.post("/api/runs/create")
 async def create_new_run(req: CreateRunRequest):
     """Creates a fresh consolidation run record with user-defined immutable naming and unique run_id code."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, req.company_id)
     prof = company_manager.get_company(req.company_id)
     if not prof:
         raise HTTPException(status_code=404, detail=f"Company profile '{req.company_id}' not found.")
@@ -902,6 +1083,9 @@ async def resume_consolidation_run(req: ResumeRunRequest):
     rec = run_manager.get_run(req.run_id, req.company_id)
     if not rec:
         raise HTTPException(status_code=404, detail=f"Run '{req.run_id}' not found.")
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, rec.get("company_id"))
     async with pipeline_lock:
         company_id = rec["company_id"]
         prof = company_manager.get_company(company_id)
@@ -996,6 +1180,9 @@ async def get_run_telemetry_details(run_id: str, company_id: Optional[str] = Non
     rec = run_manager.get_run(run_id, company_id)
     if not rec:
         raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, rec.get("company_id"))
 
     state_dict = rec.get("state") or {}
     raw_traces = state_dict.get("agent_traces") or []
@@ -1301,6 +1488,9 @@ async def search_company_logos_online(req: LogoSearchRequest):
 @app.get("/api/companies/{company_id}/logo")
 async def get_company_logo(company_id: str):
     """Streams the stored company logo PNG with strict workspace containment."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, company_id)
     logo_path = company_manager.get_logo_path(company_id)
     if not logo_path:
         raise HTTPException(status_code=404, detail="Company logo not found.")
@@ -1313,6 +1503,9 @@ async def get_company_logo(company_id: str):
 @app.post("/api/companies/{company_id}/logo")
 async def upload_company_logo(company_id: str, logo_file: UploadFile = File(...)):
     """Uploads or replaces a company's logo manually."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, company_id)
     content = await logo_file.read()
     try:
         summary = company_manager.save_company_logo(company_id, content, source="upload")
@@ -1323,6 +1516,9 @@ async def upload_company_logo(company_id: str, logo_file: UploadFile = File(...)
 @app.delete("/api/companies/{company_id}/logo")
 async def delete_company_logo_endpoint(company_id: str):
     """Deletes a company's stored logo."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, company_id)
     try:
         summary = company_manager.delete_company_logo(company_id)
     except ValueError as exc:
@@ -1376,6 +1572,9 @@ async def update_company(
     logo_file: Optional[UploadFile] = File(None),
 ):
     """Updates an existing company profile, subsidiaries, logo, and optionally replaces its Base COA."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, company_id)
     try:
         payload = CompanyProfilePayload(**json.loads(profile_json))
     except Exception as exc:
@@ -1430,13 +1629,22 @@ async def update_company(
 @app.delete("/api/companies/{company_id}")
 async def delete_company(company_id: str):
     """Deletes a company profile workspace."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, company_id)
+    prof = company_manager.get_company(company_id)
+    canonical_cid = prof.company_id if prof else company_id
     deleted = company_manager.delete_company(company_id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
+    rbac_manager.cleanup_deleted_company_bindings(canonical_cid)
 
     async with pipeline_lock:
-        if session.active_company_id and session.active_company_id.lower() == company_id.lower():
+        if session.active_company_id and session.active_company_id.lower() in (company_id.lower(), canonical_cid.lower()):
             remaining = company_manager.list_companies()
+            if ctx is not None and not (ctx.is_master_controller and not ctx.is_preview_active):
+                allowed = set(ctx.allowed_company_ids or [])
+                remaining = [r for r in remaining if r["company_id"] in allowed]
             next_id = remaining[0]["company_id"] if remaining else None
             session.initialize_company(next_id, load_samples=False)
     return {"success": True, "active_company_id": session.active_company_id}
@@ -1448,6 +1656,15 @@ async def import_master_workbook(
     company_name: str = Form(...)
 ):
     """Imports master setup from a multi-tab Excel file (like Conso.xlsx)."""
+    ctx = get_current_auth_ctx_var()
+    existing_prof = company_manager.get_company(company_id)
+    if existing_prof is not None:
+        if ctx is not None:
+            assert_company_access(ctx, existing_prof.company_id)
+            if not ctx.effective_permissions.get("companies.edit", False):
+                raise HTTPException(status_code=403, detail="Permission denied: overwriting an existing company requires 'companies.edit'.")
+        else:
+            raise HTTPException(status_code=409, detail=f"Company '{existing_prof.company_id}' already exists.")
     content = await file.read()
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(status_code=413, detail=f"File exceeds maximum size limit of {MAX_FILE_SIZE // (1024*1024)}MB.")
@@ -1641,8 +1858,13 @@ async def upload_batch(
         files_data.append((safe_n, b))
         session.cached_file_bytes[safe_n] = b
 
-        # Persist to upload_dir
-        disk_path = upload_dir / f"{session.active_company_id}_{safe_n}"
+        # Persist to tenant-scoped upload_dir
+        safe_cid = re.sub(r"[^a-zA-Z0-9_-]", "_", str(prof.company_id))
+        tenant_dir = (upload_dir / safe_cid).resolve()
+        tenant_dir.mkdir(parents=True, exist_ok=True)
+        disk_path = (tenant_dir / safe_n).resolve()
+        if not disk_path.is_relative_to(tenant_dir):
+            raise HTTPException(status_code=400, detail="Invalid upload path.")
         disk_path.write_bytes(b)
 
         # Detect sheets (.xlsx via openpyxl, .xls via pandas fallback)
@@ -1739,8 +1961,12 @@ async def single_entity_upload(
     session.cached_file_bytes[safe_n] = content
 
     upload_dir = (config.project_root / "inputs" / "uploads").resolve()
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    disk_path = upload_dir / f"{session.active_company_id}_{safe_n}"
+    safe_cid = re.sub(r"[^a-zA-Z0-9_-]", "_", str(prof.company_id))
+    tenant_dir = (upload_dir / safe_cid).resolve()
+    tenant_dir.mkdir(parents=True, exist_ok=True)
+    disk_path = (tenant_dir / safe_n).resolve()
+    if not disk_path.is_relative_to(tenant_dir):
+        raise HTTPException(status_code=400, detail="Invalid upload path.")
     disk_path.write_bytes(content)
 
     sheet_names = ["Sheet1"]
@@ -1817,16 +2043,21 @@ async def confirm_ingestion(payload: ConfirmIngestionPayload):
     hierarchy = prof.entity_hierarchy or EntityHierarchy(parent_code=prof.company_code or prof.company_id)
     target_period = (session.state.period if session.state and session.state.period else None) or prof.current_period or config.current_period
     upload_dir = (config.project_root / "inputs" / "uploads").resolve()
+    safe_cid = re.sub(r"[^a-zA-Z0-9_-]", "_", str(prof.company_id))
+    tenant_dir = (upload_dir / safe_cid).resolve()
 
     def get_file_bytes(fname: str) -> Optional[bytes]:
         if fname in session.cached_file_bytes:
             return session.cached_file_bytes[fname]
-        direct_path = upload_dir / f"{session.active_company_id}_{fname}"
-        if direct_path.exists():
+        clean_name = re.sub(r"[^a-zA-Z0-9_.-]", "_", Path(str(fname or "")).name)
+        if not clean_name or clean_name in (".", ".."):
+            return None
+        scoped_path = (tenant_dir / clean_name).resolve()
+        if scoped_path.is_relative_to(tenant_dir) and scoped_path.exists():
+            return scoped_path.read_bytes()
+        direct_path = (upload_dir / f"{prof.company_id}_{clean_name}").resolve()
+        if direct_path.is_relative_to(upload_dir) and direct_path.exists():
             return direct_path.read_bytes()
-        wildcard_matches = list(upload_dir.glob(f"*{fname}"))
-        if wildcard_matches and wildcard_matches[0].exists():
-            return wildcard_matches[0].read_bytes()
         return None
 
     ingested_tbs = []
@@ -2021,6 +2252,8 @@ async def confirm_ingestion_mappings(payload: ConfirmMappingsPayload):
     target_period = (session.state.period if session.state and session.state.period else None) or prof.current_period or config.current_period
 
     upload_dir = (config.project_root / "inputs" / "uploads").resolve()
+    safe_cid = re.sub(r"[^a-zA-Z0-9_-]", "_", str(prof.company_id))
+    tenant_dir = (upload_dir / safe_cid).resolve()
     re_ingested = []
 
     async with pipeline_lock:
@@ -2029,10 +2262,19 @@ async def confirm_ingestion_mappings(payload: ConfirmMappingsPayload):
             ent_name = legal_ent.entity_name if legal_ent else ov.entity_code
             ent_curr = legal_ent.input_currency if legal_ent else prof.reporting_currency
 
-            matching_files = list(upload_dir.glob(f"*{ov.filename}"))
             file_bytes = None
-            if matching_files and matching_files[0].exists():
-                file_bytes = matching_files[0].read_bytes()
+            if ov.filename in session.cached_file_bytes:
+                file_bytes = session.cached_file_bytes[ov.filename]
+            else:
+                clean_name = re.sub(r"[^a-zA-Z0-9_.-]", "_", Path(str(ov.filename or "")).name)
+                if clean_name and clean_name not in (".", ".."):
+                    scoped_path = (tenant_dir / clean_name).resolve()
+                    if scoped_path.is_relative_to(tenant_dir) and scoped_path.exists():
+                        file_bytes = scoped_path.read_bytes()
+                    else:
+                        direct_path = (upload_dir / f"{prof.company_id}_{clean_name}").resolve()
+                        if direct_path.is_relative_to(upload_dir) and direct_path.exists():
+                            file_bytes = direct_path.read_bytes()
 
             col_overrides = {
                 "account_code": ov.account_code,
@@ -2331,11 +2573,13 @@ async def upload_trial_balance(
     # Validate parsed trial balance
     val_res = TBValidator.validate(raw_tb, expected_period=target_period, expected_entity=target_entity)
 
-    # Save copy to inputs/uploads
+    # Save copy to tenant-scoped inputs/uploads
     upload_dir = (config.project_root / "inputs" / "uploads").resolve()
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    save_dest = upload_dir / f"{target_entity}_{safe_name}"
-    if not save_dest.resolve().is_relative_to(upload_dir):
+    safe_cid = re.sub(r"[^a-zA-Z0-9_-]", "_", str(session.active_company_id or target_entity))
+    tenant_dir = (upload_dir / safe_cid).resolve()
+    tenant_dir.mkdir(parents=True, exist_ok=True)
+    save_dest = (tenant_dir / f"{target_entity}_{safe_name}").resolve()
+    if not save_dest.is_relative_to(tenant_dir):
         raise HTTPException(status_code=400, detail="Invalid destination path.")
     save_dest.write_bytes(bytes(content))
 
@@ -2713,6 +2957,12 @@ class AddRunCommentRequest(BaseModel):
 @app.post("/api/runs/{run_id}/audit-lock")
 async def audit_lock_run_endpoint(run_id: str, req: AuditLockRunRequest):
     """Applies permanent Audit Lock sign-off seal on a completed run as an official period baseline."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        _rec = run_manager.get_run(run_id)
+        if not _rec:
+            raise HTTPException(status_code=404, detail=f"Consolidation run '{run_id}' not found.")
+        assert_company_access(ctx, _rec.get("company_id"))
     async with pipeline_lock:
         comp_id = session.active_company_id if session.active_run_id == run_id else None
         if session.active_run_id == run_id and session.state and getattr(session.state, "current_draft_version", None) is not None:
@@ -2769,6 +3019,9 @@ async def get_run_comments_endpoint(run_id: str):
     rec = run_manager.get_run(run_id)
     if not rec:
         raise HTTPException(status_code=404, detail=f"Consolidation run '{run_id}' not found.")
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, rec.get("company_id"))
     st = rec.get("state") or {}
     return {
         "success": True,
@@ -2787,6 +3040,12 @@ async def get_run_comments_endpoint(run_id: str):
 @app.post("/api/runs/{run_id}/comments")
 async def add_run_comment_endpoint(run_id: str, req: AddRunCommentRequest):
     """Appends an immutable review comment to any run (including finalized and Audit-Locked runs)."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        _rec = run_manager.get_run(run_id)
+        if not _rec:
+            raise HTTPException(status_code=404, detail=f"Consolidation run '{run_id}' not found.")
+        assert_company_access(ctx, _rec.get("company_id"))
     async with pipeline_lock:
         comp_id = session.active_company_id if session.active_run_id == run_id else None
         try:
@@ -2857,6 +3116,9 @@ async def get_company_baseline_runs(
     include_non_sealed: bool = False,
 ):
     """Returns prior completed runs for a company (Audit-Locked first) for Cash Flow period comparisons."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, company_id)
     prof = company_manager.get_company(company_id)
     if not prof:
         raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
@@ -4100,6 +4362,10 @@ async def save_step7_note(line_item_tag: str, req: SaveNoteDisclosureRequest):
 async def copy_note_from_company(req: CopyNoteDisclosureRequest):
     """Clones a saved Note format from another company into the active company & target Note slot."""
     company_id = session.active_company_id or (session.state.company_id if session.state else "company-p")
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, req.source_company_id)
+        assert_company_access(ctx, company_id)
     if session.state and session.state.is_audit_locked:
         raise HTTPException(status_code=403, detail="Run is Audit-Locked and permanently sealed.")
     if session.state and session.state.is_finalized:
@@ -4142,6 +4408,9 @@ async def copy_note_from_company(req: CopyNoteDisclosureRequest):
 async def export_single_note_xlsx(line_item_tag: str, company_id: Optional[str] = None):
     """Downloads an individual Note disclosure schedule as a formatted .xlsx with live formulas."""
     target_company_id = company_id or session.active_company_id or (session.state.company_id if session.state else "company-p")
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, target_company_id)
     state_for_company = session.state if (session.state and session.state.company_id.lower() == target_company_id.lower() and not company_id) else None
     payload = _build_note_response_payload(target_company_id, line_item_tag, state_for_company)
     if not payload.get("rows"):
@@ -4178,12 +4447,19 @@ async def export_single_note_xlsx(line_item_tag: str, company_id: Optional[str] 
 async def list_global_disclosures_catalog(exclude_company_id: Optional[str] = None):
     """Lists all saved disclosures across companies for cross-company reuse."""
     items = disclosure_manager.list_all_disclosures_catalog(exclude_company_id=exclude_company_id)
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None and not (ctx.is_master_controller and not ctx.is_preview_active):
+        allowed = set(ctx.allowed_company_ids or [])
+        items = [it for it in items if it.get("company_id") in allowed]
     return {"success": True, "disclosures": items, "note_catalog": FinancialStatementBuilder.get_note_catalog()}
 
 
 @app.get("/api/companies/{company_id}/disclosures")
 async def list_company_disclosures_endpoint(company_id: str):
     """Lists all saved Report Formats / Disclosures for a given Company Profile."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, company_id)
     prof = company_manager.get_company(company_id)
     if not prof:
         raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
@@ -4208,6 +4484,9 @@ async def list_company_disclosures_endpoint(company_id: str):
 @app.get("/api/companies/{company_id}/disclosures/{line_item_tag}")
 async def get_company_disclosure_endpoint(company_id: str, line_item_tag: str):
     """Retrieves a specific saved Report Format template from a Company Profile."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, company_id)
     prof = company_manager.get_company(company_id)
     if not prof:
         raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
@@ -4227,6 +4506,9 @@ async def ingest_company_disclosure_endpoint(
     ingest_action: str = Form("replace"),
 ):
     """Uploads, appends, or replaces a reusable Report Format directly on a Company Profile."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, company_id)
     prof = company_manager.get_company(company_id)
     if not prof:
         raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
@@ -4287,6 +4569,9 @@ async def ingest_company_disclosure_endpoint(
 @app.post("/api/companies/{company_id}/disclosures/{line_item_tag}/save")
 async def save_company_disclosure_endpoint(company_id: str, line_item_tag: str, req: SaveNoteDisclosureRequest):
     """Saves template edits directly to a Company Profile Report Format."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, company_id)
     prof = company_manager.get_company(company_id)
     if not prof:
         raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
@@ -4324,6 +4609,9 @@ async def save_company_disclosure_endpoint(company_id: str, line_item_tag: str, 
 @app.delete("/api/companies/{company_id}/disclosures/{line_item_tag}")
 async def delete_company_disclosure_endpoint(company_id: str, line_item_tag: str):
     """Removes a saved Report Format from a Company Profile."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, company_id)
     ok = disclosure_manager.delete_disclosure(company_id, line_item_tag)
     if not ok:
         raise HTTPException(status_code=404, detail=f"Report format '{line_item_tag}' not found.")
@@ -4338,6 +4626,9 @@ app.include_router(dashboard_router)
 
 from fs_conso.web.copilot_routes import router as copilot_router
 app.include_router(copilot_router)
+
+from fs_conso.web.rbac_routes import router as rbac_router
+app.include_router(rbac_router)
 
 
 # ---------------------------------------------------------------------------
@@ -4963,12 +5254,18 @@ def _build_company_statement_formats_payload(company_id: str) -> Dict[str, Any]:
 @app.get("/api/companies/{company_id}/statement-formats")
 async def get_company_statement_formats(company_id: str):
     """Returns COA-derived BS & P&L formats and the saved Cash Flow format for a Company Profile."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, company_id)
     return _build_company_statement_formats_payload(company_id)
 
 
 @app.put("/api/companies/{company_id}/statement-formats/cash-flow")
 async def save_company_statement_formats_cash_flow(company_id: str, req: SaveCashFlowRequest):
     """Saves/updates the Company Profile's reusable Cash Flow format directly from Company Profile."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, company_id)
     prof = company_manager.get_company(company_id)
     if not prof:
         raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
@@ -5005,6 +5302,9 @@ async def save_company_statement_formats_cash_flow(company_id: str, req: SaveCas
 @app.delete("/api/companies/{company_id}/cash-flow-template")
 async def delete_company_cash_flow_template(company_id: str):
     """Deletes a Company Profile's saved Cash Flow format template."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, company_id)
     ok = cash_flow_template_manager.delete_template(company_id)
     if not ok:
         raise HTTPException(status_code=404, detail="No saved Cash Flow format found for this company.")
@@ -5893,12 +6193,19 @@ async def list_socie_copy_catalog():
     """Lists saved SOCIE Part A / Part B formats across other Company Profiles for cloning."""
     comp_id = session.active_company_id or (session.state.company_id if session.state else None)
     items = equity_changes_template_manager.list_all_socie_catalog(exclude_company_id=comp_id)
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None and not (ctx.is_master_controller and not ctx.is_preview_active):
+        allowed = set(ctx.allowed_company_ids or [])
+        items = [it for it in items if it.get("company_id") in allowed]
     return {"success": True, "catalog": items}
 
 
 @app.post("/api/step7/equity-changes/{part_id}/copy-from-company")
 async def copy_socie_part_from_company(part_id: str, req: CopySociePartRequest):
     """Clones a saved SOCIE Part A or Part B layout (and its checks) from another Company Profile."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, req.source_company_id)
     if not session.state:
         raise HTTPException(status_code=400, detail="No active consolidation run available.")
     if session.state.is_audit_locked:
@@ -6211,6 +6518,9 @@ async def reload_company_socie_template():
 @app.put("/api/companies/{company_id}/statement-formats/equity-changes")
 async def save_company_statement_formats_socie(company_id: str, req: SaveSocieRequest):
     """Saves/updates the Company Profile's reusable SOCIE format directly from Company Profile."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, company_id)
     prof = company_manager.get_company(company_id)
     if not prof:
         raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
@@ -6477,15 +6787,23 @@ async def reorder_step7_custom_disclosures(req: ReorderCustomDisclosuresRequest)
 async def list_custom_disclosures_cross_company_catalog():
     """Lists custom Disclosure Notes saved across other companies for cloning."""
     comp_id = (session.state.company_id if session.state else None) or session.active_company_id
+    catalog = custom_disclosure_manager.list_catalog(exclude_company_id=comp_id)
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None and not (ctx.is_master_controller and not ctx.is_preview_active):
+        allowed = set(ctx.allowed_company_ids or [])
+        catalog = [it for it in catalog if it.get("company_id") in allowed]
     return {
         "success": True,
-        "catalog": custom_disclosure_manager.list_catalog(exclude_company_id=comp_id),
+        "catalog": catalog,
     }
 
 
 @app.post("/api/step7/custom-disclosures/copy")
 async def copy_step7_custom_disclosure(req: CopyCustomDisclosureRequest):
     """Clones a custom Disclosure Note from another company profile into the active company."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, req.source_company_id)
     comp_id = (session.state.company_id if session.state else None) or session.active_company_id
     if not comp_id:
         raise HTTPException(status_code=400, detail="No active company selected.")

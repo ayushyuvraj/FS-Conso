@@ -492,7 +492,7 @@
         document.getElementById("copilot-open-settings-link")?.addEventListener("click", () => {
             closeFlyout({ instant: true });
             if (typeof window.toggleSettingsDrawer === "function") {
-                window.toggleSettingsDrawer(true);
+                window.toggleSettingsDrawer(true, "copilot");
             }
         });
         document.getElementById("copilot-trail-toggle-btn")?.addEventListener("click", () => {
@@ -889,7 +889,7 @@
                     window.switchStatementTab(target);
                 }
             } else if (actionType === "OPEN_SETTINGS" && typeof window.toggleSettingsDrawer === "function") {
-                window.toggleSettingsDrawer(true);
+                window.toggleSettingsDrawer(true, "ai");
             }
         } catch (_) { }
     }
@@ -898,7 +898,15 @@
     // Two-Phase Network Cycle (/observe -> async /narrate) & Streaming /ask
     // ------------------------------------------------------------------
 
+    function hasCopilotPerm() {
+        return typeof window.hasPerm === "function" ? window.hasPerm("settings.copilot") : true;
+    }
+
     async function observeAndNarrate(recentEvent, forceRefresh) {
+        if (!hasCopilotPerm()) {
+            document.body.classList.remove("copilot-enabled");
+            return;
+        }
         if (!copilotSettings.enabled) {
             applyEnabledBodyClass();
             return;
@@ -964,7 +972,7 @@
     }
 
     function scheduleObserve(recentEvent, delayMs = 120) {
-        if (!copilotSettings.enabled) return;
+        if (!hasCopilotPerm() || !copilotSettings.enabled) return;
         if (observeTimer) clearTimeout(observeTimer);
         observeTimer = setTimeout(() => {
             observeTimer = null;
@@ -973,7 +981,7 @@
     }
 
     async function submitAskQuestion(question) {
-        if (!copilotSettings.enabled || askLoading) return;
+        if (!hasCopilotPerm() || !copilotSettings.enabled || askLoading) return;
         const thread = document.getElementById("copilot-thread");
         const submitBtn = document.getElementById("copilot-ask-submit");
         if (!thread) return;
@@ -1165,6 +1173,10 @@
     }
 
     async function loadAuthoritativeSettings() {
+        if (!hasCopilotPerm()) {
+            document.body.classList.remove("copilot-enabled");
+            return;
+        }
         try {
             const res = await fetch("/api/copilot/settings");
             if (res.ok) {
@@ -1348,8 +1360,9 @@
         });
 
         wrapGlobalFn("toggleSettingsDrawer", () => {
-            const drawer = document.getElementById("settings-drawer");
-            if (drawer && !drawer.classList.contains("translate-x-full")) {
+            const modal = document.getElementById("modal-settings-console");
+            const isOpen = modal && !modal.classList.contains("hidden");
+            if (isOpen) {
                 closeFlyout({ instant: true });
                 tuckWhisperImmediate();
                 syncSettingsDrawerControls();
@@ -1362,8 +1375,10 @@
         const origSaveSettings = window.saveSettings;
         if (typeof origSaveSettings === "function" && !origSaveSettings.__copilotWrapped) {
             const wrappedSave = async function () {
+                const canCopilot = (typeof window.hasPerm !== "function") || window.hasPerm("settings.copilot");
                 const pending = readPendingSettingsFromDrawer();
                 const ret = await origSaveSettings.apply(this, arguments);
+                if (!canCopilot) return ret;
                 try {
                     const res = await fetch("/api/copilot/settings", {
                         method: "POST",
@@ -1476,7 +1491,7 @@
                 return;
             }
             if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "j") {
-                if (!copilotSettings.enabled || e.isComposing) return;
+                if (!hasCopilotPerm() || !copilotSettings.enabled || e.isComposing) return;
                 const tgt = e.target;
                 if (tgt && (
                     tgt.tagName === "INPUT" ||
@@ -1504,15 +1519,23 @@
                     copilotSettings.client_safe_mode = Boolean(parsed.client_safe_mode);
                     syncSettingsDrawerControls();
                     applyEnabledBodyClass();
-                    if (copilotSettings.enabled) scheduleObserve("settings_saved", 80);
+                    if (hasCopilotPerm() && copilotSettings.enabled) scheduleObserve("settings_saved", 80);
                 } catch (_) { }
             }
         });
     }
 
     installWrappers();
+    window.__syncCopilotSettingsControls = syncSettingsDrawerControls;
 
-    document.addEventListener("DOMContentLoaded", () => {
+    document.addEventListener("DOMContentLoaded", async () => {
+        if (window.rbacReadyPromise) {
+            await window.rbacReadyPromise;
+        }
+        if (typeof window.hasPerm === "function" && !window.hasPerm("settings.copilot")) {
+            document.body.classList.remove("copilot-enabled");
+            return;
+        }
         updateWorkspaceAnchor();
         ensureSettingsSlot();
         applyEnabledBodyClass();

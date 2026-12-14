@@ -125,10 +125,23 @@ document.addEventListener("DOMContentLoaded", async () => {
     initTableColumnResizers();
     initTableObserver();
     populateProfileCurrencySelects();
+
+    if (typeof window.bootstrapAuthSession === "function") {
+        await window.bootstrapAuthSession();
+        if (!window.getRbacState().authenticated && window.rbacReadyPromise) {
+            await window.rbacReadyPromise;
+        }
+    }
+
     await fetchCompanies();
     await fetchStatus();
     await loadPipelineStepsMetadata();
-    await syncCachedApiKeyIfAvailable();
+    if (typeof window.applyRBACEnforcement === "function") {
+        window.applyRBACEnforcement();
+    }
+    if (typeof window.hasPerm !== "function" || window.hasPerm("settings.ai_engine")) {
+        await syncCachedApiKeyIfAvailable();
+    }
     let isFreshSession = false;
     try {
         if (!sessionStorage.getItem("fs_conso_session_active")) {
@@ -137,7 +150,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         }
     } catch (_) { }
     const savedNav = isFreshSession ? 'DASHBOARDS' : (localStorage.getItem("fs_conso_active_nav_section") || 'DASHBOARDS');
-    if (savedNav === 'PIPELINE' && !isLauncherActive && activeRunId) {
+    if (savedNav === 'PIPELINE' && !isLauncherActive && activeRunId && (typeof window.hasPerm !== "function" || window.hasPerm("pipeline.view"))) {
         await loadPipelineData();
         let savedStep = null;
         try {
@@ -153,7 +166,9 @@ document.addEventListener("DOMContentLoaded", async () => {
         switchStep(targetStep);
     } else {
         switchNavSection(savedNav);
-        loadPipelineData();
+        if (typeof window.hasPerm !== "function" || window.hasPerm("pipeline.view")) {
+            loadPipelineData();
+        }
     }
     initDropZone();
     initBatchDropZone();
@@ -189,7 +204,7 @@ function initSidebarTooltips() {
         document.body.appendChild(tooltipEl);
     }
 
-    document.querySelectorAll("#sidebar-nav .sidebar-nav-item").forEach(item => {
+    document.querySelectorAll("#sidebar-nav .sidebar-nav-item, #sidebar-profile-trigger").forEach(item => {
         item.addEventListener("mouseenter", () => {
             if (!sidebarCollapsed) return;
             const text = item.getAttribute("data-tooltip");
@@ -582,12 +597,18 @@ async function handleCompanySwitch(companyId) {
         const data = await res.json();
         if (data.success) {
             resetRunClientCaches();
+            if (typeof window.bootstrapAuthSession === "function") {
+                await window.bootstrapAuthSession();
+            }
             await fetchCompanies();
             await fetchStatus();
             await loadPipelineData();
             showToast("Active Profile Switched", `Active profile is now ${appStatus.active_company_name || companyId}.`, "success");
-            if (activeNavSection === 'COMPANIES') {
+            const firstSec = (typeof window.getFirstPermittedNavSection === "function") ? window.getFirstPermittedNavSection() : "COMPANIES";
+            if (activeNavSection === 'COMPANIES' && (typeof window.hasPerm !== "function" || window.hasPerm("companies.view"))) {
                 renderCompanyWorkspace();
+            } else if (typeof window.hasPerm === "function" && !window.hasPerm("pipeline.view") && firstSec) {
+                switchNavSection(firstSec);
             } else {
                 switchStep(1);
             }
@@ -1605,6 +1626,37 @@ function renderHITLBadge() {
 
 function switchNavSection(section) {
     if (typeof hideFormula === 'function') hideFormula();
+    if (typeof window.hasPerm === "function") {
+        const navPermMap = {
+            DASHBOARDS: "dashboards.view",
+            COMPANIES: "companies.view",
+            PIPELINE: "pipeline.view",
+            AUDIT: "audit.view",
+            MULTI_PERIOD: "multi_period.view",
+        };
+        const reqPerm = navPermMap[section];
+        if (reqPerm && !window.hasPerm(reqPerm)) {
+            const fallback = (typeof window.getFirstPermittedNavSection === "function") ? window.getFirstPermittedNavSection() : null;
+            if (fallback && fallback !== section) {
+                section = fallback;
+            } else {
+                activeNavSection = section;
+                ["view-dashboards", "view-companies", "view-conso-launcher", "view-pipeline-run", "view-observability", "view-multi-period", "pipeline-stepper-container"]
+                    .forEach(id => document.getElementById(id)?.classList.add("hidden"));
+                let emptyHost = document.getElementById("rbac-no-access-panel");
+                if (!emptyHost) {
+                    emptyHost = document.createElement("div");
+                    emptyHost.id = "rbac-no-access-panel";
+                    emptyHost.className = "max-w-lg mx-auto my-20 p-6 rounded-2xl border border-slate-200 bg-slate-50 text-center space-y-2 text-xs";
+                    emptyHost.innerHTML = `<h3 class="text-sm font-bold text-kpmg-navy">Workspace Access Restricted</h3><p class="text-slate-500">Your active persona currently has no pages enabled. Contact your Product Controller (CFO) to grant page permissions.</p>`;
+                    document.getElementById("main-layout-container")?.appendChild(emptyHost);
+                }
+                emptyHost.classList.remove("hidden");
+                return;
+            }
+        }
+        document.getElementById("rbac-no-access-panel")?.classList.add("hidden");
+    }
     activeNavSection = section;
     activeSection = (section === 'AUDIT') ? 'AUDIT' : 'RUN';
     try {
@@ -2353,6 +2405,7 @@ function renderCompanyTableBody() {
                 <!-- 1-Click Icon Actions (Statement Formats, Report Formats, Pencil & Trash Icons - Ghost Style) -->
                 <td class="px-3 py-2 text-right whitespace-nowrap" onclick="event.stopPropagation()">
                     <div class="inline-flex items-center space-x-1">
+                        ${(typeof window.hasPerm !== "function" || window.hasPerm("companies.formats")) ? `
                         <button onclick="openCompanyStatementFormatsModal('${escapeHtml(comp.company_id)}')"
                             class="relative w-7 h-7 rounded text-slate-400 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile"
                             title="Statement Formats (Balance Sheet, P&amp;L &amp; Cash Flow)">
@@ -2360,7 +2413,8 @@ function renderCompanyTableBody() {
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M3 6h18M3 14h18M3 18h18" />
                             </svg>
                             ${(comp.coa_account_count > 0 || comp.has_cash_flow_template) ? `<span class="absolute top-1 right-1 w-1.5 h-1.5 rounded-full ${comp.has_cash_flow_template ? 'bg-emerald-500' : 'bg-kpmg-electric'}"></span>` : ''}
-                        </button>
+                        </button>` : ''}
+                        ${(typeof window.hasPerm !== "function" || window.hasPerm("companies.disclosures")) ? `
                         <button onclick="openCompanyDisclosuresDrawer('${escapeHtml(comp.company_id)}')"
                             class="relative w-7 h-7 rounded text-slate-400 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile"
                             title="Report Formats & Note Disclosures (${comp.disclosure_count || 0} saved)">
@@ -2368,21 +2422,23 @@ function renderCompanyTableBody() {
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                             </svg>
                             ${(comp.disclosure_count || 0) > 0 ? `<span class="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-kpmg-blue text-white font-mono text-[9px] font-bold flex items-center justify-center leading-none">${comp.disclosure_count}</span>` : ''}
-                        </button>
+                        </button>` : ''}
+                        ${(typeof window.hasPerm !== "function" || window.hasPerm("companies.edit")) ? `
                         <button onclick="openEditProfileModal('${escapeHtml(comp.company_id)}')"
                             class="w-7 h-7 rounded text-slate-400 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile"
                             title="Edit Profile & Base COA">
                             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
                             </svg>
-                        </button>
+                        </button>` : ''}
+                        ${(typeof window.hasPerm !== "function" || window.hasPerm("companies.delete")) ? `
                         <button onclick="openDeleteProfileModal('${escapeHtml(comp.company_id)}')"
                             class="w-7 h-7 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition flex items-center justify-center cursor-pointer btn-tactile"
                             title="Delete Profile">
                             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                             </svg>
-                        </button>
+                        </button>` : ''}
                     </div>
                 </td>
             </tr>
@@ -2489,7 +2545,17 @@ function renderStepperState() {
         const btn = document.getElementById(`step-btn-${s}`);
         if (!btn) continue;
 
-        btn.classList.remove("active", "completed", "locked", "review-needed", "cursor-not-allowed", "cursor-pointer");
+        btn.classList.remove("active", "completed", "locked", "review-needed", "cursor-not-allowed", "cursor-pointer", "rbac-restricted");
+
+        const rbacPermitted = (typeof window.hasPerm !== "function") || window.hasPerm(`pipeline.step_${s}`);
+        if (!rbacPermitted) {
+            btn.classList.add("rbac-restricted");
+            btn.dataset.rbacLocked = "true";
+            const labelSpan = btn.querySelector("span:last-child");
+            if (labelSpan) labelSpan.innerHTML = `${getStepTitle(s)} <svg class="inline-block w-2.5 h-2.5 ml-0.5 text-slate-400 -mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>`;
+            continue;
+        }
+        btn.dataset.rbacLocked = "false";
 
         // Subtle lock glyph on step label when finalized
         const labelSpan = btn.querySelector("span:last-child");
@@ -2546,6 +2612,22 @@ function switchStep(step) {
     if (typeof hideFormula === 'function') hideFormula();
     if (activeNavSection !== 'PIPELINE') {
         switchNavSection('PIPELINE');
+    }
+    const totalStepsCheck = getTotalPipelineSteps();
+    if (typeof window.hasPerm === "function" && !window.hasPerm(`pipeline.step_${step}`)) {
+        let firstAllowed = null;
+        for (let s = 1; s <= totalStepsCheck; s++) {
+            if (window.hasPerm(`pipeline.step_${s}`)) { firstAllowed = s; break; }
+        }
+        if (firstAllowed && firstAllowed !== step) {
+            step = firstAllowed;
+        } else if (!firstAllowed) {
+            activeStep = step;
+            renderStepperState();
+            const sc = document.getElementById("step-content");
+            if (sc) sc.innerHTML = `<div class="p-10 text-center rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-500">All pipeline steps are currently restricted for your active persona.</div>`;
+            return;
+        }
     }
     const prevStep = lastMorphStep != null ? lastMorphStep : activeStep;
     const completed = appStatus.completed_steps || [];
@@ -3083,6 +3165,11 @@ function renderStep1(el) {
     }
 
     const isFinalized = isRunFinalized();
+    const canS1View = (typeof window.hasPerm !== "function") || window.hasPerm("pipeline.step_1.view");
+    const canS1Upload = (typeof window.hasPerm !== "function") || window.hasPerm("pipeline.step_1.upload");
+    const canS1Review = (typeof window.hasPerm !== "function") || window.hasPerm("pipeline.step_1.review_approve");
+    const canS1Reset = (typeof window.hasPerm !== "function") || window.hasPerm("pipeline.step_1.reset");
+    const canS1Consolidate = (typeof window.hasPerm !== "function") || window.hasPerm("pipeline.step_1.consolidate");
     el.innerHTML = `
         <div class="space-y-3 w-full">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-kpmg-border pb-3">
@@ -3091,6 +3178,7 @@ function renderStep1(el) {
                     <p class="text-xs text-kpmg-muted">Deterministic & Gemini Agentic Brain pipeline with dynamic currency parsing and perimeter verification.</p>
                 </div>
                 <div class="flex items-center space-x-1.5">
+                    ${canS1Upload ? `
                     <!-- 1. Ghost Upload Icon Button -->
                     <button onclick="onDirectUploadClick()" ${isFinalized ? 'disabled' : ''}
                         class="w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none disabled:opacity-40 disabled:cursor-not-allowed"
@@ -3098,8 +3186,9 @@ function renderStep1(el) {
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
                         </svg>
-                    </button>
+                    </button>` : ''}
 
+                    ${canS1Review ? `
                     <!-- 2. Ghost Review Mappings Icon Button -->
                     <button id="btn-review-mappings" onclick="openIngestionSummaryModal()"
                         class="w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none"
@@ -3107,8 +3196,9 @@ function renderStep1(el) {
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01" />
                         </svg>
-                    </button>
+                    </button>` : ''}
 
+                    ${canS1Reset ? `
                     <!-- 3. Ghost Reset / Delete Icon Button -->
                     <button onclick="triggerResetBaseline()" ${isFinalized ? 'disabled' : ''}
                         class="w-8 h-8 rounded text-slate-500 hover:text-rose-600 hover:bg-rose-50 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none disabled:opacity-40 disabled:cursor-not-allowed"
@@ -3116,8 +3206,9 @@ function renderStep1(el) {
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                         </svg>
-                    </button>
+                    </button>` : ''}
 
+                    ${canS1Consolidate ? `
                     <!-- 4. Consolidate Primary Action Button -->
                     <button id="btn-run-pipeline" onclick="onStep1ConsolidateClick()" ${isFinalized ? 'disabled' : ''}
                         class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
@@ -3127,11 +3218,14 @@ function renderStep1(el) {
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                         </svg>
                         <span>Consolidate</span>
-                    </button>
+                    </button>` : ''}
                 </div>
             </div>
 
-            <div id="step1-table-wrapper" class="relative overflow-x-auto min-h-[460px] max-h-[calc(100vh-280px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
+            ${canS1View ? `
+            <div id="step1-table-wrapper" class="relative overflow-x-auto min-h-[460px] max-h-[calc(100vh-280px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">` : `
+            <div class="p-8 rounded-xl border border-slate-200 bg-slate-50 text-center text-xs text-slate-500">Trial balance table viewing is disabled for your persona. Enabled actions in the toolbar above remain available.</div>
+            <div id="step1-table-wrapper" class="hidden">`}
                 <table class="fin-table">
                     <thead class="bg-slate-100 shadow-xs">
                         <tr>
@@ -4957,6 +5051,7 @@ function renderStep2(el) {
                     <p class="text-xs text-kpmg-muted">Standardizes parent and subsidiary trial balances to Group COA format with dynamic Level 0 mapping.</p>
                 </div>
                 <div class="flex items-center space-x-2">
+                    ${(typeof window.hasPerm !== "function" || window.hasPerm("pipeline.step_2.run_ai")) ? `
                     <!-- Refresh Mapping Icon-Only Ghost Button -->
                     <button id="btn-refresh-mapping" onclick="triggerRemapPipeline()" ${isFinalized ? 'disabled' : ''}
                         class="w-8 h-8 rounded text-slate-500 hover:text-kpmg-navy hover:bg-slate-100 transition flex items-center justify-center btn-tactile cursor-pointer select-none disabled:opacity-40 disabled:cursor-not-allowed"
@@ -4965,7 +5060,7 @@ function renderStep2(el) {
                         <svg id="icon-refresh-mapping" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
                         </svg>
-                    </button>
+                    </button>` : ''}
 
                     <!-- Search Input -->
                     <div class="relative w-48 sm:w-64">
@@ -4978,6 +5073,7 @@ function renderStep2(el) {
                             class="w-full h-7 pl-8 pr-2.5 rounded bg-slate-100 border border-slate-200 text-xs text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-kpmg-blue transition font-mono">
                     </div>
 
+                    ${(typeof window.hasPerm !== "function" || window.hasPerm("pipeline.step_1.consolidate") || window.hasPerm("pipeline.step_2.run_ai")) ? `
                     <!-- Consolidate Primary Action Button -->
                     <button id="btn-consolidate-step2" onclick="onStep2ConsolidateClick()"
                         class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
@@ -4987,7 +5083,7 @@ function renderStep2(el) {
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                         </svg>
                         <span>Consolidate</span>
-                    </button>
+                    </button>` : ''}
                 </div>
             </div>
 
@@ -5001,7 +5097,7 @@ function renderStep2(el) {
                     <div>
                         <div class="font-bold text-red-900">AI Mapping Engine Issue:</div>
                         <div class="text-red-800 mt-0.5">${escapeHtml(pipelineData.ai_mapping_error)}</div>
-                        <div class="mt-1 text-slate-600">Please verify your Gemini API key in <a href="javascript:void(0)" onclick="toggleSettingsDrawer(true)" class="text-kpmg-blue underline font-semibold hover:text-kpmg-navy">Settings</a> or check network connectivity, then click refresh to retry.</div>
+                        <div class="mt-1 text-slate-600">Please verify your Gemini API key in <a href="javascript:void(0)" onclick="toggleSettingsDrawer(true, 'ai')" class="text-kpmg-blue underline font-semibold hover:text-kpmg-navy">Settings</a> or check network connectivity, then click refresh to retry.</div>
                     </div>
                 </div>
                 <button onclick="triggerRemapPipeline()" ${isFinalized ? 'disabled' : ''} class="shrink-0 ml-3 px-2.5 py-1 bg-white hover:bg-red-50 text-red-700 border border-red-300 rounded font-semibold text-[11px] transition cursor-pointer shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed">
@@ -5016,6 +5112,7 @@ function renderStep2(el) {
                     ${tabsHtml}
                 </div>
                 <div class="flex items-center space-x-2 shrink-0 pl-2">
+                    ${(typeof window.hasPerm !== "function" || window.hasPerm("pipeline.step_2.batch_approve")) ? `
                     <button id="btn-approve-all-entity" onclick="approveAllMappedAccountsForActiveEntity()" ${isFinalized ? 'disabled' : ''}
                         class="h-7 px-2.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-[11px] font-semibold flex items-center space-x-1.5 transition btn-tactile cursor-pointer shadow-2xs select-none disabled:opacity-40 disabled:cursor-not-allowed"
                         title="${isFinalized ? 'Run is finalized and locked' : 'Approve all proposed mappings with assigned Level 0 accounts for this entity'}">
@@ -5023,7 +5120,7 @@ function renderStep2(el) {
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
                         </svg>
                         <span>Approve All</span>
-                    </button>
+                    </button>` : ''}
                 </div>
             </div>
 
@@ -5097,6 +5194,10 @@ function renderStep2(el) {
 }
 
 function renderStep2TableRows(tbody) {
+    if (typeof window.hasPerm === "function" && !window.hasPerm("pipeline.step_2.view")) {
+        tbody.innerHTML = `<tr><td colspan="7" class="p-8 text-center text-slate-500 text-xs">Account mapping table view is restricted for your persona.</td></tr>`;
+        return;
+    }
     const tabs = getStep2EntityTabs();
     const currentTab = tabs.find(t => t.entity_code === activeStep2Entity) || tabs[0];
     if (!currentTab) return;
@@ -5172,7 +5273,7 @@ function renderStep2TableRows(tbody) {
 
                 <!-- 5. Level 0 Mapping Searchable Dropdown Button -->
                 <td class="py-2 px-3 text-xs">
-                    <button type="button" ${isRunFinalized() ? 'disabled' : ''}
+                    <button type="button" ${(isRunFinalized() || (typeof window.hasPerm === "function" && !window.hasPerm("pipeline.step_2.resolve_single"))) ? 'disabled' : ''}
                         onclick="openL0Dropdown(event, '${escapeHtml(entCode)}', '${escapeHtml(m.local_code)}')"
                         class="step2-l0-btn w-full h-8 px-2.5 py-1 text-left text-xs font-medium rounded border ${isYellow
                 ? 'border-amber-400 bg-amber-50 hover:bg-amber-100/90 text-amber-950 focus:ring-2 focus:ring-amber-400'
@@ -5211,7 +5312,7 @@ function renderStep2TableRows(tbody) {
                                     </svg>
                                     <span>Review Required</span>
                                 </span>
-                                ${m.group_code && m.group_code !== '999999'
+                                ${(m.group_code && m.group_code !== '999999' && (typeof window.hasPerm !== "function" || window.hasPerm("pipeline.step_2.resolve_single")))
                     ? `<button type="button" ${isRunFinalized() ? 'disabled' : ''}
                                           onclick="acceptTopCandidate('${escapeHtml(entCode)}', '${escapeHtml(m.local_code)}')"
                                           class="h-6 px-2 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold inline-flex items-center space-x-1 transition shadow-xs cursor-pointer btn-tactile disabled:opacity-40 disabled:cursor-not-allowed"
@@ -5871,6 +5972,10 @@ function renderStep3TableRows(tbody) {
 }
 
 function renderStep3(el) {
+    if (typeof window.hasPerm === "function" && !window.hasPerm("pipeline.step_3.view")) {
+        el.innerHTML = `<div class="p-10 text-center rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-500">FX Translation viewing is restricted for your active persona.</div>`;
+        return;
+    }
     const tabs = getStep3EntityTabs();
     if (!activeStep3Entity && tabs.length > 0) {
         activeStep3Entity = tabs[0].entity_code;
@@ -5922,6 +6027,7 @@ function renderStep3(el) {
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                         </svg>
                     </div>
+                    ${(typeof window.hasPerm !== "function" || window.hasPerm("pipeline.step_3.manage")) ? `
                     <button id="btn-run-pipeline" onclick="triggerRunPipeline()" ${isFinalized ? 'disabled' : ''}
                         class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                         title="${isFinalized ? 'Run is finalized and locked' : 'Consolidate'}">
@@ -5930,7 +6036,7 @@ function renderStep3(el) {
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                         </svg>
                         <span>Consolidate</span>
-                    </button>
+                    </button>` : ''}
                 </div>
             </div>
 
@@ -6048,6 +6154,10 @@ function _formatStep4StatusBadge(status) {
 }
 
 function renderStep4(el) {
+    if (typeof window.hasPerm === "function" && !window.hasPerm("pipeline.step_4.view")) {
+        el.innerHTML = `<div class="p-10 text-center rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-500">Intercompany Eliminations viewing is restricted for your active persona.</div>`;
+        return;
+    }
     const elim = pipelineData.eliminations;
     if (!elim || !elim.pairs) {
         el.innerHTML = `<div class="p-8 text-center text-kpmg-muted">Run consolidation to view intercompany eliminations.</div>`;
@@ -6089,7 +6199,7 @@ function renderStep4(el) {
                     <td class="py-2 px-2.5 text-xs font-semibold text-kpmg-blue">${escapeHtml(p.counterparty_code)}</td>
                     <td class="py-2 px-2.5 text-xs text-amber-700 font-semibold">HITL</td>
                     <td colspan="4" class="py-1.5 px-2.5 text-xs">
-                        <select onchange="selectStep4HitlCounterparty('${escapeHtml(p.row_id)}', this.value)" ${isRunFinalized() ? 'disabled' : ''}
+                        <select onchange="selectStep4HitlCounterparty('${escapeHtml(p.row_id)}', this.value)" ${(isRunFinalized() || (typeof window.hasPerm === "function" && !window.hasPerm("pipeline.step_4.override"))) ? 'disabled' : ''}
                             class="w-full h-7 px-2 rounded border border-amber-300 bg-amber-50/70 text-xs font-medium text-slate-800 focus:ring-1 focus:ring-kpmg-blue cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed">
                             <option value="">-- Select Counter-Entry in ${escapeHtml(p.counterparty_code)} --</option>
                             ${opts}
@@ -6227,6 +6337,7 @@ function renderStep4(el) {
                             Exception Matrix
                         </button>
                     </div>
+                    ${(typeof window.hasPerm !== "function" || window.hasPerm("pipeline.step_4.override")) ? `
                     <label class="flex items-center space-x-1.5 select-none text-xs ${isFinalized ? 'opacity-50 cursor-not-allowed text-slate-400' : 'cursor-pointer text-slate-600 hover:text-slate-900'} transition">
                         <input type="checkbox" id="chk-proceed-despite-exceptions" 
                             onchange="toggleProceedDespiteExceptions(this.checked)"
@@ -6234,7 +6345,8 @@ function renderStep4(el) {
                             ${isFinalized ? 'disabled' : ''}
                             class="w-3.5 h-3.5 text-kpmg-blue rounded border-slate-300 focus:ring-kpmg-blue/30 cursor-pointer disabled:cursor-not-allowed">
                         <span class="font-medium text-[11px]">Proceed despite exceptions</span>
-                    </label>
+                    </label>` : ''}
+                    ${(typeof window.hasPerm !== "function" || window.hasPerm("pipeline.step_4.export")) ? `
                     <button type="button" id="btn-download-ic-exception-report" onclick="downloadIcExceptionReport()"
                         class="h-7 px-3 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 hover:text-kpmg-blue hover:border-kpmg-blue text-[11px] font-semibold transition flex items-center space-x-1.5 btn-tactile cursor-pointer"
                         title="Download Intercompany Elimination Exception Report (.xlsx)">
@@ -6242,7 +6354,8 @@ function renderStep4(el) {
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
                         </svg>
                         <span>IC Exception Report</span>
-                    </button>
+                    </button>` : ''}
+                    ${(typeof window.hasPerm !== "function" || window.hasPerm("pipeline.step_4.override") || window.hasPerm("pipeline.step_1.consolidate")) ? `
                     <button id="btn-run-pipeline" onclick="triggerRunPipeline()" ${isFinalized ? 'disabled' : ''}
                         class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                         title="${isFinalized ? 'Run is finalized and locked' : 'Consolidate'}">
@@ -6251,7 +6364,7 @@ function renderStep4(el) {
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                         </svg>
                         <span>Consolidate</span>
-                    </button>
+                    </button>` : ''}
                 </div>
             </div>
             <div class="overflow-x-auto min-h-[460px] max-h-[calc(100vh-280px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
@@ -6320,6 +6433,10 @@ async function fetchGoodwillScheduleData() {
 }
 
 async function renderStep5(el) {
+    if (typeof window.hasPerm === "function" && !window.hasPerm("pipeline.step_5.view")) {
+        el.innerHTML = `<div class="p-10 text-center rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-500">Goodwill &amp; Acquisition Accounting viewing is restricted for your active persona.</div>`;
+        return;
+    }
     if (!goodwillScheduleData) {
         el.innerHTML = `
             <div class="p-12 text-center bg-white rounded border border-kpmg-border shadow-xs">
@@ -6375,7 +6492,7 @@ async function renderStep5(el) {
         `;
     }).join("");
 
-    const isFinalized = isRunFinalized();
+    const isFinalized = isRunFinalized() || (typeof window.hasPerm === "function" && !window.hasPerm("pipeline.step_5.edit"));
     // ROW 1: Share capital
     let shareCapCells = entities.map(ent => {
         const d = dataByEnt[ent] || {};
@@ -6552,6 +6669,7 @@ async function renderStep5(el) {
                     <p class="text-xs text-kpmg-muted">Ind AS 103 / IFRS 3: Computes Goodwill and Capital Reserve by comparing Purchase Consideration (Investment) against Net Assets at Acquisition.</p>
                 </div>
                 <div class="flex items-center space-x-1.5">
+                    ${(typeof window.hasPerm !== "function" || window.hasPerm("pipeline.step_5.edit")) ? `
                     <!-- 1. Save Action Button (Floppy disk icon ghost button, matching Ingestion toolbar) -->
                     <button id="btn-goodwill-save" onclick="saveGoodwillScheduleManual()" ${isFinalized ? 'disabled' : ''}
                         class="w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none disabled:opacity-40 disabled:cursor-not-allowed"
@@ -6561,18 +6679,19 @@ async function renderStep5(el) {
                             <polyline stroke-linecap="round" stroke-linejoin="round" points="17 21 17 13 7 13 7 21" />
                             <polyline stroke-linecap="round" stroke-linejoin="round" points="7 3 7 8 15 8" />
                         </svg>
-                    </button>
+                    </button>` : ''}
 
+                    ${(typeof window.hasPerm !== "function" || window.hasPerm("pipeline.step_5.confirm")) ? `
                     <!-- 2. Consolidate Primary Action Button (identical to Ingestion tab) -->
-                    <button id="btn-run-pipeline" onclick="confirmGoodwillSchedule()" ${isFinalized ? 'disabled' : ''}
+                    <button id="btn-run-pipeline" onclick="confirmGoodwillSchedule()" ${isRunFinalized() ? 'disabled' : ''}
                         class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                        title="${isFinalized ? 'Run is finalized and locked' : 'Consolidate'}">
+                        title="${isRunFinalized() ? 'Run is finalized and locked' : 'Consolidate'}">
                         <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                         </svg>
                         <span>Consolidate</span>
-                    </button>
+                    </button>` : ''}
                 </div>
             </div>
 
@@ -7226,6 +7345,8 @@ function openStep6JournalEntryComposer() {
 function _buildAuditVersionSwitcherHtml(contextPrefix = "step6") {
     const { versions, activeVer, draftVer } = _getAuditVersionMeta();
     const isFinalized = isRunFinalized();
+    const canManageVersions = (typeof window.hasPerm !== "function") || window.hasPerm("pipeline.step_6.versions");
+    const canManageJEs = (typeof window.hasPerm !== "function") || window.hasPerm("pipeline.step_6.journal_entries");
     const hasCtb = Boolean(pipelineData && pipelineData.consolidated_tb && pipelineData.consolidated_tb.rows);
     if (!hasCtb && (!versions || versions.length === 0)) return "";
 
@@ -7237,7 +7358,7 @@ function _buildAuditVersionSwitcherHtml(contextPrefix = "step6") {
                     title="Current consolidated baseline (no Post-Audit entries recorded yet)">
                     <option value="0" selected>Pre-Audit (Active)</option>
                 </select>
-                ${!isFinalized ? `
+                ${(!isFinalized && canManageJEs) ? `
                     <button type="button" onclick="openStep6JournalEntryComposer()"
                         class="h-7 px-2.5 rounded bg-white hover:bg-blue-50 text-kpmg-blue text-[11px] font-semibold border border-blue-200 shadow-2xs transition flex items-center space-x-1 btn-tactile cursor-pointer whitespace-nowrap"
                         title="Record Step 6B Post-Audit Journal Entries or Reclassifications (creates Post-Audit v1.0)">
@@ -7257,7 +7378,7 @@ function _buildAuditVersionSwitcherHtml(contextPrefix = "step6") {
     let actionBtn = "";
     if (!isFinalized) {
         if (draftVer !== null && Number(draftVer) === activeVer) {
-            actionBtn = `
+            actionBtn = canManageVersions ? `
                 <button type="button" onclick="handleFreezeAuditVersion()"
                     class="h-7 px-2.5 rounded bg-kpmg-navy hover:bg-kpmg-blue text-white text-[11px] font-semibold transition flex items-center space-x-1 shadow-xs btn-tactile cursor-pointer whitespace-nowrap"
                     title="Freeze Post-Audit v${Number(draftVer)}.0 (Locks Consolidated TB & all 5 Statement tabs)">
@@ -7269,8 +7390,8 @@ function _buildAuditVersionSwitcherHtml(contextPrefix = "step6") {
                     title="Discard unfrozen Draft v${Number(draftVer)}.0 changes and revert to previous Frozen version">
                     Discard Draft
                 </button>
-            `;
-            if (contextPrefix === "step7") {
+            ` : "";
+            if (contextPrefix === "step7" && canManageJEs) {
                 actionBtn += `
                     <button type="button" onclick="openStep6JournalEntryComposer()"
                         class="h-7 px-2 rounded bg-white hover:bg-blue-50 text-kpmg-blue text-[11px] font-semibold border border-blue-200 transition btn-tactile cursor-pointer whitespace-nowrap"
@@ -7279,7 +7400,7 @@ function _buildAuditVersionSwitcherHtml(contextPrefix = "step6") {
                     </button>
                 `;
             }
-        } else if (draftVer === null) {
+        } else if (draftVer === null && canManageVersions) {
             const maxNum = versions.reduce((m, v) => Math.max(m, Number(v.version_num || 0)), 0);
             const nextVer = maxNum + 1;
             actionBtn = `
@@ -7306,6 +7427,10 @@ function _buildAuditVersionSwitcherHtml(contextPrefix = "step6") {
 }
 
 function renderStep6(el) {
+    if (typeof window.hasPerm === "function" && !window.hasPerm("pipeline.step_6.view")) {
+        el.innerHTML = `<div class="p-10 text-center rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-500">Consolidated Matrix &amp; Journal Entries viewing is restricted for your active persona.</div>`;
+        return;
+    }
     const isFinalized = isRunFinalized();
     const ctb = pipelineData.consolidated_tb;
     if (!ctb || !ctb.rows) {
@@ -9168,7 +9293,8 @@ async function renderStep6JournalEntries(container) {
     const entities = ws.entities || [];
 
     // Can add/edit if run isn't finalized AND either no versions exist yet (auto-starts v1.0) or viewing an active draft
-    const canCompose = !isFinalized && (versions.length === 0 || (draftVer !== null && Number(draftVer) === activeVer));
+    const canManageJEs = (typeof window.hasPerm !== "function") || window.hasPerm("pipeline.step_6.journal_entries");
+    const canCompose = canManageJEs && !isFinalized && (versions.length === 0 || (draftVer !== null && Number(draftVer) === activeVer));
 
     const totalPnlImpact = activeSnap ? Number(activeSnap.net_pnl_impact || 0) : 0;
     const totalReclassVol = activeSnap ? Number(activeSnap.reclass_volume || 0) : 0;
@@ -9850,6 +9976,10 @@ async function refreshStep7NotesStatusMap() {
 }
 
 async function renderStep7(el, renderOpts = {}) {
+    if (typeof window.hasPerm === "function" && !window.hasPerm("pipeline.step_7.view")) {
+        el.innerHTML = `<div class="p-10 text-center rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-500">Financial Statements &amp; Deliverables viewing is restricted for your active persona.</div>`;
+        return;
+    }
     const completedSteps = (appStatus && appStatus.completed_steps) || [];
     const needsRefreshFromPreview = Boolean(statementsData && statementsData.is_format_preview && completedSteps.includes(6));
     if (!statementsData || needsRefreshFromPreview) {
@@ -9900,7 +10030,12 @@ async function renderStep7(el, renderOpts = {}) {
     const activeRunIdCur = appStatus && appStatus.active_run_id;
     const commentCnt = Number((appStatus && appStatus.comment_count) || 0);
 
-    const commentsGhostBtnHtml = activeRunIdCur
+    const canStep7Finalize = (typeof window.hasPerm !== "function") || window.hasPerm("pipeline.step_7.finalize");
+    const canStep7Export = (typeof window.hasPerm !== "function") || window.hasPerm("pipeline.step_7.export");
+    const canAuditLockPerm = (typeof window.hasPerm !== "function") || window.hasPerm("audit.lock");
+    const canAuditCommentsPerm = (typeof window.hasPerm !== "function") || window.hasPerm("audit.comments");
+
+    const commentsGhostBtnHtml = (activeRunIdCur && canAuditCommentsPerm)
         ? _buildCommentsGhostBtnHtml({
             runId: activeRunIdCur,
             count: commentCnt,
@@ -9910,7 +10045,7 @@ async function renderStep7(el, renderOpts = {}) {
         })
         : "";
 
-    const auditLockBtnHtml = (!isPreview && activeRunIdCur)
+    const auditLockBtnHtml = (!isPreview && activeRunIdCur && canAuditLockPerm)
         ? _buildAuditLockGhostBtnHtml({
             runId: activeRunIdCur,
             runName: appStatus?.active_run_name || activeRunIdCur,
@@ -9926,7 +10061,7 @@ async function renderStep7(el, renderOpts = {}) {
         })
         : "";
 
-    const finishButtonHtml = isFinalized
+    const finishButtonHtml = !canStep7Finalize ? "" : (isFinalized
         ? `<button id="btn-finish-pipeline" onclick="handleUnlockPrompt()"
                class="h-7 px-3 rounded bg-white hover:bg-slate-50 text-slate-700 hover:text-kpmg-navy text-[11px] font-semibold border border-slate-200 shadow-2xs transition flex items-center space-x-1.5 btn-tactile cursor-pointer"
                title="${isAuditLocked ? 'Audit-Locked Run is permanently preserved. Click to Branch a separate editable Draft Revision.' : 'Consolidation Finalized & Locked (Click to Unlock & Create Revision)'}">
@@ -9949,9 +10084,9 @@ async function renderStep7(el, renderOpts = {}) {
                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
                    </svg>
                    <span>Finish</span>
-               </button>`);
+               </button>`));
 
-    const excelGhostButtonHtml = isPreview
+    const excelGhostButtonHtml = !canStep7Export ? "" : (isPreview
         ? `<button type="button" disabled
                class="w-8 h-8 rounded text-slate-300 flex items-center justify-center cursor-not-allowed select-none"
                title="Run consolidation first to export formula-linked Excel deliverable">
@@ -9965,7 +10100,7 @@ async function renderStep7(el, renderOpts = {}) {
                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
                </svg>
-           </a>`;
+           </a>`);
 
     const auditSealedBannerHtml = isAuditLocked
         ? `<div id="step7-audit-seal-banner" class="px-3.5 py-2 rounded-lg bg-teal-50/90 border border-teal-200 flex flex-wrap items-center justify-between gap-2 text-xs text-teal-900">
@@ -11257,7 +11392,9 @@ function updateLauncherState() {
     }
 
     if (startBtn) {
-        startBtn.disabled = !(compId && runDate && nameCheck.valid);
+        const canCreateRun = (typeof window.hasPerm !== "function") || window.hasPerm("pipeline.run_lifecycle");
+        startBtn.disabled = !canCreateRun || !(compId && runDate && nameCheck.valid);
+        if (!canCreateRun) startBtn.title = "Creating consolidation runs is restricted for your persona";
     }
 }
 
@@ -11595,15 +11732,20 @@ function renderAuditRunsTable() {
                 : `Step ${stepNum}: ${escapeHtml(stepTitle)} (In Progress)`;
         }
 
-        const commentRowBtn = _buildCommentsGhostBtnHtml({
+        const canTelemetry = (typeof window.hasPerm !== "function") || window.hasPerm("audit.telemetry");
+        const canComments = (typeof window.hasPerm !== "function") || window.hasPerm("audit.comments");
+        const canLock = (typeof window.hasPerm !== "function") || window.hasPerm("audit.lock");
+        const canResume = (typeof window.hasPerm !== "function") || window.hasPerm("audit.resume");
+
+        const commentRowBtn = canComments ? _buildCommentsGhostBtnHtml({
             runId: run.run_id,
             count: rowCommentCnt,
             sizeClass: "w-7 h-7",
             iconClass: "w-3.5 h-3.5",
             stopPropagation: true,
-        });
+        }) : "";
 
-        const sealRowBtn = isDone
+        const sealRowBtn = (isDone && canLock)
             ? _buildAuditLockGhostBtnHtml({
                 runId: run.run_id,
                 runName: run.run_name || run.run_id,
@@ -11620,19 +11762,22 @@ function renderAuditRunsTable() {
             : "";
 
         const inspectBtn = `
+            ${canTelemetry ? `
             <button onclick="event.stopPropagation(); openRunTelemetryDrawer('${escapeHtml(run.run_id)}', event)"
                 class="w-7 h-7 rounded text-slate-400 hover:text-kpmg-blue hover:bg-blue-50 transition flex items-center justify-center cursor-pointer btn-tactile"
                 title="Inspect Step Telemetry & Token Cost">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
                 </svg>
-            </button>
+            </button>` : ""}
             ${commentRowBtn}
             ${sealRowBtn}
         `;
 
         let actionButton = "";
-        if (isFinalized && isDone) {
+        if (!canResume) {
+            actionButton = `<div class="flex items-center space-x-1">${inspectBtn}</div>`;
+        } else if (isFinalized && isDone) {
             actionButton = `
                 <div class="flex items-center space-x-1">
                     ${inspectBtn}
@@ -12140,8 +12285,10 @@ async function triggerRunPipeline() {
         if (!res.ok || data.success === false) {
             const errDetail = data.error_message || data.detail || "Consolidation execution halted";
             if (res.status === 403 || errDetail.toLowerCase().includes("api key") || !appStatus.has_active_api_key) {
-                showToast("Execution Blocked", "Active Google Gemini API Key is required. Please configure your key in Settings.", "error");
-                toggleSettingsDrawer(true);
+                showToast("Execution Blocked", errDetail || "Active Google Gemini API Key is required.", "error");
+                if (res.status !== 403 && (typeof window.hasPerm !== "function" || window.hasPerm("settings.ai_engine"))) {
+                    toggleSettingsDrawer(true, "ai");
+                }
             } else if (data.halted_node === "mapper" || errDetail.toLowerCase().includes("mapping") || errDetail.toLowerCase().includes("review")) {
                 showToast("Mapping Review Required", "Accounts standardized: human review is required in Step 2 before consolidation can proceed.", "warning");
             } else if (data.halted_node === "elimination" || errDetail.toLowerCase().includes("intercompany") || errDetail.toLowerCase().includes("variance exception")) {
@@ -12208,57 +12355,32 @@ function showToast(title, message, type = "info") {
     return;
 }
 
-// SETTINGS DRAWER FUNCTIONS
-function toggleSettingsDrawer(forceOpen = false) {
-    const drawer = document.getElementById("settings-drawer");
-    const backdrop = document.getElementById("drawer-backdrop");
-    if (!drawer) return;
-    const willOpen = forceOpen || drawer.classList.contains("translate-x-full");
-    if (forceOpen) {
-        drawer.classList.remove("translate-x-full");
-    } else {
-        drawer.classList.toggle("translate-x-full");
-    }
-
-    const isOpen = !drawer.classList.contains("translate-x-full");
-    if (backdrop) {
-        if (isOpen) backdrop.classList.remove("hidden");
-        else {
-            const hDrawer = document.getElementById("hitl-drawer");
-            if (!hDrawer || hDrawer.classList.contains("translate-x-full")) {
-                backdrop.classList.add("hidden");
-            }
-        }
-    }
-
-    if (willOpen) {
-        const inputKey = document.getElementById("input-api-key");
-        if (inputKey) {
-            if (appStatus.has_active_api_key && appStatus.masked_api_key && appStatus.masked_api_key !== "[NOT CONFIGURED]") {
-                inputKey.placeholder = `Active: ${appStatus.masked_api_key} (saved in .env)`;
-            } else {
-                inputKey.placeholder = "AIzaSy... (persisted permanently)";
-            }
-        }
+// SETTINGS DRAWER FUNCTIONS (Delegates to Claude-Style Tabbed Settings Modal)
+function toggleSettingsDrawer(forceOpen = false, initialTab = null) {
+    if (typeof window.openSettingsModal === "function") {
+        window.openSettingsModal(forceOpen, initialTab);
+        return;
     }
 }
 
 function _hasAnyOpenRightDrawer() {
-    const ids = ["settings-drawer", "hitl-drawer", "telemetry-drawer", "company-disclosures-drawer", "run-comments-drawer"];
-    return ids.some(id => {
+    const ids = ["hitl-drawer", "telemetry-drawer", "company-disclosures-drawer", "run-comments-drawer"];
+    const modalOpen = !document.getElementById("modal-settings-console")?.classList.contains("hidden");
+    return modalOpen || ids.some(id => {
         const d = document.getElementById(id);
         return d && !d.classList.contains("translate-x-full");
     });
 }
 
 function closeAllDrawers() {
-    const sDrawer = document.getElementById("settings-drawer");
+    const sModal = document.getElementById("modal-settings-console");
     const hDrawer = document.getElementById("hitl-drawer");
     const tDrawer = document.getElementById("telemetry-drawer");
     const dDrawer = document.getElementById("company-disclosures-drawer");
     const cDrawer = document.getElementById("run-comments-drawer");
     const backdrop = document.getElementById("drawer-backdrop");
-    if (sDrawer) sDrawer.classList.add("translate-x-full");
+    if (sModal) sModal.classList.add("hidden");
+    if (typeof window.closeProfilePopover === "function") window.closeProfilePopover();
     if (hDrawer) hDrawer.classList.add("translate-x-full");
     if (tDrawer) tDrawer.classList.add("translate-x-full");
     if (dDrawer) dDrawer.classList.add("translate-x-full");
@@ -12273,6 +12395,15 @@ function updateThresholdDisplay(val) {
 }
 
 async function saveSettings() {
+    const canAiSettings = (typeof window.hasPerm !== "function") || window.hasPerm("settings.ai_engine");
+    const canCopilot = (typeof window.hasPerm !== "function") || window.hasPerm("settings.copilot");
+    if (!canAiSettings) {
+        if (canCopilot) {
+            showToast("Copilot Settings Saved", "Ambient Copilot preferences updated.", "success");
+            toggleSettingsDrawer(false);
+        }
+        return;
+    }
     const keyInput = document.getElementById("input-api-key");
     const key = keyInput ? keyInput.value.trim() : "";
     const threshold = parseFloat(document.getElementById("slider-threshold").value) / 100.0;
@@ -12500,8 +12631,8 @@ function initTableObserver() {
 }
 
 function initDialogAndDrawerResizers() {
-    // 1. Side Drawers: Settings Drawer & HITL Drawer (draggable left-edge bar)
-    const drawers = [document.getElementById("settings-drawer"), document.getElementById("hitl-drawer")];
+    // 1. Side Drawers: HITL Drawer (draggable left-edge bar)
+    const drawers = [document.getElementById("hitl-drawer")];
     drawers.forEach(drawer => {
         if (!drawer || drawer.querySelector(".drawer-resizer-left")) return;
         const resizer = document.createElement("div");
@@ -16542,6 +16673,9 @@ window.dashboardSwitchCompany = async function (companyId) {
         const data = await res.json();
         if (data.success) {
             resetRunClientCaches();
+            if (typeof window.bootstrapAuthSession === "function") {
+                await window.bootstrapAuthSession();
+            }
             await fetchCompanies();
             await fetchStatus();
         }

@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict
 from fs_conso.core.company_manager import company_manager
 from fs_conso.core.dashboard_manager import dashboard_manager
 from fs_conso.core.dashboard_metrics import dashboard_metrics_engine
+from fs_conso.web.rbac_deps import assert_company_access, get_current_auth_ctx_var
 from fs_conso.models.dashboard import (
     AIBriefRequest,
     CloneDashboardRequest,
@@ -49,10 +50,14 @@ def list_dashboards(
 ) -> Dict[str, Any]:
     """Lists Portfolio dashboards + Company-scoped dashboards, catalogs, and theme presets."""
     try:
-        portfolio_list = [d.model_dump() for d in dashboard_manager.list_dashboards("PORTFOLIO", None)]
+        ctx = get_current_auth_ctx_var()
+        can_portfolio = True if ctx is None else bool(ctx.effective_permissions.get("dashboards.portfolio", False))
+        portfolio_list = [d.model_dump() for d in dashboard_manager.list_dashboards("PORTFOLIO", None)] if can_portfolio else []
         company_list = []
         resolved_company_id = None
         if company_id:
+            if ctx is not None:
+                assert_company_access(ctx, company_id)
             prof = company_manager.get_company(company_id)
             if not prof:
                 raise HTTPException(status_code=404, detail=f"Company '{company_id}' not found.")
@@ -91,8 +96,17 @@ def get_dashboard_data(
 ) -> Dict[str, Any]:
     """Single-roundtrip governed metrics payload for Company or Portfolio dashboards."""
     try:
+        ctx = get_current_auth_ctx_var()
         if scope == "PORTFOLIO":
-            return dashboard_metrics_engine.build_portfolio_dashboard_data(client_safe_mode=client_safe_mode)
+            if ctx is not None and not ctx.effective_permissions.get("dashboards.portfolio", False):
+                raise HTTPException(status_code=403, detail="Permission denied: Portfolio dashboard view is disabled for your persona.")
+            allowed_cids = None
+            if ctx is not None and not (ctx.is_master_controller and not ctx.is_preview_active):
+                allowed_cids = list(ctx.allowed_company_ids or [])
+            return dashboard_metrics_engine.build_portfolio_dashboard_data(
+                client_safe_mode=client_safe_mode,
+                allowed_company_ids=allowed_cids,
+            )
 
         if not company_id:
             return {
@@ -104,6 +118,8 @@ def get_dashboard_data(
                 "client_safe_mode": client_safe_mode,
             }
 
+        if ctx is not None:
+            assert_company_access(ctx, company_id)
         return dashboard_metrics_engine.build_company_dashboard_data(
             company_id=company_id,
             run_id=run_id,
@@ -112,6 +128,8 @@ def get_dashboard_data(
             denomination=denomination,
             client_safe_mode=client_safe_mode,
         )
+    except HTTPException:
+        raise
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=_redact_secrets(str(ve)))
     except Exception as exc:
@@ -122,8 +140,16 @@ def get_dashboard_data(
 def create_dashboard(req: CreateDashboardRequest) -> Dict[str, Any]:
     """Creates a new custom dashboard (blank or seeded from a template)."""
     try:
+        ctx = get_current_auth_ctx_var()
+        if ctx is not None:
+            if req.scope == "PORTFOLIO" and not ctx.effective_permissions.get("dashboards.portfolio", False):
+                raise HTTPException(status_code=403, detail="Permission denied: Portfolio scope is disabled.")
+            if req.scope == "COMPANY" and req.company_id:
+                assert_company_access(ctx, req.company_id)
         dash = dashboard_manager.create_dashboard(req)
         return {"status": "ok", "dashboard": dash.model_dump()}
+    except HTTPException:
+        raise
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=_redact_secrets(str(ve)))
     except Exception as exc:
@@ -140,8 +166,16 @@ def update_dashboard(
     """Updates layout, widgets, title, or validated theme of a custom dashboard."""
     try:
         resolved_cid = req.company_id or company_id
+        ctx = get_current_auth_ctx_var()
+        if ctx is not None:
+            if scope == "PORTFOLIO" and not ctx.effective_permissions.get("dashboards.portfolio", False):
+                raise HTTPException(status_code=403, detail="Permission denied: Portfolio scope is disabled.")
+            if scope == "COMPANY" and resolved_cid:
+                assert_company_access(ctx, resolved_cid)
         dash = dashboard_manager.update_dashboard(scope, resolved_cid, dashboard_id, req)
         return {"status": "ok", "dashboard": dash.model_dump()}
+    except HTTPException:
+        raise
     except PermissionError as pe:
         raise HTTPException(status_code=403, detail=str(pe))
     except FileNotFoundError as fnf:
@@ -160,8 +194,16 @@ def delete_dashboard(
 ) -> Dict[str, Any]:
     """Deletes a custom (non-certified) dashboard."""
     try:
+        ctx = get_current_auth_ctx_var()
+        if ctx is not None:
+            if scope == "PORTFOLIO" and not ctx.effective_permissions.get("dashboards.portfolio", False):
+                raise HTTPException(status_code=403, detail="Permission denied: Portfolio scope is disabled.")
+            if scope == "COMPANY" and company_id:
+                assert_company_access(ctx, company_id)
         dashboard_manager.delete_dashboard(scope, company_id, dashboard_id)
         return {"status": "ok", "deleted_id": dashboard_id}
+    except HTTPException:
+        raise
     except PermissionError as pe:
         raise HTTPException(status_code=403, detail=str(pe))
     except FileNotFoundError as fnf:
@@ -183,8 +225,16 @@ def clone_dashboard(
     try:
         body = req or CloneDashboardRequest()
         resolved_cid = body.company_id or company_id
+        ctx = get_current_auth_ctx_var()
+        if ctx is not None:
+            if scope == "PORTFOLIO" and not ctx.effective_permissions.get("dashboards.portfolio", False):
+                raise HTTPException(status_code=403, detail="Permission denied: Portfolio scope is disabled.")
+            if scope == "COMPANY" and resolved_cid:
+                assert_company_access(ctx, resolved_cid)
         cloned = dashboard_manager.clone_dashboard(scope, resolved_cid, dashboard_id, body)
         return {"status": "ok", "dashboard": cloned.model_dump()}
+    except HTTPException:
+        raise
     except FileNotFoundError as fnf:
         raise HTTPException(status_code=404, detail=str(fnf))
     except ValueError as ve:
@@ -204,8 +254,16 @@ def pin_dashboard(
     try:
         eff_scope = req.scope if req else scope
         eff_cid = (req.company_id if req and req.company_id else company_id)
+        ctx = get_current_auth_ctx_var()
+        if ctx is not None:
+            if eff_scope == "PORTFOLIO" and not ctx.effective_permissions.get("dashboards.portfolio", False):
+                raise HTTPException(status_code=403, detail="Permission denied: Portfolio scope is disabled.")
+            if eff_scope == "COMPANY" and eff_cid:
+                assert_company_access(ctx, eff_cid)
         pinned = dashboard_manager.pin_dashboard(eff_scope, eff_cid, dashboard_id)
         return {"status": "ok", "dashboard": pinned.model_dump()}
+    except HTTPException:
+        raise
     except FileNotFoundError as fnf:
         raise HTTPException(status_code=404, detail=str(fnf))
     except ValueError as ve:
@@ -225,6 +283,9 @@ def generate_ai_brief(req: AIBriefRequest) -> Dict[str, Any]:
             "bullets": [],
             "error": "AI Executive Brief requires a selected Company workspace.",
         }
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, req.company_id)
     return dashboard_metrics_engine.generate_ai_executive_brief(
         company_id=req.company_id,
         run_id=req.run_id,

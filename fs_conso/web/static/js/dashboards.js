@@ -975,8 +975,14 @@
         }
 
         if (type === "ai_executive_brief") {
+            const canAiBrief = (typeof window.hasPerm !== "function") || window.hasPerm("dashboards.ai_brief");
             const cacheKey = `${state.companyId}|${state.runId}|${state.auditVersion}|${state.entityScope}|${state.denomination}`;
             const brief = state.aiBriefByKey[cacheKey];
+            if (!canAiBrief && !brief) {
+                return `<div class="flex-1 flex flex-col items-center justify-center text-center p-3 space-y-1.5">
+                    <p class="text-xs dash-muted">AI Executive Brief generation is restricted for your persona.</p>
+                </div>`;
+            }
             if (!brief) {
                 return `<div class="flex-1 flex flex-col items-center justify-center text-center p-3 space-y-2.5">
                     <p class="text-xs dash-muted">Generate an on-demand Gemini narrative grounded strictly in verified run figures.</p>
@@ -1031,8 +1037,13 @@
         const customLabel = activeIsCustom ? `${activeDash.is_pinned ? "📌 " : ""}${activeDash.name}` : `Custom${custom.length ? ` (${custom.length})` : ""}`;
         const customMenuOpen = state.openPopover === "CUSTOM_TABS";
 
+        const canPortfolio = (typeof window.hasPerm !== "function") || window.hasPerm("dashboards.portfolio");
+        const canManageDash = (typeof window.hasPerm !== "function") || window.hasPerm("dashboards.manage");
+        const canDeleteDash = (typeof window.hasPerm !== "function") || window.hasPerm("dashboards.delete");
+        if (!canPortfolio && state.scope === "PORTFOLIO") state.scope = "COMPANY";
+
         return `<div class="flex flex-wrap xl:flex-nowrap items-center gap-1 min-w-0">
-            ${!state.clientSafeMode ? `<select data-dash-select="scope" aria-label="Dashboard Scope"
+            ${(!state.clientSafeMode && canPortfolio) ? `<select data-dash-select="scope" aria-label="Dashboard Scope"
                 class="h-7 px-2 rounded border text-[11px] font-semibold focus:outline-none cursor-pointer shrink-0"
                 style="border-color:var(--dash-border);background:var(--dash-subcard);color:var(--dash-text)">
                 <option value="COMPANY" ${state.scope === "COMPANY" ? "selected" : ""}>Company</option>
@@ -1049,19 +1060,19 @@
                     </svg>
                 </button>
                 ${customMenuOpen ? `<div class="absolute left-0 top-full mt-1.5 w-64 bg-white border border-slate-200 rounded-xl shadow-xl py-1.5 z-[80] text-xs text-slate-800">
-                    <button type="button" data-dash-action="open-create-modal"
+                    ${canManageDash ? `<button type="button" data-dash-action="open-create-modal"
                         class="w-full text-left px-3 py-2 flex items-center space-x-2 font-semibold text-kpmg-blue hover:bg-blue-50 transition cursor-pointer">
                         <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
                         <span>+ Create new dashboard</span>
-                    </button>
-                    ${custom.length ? `<div class="my-1 border-t border-slate-100"></div>
+                    </button>` : ""}
+                    ${custom.length ? `${canManageDash ? `<div class="my-1 border-t border-slate-100"></div>` : ""}
                         <div class="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Custom Dashboards</div>
                         <div class="max-h-56 overflow-y-auto px-1 space-y-0.5">
                             ${custom.map((cd) => `<div class="flex items-center justify-between px-2 py-1.5 rounded-lg hover:bg-slate-50 ${activeDash && cd.dashboard_id === activeDash.dashboard_id ? "bg-blue-50/70 font-semibold text-kpmg-blue" : ""}">
                                 <button type="button" data-dash-action="select-dashboard" data-dashboard-id="${esc(cd.dashboard_id)}" class="flex-1 text-left truncate cursor-pointer">
                                     ${cd.is_pinned ? "📌 " : ""}${esc(cd.name)}
                                 </button>
-                                <button type="button" data-dash-action="delete-by-id" data-dashboard-id="${esc(cd.dashboard_id)}" title="Delete" class="ml-2 text-slate-400 hover:text-rose-600 cursor-pointer">✕</button>
+                                ${canDeleteDash ? `<button type="button" data-dash-action="delete-by-id" data-dashboard-id="${esc(cd.dashboard_id)}" title="Delete" class="ml-2 text-slate-400 hover:text-rose-600 cursor-pointer">✕</button>` : ""}
                             </div>`).join("")}
                         </div>` : `<div class="px-3 py-2 text-[11px] text-slate-400">No custom dashboards yet.</div>`}
                 </div>` : ""}
@@ -1120,7 +1131,7 @@
             <div class="h-4 w-px bg-slate-200 mx-0.5 hidden sm:block"></div>
 
             <!-- 4-Button Ghost Icon Rail (Matches Step 7 & SOCIE) -->
-            ${activeDash ? `<button type="button" data-dash-action="pin-active"
+            ${(activeDash && (typeof window.hasPerm !== "function" || window.hasPerm("dashboards.manage"))) ? `<button type="button" data-dash-action="pin-active"
                 class="${ghostBtnCls} ${isPinned ? "text-kpmg-blue bg-blue-50" : ""}"
                 title="${isPinned ? "Pinned as default landing dashboard" : "Pin as landing dashboard"}" aria-label="Pin dashboard">
                 <svg class="w-4 h-4" fill="${isPinned ? "currentColor" : "none"}" stroke="currentColor" viewBox="0 0 24 24">
@@ -1136,7 +1147,7 @@
                 </svg>
             </button>
 
-            ${activeDash ? `<div class="relative inline-flex items-center" data-dash-popover-scope="true">
+            ${(activeDash && ((typeof window.hasPerm !== "function") || window.hasPerm("dashboards.manage") || window.hasPerm("dashboards.delete"))) ? `<div class="relative inline-flex items-center" data-dash-popover-scope="true">
                 <button type="button" data-dash-action="toggle-popover" data-popover="ACTIONS"
                     class="${ghostBtnCls} ${state.customizeMode ? "text-kpmg-blue bg-blue-50" : ""}"
                     title="Customize Dashboard, Widgets &amp; Color Scheme" aria-label="Dashboard studio & actions">
@@ -1147,6 +1158,7 @@
                 ${state.openPopover === "ACTIONS" ? `<div class="absolute right-0 top-full mt-1.5 w-60 bg-white border border-slate-200 rounded-xl shadow-xl py-1.5 z-[80] text-xs text-slate-800">
                     <div class="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Dashboard Studio</div>
                     <div class="px-1 space-y-0.5">
+                        ${(typeof window.hasPerm !== "function" || window.hasPerm("dashboards.manage")) ? `
                         <button type="button" data-dash-action="open-create-modal" class="w-full text-left px-2.5 py-2 rounded-lg hover:bg-blue-50 hover:text-kpmg-blue font-medium flex items-center space-x-2 cursor-pointer">
                             <svg class="w-3.5 h-3.5 text-kpmg-blue shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
                             <span>New Dashboard</span>
@@ -1166,8 +1178,8 @@
                         <button type="button" data-dash-action="open-studio" data-tab="THEME" class="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-100 font-medium flex items-center space-x-2 cursor-pointer">
                             <svg class="w-3.5 h-3.5 text-[#0D9488] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21a4 4 0 01-4-4V5a2 2 0 012-2h4a2 2 0 012 2v12a4 4 0 01-4 4zm0 0h12a2 2 0 002-2v-4a2 2 0 00-2-2h-2.343M11 7.343l1.657-1.657a2 2 0 012.828 0l2.829 2.829a2 2 0 010 2.828l-8.486 8.485M7 17h.01"/></svg>
                             <span>Colors &amp; Theme</span>
-                        </button>
-                        ${!activeDash.is_certified ? `<div class="my-1 border-t border-slate-100"></div>
+                        </button>` : ""}
+                        ${(!activeDash.is_certified && (typeof window.hasPerm !== "function" || window.hasPerm("dashboards.delete"))) ? `<div class="my-1 border-t border-slate-100"></div>
                         <button type="button" data-dash-action="delete-active" class="w-full text-left px-2.5 py-2 rounded-lg hover:bg-rose-50 text-rose-600 font-medium flex items-center space-x-2 cursor-pointer">
                             <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
                             <span>Delete Dashboard</span>

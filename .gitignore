@@ -6,6 +6,7 @@ __pycache__/
 outputs/_archived_empty_test_runs_*/
 ~$*.xlsx
 .env
+inputs/_rbac/
 inputs/uploads/*
 !inputs/uploads/.gitkeep
 inputs/workspaces/*

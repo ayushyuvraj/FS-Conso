@@ -328,16 +328,18 @@
                     <td class="py-2.5 px-3 text-xs text-slate-500 whitespace-nowrap">${esc(updatedDisplay)}</td>
                     <td class="py-2.5 px-3 text-right">
                         <div class="inline-flex items-center space-x-1" onclick="event.stopPropagation()">
+                            ${(typeof window.hasPerm !== "function" || window.hasPerm("multi_period.export")) ? `
                             <a href="/api/multi-period/comparisons/${encodeURIComponent(item.comparison_id)}/export-excel?company_id=${encodeURIComponent(item.company_id)}"
                                 class="w-7 h-7 rounded text-slate-500 hover:text-kpmg-blue hover:bg-blue-50 transition flex items-center justify-center"
                                 title="Export Multi-Period Excel" aria-label="Export Multi-Period Excel">
                                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
-                            </a>
+                            </a>` : ""}
+                            ${(typeof window.hasPerm !== "function" || window.hasPerm("multi_period.delete")) ? `
                             <button type="button" onclick="window.mpActions.deleteComparison('${esc(item.comparison_id)}', '${esc(item.company_id)}')"
                                 class="w-7 h-7 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition flex items-center justify-center cursor-pointer"
                                 title="Delete Saved Comparison" aria-label="Delete Saved Comparison">
                                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
-                            </button>
+                            </button>` : ""}
                             <button type="button" onclick="window.mpActions.openComparison('${esc(item.comparison_id)}')"
                                 class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition mp-btn-tactile cursor-pointer">
                                 Open
@@ -355,11 +357,12 @@
                         <h2 class="text-xl font-bold text-kpmg-navy tracking-tight">Multi-Period Statements</h2>
                         <p class="text-xs text-slate-500 mt-0.5">Compare Balance Sheets and Statements of Profit &amp; Loss side-by-side across consolidation runs and custom uploaded periods.</p>
                     </div>
+                    ${(typeof window.hasPerm !== "function" || window.hasPerm("multi_period.create_edit")) ? `
                     <button type="button" onclick="window.mpActions.enterSetup()"
                         class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1 shadow-xs mp-btn-tactile cursor-pointer">
                         <svg class="w-3 h-3 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
                         <span>New Comparison</span>
-                    </button>
+                    </button>` : ""}
                 </div>
 
                 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 w-full py-0.5">
@@ -724,6 +727,7 @@
                     </div>
 
                     <div class="flex flex-wrap items-center gap-2">
+                        ${(typeof window.hasPerm !== "function" || window.hasPerm("multi_period.create_edit") || window.hasPerm("multi_period.upload")) ? `
                         <!-- + Add Period Popover -->
                         <div class="relative" data-mp-popover-scope="true">
                             <button type="button" onclick="event.stopPropagation(); window.mpActions.togglePopover('ADD_PERIOD')"
@@ -732,7 +736,7 @@
                                 <span>Add Period</span>
                             </button>
                             ${mpState.openPopover === "ADD_PERIOD" ? renderAddPeriodPopover() : ""}
-                        </div>
+                        </div>` : ""}
 
                         <!-- Variance Popover -->
                         <div class="relative" data-mp-popover-scope="true">
@@ -754,12 +758,13 @@
                             ${mpState.openPopover === "DISPLAY" ? renderDisplayPopover() : ""}
                         </div>
 
+                        ${(typeof window.hasPerm !== "function" || window.hasPerm("multi_period.export")) ? `
                         <!-- Export .xlsx Ghost Icon -->
                         <a href="/api/multi-period/comparisons/${encodeURIComponent(comp.comparison_id)}/export-excel?company_id=${encodeURIComponent(comp.company_id)}"
                             class="w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer mp-btn-tactile"
                             title="Download Formula-Linked Multi-Period Excel" aria-label="Download Multi-Period Excel">
                             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
-                        </a>
+                        </a>` : ""}
                     </div>
                 </div>
 

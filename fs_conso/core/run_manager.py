@@ -225,8 +225,7 @@ class RunManager:
             candidate = (runs_dir / f"{safe_id}.json").resolve()
             if not candidate.is_relative_to(runs_dir.resolve()):
                 return None
-            if candidate.exists():
-                return candidate
+            return candidate if candidate.exists() else None
         if self.workspaces_dir.exists():
             root_resolved = self.workspaces_dir.resolve()
             for cdir in self.workspaces_dir.iterdir():
@@ -289,14 +288,8 @@ class RunManager:
 
     def update_run_denomination(self, company_id: str, run_id: str, denomination: str) -> Optional[Dict[str, Any]]:
         """Updates the active run's presentation denomination and scales run metadata."""
-        runs_dir = self._runs_dir(company_id)
-        run_file = runs_dir / f"{run_id}.json"
-        if not run_file.exists():
-            for cdir in self.workspaces_dir.iterdir():
-                if cdir.is_dir() and (cdir / "runs" / f"{run_id}.json").exists():
-                    run_file = cdir / "runs" / f"{run_id}.json"
-                    break
-        if not run_file.exists():
+        run_file = self._resolve_run_file(run_id, company_id)
+        if not run_file or not run_file.exists():
             return None
         try:
             data = json.loads(run_file.read_text(encoding="utf-8"))

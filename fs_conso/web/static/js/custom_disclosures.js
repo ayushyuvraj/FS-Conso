@@ -203,7 +203,7 @@ async function refreshCustomDisclosures(forceSelectNoteId = null) {
             customDisclosureState.companyId = data.company_id || null;
             customDisclosureState.notes = Array.isArray(data.notes) ? data.notes : [];
             customDisclosureState.catalog = data.catalog || {};
-            customDisclosureState.isLocked = Boolean(data.is_locked);
+            customDisclosureState.isLocked = Boolean(data.is_locked) || (typeof window.hasPerm === "function" && !window.hasPerm("pipeline.step_7.edit_statements"));
             customDisclosureState.isPreview = Boolean(data.is_preview);
             if (forceSelectNoteId && customDisclosureState.notes.some(n => n.note_id === forceSelectNoteId)) {
                 customDisclosureState.activeNoteId = forceSelectNoteId;
