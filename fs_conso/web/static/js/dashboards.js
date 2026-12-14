@@ -12,7 +12,7 @@
     "use strict";
 
     const CHART_PALETTES = {
-        corporate_blue: ["#00338D", "#0091DA", "#0D9488", "#6366F1", "#475569", "#0EA5E9"],
+        corporate_blue: ["#00338D", "#0091DA", "#0091DA", "#001D48", "#475569", "#64748B"],
         patina_gold: ["#0D9488", "#D4AF37", "#00338D", "#0EA5E9", "#B45309", "#64748B"],
         cvd_safe: ["#0072B2", "#E69F00", "#009E73", "#CC79A7", "#56B4E9", "#D55E00"],
         monochrome: ["#0F172A", "#334155", "#64748B", "#94A3B8", "#475569", "#CBD5E1"],
@@ -359,7 +359,7 @@
         const slotW = plotW / points.length;
         const barW = Math.min(42, Math.max(16, slotW * 0.5));
         const barCol = palette[0] || "#00338D";
-        const lineCol = palette[2] || "#0D9488";
+        const lineCol = palette[1] || "#0091DA";
 
         const gridLines = [0, 0.25, 0.5, 0.75, 1].map((t) => {
             const y = padT + plotH * (1 - t);
@@ -454,7 +454,7 @@
         const R = 36;
         const C = 2 * Math.PI * R;
         const fill = (s / 100) * C;
-        const ringColor = s >= 95 ? "#10B981" : (s >= 75 ? "#F59E0B" : accent);
+        const ringColor = s >= 95 ? (palette[0] || "#00338D") : (s >= 75 ? "#D97706" : accent);
         return `<svg viewBox="0 0 92 92" class="w-20 h-20 flex-shrink-0">
             <circle cx="46" cy="46" r="${R}" fill="none" stroke="var(--dash-border)" stroke-width="8"/>
             <circle cx="46" cy="46" r="${R}" fill="none" stroke="${esc(ringColor)}" stroke-width="8" stroke-linecap="round"
@@ -517,8 +517,8 @@
                             <td class="dash-num">${esc(c.entity_count)}</td>
                             <td>${esc(c.latest_run_name)}</td>
                             <td class="dash-num">${esc(c.latest_period)}</td>
-                            <td><span class="text-[11px] font-semibold" style="color:${c.latest_status === "FINALIZED" || c.latest_status === "COMPLETED" ? "#10B981" : (c.latest_status === "HALTED" ? "#EF4444" : "#F59E0B")}">${esc(c.latest_status)}</span></td>
-                            <td class="text-right dash-num font-semibold" style="color:${c.open_blockers > 0 ? "#EF4444" : "#10B981"}">${esc(c.open_blockers)}</td>
+                            <td><span class="text-[11px] font-semibold" style="color:${c.latest_status === "FINALIZED" || c.latest_status === "COMPLETED" ? "var(--dash-accent)" : (c.latest_status === "HALTED" ? "#DC2626" : "#D97706")}">${esc(c.latest_status)}</span></td>
+                            <td class="text-right dash-num font-semibold" style="color:${c.open_blockers > 0 ? "#DC2626" : "var(--dash-muted)"}">${esc(c.open_blockers)}</td>
                             <td class="text-right dash-num">${c.teacher_score ? esc(c.teacher_score) : "—"}</td>
                             ${state.clientSafeMode ? "" : `<td class="text-right dash-num text-[11px]">$${Number(c.ai_cost_usd || 0).toFixed(4)}</td>`}
                             <td class="text-right"><button type="button" class="px-2 py-0.5 rounded text-[11px] font-semibold dash-accent-bg">Open →</button></td>
@@ -589,30 +589,30 @@
                     </div>
                 </div>
                 <div class="p-2.5 dash-subtile flex items-center gap-3">
-                    <div class="w-9 h-9 rounded-lg flex items-center justify-center shrink-0" style="background:rgba(16,185,129,0.1);color:#10B981">
+                    <div class="w-9 h-9 rounded-lg flex items-center justify-center shrink-0" style="background:rgba(0,145,218,0.10);color:var(--dash-accent-2)">
                         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
                     </div>
                     <div class="min-w-0">
-                        <div class="text-xl font-bold dash-num leading-none" style="color:#10B981">${esc(ck.consolidated_entities || 0)}</div>
+                        <div class="text-xl font-bold dash-num leading-none" style="color:var(--dash-accent)">${esc(ck.consolidated_entities || 0)}</div>
                         <div class="text-[10.5px] dash-muted mt-1">Consolidated</div>
                     </div>
                 </div>
                 <div class="p-2.5 dash-subtile flex items-center gap-3">
-                    <div class="w-9 h-9 rounded-lg flex items-center justify-center shrink-0" style="background:${pend > 0 ? "rgba(245,158,11,0.12)" : "rgba(16,185,129,0.1)"};color:${pend > 0 ? "#D97706" : "#10B981"}">
+                    <div class="w-9 h-9 rounded-lg flex items-center justify-center shrink-0" style="background:${pend > 0 ? "rgba(245,158,11,0.12)" : "rgba(100,116,139,0.10)"};color:${pend > 0 ? "#D97706" : "var(--dash-muted)"}">
                         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
                     </div>
                     <div class="min-w-0">
-                        <div class="text-xl font-bold dash-num leading-none" style="color:${pend > 0 ? "#D97706" : "#10B981"}">${esc(pend)}</div>
+                        <div class="text-xl font-bold dash-num leading-none" style="color:${pend > 0 ? "#D97706" : "var(--dash-text)"}">${esc(pend)}</div>
                         <div class="text-[10.5px] dash-muted mt-1">Pending</div>
                     </div>
                 </div>
                 <div class="p-2.5 dash-subtile flex flex-col justify-center">
                     <div class="flex items-center justify-between text-[10.5px] dash-muted">
-                        <span class="font-bold text-base dash-num" style="color:${pct === 100 ? "#10B981" : "var(--dash-text)"}">${esc(pct)}%</span>
+                        <span class="font-bold text-base dash-num" style="color:var(--dash-accent)">${esc(pct)}%</span>
                         <span>Overall Completion</span>
                     </div>
                     <div class="w-full h-2.5 rounded-full mt-2 overflow-hidden" style="background:var(--dash-border)">
-                        <div class="h-full rounded-full transition-all duration-300" style="width:${pct}%;background:${pct === 100 ? "#10B981" : "var(--dash-accent)"}"></div>
+                        <div class="h-full rounded-full transition-all duration-300" style="width:${pct}%;background:var(--dash-accent)"></div>
                     </div>
                 </div>
             </div>`;
@@ -630,17 +630,17 @@
                         <div class="min-w-0">
                             <div class="text-sm font-bold dash-num truncate" title="${esc(curr)} ${esc(fmtNum(k.revenue))}">${esc(fmtKpiVal(curr, k.revenue))}</div>
                             <div class="text-[10px] dash-muted">Revenue${esc(denomLbl)}</div>
-                            <div class="text-[10px] font-semibold mt-0.5" style="color:#0D9488">PBT Margin ${esc(pbtMargin)}%</div>
+                            <div class="text-[10px] font-semibold mt-0.5" style="color:var(--dash-accent-2)">PBT Margin ${esc(pbtMargin)}%</div>
                         </div>
                     </div>
                     <div class="p-2.5 dash-subtile flex items-start gap-2 min-w-0">
-                        <div class="w-7 h-7 rounded-md flex items-center justify-center shrink-0 mt-0.5" style="background:rgba(16,185,129,0.1);color:#10B981">
+                        <div class="w-7 h-7 rounded-md flex items-center justify-center shrink-0 mt-0.5" style="background:rgba(0,145,218,0.10);color:var(--dash-accent-2)">
                             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
                         </div>
                         <div class="min-w-0">
                             <div class="text-sm font-bold dash-num truncate" title="${esc(curr)} ${esc(fmtNum(k.pat))}">${esc(fmtKpiVal(curr, k.pat))}</div>
                             <div class="text-[10px] dash-muted">Net Profit (PAT)</div>
-                            <div class="text-[10px] font-semibold mt-0.5" style="color:#10B981">Margin ${esc(patMargin)}%</div>
+                            <div class="text-[10px] font-semibold mt-0.5" style="color:var(--dash-accent)">Margin ${esc(patMargin)}%</div>
                         </div>
                     </div>
                 </div>
@@ -691,14 +691,17 @@
                     const isDone = s.status === "COMPLETED";
                     const isBlocked = s.status === "BLOCKED";
                     const isProg = s.status === "IN_PROGRESS";
-                    const stColor = isDone ? "#10B981" : (isBlocked ? "#EF4444" : (isProg ? "#0091DA" : "#94A3B8"));
+                    const stColor = isDone ? "var(--dash-accent)" : (isBlocked ? "#DC2626" : (isProg ? "var(--dash-accent-2)" : "#94A3B8"));
+                    const pillStyle = isDone
+                        ? "background:var(--dash-chip-bg);color:var(--dash-accent);border:1px solid var(--dash-border)"
+                        : (isBlocked ? "background:#DC2626;color:#FFFFFF" : (isProg ? "background:var(--dash-accent-2);color:#FFFFFF" : "background:var(--dash-border);color:var(--dash-muted)"));
                     const iconSvg = isDone
-                        ? `<svg class="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/></svg>`
+                        ? `<svg class="w-4 h-4" style="color:var(--dash-accent-fg)" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/></svg>`
                         : (isBlocked
                             ? `<svg class="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 9v2m0 4h.01M12 3a9 9 0 110 18 9 9 0 010-18z"/></svg>`
                             : `<span class="text-[10px] font-bold text-white dash-num">${esc(s.step_number)}</span>`);
                     const connector = idx < stages.length - 1
-                        ? `<div class="flex-1 h-0.5 mt-4 min-w-[12px]" style="background:${isDone ? "#10B981" : "var(--dash-border)"}"></div>`
+                        ? `<div class="flex-1 h-0.5 mt-4 min-w-[12px]" style="background:${isDone ? "var(--dash-accent-2)" : "var(--dash-border)"}"></div>`
                         : "";
                     return `<button type="button" data-dash-action="jump-step" data-step="${esc(s.step_number)}" title="${esc(s.description || s.name)}"
                         class="flex flex-col items-center text-center min-w-[76px] max-w-[110px] px-1 group cursor-pointer btn-tactile">
@@ -706,7 +709,7 @@
                             ${iconSvg}
                         </div>
                         <div class="text-[11px] font-semibold mt-1.5 leading-tight truncate w-full">${esc(s.name)}</div>
-                        <span class="mt-1 px-2 py-0.5 rounded-full text-[9.5px] font-bold text-white dash-num" style="background:${stColor}">${esc(s.pct)}%</span>
+                        <span class="mt-1 px-2 py-0.5 rounded-full text-[9.5px] font-bold dash-num" style="${pillStyle}">${esc(s.pct)}%</span>
                         <span class="text-[10px] dash-muted dash-num mt-0.5">${esc(s.passed_entities)} / ${esc(s.total_entities)}</span>
                     </button>${connector}`;
                 }).join("")}
@@ -724,18 +727,20 @@
             };
             return `<div class="dash-scroll-area space-y-2 pr-0.5">
                 ${items.map((it) => {
-                    const col = it.count > 0 ? (it.severity === "warning" ? "#F59E0B" : "#EF4444") : "#10B981";
+                    const hasIssue = it.count > 0;
+                    const col = hasIssue ? (it.severity === "warning" ? "#D97706" : "#DC2626") : "var(--dash-muted)";
+                    const badgeStyle = hasIssue ? `background:${col};color:#FFFFFF` : `background:var(--dash-border);color:var(--dash-text)`;
                     const ico = iconByKey[it.key] || iconByKey.validation_issues;
                     return `<button type="button" data-dash-action="jump-step" data-step="${esc(it.target_step)}" data-open-hitl="${it.open_hitl ? "1" : "0"}"
                         class="w-full flex items-center justify-between px-3 py-2 dash-subtile text-left btn-tactile cursor-pointer">
                         <div class="flex items-center gap-2.5 min-w-0 pr-2">
-                            <span class="shrink-0" style="color:${col}">${ico}</span>
+                            <span class="shrink-0" style="color:${hasIssue ? col : "var(--dash-accent)"}">${ico}</span>
                             <div class="min-w-0">
                                 <div class="text-xs font-semibold truncate">${esc(it.label)}</div>
-                                <div class="text-[10px] dash-muted">${it.count > 0 ? `Jump to Step ${esc(it.target_step)}` : "Clear"}</div>
+                                <div class="text-[10px] dash-muted">${hasIssue ? `Jump to Step ${esc(it.target_step)}` : "Clear"}</div>
                             </div>
                         </div>
-                        <span class="px-2 py-0.5 rounded-full text-xs font-bold dash-num text-white flex-shrink-0" style="background:${col}">${esc(it.count)}</span>
+                        <span class="px-2 py-0.5 rounded-full text-xs font-bold dash-num flex-shrink-0" style="${badgeStyle}">${esc(it.count)}</span>
                     </button>`;
                 }).join("")}
             </div>`;
@@ -754,7 +759,7 @@
                 ${renderDonutSvg(segs, "ASSETS", fmtCompact(k.total_assets || 0))}
                 <div class="flex items-center justify-between text-[11px] pt-2 border-t" style="border-color:var(--dash-border)">
                     <span class="dash-muted">Balance Tie-Out Check</span>
-                    <span class="font-semibold dash-num" style="color:${k.is_balanced ? "#10B981" : (k.has_statements ? "#EF4444" : "var(--dash-muted)")}">
+                    <span class="font-semibold dash-num" style="color:${k.is_balanced ? "var(--dash-accent)" : (k.has_statements ? "#DC2626" : "var(--dash-muted)")}">
                         ${k.has_statements ? (k.is_balanced ? "Balanced (0.00)" : `Variance ${fmtCompact(k.balance_variance)}`) : "Pending Step 6/7"}
                     </span>
                 </div>
@@ -782,7 +787,7 @@
                                         <span class="text-[10.5px] dash-num w-9 text-right">${esc(r.revenue_share_pct)}%</span>
                                     </div>
                                 </td>
-                                <td><span class="text-[11px] font-semibold" style="color:${r.status === "Consolidated" ? "#10B981" : (r.status === "Blocked" ? "#EF4444" : "#F59E0B")}">${esc(r.status)}</span></td>
+                                <td><span class="text-[11px] font-semibold" style="color:${r.status === "Consolidated" ? "var(--dash-accent)" : (r.status === "Blocked" ? "#DC2626" : "#D97706")}">${esc(r.status)}</span></td>
                             </tr>`;
                         }).join("") : `<tr><td colspan="6" class="text-center py-4 dash-muted">No entities found.</td></tr>`}
                     </tbody>
@@ -810,11 +815,11 @@
                         ${rows.map((r) => `<tr class="dash-clickable-row" data-dash-action="cross-filter-entity" data-entity-code="${esc(r.entity_code)}">
                             <td><span class="font-semibold">${esc(r.entity_code)}</span> <span class="dash-muted text-[11px]">${esc(r.entity_name)}</span></td>
                             <td class="dash-num">${esc(r.input_currency)}</td>
-                            <td>${r.tb_tallied ? `<span style="color:#10B981">Tallied</span>` : (r.tb_uploaded ? `<span style="color:#EF4444">Unbalanced</span>` : `<span class="dash-muted">Missing</span>`)}</td>
+                            <td>${r.tb_tallied ? `<span style="color:var(--dash-accent)">Tallied</span>` : (r.tb_uploaded ? `<span style="color:#DC2626">Unbalanced</span>` : `<span class="dash-muted">Missing</span>`)}</td>
                             <td class="text-right dash-num">${esc(r.mapping_pct)}%</td>
                             <td class="text-right dash-num">${esc(fmtNum(r.fctr_plug))}</td>
-                            <td class="text-right dash-num" style="color:${r.ic_exceptions > 0 ? "#EF4444" : "#10B981"}">${esc(r.ic_exceptions)}</td>
-                            <td><span class="text-[11px] font-semibold" style="color:${r.status === "Consolidated" ? "#10B981" : (r.status === "Blocked" ? "#EF4444" : "#F59E0B")}">${esc(r.status)}</span></td>
+                            <td class="text-right dash-num" style="color:${r.ic_exceptions > 0 ? "#DC2626" : "var(--dash-muted)"}">${esc(r.ic_exceptions)}</td>
+                            <td><span class="text-[11px] font-semibold" style="color:${r.status === "Consolidated" ? "var(--dash-accent)" : (r.status === "Blocked" ? "#DC2626" : "#D97706")}">${esc(r.status)}</span></td>
                         </tr>`).join("")}
                     </tbody>
                 </table>
@@ -844,19 +849,19 @@
             return `<div class="grid grid-cols-3 gap-2.5 my-auto">
                 <div class="p-2.5 dash-subtile">
                     <div class="text-[10.5px] dash-muted">Matched Pairs</div>
-                    <div class="text-lg font-bold dash-num" style="color:#10B981">${esc(ic.matched_count || 0)}</div>
+                    <div class="text-lg font-bold dash-num" style="color:var(--dash-accent)">${esc(ic.matched_count || 0)}</div>
                 </div>
                 <div class="p-2.5 dash-subtile">
                     <div class="text-[10.5px] dash-muted">Tolerance Warn</div>
-                    <div class="text-lg font-bold dash-num" style="color:#F59E0B">${esc(ic.tolerance_warning_count || 0)}</div>
+                    <div class="text-lg font-bold dash-num" style="color:#D97706">${esc(ic.tolerance_warning_count || 0)}</div>
                 </div>
                 <div class="p-2.5 dash-subtile">
                     <div class="text-[10.5px] dash-muted">Exceptions</div>
-                    <div class="text-lg font-bold dash-num" style="color:${(ic.exception_count || 0) > 0 ? "#EF4444" : "#10B981"}">${esc(ic.exception_count || 0)}</div>
+                    <div class="text-lg font-bold dash-num" style="color:${(ic.exception_count || 0) > 0 ? "#DC2626" : "var(--dash-text)"}">${esc(ic.exception_count || 0)}</div>
                 </div>
                 <div class="col-span-3 flex items-center justify-between text-xs pt-1">
                     <span class="dash-muted">Eliminated Volume: <strong class="dash-num" style="color:var(--dash-text)">${esc(curr)} ${esc(fmtNum(ic.total_eliminated || 0))}</strong></span>
-                    <span class="dash-muted">Variance: <strong class="dash-num" style="color:${Math.abs(ic.total_uneliminated_variance || 0) > 0.01 ? "#EF4444" : "#10B981"}">${esc(fmtNum(ic.total_uneliminated_variance || 0))}</strong></span>
+                    <span class="dash-muted">Variance: <strong class="dash-num" style="color:${Math.abs(ic.total_uneliminated_variance || 0) > 0.01 ? "#DC2626" : "var(--dash-accent)"}">${esc(fmtNum(ic.total_uneliminated_variance || 0))}</strong></span>
                 </div>
             </div>`;
         }
@@ -931,7 +936,7 @@
                     </div>
                     <div class="p-2 dash-subtile">
                         <div class="text-[10.5px] dash-muted">Unmapped Exception</div>
-                        <div class="font-bold dash-num mt-0.5" style="color:${p.unmapped_count > 0 ? "#EF4444" : "#10B981"}">${esc(p.unmapped_count)}</div>
+                        <div class="font-bold dash-num mt-0.5" style="color:${p.unmapped_count > 0 ? "#DC2626" : "var(--dash-text)"}">${esc(p.unmapped_count)}</div>
                     </div>
                 </div>
             </div>`;

@@ -6,6 +6,15 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-14 21:25] KPMG Theme Palette Restoration across Overview & Operational Widgets
+- **Branch**: `feature/profile-v2`
+- **Scope**: Replaced bright emerald/green accents across `Overview` and operational dashboard widgets with authentic KPMG Executive theme tokens (`#00338D` KPMG Blue, `#0091DA` KPMG Electric, `#001D48` KPMG Navy, and neutral slate for clear/0-state indicators), preserving warning/danger highlights solely for active exceptions.
+- **Changes**:
+  - **`fs_conso/web/static/js/dashboards.js` & `fs_conso/web/templates/index.html`**: Updated `CHART_PALETTES.corporate_blue`, `kpi_strip_close`, `financial_highlights_card`, `pipeline_stage_funnel` stepper nodes/connectors/pills, `exceptions_alerts_panel`, `subsidiary_contribution_table`, `entity_close_matrix`, `ic_elimination_summary`, `audit_readiness_card`, and `portfolio_clients_table`; bumped `dashboards.js?v=20261214d`.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/dashboards.js` & `pytest tests/test_dashboards.py tests/test_run_manager.py tests/test_multi_period.py tests/test_parser_and_security.py tests/test_step_registry.py -q`: **27 passed, 0 failed in 6.83s**.
+  - Live Chrome E2E (`http://127.0.0.1:8000`, `Apollo Hospitals` finalized run `c2_run_122_20250331` at `1440px`): Verified `dashboards.js?v=20261214d` (`200`), KPMG Blue/Electric styling across all 6 `Overview` zones, `scrollWidth === clientWidth` (`1440 === 1440`), **0 page JS errors**, and **0 failed HTTP requests** across 27 requests.
+
 ### [2026-12-14 21:20] Group Consolidation Overview Preset (Reference Screenshot Parity) & Live Statement Tie-Out
 - **Branch**: `feature/profile-v2`
 - **Scope**: Added `preset_conso_overview` ("Group Consolidation Overview") modeled directly on the executive consolidation overview layout and wired live `FinancialStatementBuilder` computation for 100% Step 7 tie-out accuracy.
