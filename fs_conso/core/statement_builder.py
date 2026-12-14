@@ -167,16 +167,19 @@ class FinancialStatementBuilder:
             for ec in entities:
                 val = float(row.entity_translated_amounts.get(ec, 0.0) or 0.0) * sign
                 elim_val = float((row.entity_eliminations or {}).get(ec, 0.0) or 0.0) * sign
+                ent_je = float((getattr(row, "entity_journal_adjustments", None) or {}).get(ec, 0.0) or 0.0) * sign
                 res[ec] += val
                 res[f"{ec} Elim"] += elim_val
                 res[f"{ec}_elim"] += elim_val
-                res[f"{ec}_net"] += (val + elim_val)
+                res[f"{ec}_net"] += (val + elim_val + ent_je)
 
             res["total_entities"] += float(row.total_entities or 0.0) * sign
             tot_elim = float(getattr(row, "eliminations", 0.0) or 0.0) * sign
             adj_val = float(getattr(row, "adjustments", 0.0) or 0.0) * sign
-            res["total_eliminations"] += (tot_elim + adj_val)
-            res["eliminations"] += (tot_elim + adj_val)
+            je_trans = float(getattr(row, "transactional_adjustments", 0.0) or 0.0) * sign
+            je_reclass = float(getattr(row, "presentational_reclass", 0.0) or 0.0) * sign
+            res["total_eliminations"] += (tot_elim + adj_val + je_trans + je_reclass)
+            res["eliminations"] += (tot_elim + adj_val + je_trans + je_reclass)
             conso_tot = float(getattr(row, "consolidated_total", 0.0) or 0.0) * sign
             res["consolidated_net"] += conso_tot
 

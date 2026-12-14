@@ -1,6 +1,6 @@
 """Consolidated Trial Balance Aggregator & Acquisition Accounting Engine."""
 
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 from fs_conso.core.translator import TranslatedRow, TranslatedTrialBalance
@@ -21,6 +21,12 @@ class ConsolidatedTBRow(BaseModel):
     eliminations: float = 0.0
     adjustments: float = 0.0
     consolidated_total: float = 0.0
+    # Additive Post-Audit Step 6B fields (unused/zero in Pre-Audit baseline)
+    pre_audit_consolidated_total: Optional[float] = None
+    transactional_adjustments: float = 0.0
+    presentational_reclass: float = 0.0
+    entity_journal_adjustments: Dict[str, float] = Field(default_factory=dict)
+    journal_entry_refs: List[Dict[str, Any]] = Field(default_factory=list)
 
     def __init__(self, **data):
         if "entity_translated_amounts" in data and "entity_balances" not in data:

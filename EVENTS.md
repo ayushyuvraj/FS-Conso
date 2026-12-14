@@ -6,6 +6,24 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-14 13:02] Step 6B Audit Journal Entries & Pre-Audit / Post-Audit Version Control
+- **Branch**: `feature/profile-v2`
+- **Scope**: Purely additive, non-destructive layer adding **Step 6B (Journal Entries)** and in-run **Pre-Audit / Post-Audit Version Control (`v1.0`, `v2.0`, ...)** while keeping all Steps 1–5, Step 6A Pre-Audit TB, all 5 Step 7 tabs (`BS`, `PL`, `CFS`, `SOCIE`, `Disclosures`), and Pre-Audit Excel exports 100% intact.
+- **Changes**:
+  - **Models & State (`fs_conso/models/journal_entry.py`, `fs_conso/agent/state.py`, `fs_conso/core/aggregator.py`)**: Added `JournalEntry`, `JournalEntryLine`, `ConsolidationVersionSnapshot`, `ConsolidationState` version tracking (`journal_entries`, `audit_versions`, `active_audit_version`, `current_draft_version`), and optional additive Step 6B fields on `ConsolidatedTBRow` (`pre_audit_consolidated_total`, `transactional_adjustments`, `presentational_reclass`, `entity_journal_adjustments`, `journal_entry_refs`).
+  - **Journal Entry & Versioning Engine (`fs_conso/core/journal_entry_engine.py`, `fs_conso/core/statement_builder.py`)**:
+    - Dynamic full COA rollup picker (`ChartOfAccounts.get_hierarchy_tree()` -> `FS › L3 › L2 › L1 › Code - L0`) disambiguating identically named Level 0 accounts across different sections.
+    - Real-time validation checks (`Debit == Credit`, distinct COA accounts, positive amounts, author & rationale, BS↔PL cross-statement warning for Presentational reclasses, and frozen-version lock enforcement).
+    - Auto-snapshots & freezes `Pre-Audit (v0)` on the first posted entry, initializes `Post-Audit v1.0 (Draft)`, nets multiple entries on the same Level 0 row (`-100 + 300 = +200`), recomputes Step 6A and all 5 Step 7 tabs (`BS`, `PL`, `CFS`, `SOCIE`, `Disclosures`), and supports `Freeze vN.0`, `New Version (vN+1.0)`, and 1-click `Reverse` of locked prior-version entries.
+  - **FastAPI Routes (`fs_conso/web/app.py`)**: Added `/api/step6/journal-entries` (`GET`, `POST`, `PUT`, `DELETE`, `POST /validate`, `POST /{id}/reverse`) and `/api/step6/versions/*` (`freeze`, `new`, `select`), plus frozen-version guards on Step 7 edits and version-aware `/api/export-excel`.
+  - **Excel Deliverable (`fs_conso/excel/report_writer.py`)**: Kept Pre-Audit export unchanged; for Post-Audit exports, added `Journal_Entries` sheet (`=H-I` signed net + CSV/formula-injection defense) and `Trans. Adj` / `Reclass` `SUMIFS` formula columns across `Consolidated_TB`, `Balance_Sheet`, `Profit_and_Loss`, and auto-generated Note sheets with soft row highlighting (`#EFF6FF`).
+  - **Frontend UI (`fs_conso/web/static/js/app.js`)**: Added `6A Consolidated TB` | `6B Journal Entries` two-tab navigation, in-run Version Switcher + Freeze/New Version controls on Step 6 & Step 7, Post-Audit `Pre-Audit | Trans. Adj | Reclass | Post-Audit` columns with row highlighting and hover JE breakdown, streamlined 1-row Transactional composer + `+ Split Line` mode, guided `Move Out Of → Move Into` Presentational composer with `Full Bal` + live `Before → After` preview, searchable COA rollup popover, and chronological Entry Audit Ledger.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js` and `python -m py_compile` across all 7 touched Python modules: Passed (exit code `0`).
+  - `pytest tests/test_step6_journal_entries_and_versioning.py -v`: **5 passed** (COA rollup disambiguation, Transactional netting & Presentational FULL reclass & version freeze/branch/reverse/switch-back, validation checks, Pre-Audit vs Post-Audit Excel formula export + formula injection neutralization, and full FastAPI `TestClient` E2E).
+  - Regression run (`test_step7_and_matrix_enhancements.py`, `test_excel_sync_and_hydration.py`, `test_audit_lock_and_period_cash_flow.py`, `test_generalization.py`): 17/18 passed (the single failure `test_batch_file_classifier_multi_file` was an unrelated Step 1 live Gemini LLM PDF confidence classification check).
+  - Live Chrome E2E (`http://127.0.0.1:8000`, `c2_run_120_20250331_v4`): Verified `6A Consolidated TB`, `6B Journal Entries` (`Transactional Entry`, `Presentational Reclass`, `Full Bal`, searchable 120-account COA rollup popover inside `1440×709` viewport with zero horizontal overflow), all 5 Step 7 tabs, and 0 application JS console errors.
+
 ### [2026-12-09 18:35] Step 7 Disclosures Toolbar Cleanup: Silent Autosave & Ghost Icon Consolidation
 - **Branch**: `feature/profile-v2`
 - **Changes**:

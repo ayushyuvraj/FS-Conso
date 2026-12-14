@@ -5,6 +5,7 @@ Zero simulations: all operations execute real accounting and agent workflows.
 """
 
 import asyncio
+import copy
 import csv
 from datetime import datetime
 import io
@@ -24,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from fs_conso.agent.graph import build_consolidation_graph
-from fs_conso.agent.nodes import elimination_node
+from fs_conso.agent.nodes import _log_event, elimination_node
 from fs_conso.agent.state import ConsolidationState, AgentNodeTrace
 from fs_conso.config import config
 from fs_conso.core.coa_parser import COAParser
@@ -76,6 +77,7 @@ from fs_conso.models.statement_checks import StatementCheckRule
 from fs_conso.core.custom_disclosure_manager import custom_disclosure_manager
 from fs_conso.core.custom_disclosure_engine import build_slash_token_catalog, resolve_custom_disclosures
 from fs_conso.models.custom_disclosure import CustomDisclosureNote
+from fs_conso.core.journal_entry_engine import JournalEntryEngine
 from fs_conso.core.step_registry import step_registry
 from fs_conso.core.translator import FXTranslationEngine
 from fs_conso.core.validator import TBValidator
@@ -255,6 +257,9 @@ async def get_status():
             "audit_locked_at": getattr(session.state, "audit_locked_at", None) if session.state else None,
             "audit_lock_comment": getattr(session.state, "audit_lock_comment", None) if session.state else None,
             "comment_count": len(getattr(session.state, "audit_comments", []) or []) if session.state else 0,
+            "active_audit_version": getattr(session.state, "active_audit_version", 0) if session.state else 0,
+            "current_draft_version": getattr(session.state, "current_draft_version", None) if session.state else None,
+            "audit_versions": _summarize_audit_versions(session.state),
             "error_message": None,
             "teacher_score": 0.0,
             "total_agent_traces": 0,
@@ -379,6 +384,9 @@ async def get_status():
         "audit_locked_at": getattr(session.state, "audit_locked_at", None) if session.state else None,
         "audit_lock_comment": getattr(session.state, "audit_lock_comment", None) if session.state else None,
         "comment_count": len(getattr(session.state, "audit_comments", []) or []) if session.state else 0,
+        "active_audit_version": getattr(session.state, "active_audit_version", 0) if session.state else 0,
+        "current_draft_version": getattr(session.state, "current_draft_version", None) if session.state else None,
+        "audit_versions": _summarize_audit_versions(session.state),
         "error_message": sanitize_error_message(session.state.error_message) if session.state and session.state.error_message else None,
         "teacher_score": session.state.teacher_score if session.state else 0.0,
         "total_agent_traces": len(session.state.agent_traces) if session.state else 0,
@@ -499,8 +507,46 @@ def _invalidate_downstream_steps(state: ConsolidationState, from_step: int) -> N
         state.elimination_result = None
     if from_step <= 5:
         state.goodwill_schedule = None
+        state.audit_versions = {}
+        state.active_audit_version = 0
+        state.current_draft_version = None
     if from_step <= 6:
         state.consolidated_tb = None
+
+
+def _summarize_audit_versions(state: Optional[ConsolidationState]) -> List[Dict[str, Any]]:
+    """Returns lightweight metadata summaries for all Pre-Audit / Post-Audit versions on a run."""
+    if not state or not getattr(state, "audit_versions", None):
+        return []
+    out: List[Dict[str, Any]] = []
+    for k in sorted(state.audit_versions.keys(), key=lambda x: int(x) if str(x).isdigit() else 9999):
+        snap = state.audit_versions[k]
+        if not snap:
+            continue
+        out.append({
+            "version_num": snap.version_num,
+            "version_label": snap.version_label,
+            "status": snap.status,
+            "created_at": snap.created_at,
+            "frozen_at": snap.frozen_at,
+            "frozen_by": snap.frozen_by,
+            "freeze_note": snap.freeze_note,
+            "entry_count": snap.entry_count,
+            "transactional_count": snap.transactional_count,
+            "presentational_count": snap.presentational_count,
+            "net_pnl_impact": snap.net_pnl_impact,
+            "reclass_volume": snap.reclass_volume,
+        })
+    return out
+
+
+def _is_active_audit_version_frozen(state: Optional[ConsolidationState]) -> bool:
+    """True when audit_versions exist and the currently selected version snapshot is FROZEN."""
+    if not state or not getattr(state, "audit_versions", None):
+        return False
+    ver = str(getattr(state, "active_audit_version", 0))
+    snap = state.audit_versions.get(ver)
+    return bool(snap and snap.status == "FROZEN")
     if from_step <= 7:
         state.financial_statements = {}
         state.output_excel_path = None
@@ -2898,7 +2944,14 @@ async def get_pipeline_data():
         "denomination": getattr(st, "denomination", "units"),
         "denomination_factor": getattr(st, "denomination_factor", 1.0),
         "denomination_label": get_denomination_label(getattr(st, "denomination", "units")),
-        "denomination_choices": get_denomination_choices()
+        "denomination_choices": get_denomination_choices(),
+        "active_audit_version": getattr(st, "active_audit_version", 0),
+        "current_draft_version": getattr(st, "current_draft_version", None),
+        "audit_versions": _summarize_audit_versions(st),
+        "journal_entries": [
+            (je.model_dump() if hasattr(je, "model_dump") else je.dict())
+            for je in (getattr(st, "journal_entries", None) or [])
+        ],
     }
 
 
@@ -3368,6 +3421,15 @@ async def export_excel():
             custom_disclosures_payload = _resolve_custom_disclosures_for_export(session.state)
             cf_payload = _resolve_cash_flow_for_export(session.state)
             socie_payload = _resolve_equity_changes_for_export(session.state)
+            active_ver = int(getattr(session.state, "active_audit_version", 0) or 0)
+            export_jes = []
+            export_ver_label = None
+            if active_ver >= 1 and getattr(session.state, "journal_entries", None):
+                export_jes = [
+                    je for je in session.state.journal_entries
+                    if int(getattr(je, "version", 1)) <= active_ver
+                ]
+                export_ver_label = f"Post-Audit v{active_ver}.0"
             writer.write_workbook(
                 output_path=excel_path,
                 raw_tbs=session.state.raw_tbs,
@@ -3382,6 +3444,8 @@ async def export_excel():
                 equity_changes_statement=socie_payload,
                 mapping_decisions=session.state.mapping_decisions,
                 goodwill_schedule=session.state.goodwill_schedule,
+                journal_entries=export_jes,
+                audit_version_label=export_ver_label,
             )
         except Exception:
             if not excel_path.exists():
@@ -4531,6 +4595,8 @@ async def save_step7_cash_flow(req: SaveCashFlowRequest):
         raise HTTPException(status_code=403, detail="Run is Audit-Locked and permanently sealed. Branch as New Revision to edit Cash Flow.")
     if session.state.is_finalized:
         raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock a revision version to edit Cash Flow.")
+    if _is_active_audit_version_frozen(session.state):
+        raise HTTPException(status_code=403, detail="Viewing a frozen audit version. Switch to the active Draft version or start a new Post-Audit version to edit Cash Flow.")
 
     items: List[CashFlowLineItem] = []
     for idx, raw_it in enumerate(req.items):
@@ -4574,6 +4640,9 @@ async def save_step7_cash_flow(req: SaveCashFlowRequest):
         prev_cash_flow_state=prior_ctx["prior_cf_state"],
     )
     session.state.cash_flow_statement = computed_cf.model_dump(mode="json")
+    _av = str(getattr(session.state, "active_audit_version", 0))
+    if getattr(session.state, "audit_versions", None) and _av in session.state.audit_versions and session.state.audit_versions[_av].status == "DRAFT":
+        session.state.audit_versions[_av].cash_flow_statement = copy.deepcopy(session.state.cash_flow_statement)
 
     if session.active_run_id:
         run_manager.save_run_state(session.state.company_id, session.active_run_id, session.state)
@@ -5321,6 +5390,8 @@ async def save_step7_equity_changes(req: SaveSocieRequest):
         raise HTTPException(status_code=403, detail="Run is Audit-Locked and permanently sealed. Branch as New Revision to edit SOCIE.")
     if session.state.is_finalized:
         raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock a revision version to edit SOCIE.")
+    if _is_active_audit_version_frozen(session.state):
+        raise HTTPException(status_code=403, detail="Viewing a frozen audit version. Switch to the active Draft version or start a new Post-Audit version to edit SOCIE.")
 
     t0 = time.perf_counter()
     rows_a, merges_a = _parse_socie_grid_payload(req.part_a.rows, req.part_a.merges)
@@ -5400,6 +5471,9 @@ async def save_step7_equity_changes(req: SaveSocieRequest):
         prev_socie_state=prior_ctx.get("prior_socie_state"),
     )
     session.state.equity_changes_statement = computed.model_dump(mode="json")
+    _av = str(getattr(session.state, "active_audit_version", 0))
+    if getattr(session.state, "audit_versions", None) and _av in session.state.audit_versions and session.state.audit_versions[_av].status == "DRAFT":
+        session.state.audit_versions[_av].equity_changes_statement = copy.deepcopy(session.state.equity_changes_statement)
 
     # Telemetry: record deterministic formula/link evaluation & check evaluation separately
     link_count = sum(
@@ -5599,6 +5673,9 @@ async def ingest_step7_socie_part(
             prev_socie_state=prior_ctx.get("prior_socie_state"),
         )
         session.state.equity_changes_statement = computed.model_dump(mode="json")
+    _av = str(getattr(session.state, "active_audit_version", 0))
+    if getattr(session.state, "audit_versions", None) and _av in session.state.audit_versions and session.state.audit_versions[_av].status == "DRAFT":
+        session.state.audit_versions[_av].equity_changes_statement = copy.deepcopy(session.state.equity_changes_statement)
 
         # Strict Code vs AI Agent Audit & Telemetry logging
         tok = parsed.get("token_usage") or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
@@ -5751,6 +5828,9 @@ async def copy_socie_part_from_company(part_id: str, req: CopySociePartRequest):
         prev_socie_state=prior_ctx.get("prior_socie_state"),
     )
     session.state.equity_changes_statement = computed.model_dump(mode="json")
+    _av = str(getattr(session.state, "active_audit_version", 0))
+    if getattr(session.state, "audit_versions", None) and _av in session.state.audit_versions and session.state.audit_versions[_av].status == "DRAFT":
+        session.state.audit_versions[_av].equity_changes_statement = copy.deepcopy(session.state.equity_changes_statement)
     try:
         equity_changes_template_manager.save_template(
             company_id=session.state.company_id,
@@ -6126,7 +6206,8 @@ def _build_custom_disclosures_payload(state: Optional[ConsolidationState], compa
     ctx = _resolve_custom_disclosure_context(state, company_id)
     is_finalized = bool(state and getattr(state, "is_finalized", False))
     is_audit_locked = bool(state and getattr(state, "is_audit_locked", False))
-    is_locked = is_finalized or is_audit_locked
+    is_version_frozen = _is_active_audit_version_frozen(state)
+    is_locked = is_finalized or is_audit_locked or is_version_frozen
 
     if is_locked and state and getattr(state, "custom_disclosures", None):
         notes_out = [CustomDisclosureNote(**n) for n in (state.custom_disclosures or [])]
@@ -6291,3 +6372,338 @@ async def copy_step7_custom_disclosure(req: CopyCustomDisclosureRequest):
         run_manager.save_run_state(comp_id, session.active_run_id, session.state)
     copied_resolved = next((n for n in payload["notes"] if n["note_id"] == copied.note_id), copied.model_dump(mode="json"))
     return {**payload, "copied_note": copied_resolved}
+
+
+# ============================================================================
+# Step 6B: Audit Journal Entries & Pre-Audit / Post-Audit Version Control
+# ============================================================================
+
+class JournalEntryPayload(BaseModel):
+    entry_type: str = "TRANSACTIONAL"
+    entity_scope: str = "GROUP"
+    entry_date: Optional[str] = ""
+    created_by: str = ""
+    audit_ref: Optional[str] = ""
+    rationale: str = ""
+    # Transactional 1-row shorthand OR multi-line split lines
+    debit_account_code: Optional[str] = None
+    debit_amount: Optional[float] = None
+    credit_account_code: Optional[str] = None
+    credit_amount: Optional[float] = None
+    lines: Optional[List[Dict[str, Any]]] = None
+    # Presentational Move Out Of -> Move Into
+    source_account_code: Optional[str] = None
+    target_account_code: Optional[str] = None
+    move_mode: Optional[str] = "PARTIAL"
+    amount: Optional[float] = None
+
+
+class ReverseJournalEntryPayload(BaseModel):
+    created_by: str = "Auditor"
+    rationale: Optional[str] = ""
+
+
+class FreezeAuditVersionPayload(BaseModel):
+    frozen_by: str = "Auditor"
+    freeze_note: Optional[str] = ""
+
+
+class SelectAuditVersionPayload(BaseModel):
+    version_num: int
+
+
+def _step6_context_objects():
+    if not session.state or not session.state.consolidated_tb:
+        raise HTTPException(status_code=400, detail="Run Step 6 Consolidated Trial Balance first before managing journal entries.")
+    comp_id = session.state.company_id or session.active_company_id
+    coa = load_coa_for_company(comp_id)
+    hierarchy = load_entity_hierarchy_for_company(comp_id)
+    prof = company_manager.get_company(comp_id) if comp_id else None
+    valid_entities = list(getattr(session.state.consolidated_tb, "entity_codes", []) or [])
+    return comp_id, coa, hierarchy, prof, valid_entities
+
+
+def _step6_response_payload(comp_id: str, coa: Any, extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    st = session.state
+    ctb = st.consolidated_tb
+    # For COA dropdown balances, read active version's consolidated TB
+    coa_options = JournalEntryEngine.build_coa_account_options(coa, ctb, entity_scope="GROUP")
+    # Also compute per-entity balances per code for dynamic scope switching in UI
+    ent_codes = list(getattr(ctb, "entity_codes", []) or [])
+    bal_by_scope: Dict[str, Dict[str, float]] = {"GROUP": {}}
+    for ec in ent_codes:
+        bal_by_scope[ec] = {}
+    if ctb and ctb.rows:
+        for r in ctb.rows:
+            code = str(r.account_code or "").strip()
+            bal_by_scope["GROUP"][code] = round(float(r.consolidated_total or 0.0), 2)
+            for ec in ent_codes:
+                b = float((r.entity_balances or {}).get(ec, 0.0) or 0.0)
+                el = float((r.entity_eliminations or {}).get(ec, 0.0) or 0.0)
+                je_b = float((getattr(r, "entity_journal_adjustments", None) or {}).get(ec, 0.0) or 0.0)
+                bal_by_scope[ec][code] = round(b + el + je_b, 2)
+
+    draft_ver = getattr(st, "current_draft_version", None)
+    is_run_locked = bool(getattr(st, "is_finalized", False) or getattr(st, "is_audit_locked", False))
+    entries_out = []
+    for je in (getattr(st, "journal_entries", None) or []):
+        d = je.model_dump() if hasattr(je, "model_dump") else je.dict()
+        d["is_locked"] = (je.status != "DRAFT") or (draft_ver is None) or (int(je.version) != int(draft_ver)) or is_run_locked
+        d["can_reverse"] = (not is_run_locked) and (draft_ver is not None) and (int(je.version) < int(draft_ver)) and (not je.reversed_by_entry_id)
+        entries_out.append(d)
+
+    payload = {
+        "success": True,
+        "coa_accounts": coa_options,
+        "balances_by_scope": bal_by_scope,
+        "entities": ent_codes,
+        "active_audit_version": getattr(st, "active_audit_version", 0),
+        "current_draft_version": draft_ver,
+        "is_viewing_frozen": _is_active_audit_version_frozen(st),
+        "is_run_locked": is_run_locked,
+        "versions": _summarize_audit_versions(st),
+        "entries": entries_out,
+    }
+    if extra:
+        payload.update(extra)
+    return payload
+
+
+@app.get("/api/step6/journal-entries")
+async def get_step6_journal_entries():
+    """Returns Step 6B COA rollup accounts, version history, and audit journal entries."""
+    comp_id, coa, _h, _p, _ents = _step6_context_objects()
+    return _step6_response_payload(comp_id, coa)
+
+
+@app.post("/api/step6/journal-entries/validate")
+async def validate_step6_journal_entry(req: JournalEntryPayload):
+    """Performs live real-time accounting & audit validation checks on a journal entry draft."""
+    _comp_id, coa, _h, _p, valid_entities = _step6_context_objects()
+    res = JournalEntryEngine.validate_and_build_entry(
+        payload=req.model_dump(),
+        coa=coa,
+        consolidated_tb=session.state.consolidated_tb,
+        valid_entities=valid_entities,
+        require_author_and_rationale=True,
+    )
+    return {
+        "success": True,
+        "valid": res["valid"],
+        "errors": res["errors"],
+        "warnings": res["warnings"],
+        "checks": res["checks"],
+        "presentational_meta": res["presentational_meta"],
+        "total_debit": res["total_debit"],
+        "total_credit": res["total_credit"],
+    }
+
+
+@app.post("/api/step6/journal-entries")
+async def create_step6_journal_entry(req: JournalEntryPayload):
+    """Creates a Transactional or Presentational journal entry, auto-locking Pre-Audit on first entry."""
+    _assert_run_not_finalized()
+    comp_id, coa, hierarchy, prof, valid_entities = _step6_context_objects()
+    try:
+        async with pipeline_lock:
+            je, snap = JournalEntryEngine.add_journal_entry(
+                state=session.state,
+                payload=req.model_dump(),
+                coa=coa,
+                hierarchy=hierarchy,
+                company_profile=prof,
+                valid_entities=valid_entities,
+            )
+            _log_event(
+                session.state,
+                "Audit Journal Entry",
+                "Step6BJournalEngine",
+                f"Posted {je.entry_type} {je.entry_id} (v{je.version}.0)",
+                "PASSED",
+                f"By {je.created_by} | Scope: {je.entity_scope} | Rationale: {je.rationale}",
+                "DETERMINISTIC",
+            )
+            if comp_id and session.active_run_id:
+                run_manager.save_run_state(comp_id, session.active_run_id, session.state)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    return _step6_response_payload(
+        comp_id,
+        coa,
+        extra={"entry": je.model_dump(), "version_snapshot": snap.version_label},
+    )
+
+
+@app.put("/api/step6/journal-entries/{entry_id}")
+async def update_step6_journal_entry(entry_id: str, req: JournalEntryPayload):
+    """Updates a draft journal entry in the active editable Post-Audit version."""
+    _assert_run_not_finalized()
+    comp_id, coa, hierarchy, prof, valid_entities = _step6_context_objects()
+    try:
+        async with pipeline_lock:
+            je, snap = JournalEntryEngine.update_journal_entry(
+                state=session.state,
+                entry_id=entry_id,
+                payload=req.model_dump(),
+                coa=coa,
+                hierarchy=hierarchy,
+                company_profile=prof,
+                valid_entities=valid_entities,
+            )
+            _log_event(
+                session.state,
+                "Audit Journal Entry",
+                "Step6BJournalEngine",
+                f"Updated {je.entry_id} (v{je.version}.0)",
+                "PASSED",
+                f"By {je.created_by} | Rationale: {je.rationale}",
+                "DETERMINISTIC",
+            )
+            if comp_id and session.active_run_id:
+                run_manager.save_run_state(comp_id, session.active_run_id, session.state)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    return _step6_response_payload(comp_id, coa, extra={"entry": je.model_dump()})
+
+
+@app.delete("/api/step6/journal-entries/{entry_id}")
+async def delete_step6_journal_entry(entry_id: str):
+    """Deletes a draft journal entry from the active editable Post-Audit version."""
+    _assert_run_not_finalized()
+    comp_id, coa, hierarchy, prof, _valid_entities = _step6_context_objects()
+    try:
+        async with pipeline_lock:
+            JournalEntryEngine.delete_journal_entry(
+                state=session.state,
+                entry_id=entry_id,
+                coa=coa,
+                hierarchy=hierarchy,
+                company_profile=prof,
+            )
+            _log_event(
+                session.state,
+                "Audit Journal Entry",
+                "Step6BJournalEngine",
+                f"Deleted draft entry {entry_id}",
+                "PASSED",
+                "Removed draft entry and recomputed Post-Audit Consolidated TB & Statements.",
+                "DETERMINISTIC",
+            )
+            if comp_id and session.active_run_id:
+                run_manager.save_run_state(comp_id, session.active_run_id, session.state)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    return _step6_response_payload(comp_id, coa)
+
+
+@app.post("/api/step6/journal-entries/{entry_id}/reverse")
+async def reverse_step6_journal_entry(entry_id: str, req: ReverseJournalEntryPayload):
+    """Posts a 1-click mirror reversal in the active Draft version for a locked prior-version entry."""
+    _assert_run_not_finalized()
+    comp_id, coa, hierarchy, prof, _valid_entities = _step6_context_objects()
+    try:
+        async with pipeline_lock:
+            rev_je, _snap = JournalEntryEngine.reverse_journal_entry(
+                state=session.state,
+                entry_id=entry_id,
+                author=req.created_by,
+                rationale=req.rationale or "",
+                coa=coa,
+                hierarchy=hierarchy,
+                company_profile=prof,
+            )
+            _log_event(
+                session.state,
+                "Audit Journal Entry",
+                "Step6BJournalEngine",
+                f"Reversed {entry_id} via {rev_je.entry_id} (v{rev_je.version}.0)",
+                "PASSED",
+                f"By {rev_je.created_by} | Rationale: {rev_je.rationale}",
+                "DETERMINISTIC",
+            )
+            if comp_id and session.active_run_id:
+                run_manager.save_run_state(comp_id, session.active_run_id, session.state)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    return _step6_response_payload(comp_id, coa, extra={"entry": rev_je.model_dump()})
+
+
+@app.post("/api/step6/versions/freeze")
+async def freeze_step6_audit_version(req: FreezeAuditVersionPayload):
+    """Freezes the current Post-Audit Draft version (TB + all 5 Step 7 tabs) immutably."""
+    _assert_run_not_finalized()
+    comp_id, coa, hierarchy, prof, _valid_entities = _step6_context_objects()
+    try:
+        async with pipeline_lock:
+            snap = JournalEntryEngine.freeze_active_version(
+                state=session.state,
+                author=req.frozen_by,
+                note=req.freeze_note or "",
+                coa=coa,
+                hierarchy=hierarchy,
+                company_profile=prof,
+            )
+            _log_event(
+                session.state,
+                "Version Control",
+                "Step6BVersionController",
+                f"Froze {snap.version_label}",
+                "PASSED",
+                f"Frozen by {snap.frozen_by}: {snap.freeze_note}",
+                "DETERMINISTIC",
+            )
+            if comp_id and session.active_run_id:
+                run_manager.save_run_state(comp_id, session.active_run_id, session.state)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    return _step6_response_payload(comp_id, coa, extra={"frozen_version": snap.version_num})
+
+
+@app.post("/api/step6/versions/new")
+async def create_next_step6_audit_version():
+    """Starts the next Post-Audit Draft version (v2.0, v3.0, ...) preserving prior entries as locked history."""
+    _assert_run_not_finalized()
+    comp_id, coa, hierarchy, prof, _valid_entities = _step6_context_objects()
+    try:
+        async with pipeline_lock:
+            snap = JournalEntryEngine.start_next_version(
+                state=session.state,
+                coa=coa,
+                hierarchy=hierarchy,
+                company_profile=prof,
+            )
+            _log_event(
+                session.state,
+                "Version Control",
+                "Step6BVersionController",
+                f"Opened {snap.version_label} (Draft)",
+                "PASSED",
+                "Carries prior frozen entries as locked history.",
+                "DETERMINISTIC",
+            )
+            if comp_id and session.active_run_id:
+                run_manager.save_run_state(comp_id, session.active_run_id, session.state)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    return _step6_response_payload(comp_id, coa, extra={"new_version": snap.version_num})
+
+
+@app.post("/api/step6/versions/select")
+async def select_step6_audit_version(req: SelectAuditVersionPayload):
+    """Switches the active view across Step 6A and all 5 Step 7 tabs to Pre-Audit or any Post-Audit version."""
+    comp_id, coa, _h, _p, _valid_entities = _step6_context_objects()
+    try:
+        async with pipeline_lock:
+            snap = JournalEntryEngine.apply_version_to_state_view(session.state, int(req.version_num))
+            if comp_id and session.active_run_id:
+                run_manager.save_run_state(comp_id, session.active_run_id, session.state)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    return _step6_response_payload(comp_id, coa, extra={"selected_version": snap.version_num})

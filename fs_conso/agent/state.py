@@ -9,6 +9,7 @@ from fs_conso.core.mapper import MappingDecision
 from fs_conso.core.translator import TranslatedTrialBalance
 from fs_conso.core.validator import ValidationResult
 from fs_conso.models.goodwill import GoodwillSchedule
+from fs_conso.models.journal_entry import ConsolidationVersionSnapshot, JournalEntry
 from fs_conso.models.trial_balance import RawTrialBalance, StandardizedTrialBalance
 
 
@@ -64,6 +65,12 @@ class ConsolidationState(BaseModel):
     equity_changes_statement: Dict[str, Any] = Field(default_factory=dict)
     non_tb_workbooks: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     output_excel_path: Optional[str] = None
+
+    # Step 6B Audit Journal Entries & Pre-Audit / Post-Audit Version Control (additive only)
+    journal_entries: List[JournalEntry] = Field(default_factory=list)
+    audit_versions: Dict[str, ConsolidationVersionSnapshot] = Field(default_factory=dict)
+    active_audit_version: int = 0  # 0 = Pre-Audit, 1+ = Post-Audit v1.0, v2.0...
+    current_draft_version: Optional[int] = None
 
     # Stepper and gating state
     current_step: int = 1  # 1: Ingestion, 2: Mapping, 3: Translation, 4: Eliminations, 5: Goodwill, 6: Consolidation, 7: Statements

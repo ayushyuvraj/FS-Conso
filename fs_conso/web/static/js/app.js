@@ -29,6 +29,15 @@ let activeDenominationFactor = 1.0;
 let activeDenominationLabel = 'Units';
 let step6SelectedEntity = 'ALL';
 let step7SelectedEntity = 'ALL';
+let step6ActiveTab = 'CONSO_TB'; // 'CONSO_TB' | 'JOURNAL_ENTRIES'
+let step6JeWorkspace = null;
+let step6JeTypeFilter = 'ALL';
+let step6JeVersionFilter = 'ALL';
+let step6ComposerMode = 'TRANSACTIONAL'; // 'TRANSACTIONAL' | 'PRESENTATIONAL'
+let step6SplitMode = false;
+let step6EditingEntryId = null;
+let step6Draft = null;
+let step6ActivePickerCtx = null;
 
 function resetRunClientCaches() {
     statementsData = null;
@@ -41,6 +50,15 @@ function resetRunClientCaches() {
     activeStep3Entity = null;
     step6SelectedEntity = 'ALL';
     step7SelectedEntity = 'ALL';
+    step6ActiveTab = 'CONSO_TB';
+    step6JeWorkspace = null;
+    step6JeTypeFilter = 'ALL';
+    step6JeVersionFilter = 'ALL';
+    step6ComposerMode = 'TRANSACTIONAL';
+    step6SplitMode = false;
+    step6EditingEntryId = null;
+    step6Draft = null;
+    step6ActivePickerCtx = null;
     lastMorphStep = null;
     step7ShellSig = null;
     lastStatementTabIndex = 0;
@@ -7090,6 +7108,68 @@ function toggleStep6ActiveOnly() {
     if (el) renderStep6(el);
 }
 
+function switchStep6Tab(tab) {
+    step6ActiveTab = tab === 'JOURNAL_ENTRIES' ? 'JOURNAL_ENTRIES' : 'CONSO_TB';
+    step6ActivePickerCtx = null;
+    const el = document.getElementById("step-content");
+    if (el) renderStep6(el);
+}
+
+function _getAuditVersionMeta() {
+    const versions = (pipelineData && pipelineData.audit_versions) || (appStatus && appStatus.audit_versions) || [];
+    const activeVer = Number((pipelineData && pipelineData.active_audit_version != null) ? pipelineData.active_audit_version : ((appStatus && appStatus.active_audit_version) || 0));
+    const draftVer = (pipelineData && pipelineData.current_draft_version != null) ? pipelineData.current_draft_version : ((appStatus && appStatus.current_draft_version != null) ? appStatus.current_draft_version : null);
+    const activeSnap = versions.find(v => Number(v.version_num) === activeVer) || null;
+    const isViewingFrozen = Boolean(activeSnap && activeSnap.status === "FROZEN");
+    return { versions, activeVer, draftVer, activeSnap, isViewingFrozen };
+}
+
+function _buildAuditVersionSwitcherHtml(contextPrefix = "step6") {
+    const { versions, activeVer, draftVer } = _getAuditVersionMeta();
+    if (!versions || versions.length === 0) return "";
+    const isFinalized = isRunFinalized();
+    const opts = versions.map(v => {
+        const stLbl = v.status === "FROZEN" ? "Locked" : "Draft";
+        return `<option value="${Number(v.version_num)}" ${Number(v.version_num) === activeVer ? 'selected' : ''}>${escapeHtml(v.version_label)} (${stLbl})</option>`;
+    }).join("");
+
+    let actionBtn = "";
+    if (!isFinalized) {
+        if (draftVer !== null && Number(draftVer) === activeVer) {
+            actionBtn = `
+                <button type="button" onclick="handleFreezeAuditVersion()"
+                    class="h-7 px-3 rounded bg-kpmg-navy hover:bg-kpmg-blue text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer whitespace-nowrap"
+                    title="Freeze Post-Audit v${Number(draftVer)}.0 (Locks Consolidated TB & all 5 Statement tabs)">
+                    <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+                    <span>Freeze v${Number(draftVer)}.0</span>
+                </button>
+            `;
+        } else if (draftVer === null) {
+            const maxNum = versions.reduce((m, v) => Math.max(m, Number(v.version_num || 0)), 0);
+            const nextVer = maxNum + 1;
+            actionBtn = `
+                <button type="button" onclick="handleStartNextAuditVersion()"
+                    class="h-7 px-3 rounded bg-white hover:bg-slate-50 text-kpmg-navy text-[11px] font-semibold border border-slate-300 shadow-2xs transition flex items-center space-x-1.5 btn-tactile cursor-pointer whitespace-nowrap"
+                    title="Start Post-Audit v${nextVer}.0 (Draft) carrying prior entries as locked history">
+                    <svg class="w-3.5 h-3.5 text-kpmg-blue" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+                    <span>New Version (v${nextVer}.0)</span>
+                </button>
+            `;
+        }
+    }
+
+    return `
+        <div class="flex items-center space-x-1.5">
+            <select id="${escapeHtml(contextPrefix)}-version-switcher" onchange="handleSelectAuditVersion(this.value)"
+                class="h-7 px-2.5 rounded bg-white hover:bg-slate-50 text-kpmg-navy text-[11px] font-semibold border border-slate-300 shadow-2xs transition cursor-pointer focus:outline-none focus:ring-1 focus:ring-kpmg-blue"
+                title="Switch between Pre-Audit and Post-Audit Versions">
+                ${opts}
+            </select>
+            ${actionBtn}
+        </div>
+    `;
+}
+
 function renderStep6(el) {
     const isFinalized = isRunFinalized();
     const ctb = pipelineData.consolidated_tb;
@@ -7110,6 +7190,39 @@ function renderStep6(el) {
         return;
     }
 
+    const { versions, activeVer, draftVer, activeSnap, isViewingFrozen } = _getAuditVersionMeta();
+    const jeList = (pipelineData && pipelineData.journal_entries) || [];
+    const jeCount = jeList.length;
+
+    const step6TabBarHtml = `
+        <div class="flex flex-wrap items-center justify-between gap-2 pb-1">
+            <div class="flex items-center space-x-2">
+                <button type="button" onclick="switchStep6Tab('CONSO_TB')"
+                    class="px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile ${step6ActiveTab === 'CONSO_TB' ? 'bg-kpmg-blue text-white shadow-xs' : 'bg-white hover:bg-gray-100 text-kpmg-navy border border-kpmg-border'}">
+                    6A Consolidated TB
+                </button>
+                <button type="button" onclick="switchStep6Tab('JOURNAL_ENTRIES')"
+                    class="px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile inline-flex items-center space-x-1.5 ${step6ActiveTab === 'JOURNAL_ENTRIES' ? 'bg-kpmg-blue text-white shadow-xs' : 'bg-white hover:bg-gray-100 text-kpmg-navy border border-kpmg-border'}">
+                    <span>6B Journal Entries</span>
+                    ${jeCount > 0 ? `<span class="px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold ${step6ActiveTab === 'JOURNAL_ENTRIES' ? 'bg-white/20 text-white' : 'bg-blue-50 text-kpmg-blue border border-blue-200'}">${jeCount}</span>` : ''}
+                </button>
+            </div>
+            ${_buildAuditVersionSwitcherHtml("step6")}
+        </div>
+    `;
+
+    if (step6ActiveTab === 'JOURNAL_ENTRIES') {
+        el.innerHTML = `
+            <div class="space-y-3 w-full">
+                ${step6TabBarHtml}
+                <div id="step6-je-workspace-host" class="w-full"></div>
+            </div>
+        `;
+        renderStep6JournalEntries(document.getElementById("step6-je-workspace-host"));
+        return;
+    }
+
+    const isPostAuditView = versions.length > 0 && activeVer >= 1;
     const entCodes = ctb.entity_codes || [];
     const parentCode = ctb.parent_entity_code || (appStatus && appStatus.perimeter_entities ? appStatus.perimeter_entities.find(e => e.is_parent)?.entity_code : null) || (entCodes.find(e => /parent|^p$|^c2$/i.test(e)) || entCodes[0] || '');
     const subCodes = (ctb.subsidiary_codes && ctb.subsidiary_codes.length > 0)
@@ -7152,6 +7265,9 @@ function renderStep6(el) {
         total_entities: 0.0,
         eliminations: {},
         total_eliminations: 0.0,
+        pre_audit_total: 0.0,
+        transactional_adjustments: 0.0,
+        presentational_reclass: 0.0,
         consolidated_total: 0.0
     };
     standaloneEnts.forEach(e => { colTotals.entities[e] = 0.0; });
@@ -7166,6 +7282,10 @@ function renderStep6(el) {
             colTotals.eliminations[e] += (r.entity_eliminations && r.entity_eliminations[e]) || 0.0;
         });
         colTotals.total_eliminations += (r.eliminations || 0.0);
+        const preVal = (r.pre_audit_consolidated_total != null) ? r.pre_audit_consolidated_total : (r.consolidated_total || 0.0);
+        colTotals.pre_audit_total += preVal;
+        colTotals.transactional_adjustments += (r.transactional_adjustments || 0.0);
+        colTotals.presentational_reclass += (r.presentational_reclass || 0.0);
         colTotals.consolidated_total += (r.consolidated_total || 0.0);
     });
 
@@ -7302,6 +7422,21 @@ function renderStep6(el) {
             </tfoot>
         `;
     } else {
+        const postAuditHeaderCols = isPostAuditView ? `
+                <th class="num-cell min-w-[125px] px-3 py-2 bg-slate-200/80 text-kpmg-navy font-bold border-l border-slate-300">
+                    <div>Pre-Audit</div>
+                    ${getDenominationHeaderSuffix()}
+                </th>
+                <th class="num-cell min-w-[120px] px-3 py-2 bg-blue-50 text-kpmg-blue font-bold border-l border-blue-200">
+                    <div>Trans. Adj</div>
+                    ${getDenominationHeaderSuffix()}
+                </th>
+                <th class="num-cell min-w-[120px] px-3 py-2 bg-teal-50 text-[#0D9488] font-bold border-l border-teal-200">
+                    <div>Reclass</div>
+                    ${getDenominationHeaderSuffix()}
+                </th>
+        ` : "";
+
         headersHtml = `
             <tr class="matrix-header-row bg-slate-100 border-b border-slate-200 text-xs font-bold text-kpmg-navy">
                 <th class="col-account-code text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200" style="position: sticky; left: 0px; top: 0px; width: 120px; min-width: 120px; max-width: 120px; z-index: 50;">
@@ -7320,8 +7455,9 @@ function renderStep6(el) {
                     <div>Total Eliminations</div>
                     ${getDenominationHeaderSuffix()}
                 </th>
+                ${postAuditHeaderCols}
                 <th class="num-cell min-w-[130px] px-3 py-2 bg-slate-900 text-[#ACEAFF] font-bold">
-                    <div>Consolidated Total</div>
+                    <div>${isPostAuditView ? `Post-Audit v${activeVer}.0` : 'Consolidated Total'}</div>
                     ${getDenominationHeaderSuffix()}
                 </th>
             </tr>
@@ -7330,7 +7466,7 @@ function renderStep6(el) {
         rowsHtml = displayRows.length === 0
             ? `
                 <tr>
-                    <td colspan="${4 + standaloneEnts.length + elimEnts.length}" class="p-8 text-center text-slate-400 text-xs">
+                    <td colspan="${(isPostAuditView ? 7 : 4) + standaloneEnts.length + elimEnts.length}" class="p-8 text-center text-slate-400 text-xs">
                         No Level 0 accounts match search "${escapeHtml(step6SearchQuery)}".
                         <button onclick="clearStep6Search()" class="ml-2 font-bold text-kpmg-blue hover:underline cursor-pointer">Clear Search</button>
                     </td>
@@ -7368,13 +7504,43 @@ function renderStep6(el) {
                 const totElim = (r.eliminations != null) ? r.eliminations : 0.0;
                 const hasTotElim = Math.abs(totElim) > 0.001;
                 const hasAdj = Math.abs(r.adjustments || 0.0) > 0.001;
+                const preVal = (r.pre_audit_consolidated_total != null) ? r.pre_audit_consolidated_total : (r.consolidated_total || 0.0);
+                const transAdj = Number(r.transactional_adjustments || 0.0);
+                const reclassAdj = Number(r.presentational_reclass || 0.0);
+                const hasTrans = Math.abs(transAdj) > 0.001;
+                const hasReclass = Math.abs(reclassAdj) > 0.001;
+                const isJeModified = isPostAuditView && (hasTrans || hasReclass);
+                const rowHighlightCls = isJeModified ? "bg-blue-50/40 hover:bg-blue-50/70" : "hover:bg-slate-50/80";
+                const stickyBgCls = isJeModified ? "bg-blue-50/60" : "bg-white";
+
+                const jeRefs = Array.isArray(r.journal_entry_refs) ? r.journal_entry_refs : [];
+                const transRefsStr = jeRefs.filter(x => x.entry_type === "TRANSACTIONAL").map(x => `${x.entry_id} (${x.signed_amount >= 0 ? "+" : ""}${formatNum(x.signed_amount)})`).join(" | ") || "0.00";
+                const reclassRefsStr = jeRefs.filter(x => x.entry_type === "PRESENTATIONAL").map(x => `${x.entry_id} (${x.signed_amount >= 0 ? "+" : ""}${formatNum(x.signed_amount)})`).join(" | ") || "0.00";
+
+                const postAuditCellsHtml = isPostAuditView ? `
+                        <td class="num-cell py-2 px-3 text-xs font-mono border-l border-slate-200 text-slate-700 font-semibold formula-interactive"
+                            onmouseenter="showFormula(event, '=Locked Pre-Audit Consolidated Balance', 'Pre-Audit Baseline')"
+                            onmouseleave="hideFormula()">
+                            ${formatNum(preVal)}
+                        </td>
+                        <td class="num-cell py-2 px-3 text-xs font-mono border-l border-blue-100 ${hasTrans ? 'text-kpmg-blue font-bold bg-blue-100/50' : 'text-slate-300'} formula-interactive"
+                            onmouseenter="showFormula(event, '${escapeHtml(transRefsStr)}', 'Step 6B Transactional Entries (Net)')"
+                            onmouseleave="hideFormula()">
+                            ${formatNum(transAdj)}
+                        </td>
+                        <td class="num-cell py-2 px-3 text-xs font-mono border-l border-teal-100 ${hasReclass ? 'text-[#0D9488] font-bold bg-teal-50/80' : 'text-slate-300'} formula-interactive"
+                            onmouseenter="showFormula(event, '${escapeHtml(reclassRefsStr)}', 'Step 6B Presentational Reclass (Net)')"
+                            onmouseleave="hideFormula()">
+                            ${formatNum(reclassAdj)}
+                        </td>
+                ` : "";
 
                 return `
-                    <tr class="hover:bg-slate-50/80 border-b border-gray-100 transition">
-                        <td class="col-account-code font-mono font-bold text-xs py-2 px-3 text-kpmg-navy bg-white" style="position: sticky; left: 0px; width: 120px; min-width: 120px; max-width: 120px;">
+                    <tr class="${rowHighlightCls} border-b border-gray-100 transition">
+                        <td class="col-account-code font-mono font-bold text-xs py-2 px-3 text-kpmg-navy ${stickyBgCls}" style="position: sticky; left: 0px; width: 120px; min-width: 120px; max-width: 120px;">
                             ${escapeHtml(r.account_code)}
                         </td>
-                        <td class="col-account-desc py-2 px-3 text-xs text-gray-800 truncate bg-white" style="position: sticky; left: 120px; width: 260px; min-width: 260px; max-width: 260px;" title="${escapeHtml(r.account_description)}">
+                        <td class="col-account-desc py-2 px-3 text-xs text-gray-800 truncate ${stickyBgCls}" style="position: sticky; left: 120px; width: 260px; min-width: 260px; max-width: 260px;" title="${escapeHtml(r.account_description)}">
                             ${escapeHtml(r.account_description)}
                         </td>
                         ${entCells}
@@ -7389,8 +7555,9 @@ function renderStep6(el) {
                             onmouseleave="hideFormula()">
                             ${formatNum(totElim)}
                         </td>
-                        <td class="num-cell py-2 px-3 text-xs font-mono font-bold text-kpmg-blue bg-blue-50/20 formula-interactive"
-                            onmouseenter="showFormula(event, '=Total_Entities + Total_Eliminations${hasAdj ? ' + Adjustments' : ''}', 'Consolidated Final Balance')"
+                        ${postAuditCellsHtml}
+                        <td class="num-cell py-2 px-3 text-xs font-mono font-bold text-kpmg-blue ${isJeModified ? 'bg-blue-100/70' : 'bg-blue-50/20'} formula-interactive"
+                            onmouseenter="showFormula(event, '=${isPostAuditView ? 'Pre_Audit + Trans_Adj + Reclass' : 'Total_Entities + Total_Eliminations' + (hasAdj ? ' + Adjustments' : '')}', '${isPostAuditView ? `Post-Audit v${activeVer}.0 Final Balance` : 'Consolidated Final Balance'}')"
                             onmouseleave="hideFormula()">
                             ${formatNum(r.consolidated_total)}
                         </td>
@@ -7412,6 +7579,18 @@ function renderStep6(el) {
             </td>
         `).join("");
 
+        const postAuditFooterCols = isPostAuditView ? `
+                    <td class="num-cell py-2.5 px-3 font-mono font-bold bg-slate-200/70 text-kpmg-navy border-l border-slate-300">
+                        ${formatNum(colTotals.pre_audit_total)}
+                    </td>
+                    <td class="num-cell py-2.5 px-3 font-mono font-bold bg-blue-50 text-kpmg-blue border-l border-blue-200">
+                        ${formatNum(colTotals.transactional_adjustments)}
+                    </td>
+                    <td class="num-cell py-2.5 px-3 font-mono font-bold bg-teal-50 text-[#0D9488] border-l border-teal-200">
+                        ${formatNum(colTotals.presentational_reclass)}
+                    </td>
+        ` : "";
+
         footersHtml = `
             <tfoot class="sticky bottom-0 z-20 bg-slate-100 border-t-2 border-kpmg-navy shadow-xs font-bold text-xs">
                 <tr>
@@ -7429,6 +7608,7 @@ function renderStep6(el) {
                     <td class="num-cell py-2.5 px-3 font-mono font-bold bg-amber-200/80 text-amber-950 border-l border-r border-amber-300">
                         ${formatNum(colTotals.total_eliminations)}
                     </td>
+                    ${postAuditFooterCols}
                     <td class="num-cell py-2.5 px-3 font-mono font-bold bg-slate-900 text-[#ACEAFF]">
                         ${formatNum(colTotals.consolidated_total)}
                     </td>
@@ -7437,13 +7617,26 @@ function renderStep6(el) {
         `;
     }
 
+    const versionBannerHtml = (versions.length > 0 && isViewingFrozen)
+        ? `<div class="px-3.5 py-2 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
+               <div class="flex items-center space-x-2">
+                   <svg class="w-4 h-4 text-[#0D9488] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+                   <span class="font-bold text-kpmg-navy">${escapeHtml(activeSnap?.version_label || 'Frozen Baseline')}</span>
+                   <span>is locked and preserved (${activeSnap?.frozen_by ? `frozen by ${escapeHtml(activeSnap.frozen_by)} on ` : ''}${escapeHtml(activeSnap?.frozen_at || '')}).</span>
+               </div>
+               ${draftVer !== null ? `<button type="button" onclick="handleSelectAuditVersion(${Number(draftVer)})" class="text-[11px] font-semibold text-kpmg-blue hover:underline cursor-pointer">Switch to Draft v${Number(draftVer)}.0 &rarr;</button>` : ''}
+           </div>`
+        : "";
+
     el.innerHTML = `
         <div class="space-y-3 w-full">
+            ${step6TabBarHtml}
+            ${versionBannerHtml}
             <!-- Header Section -->
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-kpmg-border pb-3">
                 <div>
                     <h3 class="font-bold text-base text-kpmg-navy">Consolidated Trial Balance Matrix</h3>
-                    <p class="text-xs text-kpmg-muted">Consolidated Level 0 trial balance matrix with parent &amp; subsidiary balances and linked Step 4 eliminations.</p>
+                    <p class="text-xs text-kpmg-muted">${isPostAuditView ? `Showing ${escapeHtml(activeSnap?.version_label || '')} with locked Pre-Audit baseline and Step 6B adjustments highlighted.` : 'Consolidated Level 0 trial balance matrix with parent &amp; subsidiary balances and linked Step 4 eliminations.'}</p>
                 </div>
                 <div class="flex items-center space-x-2">
                     <!-- Search Bar (Positioned identically to Step 2 & Step 3, left of Consolidate Group) -->
@@ -7502,6 +7695,1041 @@ function renderStep6(el) {
 function toggleEntityCollapse() {
     collapseEntityColumns = !collapseEntityColumns;
     renderStep6(document.getElementById("step-content"));
+}
+
+// ============================================================================
+// STEP 6B: AUDIT JOURNAL ENTRIES & PRE-AUDIT / POST-AUDIT VERSIONING
+// ============================================================================
+
+function _getRememberedJeAuthor() {
+    try {
+        return localStorage.getItem("fs_conso_je_author") || "";
+    } catch (_) {
+        return "";
+    }
+}
+
+function _setRememberedJeAuthor(val) {
+    try {
+        if (val && val.trim()) localStorage.setItem("fs_conso_je_author", val.trim());
+    } catch (_) {}
+}
+
+function _resetStep6Draft() {
+    step6EditingEntryId = null;
+    step6SplitMode = false;
+    step6Draft = {
+        entity_scope: "GROUP",
+        created_by: _getRememberedJeAuthor(),
+        audit_ref: "",
+        rationale: "",
+        debit_account_code: "",
+        debit_amount: "",
+        credit_account_code: "",
+        credit_amount: "",
+        split_lines: [
+            { account_code: "", debit: "", credit: "" },
+            { account_code: "", debit: "", credit: "" },
+        ],
+        source_account_code: "",
+        target_account_code: "",
+        move_mode: "PARTIAL",
+        amount: "",
+    };
+}
+
+function _ensureStep6Draft() {
+    if (!step6Draft) _resetStep6Draft();
+    return step6Draft;
+}
+
+async function _refreshStep6JeWorkspace() {
+    const res = await fetch("/api/step6/journal-entries");
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+        throw new Error(data.detail || "Unable to load Step 6B Journal Entries.");
+    }
+    step6JeWorkspace = data;
+    return data;
+}
+
+function _getScopeBalanceMap(scope) {
+    const mapByScope = (step6JeWorkspace && step6JeWorkspace.balances_by_scope) || {};
+    return mapByScope[scope || "GROUP"] || mapByScope["GROUP"] || {};
+}
+
+function _findCoaOption(code) {
+    const opts = (step6JeWorkspace && step6JeWorkspace.coa_accounts) || [];
+    return opts.find(o => o.account_code === code) || null;
+}
+
+function _evaluateStep6DraftChecks() {
+    const d = _ensureStep6Draft();
+    const balMap = _getScopeBalanceMap(d.entity_scope);
+    const checks = [];
+    let isValid = true;
+    let presentationalPreview = null;
+
+    if (step6ComposerMode === "PRESENTATIONAL") {
+        const srcOpt = _findCoaOption(d.source_account_code);
+        const tgtOpt = _findCoaOption(d.target_account_code);
+        if (!srcOpt || !tgtOpt) {
+            checks.push({ label: "Valid COA Accounts", status: "FAIL", detail: "Pick Move Out Of & Move Into" });
+            isValid = false;
+        } else if (srcOpt.account_code === tgtOpt.account_code) {
+            checks.push({ label: "Distinct Accounts", status: "FAIL", detail: "Source & Target cannot match" });
+            isValid = false;
+        } else {
+            checks.push({ label: "Valid Distinct COA", status: "PASS", detail: `${srcOpt.account_code} → ${tgtOpt.account_code}` });
+        }
+
+        const srcBal = srcOpt ? Number(balMap[srcOpt.account_code] ?? srcOpt.current_balance ?? 0) : 0;
+        const tgtBal = tgtOpt ? Number(balMap[tgtOpt.account_code] ?? tgtOpt.current_balance ?? 0) : 0;
+        let movedSigned = 0;
+        let amtNum = 0;
+
+        if (d.move_mode === "FULL") {
+            movedSigned = srcBal;
+            amtNum = Math.abs(srcBal);
+        } else {
+            amtNum = Number(d.amount || 0);
+            if (amtNum > 0) {
+                if (Math.abs(srcBal) >= 0.01) {
+                    movedSigned = srcBal > 0 ? amtNum : -amtNum;
+                } else {
+                    const isCr = srcOpt && ["Liability", "Equity", "Income"].includes(srcOpt.account_type);
+                    movedSigned = isCr ? -amtNum : amtNum;
+                }
+            }
+        }
+
+        if (!(amtNum > 0.009)) {
+            checks.push({ label: "Non-Zero Amount", status: "FAIL", detail: d.move_mode === "FULL" ? "Source balance is 0.00" : "Enter amount > 0" });
+            isValid = false;
+        } else {
+            checks.push({ label: "Non-Zero Amount", status: "PASS", detail: formatRawAbsolute(amtNum) });
+            checks.push({ label: "Zero-Sum Reclass", status: "PASS", detail: "Net 0.00" });
+        }
+
+        if (srcOpt && tgtOpt && srcOpt.account_code !== tgtOpt.account_code && amtNum > 0.009) {
+            presentationalPreview = {
+                srcCode: srcOpt.account_code,
+                srcName: srcOpt.account_name,
+                srcBefore: srcBal,
+                srcAfter: srcBal - movedSigned,
+                tgtCode: tgtOpt.account_code,
+                tgtName: tgtOpt.account_name,
+                tgtBefore: tgtBal,
+                tgtAfter: tgtBal + movedSigned,
+            };
+        }
+        if (srcOpt && tgtOpt) {
+            if (srcOpt.fs_statement !== tgtOpt.fs_statement) {
+                checks.push({ label: "Same-Statement", status: "WARN", detail: `${srcOpt.fs_statement} ↔ ${tgtOpt.fs_statement} cross-statement` });
+            } else {
+                checks.push({ label: "Same-Statement", status: "PASS", detail: srcOpt.fs_statement });
+            }
+        }
+    } else if (step6SplitMode) {
+        const lines = d.split_lines || [];
+        let totDr = 0;
+        let totCr = 0;
+        let acctOk = lines.length >= 2;
+        let amtOk = lines.length >= 2;
+        const codes = new Set();
+        lines.forEach(ln => {
+            const opt = _findCoaOption(ln.account_code);
+            if (!opt) acctOk = false;
+            else codes.add(opt.account_code);
+            const dr = Number(ln.debit || 0);
+            const cr = Number(ln.credit || 0);
+            totDr += dr;
+            totCr += cr;
+            if (dr < 0 || cr < 0 || (dr > 0 && cr > 0) || (dr === 0 && cr === 0)) amtOk = false;
+        });
+        if (!acctOk || codes.size < 2) {
+            checks.push({ label: "Valid Distinct COA", status: "FAIL", detail: "Select ≥ 2 distinct accounts" });
+            isValid = false;
+        } else {
+            checks.push({ label: "Valid Distinct COA", status: "PASS", detail: `${lines.length} lines` });
+        }
+        if (!amtOk) {
+            checks.push({ label: "Line Amounts > 0", status: "FAIL", detail: "Each line needs Dr or Cr > 0" });
+            isValid = false;
+        } else {
+            checks.push({ label: "Line Amounts > 0", status: "PASS", detail: "Valid" });
+        }
+        const diff = Math.round((totDr - totCr) * 100) / 100;
+        if (Math.abs(diff) >= 0.01 || totDr <= 0) {
+            checks.push({ label: "Debit = Credit", status: "FAIL", detail: totDr <= 0 ? "Zero total" : `Diff ${formatRawAbsolute(diff)}` });
+            isValid = false;
+        } else {
+            checks.push({ label: "Debit = Credit", status: "PASS", detail: `Balanced ${formatRawAbsolute(totDr)}` });
+        }
+    } else {
+        const drOpt = _findCoaOption(d.debit_account_code);
+        const crOpt = _findCoaOption(d.credit_account_code);
+        if (!drOpt || !crOpt) {
+            checks.push({ label: "Valid COA Accounts", status: "FAIL", detail: "Pick Debit & Credit accounts" });
+            isValid = false;
+        } else if (drOpt.account_code === crOpt.account_code) {
+            checks.push({ label: "Distinct Accounts", status: "FAIL", detail: "Debit & Credit cannot match" });
+            isValid = false;
+        } else {
+            checks.push({ label: "Valid Distinct COA", status: "PASS", detail: `${drOpt.account_code} / ${crOpt.account_code}` });
+        }
+
+        const drAmt = Number(d.debit_amount || 0);
+        const crAmt = Number(d.credit_amount !== "" ? d.credit_amount : d.debit_amount || 0);
+        if (!(drAmt > 0.009) || !(crAmt > 0.009)) {
+            checks.push({ label: "Non-Zero Amount", status: "FAIL", detail: "Enter Dr & Cr > 0" });
+            isValid = false;
+        } else {
+            checks.push({ label: "Non-Zero Amount", status: "PASS", detail: formatRawAbsolute(drAmt) });
+        }
+        const diff = Math.round((drAmt - crAmt) * 100) / 100;
+        if (Math.abs(diff) >= 0.01 || !(drAmt > 0.009)) {
+            checks.push({ label: "Debit = Credit", status: "FAIL", detail: Math.abs(diff) >= 0.01 ? `Out by ${formatRawAbsolute(Math.abs(diff))}` : "Zero" });
+            isValid = false;
+        } else {
+            checks.push({ label: "Debit = Credit", status: "PASS", detail: "Balanced ✓" });
+        }
+    }
+
+    const hasAuthor = Boolean((d.created_by || "").trim());
+    const hasRationale = Boolean((d.rationale || "").trim());
+    if (!hasAuthor || !hasRationale) {
+        checks.push({ label: "Author & Rationale", status: "FAIL", detail: !hasAuthor ? "Enter Entered By" : "Enter Rationale" });
+        isValid = false;
+    } else {
+        checks.push({ label: "Author & Rationale", status: "PASS", detail: d.created_by.trim() });
+    }
+
+    return { isValid, checks, presentationalPreview };
+}
+
+function _refreshStep6ValidationUi() {
+    const strip = document.getElementById("step6-je-checks-strip");
+    const previewEl = document.getElementById("step6-reclass-preview-bar");
+    const saveBtn = document.getElementById("btn-step6-save-je");
+    const splitBalEl = document.getElementById("step6-split-balance-bar");
+    const { isValid, checks, presentationalPreview } = _evaluateStep6DraftChecks();
+
+    if (strip) {
+        strip.innerHTML = checks.map(c => {
+            const cls = c.status === "PASS"
+                ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                : (c.status === "WARN" ? "bg-amber-50 text-amber-800 border-amber-200" : "bg-rose-50 text-rose-700 border-rose-200");
+            const icon = c.status === "PASS" ? "✓" : (c.status === "WARN" ? "!" : "×");
+            return `<span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded border text-[10px] font-medium ${cls}"><strong>${icon}</strong><span>${escapeHtml(c.label)}:</span><span class="font-mono">${escapeHtml(c.detail)}</span></span>`;
+        }).join("");
+    }
+    if (previewEl) {
+        if (presentationalPreview) {
+            previewEl.classList.remove("hidden");
+            previewEl.innerHTML = `
+                <div class="flex flex-wrap items-center gap-3 text-[11px] font-mono">
+                    <span class="text-slate-600"><strong class="text-kpmg-navy">${escapeHtml(presentationalPreview.srcCode)} (${escapeHtml(presentationalPreview.srcName)}):</strong> ${formatRawAbsolute(presentationalPreview.srcBefore)} &rarr; <span class="font-bold text-kpmg-blue">${formatRawAbsolute(presentationalPreview.srcAfter)}</span></span>
+                    <span class="text-slate-300">|</span>
+                    <span class="text-slate-600"><strong class="text-[#0D9488]">${escapeHtml(presentationalPreview.tgtCode)} (${escapeHtml(presentationalPreview.tgtName)}):</strong> ${formatRawAbsolute(presentationalPreview.tgtBefore)} &rarr; <span class="font-bold text-[#0D9488]">${formatRawAbsolute(presentationalPreview.tgtAfter)}</span></span>
+                </div>
+            `;
+        } else {
+            previewEl.classList.add("hidden");
+            previewEl.innerHTML = "";
+        }
+    }
+    if (splitBalEl && step6SplitMode && step6Draft) {
+        const lines = step6Draft.split_lines || [];
+        const dr = lines.reduce((s, l) => s + Number(l.debit || 0), 0);
+        const cr = lines.reduce((s, l) => s + Number(l.credit || 0), 0);
+        const diff = Math.round((dr - cr) * 100) / 100;
+        const ok = Math.abs(diff) < 0.01 && dr > 0;
+        splitBalEl.innerHTML = `
+            <span class="text-[11px] font-mono text-slate-600">Total Debit: <strong class="text-kpmg-navy">${formatRawAbsolute(dr)}</strong></span>
+            <span class="text-[11px] font-mono text-slate-600">Total Credit: <strong class="text-kpmg-navy">${formatRawAbsolute(cr)}</strong></span>
+            <span class="text-[11px] font-mono font-bold ${ok ? 'text-emerald-700' : 'text-rose-600'}">${ok ? 'Balanced ✓' : `Variance: ${formatRawAbsolute(diff)}`}</span>
+        `;
+    }
+    if (saveBtn) {
+        saveBtn.disabled = !isValid;
+    }
+}
+
+function _buildCoaPickerTriggerHtml(fieldKey, selectedCode, placeholder) {
+    const opt = _findCoaOption(selectedCode);
+    const balMap = _getScopeBalanceMap(_ensureStep6Draft().entity_scope);
+    if (!opt) {
+        return `
+            <button type="button" onclick="openStep6CoaPicker('${escapeHtml(fieldKey)}', event)"
+                class="w-full h-8 px-2.5 rounded border border-slate-300 bg-white hover:border-kpmg-blue text-left text-xs text-slate-400 flex items-center justify-between transition cursor-pointer">
+                <span class="truncate">${escapeHtml(placeholder)}</span>
+                <svg class="w-3.5 h-3.5 text-slate-400 shrink-0 ml-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+            </button>
+        `;
+    }
+    const curBal = Number(balMap[opt.account_code] ?? opt.current_balance ?? 0);
+    return `
+        <button type="button" onclick="openStep6CoaPicker('${escapeHtml(fieldKey)}', event)"
+            title="${escapeHtml(opt.rollup_path)}"
+            class="w-full min-h-[32px] px-2.5 py-1 rounded border border-slate-300 bg-white hover:border-kpmg-blue text-left flex items-center justify-between gap-2 transition cursor-pointer">
+            <div class="min-w-0">
+                <div class="text-[9px] text-slate-400 truncate leading-tight">${escapeHtml(opt.rollup_prefix)}</div>
+                <div class="text-[11px] font-semibold text-kpmg-navy truncate leading-tight"><span class="font-mono text-kpmg-blue">${escapeHtml(opt.account_code)}</span> &middot; ${escapeHtml(opt.account_name)}</div>
+            </div>
+            <div class="text-[10px] font-mono font-semibold text-slate-600 shrink-0">${formatRawAbsolute(curBal)}</div>
+        </button>
+    `;
+}
+
+function closeStep6CoaPicker() {
+    const pop = document.getElementById("step6-coa-picker-popover");
+    if (pop) pop.remove();
+    step6ActivePickerCtx = null;
+}
+
+function openStep6CoaPicker(fieldKey, event) {
+    if (event) event.stopPropagation();
+    const triggerBtn = event ? event.currentTarget : null;
+    if (!triggerBtn) return;
+
+    if (step6ActivePickerCtx && step6ActivePickerCtx.fieldKey === fieldKey) {
+        closeStep6CoaPicker();
+        return;
+    }
+    closeStep6CoaPicker();
+    step6ActivePickerCtx = { fieldKey };
+
+    const rect = triggerBtn.getBoundingClientRect();
+    const pop = document.createElement("div");
+    pop.id = "step6-coa-picker-popover";
+    pop.className = "fixed z-[120] w-[420px] max-w-[92vw] bg-white border border-slate-300 rounded-lg shadow-2xl overflow-hidden popover-menu-spring";
+    const topPos = Math.min(window.innerHeight - 340, rect.bottom + 4);
+    const leftPos = Math.min(window.innerWidth - 430, Math.max(8, rect.left));
+    pop.style.top = `${Math.max(8, topPos)}px`;
+    pop.style.left = `${leftPos}px`;
+
+    pop.innerHTML = `
+        <div class="p-2 border-b border-slate-200 bg-slate-50">
+            <input type="text" id="step6-coa-picker-search" placeholder="Search code, Level 0 name, or L1/L2/L3 rollup..."
+                oninput="filterStep6CoaPickerList(this.value)"
+                class="w-full h-7 px-2.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-1 focus:ring-kpmg-blue font-mono">
+        </div>
+        <div id="step6-coa-picker-list" class="max-h-[270px] overflow-y-auto divide-y divide-slate-100"></div>
+    `;
+    pop.addEventListener("click", e => e.stopPropagation());
+    document.body.appendChild(pop);
+    filterStep6CoaPickerList("");
+    setTimeout(() => {
+        const inp = document.getElementById("step6-coa-picker-search");
+        if (inp) inp.focus();
+    }, 20);
+}
+
+function filterStep6CoaPickerList(query) {
+    const listEl = document.getElementById("step6-coa-picker-list");
+    if (!listEl || !step6JeWorkspace) return;
+    const q = (query || "").trim().toLowerCase();
+    const balMap = _getScopeBalanceMap(_ensureStep6Draft().entity_scope);
+    const opts = (step6JeWorkspace.coa_accounts || []).filter(o => {
+        if (!q) return true;
+        return (o.rollup_path || "").toLowerCase().includes(q) || (o.account_code || "").toLowerCase().includes(q);
+    });
+    if (opts.length === 0) {
+        listEl.innerHTML = `<div class="p-4 text-center text-xs text-slate-400">No matching COA accounts.</div>`;
+        return;
+    }
+    listEl.innerHTML = opts.slice(0, 120).map(o => {
+        const bal = Number(balMap[o.account_code] ?? o.current_balance ?? 0);
+        return `
+            <button type="button" onclick="selectStep6CoaOption('${escapeHtml(o.account_code)}')"
+                class="w-full px-3 py-2 text-left hover:bg-blue-50/70 transition flex items-center justify-between gap-2 cursor-pointer">
+                <div class="min-w-0">
+                    <div class="text-[10px] text-slate-400 truncate">${escapeHtml(o.rollup_prefix)}</div>
+                    <div class="text-xs font-semibold text-kpmg-navy truncate">
+                        <span class="font-mono text-kpmg-blue">${escapeHtml(o.account_code)}</span> &mdash; ${escapeHtml(o.account_name)}
+                    </div>
+                </div>
+                <div class="text-[11px] font-mono font-semibold ${Math.abs(bal) > 0.009 ? 'text-slate-700' : 'text-slate-300'} shrink-0">
+                    ${formatRawAbsolute(bal)}
+                </div>
+            </button>
+        `;
+    }).join("");
+}
+
+function selectStep6CoaOption(code) {
+    if (!step6ActivePickerCtx) return;
+    const fk = step6ActivePickerCtx.fieldKey;
+    const d = _ensureStep6Draft();
+    if (fk === "debit") d.debit_account_code = code;
+    else if (fk === "credit") d.credit_account_code = code;
+    else if (fk === "source") d.source_account_code = code;
+    else if (fk === "target") d.target_account_code = code;
+    else if (fk.startsWith("split_")) {
+        const idx = Number(fk.split("_")[1]);
+        if (d.split_lines && d.split_lines[idx]) {
+            d.split_lines[idx].account_code = code;
+        }
+    }
+    if (fk === "source" && d.move_mode === "FULL") {
+        const balMap = _getScopeBalanceMap(d.entity_scope);
+        const bal = Math.abs(Number(balMap[code] || 0));
+        d.amount = bal > 0 ? String(bal) : "";
+    }
+    closeStep6CoaPicker();
+    renderStep6(document.getElementById("step-content"));
+}
+
+document.addEventListener("click", () => {
+    if (step6ActivePickerCtx) closeStep6CoaPicker();
+});
+
+function setStep6ComposerMode(mode) {
+    step6ComposerMode = mode === "PRESENTATIONAL" ? "PRESENTATIONAL" : "TRANSACTIONAL";
+    closeStep6CoaPicker();
+    renderStep6(document.getElementById("step-content"));
+}
+
+function toggleStep6SplitMode() {
+    const d = _ensureStep6Draft();
+    step6SplitMode = !step6SplitMode;
+    if (step6SplitMode && (!d.split_lines || d.split_lines.length < 2)) {
+        d.split_lines = [
+            { account_code: d.debit_account_code || "", debit: d.debit_amount || "", credit: "" },
+            { account_code: d.credit_account_code || "", debit: "", credit: d.credit_amount || d.debit_amount || "" },
+        ];
+    }
+    renderStep6(document.getElementById("step-content"));
+}
+
+function addStep6SplitLine() {
+    const d = _ensureStep6Draft();
+    d.split_lines.push({ account_code: "", debit: "", credit: "" });
+    renderStep6(document.getElementById("step-content"));
+}
+
+function removeStep6SplitLine(idx) {
+    const d = _ensureStep6Draft();
+    if (d.split_lines.length <= 2) return;
+    d.split_lines.splice(idx, 1);
+    renderStep6(document.getElementById("step-content"));
+}
+
+function onStep6DraftFieldChange(field, value, splitIdx = null) {
+    const d = _ensureStep6Draft();
+    if (splitIdx !== null) {
+        if (d.split_lines[splitIdx]) {
+            d.split_lines[splitIdx][field] = value;
+            if (field === "debit" && Number(value) > 0) d.split_lines[splitIdx].credit = "";
+            if (field === "credit" && Number(value) > 0) d.split_lines[splitIdx].debit = "";
+        }
+    } else {
+        d[field] = value;
+        if (field === "created_by") _setRememberedJeAuthor(value);
+        if (field === "debit_amount" && step6ComposerMode === "TRANSACTIONAL" && !step6SplitMode) {
+            if (!d._creditManuallyEdited) {
+                d.credit_amount = value;
+                const crInp = document.getElementById("step6-je-credit-amt");
+                if (crInp) crInp.value = value;
+            }
+        }
+        if (field === "credit_amount") d._creditManuallyEdited = Boolean(value);
+        if (field === "amount") d.move_mode = "PARTIAL";
+        if (field === "entity_scope") {
+            renderStep6(document.getElementById("step-content"));
+            return;
+        }
+    }
+    _refreshStep6ValidationUi();
+}
+
+function applyStep6FullBalanceMove() {
+    const d = _ensureStep6Draft();
+    if (!d.source_account_code) {
+        showToast("Select Source Account", "Pick the 'Move Out Of' COA account first.", "warning");
+        return;
+    }
+    const balMap = _getScopeBalanceMap(d.entity_scope);
+    const bal = Math.abs(Number(balMap[d.source_account_code] || 0));
+    d.move_mode = "FULL";
+    d.amount = bal > 0 ? String(bal) : "0";
+    renderStep6(document.getElementById("step-content"));
+}
+
+function cancelStep6Edit() {
+    _resetStep6Draft();
+    renderStep6(document.getElementById("step-content"));
+}
+
+function startEditStep6Entry(entryId) {
+    const entries = (step6JeWorkspace && step6JeWorkspace.entries) || [];
+    const je = entries.find(e => e.entry_id === entryId);
+    if (!je || je.is_locked) return;
+    step6EditingEntryId = entryId;
+    const d = _ensureStep6Draft();
+    d.entity_scope = je.entity_scope || "GROUP";
+    d.created_by = je.created_by || _getRememberedJeAuthor();
+    d.audit_ref = je.audit_ref || "";
+    d.rationale = je.rationale || "";
+
+    if (je.entry_type === "PRESENTATIONAL" && je.presentational_meta) {
+        step6ComposerMode = "PRESENTATIONAL";
+        step6SplitMode = false;
+        d.source_account_code = je.presentational_meta.source_account_code || "";
+        d.target_account_code = je.presentational_meta.target_account_code || "";
+        d.move_mode = je.presentational_meta.move_mode || "PARTIAL";
+        d.amount = String(je.presentational_meta.amount || "");
+    } else {
+        step6ComposerMode = "TRANSACTIONAL";
+        const lns = je.lines || [];
+        if (lns.length === 2 && lns[0].debit > 0 && lns[1].credit > 0) {
+            step6SplitMode = false;
+            d.debit_account_code = lns[0].account_code;
+            d.debit_amount = String(lns[0].debit);
+            d.credit_account_code = lns[1].account_code;
+            d.credit_amount = String(lns[1].credit);
+            d._creditManuallyEdited = true;
+        } else {
+            step6SplitMode = true;
+            d.split_lines = lns.map(l => ({
+                account_code: l.account_code,
+                debit: l.debit > 0 ? String(l.debit) : "",
+                credit: l.credit > 0 ? String(l.credit) : "",
+            }));
+        }
+    }
+    renderStep6(document.getElementById("step-content"));
+}
+
+async function saveStep6JournalEntry() {
+    const d = _ensureStep6Draft();
+    const { isValid } = _evaluateStep6DraftChecks();
+    if (!isValid) return;
+
+    const payload = {
+        entry_type: step6ComposerMode,
+        entity_scope: d.entity_scope || "GROUP",
+        created_by: (d.created_by || "").trim(),
+        audit_ref: (d.audit_ref || "").trim(),
+        rationale: (d.rationale || "").trim(),
+    };
+    if (step6ComposerMode === "PRESENTATIONAL") {
+        payload.source_account_code = d.source_account_code;
+        payload.target_account_code = d.target_account_code;
+        payload.move_mode = d.move_mode || "PARTIAL";
+        payload.amount = Number(d.amount || 0);
+    } else if (step6SplitMode) {
+        payload.lines = (d.split_lines || []).map(l => ({
+            account_code: l.account_code,
+            debit: Number(l.debit || 0),
+            credit: Number(l.credit || 0),
+        }));
+    } else {
+        payload.debit_account_code = d.debit_account_code;
+        payload.debit_amount = Number(d.debit_amount || 0);
+        payload.credit_account_code = d.credit_account_code;
+        payload.credit_amount = Number(d.credit_amount !== "" ? d.credit_amount : d.debit_amount || 0);
+    }
+
+    const btn = document.getElementById("btn-step6-save-je");
+    if (btn) btn.disabled = true;
+    try {
+        const url = step6EditingEntryId
+            ? `/api/step6/journal-entries/${encodeURIComponent(step6EditingEntryId)}`
+            : "/api/step6/journal-entries";
+        const method = step6EditingEntryId ? "PUT" : "POST";
+        const res = await fetch(url, {
+            method,
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.detail || "Unable to save journal entry.");
+        step6JeWorkspace = data;
+        _setRememberedJeAuthor(d.created_by);
+        _resetStep6Draft();
+        statementsData = null;
+        await Promise.all([fetchStatus(), loadPipelineData()]);
+        renderStep6(document.getElementById("step-content"));
+        showToast("Journal Entry Saved", "Post-Audit Consolidated TB and all 5 Step 7 Statements updated.", "success");
+    } catch (err) {
+        showToast("Save Failed", err.message || String(err), "error");
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function deleteStep6Entry(entryId) {
+    if (!confirm(`Delete draft journal entry ${entryId}?`)) return;
+    try {
+        const res = await fetch(`/api/step6/journal-entries/${encodeURIComponent(entryId)}`, { method: "DELETE" });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.detail || "Unable to delete entry.");
+        step6JeWorkspace = data;
+        statementsData = null;
+        await Promise.all([fetchStatus(), loadPipelineData()]);
+        renderStep6(document.getElementById("step-content"));
+        showToast("Entry Deleted", "Draft entry removed and Post-Audit numbers recalculated.", "success");
+    } catch (err) {
+        showToast("Delete Failed", err.message || String(err), "error");
+    }
+}
+
+async function reverseStep6Entry(entryId) {
+    const author = (_ensureStep6Draft().created_by || _getRememberedJeAuthor() || "Auditor").trim();
+    const rationale = prompt(`Enter reversal rationale for ${entryId}:`, `Reversal of ${entryId}`);
+    if (rationale === null) return;
+    try {
+        const res = await fetch(`/api/step6/journal-entries/${encodeURIComponent(entryId)}/reverse`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ created_by: author, rationale }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.detail || "Unable to reverse entry.");
+        step6JeWorkspace = data;
+        statementsData = null;
+        await Promise.all([fetchStatus(), loadPipelineData()]);
+        renderStep6(document.getElementById("step-content"));
+        showToast("Entry Reversed", `Created mirror reversal for ${entryId} in current Draft version.`, "success");
+    } catch (err) {
+        showToast("Reverse Failed", err.message || String(err), "error");
+    }
+}
+
+async function handleSelectAuditVersion(verNum) {
+    try {
+        const res = await fetch("/api/step6/versions/select", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ version_num: Number(verNum) }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.detail || "Unable to switch version.");
+        step6JeWorkspace = data;
+        statementsData = null;
+        await Promise.all([fetchStatus(), loadPipelineData()]);
+        const sc = document.getElementById("step-content");
+        if (sc) {
+            if (activeStep === 6) renderStep6(sc);
+            else if (activeStep === 7) renderStep7(sc);
+        }
+    } catch (err) {
+        showToast("Version Switch Failed", err.message || String(err), "error");
+    }
+}
+
+async function handleFreezeAuditVersion() {
+    const { draftVer } = _getAuditVersionMeta();
+    if (draftVer === null) return;
+    const author = (_getRememberedJeAuthor() || "Auditor").trim();
+    const note = prompt(`Freeze Post-Audit v${draftVer}.0 (locks Consolidated TB & all 5 Statement tabs). Optional freeze note:`, `Approved Post-Audit v${draftVer}.0`);
+    if (note === null) return;
+    try {
+        const res = await fetch("/api/step6/versions/freeze", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ frozen_by: author, freeze_note: note }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.detail || "Unable to freeze version.");
+        step6JeWorkspace = data;
+        statementsData = null;
+        await Promise.all([fetchStatus(), loadPipelineData()]);
+        const sc = document.getElementById("step-content");
+        if (sc) {
+            if (activeStep === 6) renderStep6(sc);
+            else if (activeStep === 7) renderStep7(sc);
+        }
+        showToast("Version Frozen", `Post-Audit v${draftVer}.0 is now permanently locked.`, "success");
+    } catch (err) {
+        showToast("Freeze Failed", err.message || String(err), "error");
+    }
+}
+
+async function handleStartNextAuditVersion() {
+    try {
+        const res = await fetch("/api/step6/versions/new", { method: "POST" });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.detail || "Unable to start new version.");
+        step6JeWorkspace = data;
+        statementsData = null;
+        await Promise.all([fetchStatus(), loadPipelineData()]);
+        const sc = document.getElementById("step-content");
+        if (sc) {
+            if (activeStep === 6) renderStep6(sc);
+            else if (activeStep === 7) renderStep7(sc);
+        }
+        showToast("New Version Opened", `Post-Audit v${data.new_version}.0 (Draft) is ready for entries.`, "success");
+    } catch (err) {
+        showToast("New Version Failed", err.message || String(err), "error");
+    }
+}
+
+async function renderStep6JournalEntries(container) {
+    if (!container) return;
+    if (!step6JeWorkspace) {
+        container.innerHTML = `<div class="p-10 text-center text-xs text-slate-500 bg-white border border-kpmg-border rounded-lg">Loading Step 6B Audit Journal Entries...</div>`;
+        try {
+            await _refreshStep6JeWorkspace();
+        } catch (err) {
+            container.innerHTML = `<div class="p-6 text-center text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg">${escapeHtml(err.message || String(err))}</div>`;
+            return;
+        }
+    }
+
+    const ws = step6JeWorkspace;
+    const d = _ensureStep6Draft();
+    const { versions, activeVer, draftVer, activeSnap, isViewingFrozen } = _getAuditVersionMeta();
+    const isFinalized = isRunFinalized();
+    const repCurr = (appStatus && appStatus.reporting_currency) || "INR";
+    const entries = ws.entries || [];
+    const entities = ws.entities || [];
+
+    // Can add/edit if run isn't finalized AND either no versions exist yet (auto-starts v1.0) or viewing an active draft
+    const canCompose = !isFinalized && (versions.length === 0 || (draftVer !== null && Number(draftVer) === activeVer));
+
+    const totalPnlImpact = activeSnap ? Number(activeSnap.net_pnl_impact || 0) : 0;
+    const totalReclassVol = activeSnap ? Number(activeSnap.reclass_volume || 0) : 0;
+
+    const scopeOptionsHtml = `
+        <option value="GROUP" ${d.entity_scope === "GROUP" ? "selected" : ""}>Consolidated Group</option>
+        ${entities.map(e => `<option value="${escapeHtml(e)}" ${d.entity_scope === e ? "selected" : ""}>${escapeHtml(e)}</option>`).join("")}
+    `;
+
+    let composerBodyHtml = "";
+    if (!canCompose) {
+        const msg = isFinalized
+            ? "Consolidation run is finalized and locked. Unlock or branch a revision from Step 7 to make further entries."
+            : (draftVer !== null
+                ? `You are viewing a locked snapshot (${escapeHtml(activeSnap?.version_label || "Pre-Audit")}). Switch to Draft v${Number(draftVer)}.0 to add or edit entries.`
+                : `All existing Post-Audit versions are frozen. Click "New Version" above to start Post-Audit v${versions.length}.0.`);
+        composerBodyHtml = `
+            <div class="p-4 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-700">
+                <div class="flex items-center space-x-2">
+                    <svg class="w-4 h-4 text-[#0D9488] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+                    <span>${escapeHtml(msg)}</span>
+                </div>
+                ${!isFinalized && draftVer !== null ? `<button type="button" onclick="handleSelectAuditVersion(${Number(draftVer)})" class="h-7 px-3 rounded bg-kpmg-blue text-white text-[11px] font-semibold cursor-pointer btn-tactile">Go to Draft v${Number(draftVer)}.0</button>` : ""}
+            </div>
+        `;
+    } else {
+        const modeSwitchHtml = `
+            <div class="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+                <div class="flex items-center space-x-1.5">
+                    <button type="button" onclick="setStep6ComposerMode('TRANSACTIONAL')"
+                        class="px-3 py-1 rounded text-[11px] font-semibold transition cursor-pointer ${step6ComposerMode === 'TRANSACTIONAL' ? 'bg-kpmg-navy text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">
+                        Transactional Entry
+                    </button>
+                    <button type="button" onclick="setStep6ComposerMode('PRESENTATIONAL')"
+                        class="px-3 py-1 rounded text-[11px] font-semibold transition cursor-pointer ${step6ComposerMode === 'PRESENTATIONAL' ? 'bg-[#0D9488] text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">
+                        Presentational Reclass
+                    </button>
+                    ${step6ComposerMode === "TRANSACTIONAL" ? `
+                        <button type="button" onclick="toggleStep6SplitMode()"
+                            class="ml-2 px-2.5 py-1 rounded text-[11px] font-semibold border border-slate-200 ${step6SplitMode ? 'bg-blue-50 text-kpmg-blue border-blue-200' : 'bg-white text-slate-600 hover:bg-slate-50'} transition cursor-pointer">
+                            ${step6SplitMode ? '1-Row Mode' : '+ Split Line'}
+                        </button>
+                    ` : ""}
+                </div>
+                <div class="flex items-center space-x-2 text-[11px] text-slate-500">
+                    <span class="font-mono">Amounts in ${escapeHtml(repCurr)} (Raw Units)</span>
+                    ${step6EditingEntryId ? `<span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold">Editing ${escapeHtml(step6EditingEntryId)}</span>` : ""}
+                </div>
+            </div>
+        `;
+
+        let fieldsHtml = "";
+        if (step6ComposerMode === "PRESENTATIONAL") {
+            fieldsHtml = `
+                <div class="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-end pt-2.5">
+                    <div class="lg:col-span-2">
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Scope</label>
+                        <select onchange="onStep6DraftFieldChange('entity_scope', this.value)"
+                            class="w-full h-8 px-2 rounded border border-slate-300 bg-white text-xs font-semibold text-kpmg-navy">
+                            ${scopeOptionsHtml}
+                        </select>
+                    </div>
+                    <div class="lg:col-span-3">
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Move Out Of (Source COA)</label>
+                        ${_buildCoaPickerTriggerHtml("source", d.source_account_code, "Select source COA account...")}
+                    </div>
+                    <div class="lg:col-span-3">
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Move Into (Target COA)</label>
+                        ${_buildCoaPickerTriggerHtml("target", d.target_account_code, "Select target COA account...")}
+                    </div>
+                    <div class="lg:col-span-2">
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Amount</label>
+                        <div class="flex items-center space-x-1">
+                            <input type="number" step="0.01" min="0" value="${escapeHtml(d.amount)}"
+                                oninput="onStep6DraftFieldChange('amount', this.value)"
+                                placeholder="0.00"
+                                class="w-full h-8 px-2 rounded border border-slate-300 text-xs font-mono text-right focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
+                            <button type="button" onclick="applyStep6FullBalanceMove()"
+                                class="h-8 px-2 rounded bg-teal-50 hover:bg-teal-100 text-[#0D9488] border border-teal-200 text-[10px] font-bold shrink-0 cursor-pointer"
+                                title="Move 100% of current Source account balance">
+                                Full Bal
+                            </button>
+                        </div>
+                    </div>
+                    <div class="lg:col-span-2">
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Audit Ref</label>
+                        <input type="text" value="${escapeHtml(d.audit_ref)}"
+                            oninput="onStep6DraftFieldChange('audit_ref', this.value)"
+                            placeholder="e.g. WP-204"
+                            class="w-full h-8 px-2 rounded border border-slate-300 text-xs focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
+                    </div>
+                </div>
+                <div id="step6-reclass-preview-bar" class="hidden mt-2 px-3 py-1.5 rounded bg-teal-50/60 border border-teal-200"></div>
+            `;
+        } else if (step6SplitMode) {
+            const splitRowsHtml = (d.split_lines || []).map((ln, idx) => `
+                <div class="grid grid-cols-12 gap-2 items-center">
+                    <div class="col-span-6">${_buildCoaPickerTriggerHtml(`split_${idx}`, ln.account_code, `Line ${idx + 1}: Select COA account...`)}</div>
+                    <div class="col-span-2">
+                        <input type="number" step="0.01" min="0" value="${escapeHtml(ln.debit)}"
+                            oninput="onStep6DraftFieldChange('debit', this.value, ${idx})"
+                            placeholder="Debit"
+                            class="w-full h-8 px-2 rounded border border-slate-300 text-xs font-mono text-right focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
+                    </div>
+                    <div class="col-span-2">
+                        <input type="number" step="0.01" min="0" value="${escapeHtml(ln.credit)}"
+                            oninput="onStep6DraftFieldChange('credit', this.value, ${idx})"
+                            placeholder="Credit"
+                            class="w-full h-8 px-2 rounded border border-slate-300 text-xs font-mono text-right focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
+                    </div>
+                    <div class="col-span-2 flex items-center justify-end space-x-1">
+                        ${(d.split_lines.length > 2) ? `<button type="button" onclick="removeStep6SplitLine(${idx})" class="w-7 h-7 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer text-xs font-bold">&times;</button>` : ""}
+                    </div>
+                </div>
+            `).join("");
+            fieldsHtml = `
+                <div class="grid grid-cols-1 lg:grid-cols-12 gap-2.5 pt-2.5">
+                    <div class="lg:col-span-2">
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Scope</label>
+                        <select onchange="onStep6DraftFieldChange('entity_scope', this.value)"
+                            class="w-full h-8 px-2 rounded border border-slate-300 bg-white text-xs font-semibold text-kpmg-navy">
+                            ${scopeOptionsHtml}
+                        </select>
+                    </div>
+                    <div class="lg:col-span-2">
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Audit Ref</label>
+                        <input type="text" value="${escapeHtml(d.audit_ref)}"
+                            oninput="onStep6DraftFieldChange('audit_ref', this.value)"
+                            placeholder="e.g. Case A / WP-12"
+                            class="w-full h-8 px-2 rounded border border-slate-300 text-xs focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
+                    </div>
+                    <div class="lg:col-span-8 flex items-end justify-end">
+                        <button type="button" onclick="addStep6SplitLine()"
+                            class="h-7 px-2.5 rounded bg-white hover:bg-slate-50 text-kpmg-navy border border-slate-300 text-[11px] font-semibold cursor-pointer">
+                            + Add Account Line
+                        </button>
+                    </div>
+                </div>
+                <div class="mt-2.5 space-y-2 p-2.5 rounded bg-slate-50/70 border border-slate-200">
+                    ${splitRowsHtml}
+                    <div id="step6-split-balance-bar" class="pt-1.5 border-t border-slate-200 flex flex-wrap items-center justify-end gap-4"></div>
+                </div>
+            `;
+        } else {
+            fieldsHtml = `
+                <div class="grid grid-cols-1 lg:grid-cols-12 gap-2 items-end pt-2.5">
+                    <div class="lg:col-span-2">
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Scope</label>
+                        <select onchange="onStep6DraftFieldChange('entity_scope', this.value)"
+                            class="w-full h-8 px-2 rounded border border-slate-300 bg-white text-xs font-semibold text-kpmg-navy">
+                            ${scopeOptionsHtml}
+                        </select>
+                    </div>
+                    <div class="lg:col-span-3">
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Debit Account (Dr.)</label>
+                        ${_buildCoaPickerTriggerHtml("debit", d.debit_account_code, "Select Debit COA account...")}
+                    </div>
+                    <div class="lg:col-span-1">
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Debit</label>
+                        <input type="number" step="0.01" min="0" value="${escapeHtml(d.debit_amount)}"
+                            oninput="onStep6DraftFieldChange('debit_amount', this.value)"
+                            placeholder="0.00"
+                            class="w-full h-8 px-2 rounded border border-slate-300 text-xs font-mono text-right focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
+                    </div>
+                    <div class="lg:col-span-3">
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Credit Account (Cr.)</label>
+                        ${_buildCoaPickerTriggerHtml("credit", d.credit_account_code, "Select Credit COA account...")}
+                    </div>
+                    <div class="lg:col-span-1">
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Credit</label>
+                        <input id="step6-je-credit-amt" type="number" step="0.01" min="0" value="${escapeHtml(d.credit_amount)}"
+                            oninput="onStep6DraftFieldChange('credit_amount', this.value)"
+                            placeholder="0.00"
+                            class="w-full h-8 px-2 rounded border border-slate-300 text-xs font-mono text-right focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
+                    </div>
+                    <div class="lg:col-span-2">
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Audit Ref</label>
+                        <input type="text" value="${escapeHtml(d.audit_ref)}"
+                            oninput="onStep6DraftFieldChange('audit_ref', this.value)"
+                            placeholder="e.g. WP-104"
+                            class="w-full h-8 px-2 rounded border border-slate-300 text-xs focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
+                    </div>
+                </div>
+            `;
+        }
+
+        composerBodyHtml = `
+            <div class="p-3.5 rounded-lg bg-white border border-kpmg-border shadow-2xs space-y-2.5">
+                ${modeSwitchHtml}
+                ${fieldsHtml}
+                <div class="grid grid-cols-1 lg:grid-cols-12 gap-2 items-end pt-1">
+                    <div class="lg:col-span-2">
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Entered By *</label>
+                        <input type="text" value="${escapeHtml(d.created_by)}"
+                            oninput="onStep6DraftFieldChange('created_by', this.value)"
+                            placeholder="Your name"
+                            class="w-full h-8 px-2.5 rounded border border-slate-300 text-xs focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
+                    </div>
+                    <div class="lg:col-span-8">
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Audit Rationale / Narration *</label>
+                        <input type="text" value="${escapeHtml(d.rationale)}"
+                            oninput="onStep6DraftFieldChange('rationale', this.value)"
+                            placeholder="Explain why this entry or reclassification is required..."
+                            class="w-full h-8 px-2.5 rounded border border-slate-300 text-xs focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
+                    </div>
+                    <div class="lg:col-span-2 flex items-center justify-end space-x-1.5">
+                        ${step6EditingEntryId ? `<button type="button" onclick="cancelStep6Edit()" class="h-8 px-2.5 rounded bg-white hover:bg-slate-50 text-slate-600 border border-slate-300 text-xs font-semibold cursor-pointer">Cancel</button>` : ""}
+                        <button id="btn-step6-save-je" type="button" onclick="saveStep6JournalEntry()"
+                            class="h-8 px-3.5 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold transition shadow-xs btn-tactile cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
+                            ${step6EditingEntryId ? "Update Entry" : "Post Entry"}
+                        </button>
+                    </div>
+                </div>
+                <div id="step6-je-checks-strip" class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100"></div>
+            </div>
+        `;
+    }
+
+    const filteredEntries = entries.filter(e => {
+        if (step6JeTypeFilter !== "ALL" && e.entry_type !== step6JeTypeFilter) return false;
+        if (step6JeVersionFilter !== "ALL" && String(e.version) !== String(step6JeVersionFilter)) return false;
+        return true;
+    });
+
+    const ledgerRowsHtml = filteredEntries.length === 0
+        ? `<tr><td colspan="9" class="p-8 text-center text-xs text-slate-400">No journal entries recorded yet. Pre-Audit Consolidated TB and all 5 Step 7 Statements remain untouched until the first entry is posted.</td></tr>`
+        : filteredEntries.slice().reverse().map(je => {
+            const typeBadge = je.entry_type === "PRESENTATIONAL"
+                ? `<span class="px-1.5 py-0.5 rounded bg-teal-50 text-[#0D9488] border border-teal-200 text-[10px] font-semibold">Presentational</span>`
+                : `<span class="px-1.5 py-0.5 rounded bg-blue-50 text-kpmg-blue border border-blue-200 text-[10px] font-semibold">Transactional</span>`;
+            const verBadge = `<span class="font-mono text-[10px] px-1.5 py-0.5 rounded ${je.status === 'DRAFT' ? 'bg-amber-50 text-amber-800 border border-amber-200' : 'bg-slate-100 text-slate-600 border border-slate-200'}">v${Number(je.version)}.0 ${je.status === 'DRAFT' ? 'Draft' : (je.status === 'REVERSED' ? 'Reversed' : 'Locked')}</span>`;
+            const linesHtml = (je.lines || []).map(ln => {
+                const isDr = Number(ln.debit || 0) > 0;
+                return `
+                    <div class="flex items-center justify-between gap-2 text-[11px] leading-snug ${isDr ? '' : 'pl-3 text-slate-600'}">
+                        <div class="min-w-0 truncate" title="${escapeHtml(ln.coa_rollup_path || '')}">
+                            <span class="font-mono font-bold text-kpmg-navy">${escapeHtml(ln.account_code)}</span>
+                            <span>${escapeHtml(ln.account_description)}</span>
+                            <span class="text-[9px] text-slate-400 ml-1">${isDr ? 'Dr.' : 'Cr.'}</span>
+                        </div>
+                    </div>
+                `;
+            }).join("");
+            const drListHtml = (je.lines || []).map(ln => `<div class="font-mono text-[11px] ${Number(ln.debit || 0) > 0 ? 'text-kpmg-navy font-semibold' : 'text-slate-300'}">${Number(ln.debit || 0) > 0 ? formatRawAbsolute(ln.debit) : '—'}</div>`).join("");
+            const crListHtml = (je.lines || []).map(ln => `<div class="font-mono text-[11px] ${Number(ln.credit || 0) > 0 ? 'text-kpmg-navy font-semibold' : 'text-slate-300'}">${Number(ln.credit || 0) > 0 ? formatRawAbsolute(ln.credit) : '—'}</div>`).join("");
+
+            let actionsHtml = `<span class="text-[10px] text-slate-400 font-mono">Locked</span>`;
+            if (!je.is_locked) {
+                actionsHtml = `
+                    <div class="flex items-center justify-end space-x-1">
+                        <button type="button" onclick="startEditStep6Entry('${escapeHtml(je.entry_id)}')" class="px-2 py-0.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-[10px] font-semibold text-kpmg-navy cursor-pointer">Edit</button>
+                        <button type="button" onclick="deleteStep6Entry('${escapeHtml(je.entry_id)}')" class="px-2 py-0.5 rounded bg-white hover:bg-rose-50 border border-slate-200 text-[10px] font-semibold text-rose-700 cursor-pointer">Delete</button>
+                    </div>
+                `;
+            } else if (je.can_reverse) {
+                actionsHtml = `<button type="button" onclick="reverseStep6Entry('${escapeHtml(je.entry_id)}')" class="px-2 py-0.5 rounded bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[10px] font-semibold text-amber-900 cursor-pointer">Reverse</button>`;
+            } else if (je.reversed_by_entry_id) {
+                actionsHtml = `<span class="text-[10px] font-mono text-slate-500">Rev by ${escapeHtml(je.reversed_by_entry_id)}</span>`;
+            }
+
+            return `
+                <tr class="hover:bg-slate-50/70 border-b border-slate-100 align-top">
+                    <td class="py-2 px-2.5 text-xs font-mono font-bold text-kpmg-navy whitespace-nowrap">
+                        <div>${escapeHtml(je.entry_id)}</div>
+                        <div class="mt-0.5">${verBadge}</div>
+                    </td>
+                    <td class="py-2 px-2.5 whitespace-nowrap">${typeBadge}</td>
+                    <td class="py-2 px-2.5 text-[11px] font-semibold text-slate-700 whitespace-nowrap">${escapeHtml(je.entity_scope === 'GROUP' ? 'Group' : je.entity_scope)}</td>
+                    <td class="py-2 px-2.5 min-w-[260px] space-y-0.5">${linesHtml}</td>
+                    <td class="py-2 px-2.5 text-right space-y-0.5">${drListHtml}</td>
+                    <td class="py-2 px-2.5 text-right space-y-0.5">${crListHtml}</td>
+                    <td class="py-2 px-2.5 text-[11px] text-slate-700 whitespace-nowrap">
+                        <div class="font-semibold text-kpmg-navy">${escapeHtml(je.created_by)}</div>
+                        <div class="text-[10px] font-mono text-slate-400">${escapeHtml(je.created_at)}</div>
+                    </td>
+                    <td class="py-2 px-2.5 text-xs text-slate-700 max-w-[260px]">
+                        ${je.audit_ref ? `<span class="text-[10px] font-mono px-1 py-0.2 rounded bg-slate-100 text-slate-600 mr-1">${escapeHtml(je.audit_ref)}</span>` : ""}
+                        <span>${escapeHtml(je.rationale)}</span>
+                    </td>
+                    <td class="py-2 px-2.5 text-right whitespace-nowrap">${actionsHtml}</td>
+                </tr>
+            `;
+        }).join("");
+
+    const postVersions = versions.filter(v => Number(v.version_num) >= 1);
+    const verFilterOpts = postVersions.map(v => `<option value="${Number(v.version_num)}" ${String(step6JeVersionFilter) === String(v.version_num) ? 'selected' : ''}>v${Number(v.version_num)}.0</option>`).join("");
+
+    container.innerHTML = `
+        <div class="space-y-3 w-full">
+            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-kpmg-border pb-2.5">
+                <div>
+                    <h3 class="font-bold text-base text-kpmg-navy">Audit Journal Entries &amp; Reclassifications</h3>
+                    <p class="text-xs text-kpmg-muted">Record post-close Transactional adjustments or Presentational COA moves. Posting the first entry locks Pre-Audit and creates Post-Audit v1.0.</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-3 text-xs font-mono">
+                    <div class="px-2.5 py-1 rounded bg-slate-50 border border-slate-200"><span class="text-slate-500">Entries:</span> <strong class="text-kpmg-navy">${entries.length}</strong></div>
+                    <div class="px-2.5 py-1 rounded bg-blue-50/70 border border-blue-200"><span class="text-slate-500">Net P&amp;L Impact:</span> <strong class="text-kpmg-blue">${totalPnlImpact >= 0 ? '+' : ''}${formatRawAbsolute(totalPnlImpact)}</strong></div>
+                    <div class="px-2.5 py-1 rounded bg-teal-50/70 border border-teal-200"><span class="text-slate-500">Reclass Volume:</span> <strong class="text-[#0D9488]">${formatRawAbsolute(totalReclassVol)}</strong></div>
+                </div>
+            </div>
+
+            ${composerBodyHtml}
+
+            <div class="border border-kpmg-border rounded-lg bg-white shadow-2xs overflow-hidden">
+                <div class="px-3 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                    <span class="text-xs font-bold text-kpmg-navy">Journal Entry Audit Ledger</span>
+                    <div class="flex items-center space-x-2">
+                        <select onchange="step6JeTypeFilter = this.value; renderStep6(document.getElementById('step-content'));"
+                            class="h-7 px-2 rounded bg-white border border-slate-300 text-[11px] font-semibold text-kpmg-navy">
+                            <option value="ALL" ${step6JeTypeFilter === 'ALL' ? 'selected' : ''}>All Types</option>
+                            <option value="TRANSACTIONAL" ${step6JeTypeFilter === 'TRANSACTIONAL' ? 'selected' : ''}>Transactional Only</option>
+                            <option value="PRESENTATIONAL" ${step6JeTypeFilter === 'PRESENTATIONAL' ? 'selected' : ''}>Presentational Only</option>
+                        </select>
+                        <select onchange="step6JeVersionFilter = this.value; renderStep6(document.getElementById('step-content'));"
+                            class="h-7 px-2 rounded bg-white border border-slate-300 text-[11px] font-semibold text-kpmg-navy">
+                            <option value="ALL" ${step6JeVersionFilter === 'ALL' ? 'selected' : ''}>All Versions</option>
+                            ${verFilterOpts}
+                        </select>
+                    </div>
+                </div>
+                <div class="overflow-x-auto max-h-[380px]">
+                    <table class="fin-table min-w-full">
+                        <thead class="sticky top-0 bg-slate-100 z-10 text-[11px] font-bold text-kpmg-navy border-b border-slate-200">
+                            <tr>
+                                <th class="text-left py-2 px-2.5">Entry ID</th>
+                                <th class="text-left py-2 px-2.5">Type</th>
+                                <th class="text-left py-2 px-2.5">Scope</th>
+                                <th class="text-left py-2 px-2.5">COA Accounts &amp; Rollup</th>
+                                <th class="text-right py-2 px-2.5">Debit</th>
+                                <th class="text-right py-2 px-2.5">Credit</th>
+                                <th class="text-left py-2 px-2.5">Entered By</th>
+                                <th class="text-left py-2 px-2.5">Rationale</th>
+                                <th class="text-right py-2 px-2.5">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>${ledgerRowsHtml}</tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    `;
+    if (canCompose) _refreshStep6ValidationUi();
 }
 
 // ============================================================================
@@ -7876,6 +9104,21 @@ async function renderStep7(el, renderOpts = {}) {
            </div>`
         : "";
 
+    const step7AuditVerMeta = _getAuditVersionMeta();
+    const step7VersionControlsHtml = (!isPreview && step7AuditVerMeta.versions.length > 0)
+        ? _buildAuditVersionSwitcherHtml("step7")
+        : "";
+    const step7VersionBannerHtml = (!isPreview && !isAuditLocked && step7AuditVerMeta.versions.length > 0 && step7AuditVerMeta.isViewingFrozen)
+        ? `<div class="px-3.5 py-2 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
+               <div class="flex items-center space-x-2">
+                   <svg class="w-4 h-4 text-[#0D9488] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+                   <span class="font-bold text-kpmg-navy">${escapeHtml(step7AuditVerMeta.activeSnap?.version_label || 'Frozen Version')}</span>
+                   <span>(All 5 statement tabs locked as of ${escapeHtml(step7AuditVerMeta.activeSnap?.frozen_at || '')})</span>
+               </div>
+               ${step7AuditVerMeta.draftVer !== null ? `<button type="button" onclick="handleSelectAuditVersion(${Number(step7AuditVerMeta.draftVer)})" class="text-[11px] font-semibold text-kpmg-blue hover:underline cursor-pointer">Switch to Draft v${Number(step7AuditVerMeta.draftVer)}.0 &rarr;</button>` : ''}
+           </div>`
+        : "";
+
     const previewBannerHtml = isPreview
         ? `<div class="px-3.5 py-2 rounded-lg bg-blue-50/80 border border-blue-200 flex flex-wrap items-center justify-between gap-2 text-xs text-kpmg-navy">
                <div class="flex items-center space-x-2">
@@ -7884,7 +9127,7 @@ async function renderStep7(el, renderOpts = {}) {
                </div>
                <span class="text-[11px] font-mono text-slate-500">Numbers populate after Step 6</span>
            </div>`
-        : auditSealedBannerHtml;
+        : (auditSealedBannerHtml || step7VersionBannerHtml);
 
     const shellSig = [
         activeRunIdCur || "",
@@ -7895,6 +9138,10 @@ async function renderStep7(el, renderOpts = {}) {
         appStatus?.audit_locked_by || "",
         appStatus?.audit_locked_at || "",
         appStatus?.audit_lock_comment || "",
+        step7AuditVerMeta.versions.length,
+        step7AuditVerMeta.activeVer,
+        step7AuditVerMeta.draftVer === null ? "NONE" : step7AuditVerMeta.draftVer,
+        step7AuditVerMeta.isViewingFrozen ? "1" : "0",
     ].join("|");
 
     let shell = el.querySelector("#step7-persistent-shell");
@@ -7930,6 +9177,7 @@ async function renderStep7(el, renderOpts = {}) {
                         <div id="step7-contextual-slot" class="flex items-center space-x-1.5" data-ctx-mode="NONE"></div>
                         <div id="step7-toolbar-divider" class="hidden h-4 w-px bg-slate-200 mx-0.5"></div>
                         <div id="step7-persistent-actions" class="flex items-center space-x-1.5">
+                            ${step7VersionControlsHtml}
                             ${commentsGhostBtnHtml}
                             ${excelGhostButtonHtml}
                             ${auditLockBtnHtml}
