@@ -4336,6 +4336,9 @@ app.include_router(multi_period_router)
 from fs_conso.web.dashboard_routes import router as dashboard_router
 app.include_router(dashboard_router)
 
+from fs_conso.web.copilot_routes import router as copilot_router
+app.include_router(copilot_router)
+
 
 # ---------------------------------------------------------------------------
 # Step 7 Cash Flow Statement & Non-TB Multi-Sheet Workbook Endpoints

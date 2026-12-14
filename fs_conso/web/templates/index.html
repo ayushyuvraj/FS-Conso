@@ -45,6 +45,7 @@
     <link rel="stylesheet" href="/static/css/style.css?v=20261208">
     <link rel="stylesheet" href="/static/css/multi_period.css?v=20261202">
     <link rel="stylesheet" href="/static/css/dashboards.css?v=20261214b">
+    <link rel="stylesheet" href="/static/css/copilot.css?v=20261215">
 </head>
 
 <body class="bg-kpmg-canvas text-kpmg-text font-sans antialiased min-h-screen flex flex-col">
@@ -259,6 +260,9 @@
 
     <!-- Main Workspace Layout Container (Offset by Sidebar Width) -->
     <div id="main-layout-container" class="flex-1 min-w-0 flex flex-col min-h-[calc(100vh-4rem)] bg-white">
+
+        <!-- Ambient AI Pulse Strip Mount Host (Purely Additive) -->
+        <div id="copilot-host"></div>
 
         <!-- 2. Pipeline Controls & Stepper Bar -->
         <div id="pipeline-stepper-container">
@@ -772,6 +776,9 @@
                         in Company Profiles and Audit Logs.</p>
                 </div>
             </div>
+
+            <!-- Ambient AI Copilot Settings Slot (Purely Additive) -->
+            <div id="copilot-settings-slot"></div>
         </div>
 
         <div class="p-6 border-t border-kpmg-border bg-gray-50 flex space-x-3">
@@ -2399,6 +2406,7 @@
     <script src="/static/js/custom_disclosures.js?v=20261209"></script>
     <script src="/static/js/multi_period.js?v=20261202b"></script>
     <script src="/static/js/dashboards.js?v=20261214e"></script>
+    <script src="/static/js/copilot.js?v=20261215"></script>
 </body>
 
 </html>
