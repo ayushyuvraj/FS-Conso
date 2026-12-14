@@ -2,18 +2,19 @@
 
 import re
 
-DANGEROUS_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+DANGEROUS_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "|", "%")
 
 def escape_csv_formula_injection(val: str) -> str:
     """Neutralizes formula injection attacks (CSV Injection / CWE-1236).
 
-    If an untrusted string starts with '=', '+', '-', '@', tab or carriage return,
-    prepends an apostrophe single-quote to prevent spreadsheet formula execution.
+    If an untrusted string starts (even after leading whitespace) with '=', '+', '-', '@',
+    tab, carriage return, '|', or '%', prepends an apostrophe single-quote to prevent
+    spreadsheet formula execution.
     """
     if not val:
         return ""
     str_val = str(val)
-    if str_val.startswith(DANGEROUS_PREFIXES):
+    if str_val.lstrip().startswith(DANGEROUS_PREFIXES) or str_val.startswith(("\t", "\r")):
         return "'" + str_val
     return str_val
 

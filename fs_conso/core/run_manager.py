@@ -795,36 +795,46 @@ class RunManager:
                     gw["data_by_entity"] = new_dbe
                     changed = True
 
-        # 5. Consolidated TB
-        ctb = state.get("consolidated_tb")
-        if isinstance(ctb, dict):
-            if ctb.get("parent_entity_code"):
-                np = map_code(ctb.get("parent_entity_code"))
-                if np != ctb.get("parent_entity_code"):
-                    ctb["parent_entity_code"] = np
-                    changed = True
+        # 5 & 6. Helper to remap Consolidated TB + Financial Statements dicts (top-level + audit_versions)
+        def _remap_ctb_dict(ctb_obj: Any) -> bool:
+            if not isinstance(ctb_obj, dict):
+                return False
+            loc_changed = False
+            if ctb_obj.get("parent_entity_code"):
+                np = map_code(ctb_obj.get("parent_entity_code"))
+                if np != ctb_obj.get("parent_entity_code"):
+                    ctb_obj["parent_entity_code"] = np
+                    loc_changed = True
             elif parent_code:
-                ctb["parent_entity_code"] = parent_code
-                changed = True
+                ctb_obj["parent_entity_code"] = parent_code
+                loc_changed = True
             for lk in ("entity_codes", "subsidiary_codes"):
-                if isinstance(ctb.get(lk), list):
-                    nl, cl = self._remap_list_codes(ctb[lk], map_code)
+                if isinstance(ctb_obj.get(lk), list):
+                    nl, cl = self._remap_list_codes(ctb_obj[lk], map_code)
                     if cl:
-                        ctb[lk] = nl
-                        changed = True
-            for row in (ctb.get("rows") or []):
+                        ctb_obj[lk] = nl
+                        loc_changed = True
+            for row in (ctb_obj.get("rows") or []):
                 if not isinstance(row, dict):
                     continue
-                for dk in ("entity_balances", "entity_eliminations", "entity_translated_amounts", "eliminations_by_entity"):
+                for dk in ("entity_balances", "entity_eliminations", "entity_translated_amounts", "eliminations_by_entity", "entity_journal_adjustments"):
                     if isinstance(row.get(dk), dict):
                         nd, cd = self._remap_dict_keys(row[dk], map_code)
                         if cd:
                             row[dk] = nd
-                            changed = True
+                            loc_changed = True
+                for jref in (row.get("journal_entry_refs") or []):
+                    if isinstance(jref, dict) and jref.get("entity_scope") and str(jref["entity_scope"]).upper() != "GROUP":
+                        nsc = map_code(jref["entity_scope"])
+                        if nsc != jref["entity_scope"]:
+                            jref["entity_scope"] = nsc
+                            loc_changed = True
+            return loc_changed
 
-        # 6. Financial Statements cached value dicts (BS / P&L)
-        fs_dict = state.get("financial_statements")
-        if isinstance(fs_dict, dict) and upper_map:
+        def _remap_fs_dict(fs_obj: Any) -> bool:
+            if not isinstance(fs_obj, dict) or not upper_map:
+                return False
+            loc_changed = False
             def _map_fs_val_key(k: Any) -> Any:
                 ks = str(k)
                 for old_u, new_c in upper_map.items():
@@ -837,16 +847,49 @@ class RunManager:
                     if ks.upper() == f"{old_u}_NET":
                         return f"{new_c}_net"
                 return k
-
             for stmt_key in ("balance_sheet", "profit_and_loss"):
-                stmt = fs_dict.get(stmt_key)
+                stmt = fs_obj.get(stmt_key)
                 if isinstance(stmt, dict):
+                    if isinstance(stmt.get("columns"), list):
+                        new_cols = []
+                        col_chg = False
+                        for c_hdr in stmt["columns"]:
+                            nc_hdr = _map_fs_val_key(c_hdr)
+                            if nc_hdr != c_hdr:
+                                col_chg = True
+                            new_cols.append(nc_hdr)
+                        if col_chg:
+                            stmt["columns"] = new_cols
+                            loc_changed = True
                     for r in (stmt.get("rows") or []):
                         if isinstance(r, dict) and isinstance(r.get("values"), dict):
                             nv, cv = self._remap_dict_keys(r["values"], _map_fs_val_key)
                             if cv:
                                 r["values"] = nv
-                                changed = True
+                                loc_changed = True
+            return loc_changed
+
+        if _remap_ctb_dict(state.get("consolidated_tb")):
+            changed = True
+        if _remap_fs_dict(state.get("financial_statements")):
+            changed = True
+
+        # 6b. Step 6B Journal Entries & Audit Version Snapshots
+        for je in (state.get("journal_entries") or []):
+            if isinstance(je, dict) and je.get("entity_scope") and str(je["entity_scope"]).upper() != "GROUP":
+                nsc = map_code(je["entity_scope"])
+                if nsc != je["entity_scope"]:
+                    je["entity_scope"] = nsc
+                    changed = True
+        audit_vers = state.get("audit_versions")
+        if isinstance(audit_vers, dict):
+            for snap in audit_vers.values():
+                if not isinstance(snap, dict):
+                    continue
+                if _remap_ctb_dict(snap.get("consolidated_tb")):
+                    changed = True
+                if _remap_fs_dict(snap.get("financial_statements")):
+                    changed = True
 
         # 7. Recompute missing_prerequisites & clear stale missing-TB blockers when resolved
         updated_tb_upper = {str(tb.get("entity_code") or "").strip().upper() for tb in raw_tbs if isinstance(tb, dict) and tb.get("entity_code")}

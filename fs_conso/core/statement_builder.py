@@ -95,6 +95,9 @@ class FinancialStatementBuilder:
             res[f"{ec}_net"] = 0.0
         res["total_eliminations"] = 0.0
         res["eliminations"] = 0.0  # Backward-compatibility alias
+        res["pre_audit_net"] = 0.0
+        res["transactional_adjustments"] = 0.0
+        res["presentational_reclass"] = 0.0
         res["consolidated_net"] = 0.0
 
         for row in conso_tb.rows:
@@ -111,32 +114,54 @@ class FinancialStatementBuilder:
                     val = row.entity_translated_amounts.get(ec, 0.0)
                     res[ec] += val
                     elim_val = (row.entity_eliminations or {}).get(ec, 0.0)
+                    ent_je = float((getattr(row, "entity_journal_adjustments", None) or {}).get(ec, 0.0) or 0.0)
                     res[f"{ec} Elim"] += elim_val
                     res[f"{ec}_elim"] += elim_val
-                    res[f"{ec}_net"] += (val + elim_val)
+                    res[f"{ec}_net"] += (val + elim_val + ent_je)
 
                 res["total_entities"] += row.total_entities
-                tot_elim = getattr(row, "eliminations", None) or getattr(row, "eliminations_total", 0.0)
-                res["total_eliminations"] += tot_elim
-                res["eliminations"] += tot_elim
-                conso_tot = getattr(row, "consolidated_total", None) or getattr(row, "consolidated_net", 0.0)
+                tot_elim = float(getattr(row, "eliminations", None) or getattr(row, "eliminations_total", 0.0) or 0.0)
+                adj_val = float(getattr(row, "adjustments", 0.0) or 0.0)
+                res["total_eliminations"] += (tot_elim + adj_val)
+                res["eliminations"] += (tot_elim + adj_val)
+                conso_tot = float(getattr(row, "consolidated_total", None) or getattr(row, "consolidated_net", 0.0) or 0.0)
+                pre_raw = getattr(row, "pre_audit_consolidated_total", None)
+                res["pre_audit_net"] += float(pre_raw if pre_raw is not None else conso_tot)
+                res["transactional_adjustments"] += float(getattr(row, "transactional_adjustments", 0.0) or 0.0)
+                res["presentational_reclass"] += float(getattr(row, "presentational_reclass", 0.0) or 0.0)
                 res["consolidated_net"] += conso_tot
 
         # Populate uppercase / display-friendly aliases
         res["Total Entities"] = res["total_entities"]
         res["Total Eliminations"] = res["total_eliminations"]
+        res["Pre-Audit"] = res["pre_audit_net"]
+        res["Trans. Adj"] = res["transactional_adjustments"]
+        res["Reclass"] = res["presentational_reclass"]
         res["Consolidated Net"] = res["consolidated_net"]
 
         # Format presentation values according to IND AS rules:
+        credit_tags = {
+            "EQUITY_CAPITAL", "OTHER_EQUITY", "FCTR", "NCI",
+            "NC_BORROWINGS", "NC_LEASE", "NC_PROVISIONS",
+            "C_BORROWINGS", "PAYABLES", "C_LEASE", "C_OTHER_FL",
+            "OPERATING_REV", "OTHER_INCOME",
+        }
+        je_keys = {
+            "transactional_adjustments", "Trans. Adj",
+            "presentational_reclass", "Reclass",
+        }
         out = {}
         for k, v in res.items():
-            # For equity reserves & FCTR, invert credit sign so profit/reserve is positive, loss/deficit is negative
-            if tag in ("OTHER_EQUITY", "FCTR"):
-                # If negative (credit balance in raw TB), presentation is positive; if debit (loss), negative
+            if k in je_keys:
+                signed_je = -v if tag in credit_tags else v
+                out[k] = round(signed_je if signed_je != 0.0 else 0.0, 2)
+            elif tag in ("OTHER_EQUITY", "FCTR"):
                 out[k] = round(-v if v != 0.0 else 0.0, 2)
             else:
-                # Assets, Liabilities, Equity Capital, Revenue, Expenses are presented as positive values
                 out[k] = round(abs(v), 2)
+        if "Consolidated Net" in out and "Trans. Adj" in out and "Reclass" in out:
+            out["Pre-Audit"] = round(out["Consolidated Net"] - out["Trans. Adj"] - out["Reclass"], 2)
+            out["pre_audit_net"] = out["Pre-Audit"]
 
         return out
 
@@ -157,6 +182,9 @@ class FinancialStatementBuilder:
             res[f"{ec}_net"] = 0.0
         res["total_eliminations"] = 0.0
         res["eliminations"] = 0.0
+        res["pre_audit_net"] = 0.0
+        res["transactional_adjustments"] = 0.0
+        res["presentational_reclass"] = 0.0
         res["consolidated_net"] = 0.0
 
         sign = -1.0 if negate else 1.0
@@ -178,14 +206,22 @@ class FinancialStatementBuilder:
             adj_val = float(getattr(row, "adjustments", 0.0) or 0.0) * sign
             je_trans = float(getattr(row, "transactional_adjustments", 0.0) or 0.0) * sign
             je_reclass = float(getattr(row, "presentational_reclass", 0.0) or 0.0) * sign
-            res["total_eliminations"] += (tot_elim + adj_val + je_trans + je_reclass)
-            res["eliminations"] += (tot_elim + adj_val + je_trans + je_reclass)
             conso_tot = float(getattr(row, "consolidated_total", 0.0) or 0.0) * sign
+            pre_raw = getattr(row, "pre_audit_consolidated_total", None)
+            pre_tot = float(pre_raw * sign if pre_raw is not None else conso_tot)
+            res["total_eliminations"] += (tot_elim + adj_val)
+            res["eliminations"] += (tot_elim + adj_val)
+            res["pre_audit_net"] += pre_tot
+            res["transactional_adjustments"] += je_trans
+            res["presentational_reclass"] += je_reclass
             res["consolidated_net"] += conso_tot
 
         out = {k: round(v, 2) for k, v in res.items()}
         out["Total Entities"] = out["total_entities"]
         out["Total Eliminations"] = out["total_eliminations"]
+        out["Pre-Audit"] = out["pre_audit_net"]
+        out["Trans. Adj"] = out["transactional_adjustments"]
+        out["Reclass"] = out["presentational_reclass"]
         out["Consolidated Net"] = out["consolidated_net"]
         return out
 
@@ -197,7 +233,13 @@ class FinancialStatementBuilder:
             + [f"{ec} Elim" for ec in entities]
             + [f"{ec}_elim" for ec in entities]
             + [f"{ec}_net" for ec in entities]
-            + ["total_eliminations", "Total Eliminations", "eliminations", "consolidated_net", "Consolidated Net"]
+            + [
+                "total_eliminations", "Total Eliminations", "eliminations",
+                "pre_audit_net", "Pre-Audit",
+                "transactional_adjustments", "Trans. Adj",
+                "presentational_reclass", "Reclass",
+                "consolidated_net", "Consolidated Net",
+            ]
         )
         return {k: 0.0 for k in keys}
 
@@ -224,10 +266,21 @@ class FinancialStatementBuilder:
                     pl_codes.add(code)
             else:
                 eff = coa.get_effective_classification(code)
+                if eff is None:
+                    eff, _ = ChartOfAccounts._infer_classification_from_labels(row.account_description or "", None, code)
                 if eff in (AccountClassification.INCOME, AccountClassification.EXPENSE):
                     pl_codes.add(code)
         # In Consolidated_TB, Income is negative (-) and Expense is positive (+), so PAT = -sum(PL)
         return cls._sum_exact_codes(conso_tb, pl_codes, negate=True)
+
+    @staticmethod
+    def _has_post_audit_columns(conso_tb: ConsolidatedTrialBalance) -> bool:
+        return any(
+            getattr(r, "pre_audit_consolidated_total", None) is not None
+            or abs(float(getattr(r, "transactional_adjustments", 0.0) or 0.0)) > 0.001
+            or abs(float(getattr(r, "presentational_reclass", 0.0) or 0.0)) > 0.001
+            for r in (conso_tb.rows or [])
+        )
 
     @classmethod
     def _build_coa_driven_balance_sheet(
@@ -238,7 +291,11 @@ class FinancialStatementBuilder:
         """Builds a 100% COA-driven IND AS Consolidated Balance Sheet where Total Assets == Total Equity + Liabilities."""
         entities = conso_tb.entity_codes
         elim_cols = [f"{ec} Elim" for ec in entities]
-        cols = ["Line Item", "Note"] + entities + ["Total Entities"] + elim_cols + ["Total Eliminations", "Consolidated Net"]
+        has_pa = cls._has_post_audit_columns(conso_tb)
+        cols = (
+            ["Line Item", "Note"] + entities + ["Total Entities"] + elim_cols
+            + (["Total Eliminations", "Pre-Audit", "Trans. Adj", "Reclass", "Consolidated Net"] if has_pa else ["Total Eliminations", "Consolidated Net"])
+        )
 
         tree = coa.get_hierarchy_tree()
         bs_tree = tree["BS"]
@@ -499,7 +556,11 @@ class FinancialStatementBuilder:
             return cls._build_coa_driven_balance_sheet(conso_tb, coa)
         entities = conso_tb.entity_codes
         elim_cols = [f"{ec} Elim" for ec in entities]
-        cols = ["Line Item", "Note"] + entities + ["Total Entities"] + elim_cols + ["Total Eliminations", "Consolidated Net"]
+        has_pa = cls._has_post_audit_columns(conso_tb)
+        cols = (
+            ["Line Item", "Note"] + entities + ["Total Entities"] + elim_cols
+            + (["Total Eliminations", "Pre-Audit", "Trans. Adj", "Reclass", "Consolidated Net"] if has_pa else ["Total Eliminations", "Consolidated Net"])
+        )
 
         raw_sections = [
             # Title, is_header, is_total, prefixes, note, formula_tpl, tag
@@ -614,19 +675,73 @@ class FinancialStatementBuilder:
             "is_balanced": variance < 0.01
         }
 
+    @staticmethod
+    def _is_income_tax_l1(l1_title: str, l2_title: str = "") -> bool:
+        t = (l1_title or "").strip().lower()
+        l2 = (l2_title or "").strip().lower()
+        if "tax" not in t:
+            return False
+        if any(k in t for k in ("income tax", "current tax", "deferred tax", "tax expense", "provision for tax")):
+            return True
+        if any(k in t for k in ("rates", "property", "municipal", "gst", "vat", "indirect", "stamp", "excise", "customs")):
+            return False
+        if any(k in l2 for k in ("operating", "admin", "other expense")):
+            return False
+        return True
+
     @classmethod
     def _compute_nci_attribution(
         cls,
         pat: Dict[str, float],
         entities: List[str],
         entity_hierarchy: Optional[EntityHierarchy] = None,
+        conso_tb: Optional[ConsolidatedTrialBalance] = None,
+        coa: Optional[ChartOfAccounts] = None,
     ) -> Tuple[Dict[str, float], Dict[str, float]]:
         """Computes exact PAT attribution to NCI and Owners of the Parent using EntityHierarchy NCI%."""
         nci_vals = cls._empty_accum(entities)
         owners_vals = cls._empty_accum(entities)
 
+        # Compute entity-scoped P&L JE splits by Transactional vs Presentational for NCI
+        ent_nci_trans = 0.0
+        ent_nci_reclass = 0.0
+        if conso_tb is not None and entity_hierarchy is not None:
+            l0_meta = coa.get_hierarchy_tree().get("l0_to_meta", {}) if coa else {}
+            for row in (conso_tb.rows or []):
+                code = (row.account_code or "").strip()
+                meta = l0_meta.get(code)
+                is_pl = False
+                if meta:
+                    is_pl = meta.get("fs_statement") == "PL"
+                elif coa:
+                    eff = coa.get_effective_classification(code)
+                    if eff is None:
+                        eff, _ = ChartOfAccounts._infer_classification_from_labels(row.account_description or "", None, code)
+                    is_pl = eff in (AccountClassification.INCOME, AccountClassification.EXPENSE)
+                else:
+                    is_pl = code.startswith(("I", "X"))
+                if not is_pl:
+                    continue
+                for ref in (getattr(row, "journal_entry_refs", None) or []):
+                    sc = str(ref.get("entity_scope") or "GROUP")
+                    if sc == "GROUP":
+                        continue
+                    ent = entity_hierarchy.get_entity(sc)
+                    if ent is None or ent.is_parent:
+                        continue
+                    nci_pct = float(ent.nci_percentage or 0.0)
+                    if nci_pct <= 0:
+                        continue
+                    # In Consolidated_TB, profit impact is -signed_amount
+                    profit_delta = -float(ref.get("signed_amount") or 0.0)
+                    if ref.get("entry_type") == "PRESENTATIONAL":
+                        ent_nci_reclass += profit_delta * nci_pct
+                    else:
+                        ent_nci_trans += profit_delta * nci_pct
+
         tot_nci_entities = 0.0
         tot_nci_elim = 0.0
+        tot_nci_net = 0.0
         for ec in entities:
             nci_pct = 0.0
             if entity_hierarchy is not None:
@@ -645,6 +760,7 @@ class FinancialStatementBuilder:
             nci_vals[f"{ec}_net"] = ec_net_nci
             tot_nci_entities += ec_nci
             tot_nci_elim += ec_elim_nci
+            tot_nci_net += ec_net_nci
 
             owners_vals[ec] = round(ec_pat - ec_nci, 2)
             owners_vals[f"{ec} Elim"] = round(ec_elim_pat - ec_elim_nci, 2)
@@ -656,10 +772,23 @@ class FinancialStatementBuilder:
         nci_vals["total_eliminations"] = round(tot_nci_elim, 2)
         nci_vals["eliminations"] = nci_vals["total_eliminations"]
         nci_vals["Total Eliminations"] = nci_vals["total_eliminations"]
-        nci_vals["consolidated_net"] = round(tot_nci_entities + tot_nci_elim, 2)
+        nci_vals["transactional_adjustments"] = round(ent_nci_trans, 2)
+        nci_vals["Trans. Adj"] = nci_vals["transactional_adjustments"]
+        nci_vals["presentational_reclass"] = round(ent_nci_reclass, 2)
+        nci_vals["Reclass"] = nci_vals["presentational_reclass"]
+        nci_vals["consolidated_net"] = round(tot_nci_net, 2)
         nci_vals["Consolidated Net"] = nci_vals["consolidated_net"]
+        nci_vals["pre_audit_net"] = round(nci_vals["consolidated_net"] - nci_vals["transactional_adjustments"] - nci_vals["presentational_reclass"], 2)
+        nci_vals["Pre-Audit"] = nci_vals["pre_audit_net"]
 
-        for k in ("total_entities", "Total Entities", "total_eliminations", "eliminations", "Total Eliminations", "consolidated_net", "Consolidated Net"):
+        for k in (
+            "total_entities", "Total Entities",
+            "total_eliminations", "eliminations", "Total Eliminations",
+            "pre_audit_net", "Pre-Audit",
+            "transactional_adjustments", "Trans. Adj",
+            "presentational_reclass", "Reclass",
+            "consolidated_net", "Consolidated Net",
+        ):
             owners_vals[k] = round(float(pat.get(k, 0.0) or 0.0) - nci_vals[k], 2)
 
         return nci_vals, owners_vals
@@ -674,7 +803,11 @@ class FinancialStatementBuilder:
         """Builds a 100% COA-driven IND AS Consolidated Statement of Profit & Loss."""
         entities = conso_tb.entity_codes
         elim_cols = [f"{ec} Elim" for ec in entities]
-        cols = ["Line Item", "Note"] + entities + ["Total Entities"] + elim_cols + ["Total Eliminations", "Consolidated Net"]
+        has_pa = cls._has_post_audit_columns(conso_tb)
+        cols = (
+            ["Line Item", "Note"] + entities + ["Total Entities"] + elim_cols
+            + (["Total Eliminations", "Pre-Audit", "Trans. Adj", "Reclass", "Consolidated Net"] if has_pa else ["Total Eliminations", "Consolidated Net"])
+        )
 
         tree = coa.get_hierarchy_tree()
         pl_tree = tree["PL"]
@@ -768,7 +901,7 @@ class FinancialStatementBuilder:
 
             tax_rows_deferred: List[Tuple[Dict[str, Any], Dict[str, float]]] = []
             for l1 in l3["direct_l1"]:
-                is_tax = "tax" in l1["title"].lower()
+                is_tax = (not is_income) and cls._is_income_tax_l1(l1["title"], l2_title="")
                 r_dict, vals = _make_pl_l1_row(l1, l3_title, "", is_income)
                 if is_tax:
                     tax_rows_deferred.append((r_dict, vals))
@@ -778,7 +911,7 @@ class FinancialStatementBuilder:
 
             for l2 in l3["l2_groups"]:
                 for l1 in l2["l1_items"]:
-                    is_tax = "tax" in l1["title"].lower()
+                    is_tax = (not is_income) and cls._is_income_tax_l1(l1["title"], l2_title=l2["title"])
                     r_dict, vals = _make_pl_l1_row(l1, l3_title, l2["title"], is_income)
                     if is_tax:
                         tax_rows_deferred.append((r_dict, vals))
@@ -853,7 +986,7 @@ class FinancialStatementBuilder:
             "values": pat_vals,
         })
 
-        nci_vals, owners_vals = cls._compute_nci_attribution(pat_vals, entities, entity_hierarchy)
+        nci_vals, owners_vals = cls._compute_nci_attribution(pat_vals, entities, entity_hierarchy, conso_tb=conso_tb, coa=coa)
         computed_rows.append({
             "title": "ATTRIBUTABLE TO:",
             "is_header": True,
@@ -908,7 +1041,11 @@ class FinancialStatementBuilder:
             return cls._build_coa_driven_profit_and_loss(conso_tb, coa, entity_hierarchy=entity_hierarchy)
         entities = conso_tb.entity_codes
         elim_cols = [f"{ec} Elim" for ec in entities]
-        cols = ["Line Item", "Note"] + entities + ["Total Entities"] + elim_cols + ["Total Eliminations", "Consolidated Net"]
+        has_pa = cls._has_post_audit_columns(conso_tb)
+        cols = (
+            ["Line Item", "Note"] + entities + ["Total Entities"] + elim_cols
+            + (["Total Eliminations", "Pre-Audit", "Trans. Adj", "Reclass", "Consolidated Net"] if has_pa else ["Total Eliminations", "Consolidated Net"])
+        )
 
         raw_sections = [
             ("I. INCOME", True, False, [], "", None, "H_INC"),
@@ -970,11 +1107,11 @@ class FinancialStatementBuilder:
                 row_dict["values"] = {k: round(inc_accum[k] - exp_accum[k] - tax_vals.get(k, 0.0), 2) for k in inc_accum}
             elif tag == "PAT_NCI":
                 pat = {k: round(inc_accum[k] - exp_accum[k] - tax_vals.get(k, 0.0), 2) for k in inc_accum}
-                nci_vals, _ = cls._compute_nci_attribution(pat, entities, entity_hierarchy)
+                nci_vals, _ = cls._compute_nci_attribution(pat, entities, entity_hierarchy, conso_tb=conso_tb, coa=coa)
                 row_dict["values"] = nci_vals
             elif tag == "PAT_OWNERS":
                 pat = {k: round(inc_accum[k] - exp_accum[k] - tax_vals.get(k, 0.0), 2) for k in inc_accum}
-                _, owners_vals = cls._compute_nci_attribution(pat, entities, entity_hierarchy)
+                _, owners_vals = cls._compute_nci_attribution(pat, entities, entity_hierarchy, conso_tb=conso_tb, coa=coa)
                 row_dict["values"] = owners_vals
 
             computed_rows.append(row_dict)

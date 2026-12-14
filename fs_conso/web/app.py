@@ -507,15 +507,20 @@ def _invalidate_downstream_steps(state: ConsolidationState, from_step: int) -> N
         state.elimination_result = None
     if from_step <= 5:
         state.goodwill_schedule = None
+    if from_step <= 6:
+        state.consolidated_tb = None
+        state.journal_entries = []
         state.audit_versions = {}
         state.active_audit_version = 0
         state.current_draft_version = None
-    if from_step <= 6:
-        state.consolidated_tb = None
+    if from_step <= 7:
+        state.financial_statements = {}
+        state.output_excel_path = None
+        state.is_finalized = False
 
 
 def _summarize_audit_versions(state: Optional[ConsolidationState]) -> List[Dict[str, Any]]:
-    """Returns lightweight metadata summaries for all Pre-Audit / Post-Audit versions on a run."""
+    """Returns lightweight metadata summaries + KPI version-bridge metrics for all versions on a run."""
     if not state or not getattr(state, "audit_versions", None):
         return []
     out: List[Dict[str, Any]] = []
@@ -523,6 +528,12 @@ def _summarize_audit_versions(state: Optional[ConsolidationState]) -> List[Dict[
         snap = state.audit_versions[k]
         if not snap:
             continue
+        sm = dict(getattr(snap, "summary_metrics", None) or {})
+        if not sm and (getattr(snap, "financial_statements", None) or {}).get("balance_sheet"):
+            fs_d = snap.financial_statements or {}
+            sm = JournalEntryEngine.compute_statement_summary_metrics(
+                fs_d.get("balance_sheet"), fs_d.get("profit_and_loss"), getattr(snap, "consolidated_tb", None)
+            )
         out.append({
             "version_num": snap.version_num,
             "version_label": snap.version_label,
@@ -536,6 +547,8 @@ def _summarize_audit_versions(state: Optional[ConsolidationState]) -> List[Dict[
             "presentational_count": snap.presentational_count,
             "net_pnl_impact": snap.net_pnl_impact,
             "reclass_volume": snap.reclass_volume,
+            "summary_metrics": sm,
+            "health_checks": dict(getattr(snap, "health_checks", None) or {}),
         })
     return out
 
@@ -547,10 +560,45 @@ def _is_active_audit_version_frozen(state: Optional[ConsolidationState]) -> bool
     ver = str(getattr(state, "active_audit_version", 0))
     snap = state.audit_versions.get(ver)
     return bool(snap and snap.status == "FROZEN")
-    if from_step <= 7:
-        state.financial_statements = {}
-        state.output_excel_path = None
-        state.is_finalized = False
+
+
+def _assert_audit_version_editable() -> None:
+    """Blocks Step 6B/7 mutations when viewing a FROZEN audit version."""
+    if _is_active_audit_version_frozen(session.state):
+        raise HTTPException(
+            status_code=403,
+            detail="Viewing a frozen audit version. Switch to the active Draft version or start a new Post-Audit version to edit."
+        )
+
+
+def _sync_step7_to_active_draft(state: Optional[ConsolidationState]) -> None:
+    """Mirrors live Step 7 Notes/CFS/SOCIE/Custom Disclosures into the active Draft version snapshot."""
+    if not state or not getattr(state, "audit_versions", None):
+        return
+    av = str(getattr(state, "active_audit_version", 0))
+    snap = state.audit_versions.get(av)
+    if not snap or snap.status != "DRAFT":
+        return
+    snap.note_disclosures = copy.deepcopy(getattr(state, "note_disclosures", None) or {})
+    snap.custom_disclosures = copy.deepcopy(getattr(state, "custom_disclosures", None) or [])
+    snap.cash_flow_statement = copy.deepcopy(getattr(state, "cash_flow_statement", None))
+    snap.equity_changes_statement = copy.deepcopy(getattr(state, "equity_changes_statement", None))
+
+
+def _compute_step6_health_checks_safe(state: Optional[ConsolidationState]) -> Dict[str, Any]:
+    if not state or not getattr(state, "consolidated_tb", None):
+        return {}
+    try:
+        bs_data, pl_data = _build_statements_for_state(state)
+        return JournalEntryEngine.compute_post_audit_health_checks(
+            conso_tb=state.consolidated_tb,
+            bs_data=bs_data,
+            pl_data=pl_data,
+            cf_out=getattr(state, "cash_flow_statement", None),
+            note_disclosures=getattr(state, "note_disclosures", None),
+        )
+    except Exception:
+        return {}
 
 
 def _assert_run_not_finalized() -> None:
@@ -722,6 +770,7 @@ async def create_new_run(req: CreateRunRequest):
 async def switch_run_denomination(payload: Dict[str, Any] = Body(...)):
     """Switches the presentation denomination of the active run and session state."""
     _assert_run_not_finalized()
+    _assert_audit_version_editable()
     denom_key = payload.get("denomination", "units")
     norm_denom = normalize_denomination(denom_key)
     denom_factor = get_denomination_factor(norm_denom)
@@ -2556,6 +2605,20 @@ async def finalize_pipeline():
                 detail="Cannot finalize consolidation run: All pipeline steps through Consolidation must be completed with generated financial statements before finalizing."
             )
         session.state.custom_disclosures = _resolve_custom_disclosures_for_export(session.state)
+        # Auto-freeze any open Post-Audit Draft version before locking the run
+        if getattr(session.state, "current_draft_version", None) is not None:
+            comp_id = session.state.company_id or session.active_company_id
+            coa_f = load_coa_for_company(comp_id) if comp_id else None
+            hier_f = load_entity_hierarchy_for_company(comp_id) if comp_id else None
+            prof_f = company_manager.get_company(comp_id) if comp_id else None
+            JournalEntryEngine.freeze_active_version(
+                state=session.state,
+                author="Run Finalization",
+                note="Auto-frozen upon Finish & Lock Run.",
+                coa=coa_f,
+                hierarchy=hier_f,
+                company_profile=prof_f,
+            )
         session.state.is_finalized = True
         terminal_num = step_registry.get_terminal_step().step_number
         if terminal_num not in session.state.completed_steps:
@@ -2590,6 +2653,15 @@ async def unlock_pipeline():
                 session.active_run_id = rev["run_id"]
                 session.active_run_name = rev["run_name"]
                 session.state = ConsolidationState(**rev["state"])
+                # Automatically open next Post-Audit Draft (v2.0, v3.0, ...) when unlocking a versioned run
+                if getattr(session.state, "audit_versions", None) and getattr(session.state, "current_draft_version", None) is None:
+                    comp_id = session.state.company_id or session.active_company_id
+                    JournalEntryEngine.start_next_version(
+                        state=session.state,
+                        coa=load_coa_for_company(comp_id) if comp_id else None,
+                        hierarchy=load_entity_hierarchy_for_company(comp_id) if comp_id else None,
+                        company_profile=company_manager.get_company(comp_id) if comp_id else None,
+                    )
                 run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
                 return {
                     "success": True,
@@ -2643,6 +2715,18 @@ async def audit_lock_run_endpoint(run_id: str, req: AuditLockRunRequest):
     """Applies permanent Audit Lock sign-off seal on a completed run as an official period baseline."""
     async with pipeline_lock:
         comp_id = session.active_company_id if session.active_run_id == run_id else None
+        if session.active_run_id == run_id and session.state and getattr(session.state, "current_draft_version", None) is not None:
+            cid = session.state.company_id or session.active_company_id
+            JournalEntryEngine.freeze_active_version(
+                state=session.state,
+                author=req.auditor_name or "Statutory Auditor",
+                note=req.comment or "Auto-frozen upon Audit Seal sign-off.",
+                coa=load_coa_for_company(cid) if cid else None,
+                hierarchy=load_entity_hierarchy_for_company(cid) if cid else None,
+                company_profile=company_manager.get_company(cid) if cid else None,
+            )
+            if cid:
+                run_manager.save_run_state(cid, run_id, session.state)
         try:
             updated_rec = run_manager.audit_lock_run(
                 run_id=run_id,
@@ -2947,7 +3031,9 @@ async def get_pipeline_data():
         "denomination_choices": get_denomination_choices(),
         "active_audit_version": getattr(st, "active_audit_version", 0),
         "current_draft_version": getattr(st, "current_draft_version", None),
+        "is_viewing_frozen": _is_active_audit_version_frozen(st),
         "audit_versions": _summarize_audit_versions(st),
+        "health_checks": _compute_step6_health_checks_safe(st),
         "journal_entries": [
             (je.model_dump() if hasattr(je, "model_dump") else je.dict())
             for je in (getattr(st, "journal_entries", None) or [])
@@ -3391,79 +3477,92 @@ async def export_audit_trail(format: str = "json"):
 @app.get("/api/export-excel")
 async def export_excel():
     """Downloads the generated 100% formula-linked Excel deliverable with strict path containment."""
-    safe_run_slug = re.sub(r"[^a-zA-Z0-9_.-]", "_", session.active_run_id) if session.active_run_id else ""
-    out_filename = f"{safe_run_slug}_Consolidated_Financial_Statements.xlsx" if safe_run_slug else "Consolidated_Financial_Statements.xlsx"
-    excel_path = (config.outputs_dir / out_filename).resolve()
+    async with pipeline_lock:
+        safe_run_slug = re.sub(r"[^a-zA-Z0-9_.-]", "_", session.active_run_id) if session.active_run_id else ""
+        active_ver = int(getattr(session.state, "active_audit_version", 0) or 0) if session.state else 0
+        ver_slug = f"_PostAudit_v{active_ver}_0" if (active_ver >= 1 and getattr(session.state, "journal_entries", None)) else ""
+        ver_dl = f"_PostAudit_v{active_ver}.0" if ver_slug else ""
+        out_filename = (
+            f"{safe_run_slug}{ver_slug}_Consolidated_Financial_Statements.xlsx"
+            if safe_run_slug
+            else f"Consolidated_Financial_Statements{ver_slug}.xlsx"
+        )
+        excel_path = (config.outputs_dir / out_filename).resolve()
 
-    if not excel_path.is_relative_to(config.outputs_dir.resolve()):
-        raise HTTPException(status_code=403, detail="Access denied: Path traversal attempt detected.")
+        if not excel_path.is_relative_to(config.outputs_dir.resolve()):
+            raise HTTPException(status_code=403, detail="Access denied: Path traversal attempt detected.")
 
-    if session.state and session.state.consolidated_tb:
-        try:
-            from fs_conso.excel.report_writer import ExcelReportWriter
-            coa = load_coa_for_company(session.state.company_id)
-            hierarchy = load_entity_hierarchy_for_company(session.state.company_id)
-            fx_table = load_fx_rates_for_company(session.state.company_id, session.state.period)
-            prof = company_manager.get_company(session.state.company_id)
-            logo_path = company_manager.get_logo_path(session.state.company_id)
-            writer = ExcelReportWriter(
-                coa,
-                hierarchy,
-                fx_table,
-                company_name=prof.company_name if prof else None,
-                logo_path=logo_path,
-                denomination=getattr(session.state, "denomination", "units") or "units",
-                denomination_factor=getattr(session.state, "denomination_factor", 1.0) or 1.0,
-                as_on_date=session.state.period,
-                run_name=session.active_run_name,
-            )
-            merged_disclosures = _collect_merged_disclosures(session.state)
-            custom_disclosures_payload = _resolve_custom_disclosures_for_export(session.state)
-            cf_payload = _resolve_cash_flow_for_export(session.state)
-            socie_payload = _resolve_equity_changes_for_export(session.state)
-            active_ver = int(getattr(session.state, "active_audit_version", 0) or 0)
-            export_jes = []
-            export_ver_label = None
-            if active_ver >= 1 and getattr(session.state, "journal_entries", None):
-                export_jes = [
-                    je for je in session.state.journal_entries
-                    if int(getattr(je, "version", 1)) <= active_ver
-                ]
-                export_ver_label = f"Post-Audit v{active_ver}.0"
-            writer.write_workbook(
-                output_path=excel_path,
-                raw_tbs=session.state.raw_tbs,
-                translated_tbs=session.state.translated_tbs,
-                elimination_result=session.state.elimination_result,
-                consolidated_tb=session.state.consolidated_tb,
-                audit_log=session.state.audit_trail,
-                note_disclosures=merged_disclosures,
-                custom_disclosures=custom_disclosures_payload,
-                cash_flow_statement=cf_payload,
-                non_tb_workbooks=getattr(session.state, "non_tb_workbooks", None),
-                equity_changes_statement=socie_payload,
-                mapping_decisions=session.state.mapping_decisions,
-                goodwill_schedule=session.state.goodwill_schedule,
-                journal_entries=export_jes,
-                audit_version_label=export_ver_label,
-            )
-        except Exception:
-            if not excel_path.exists():
+        if session.state and session.state.consolidated_tb:
+            try:
+                from fs_conso.excel.report_writer import ExcelReportWriter
+                coa = load_coa_for_company(session.state.company_id)
+                hierarchy = load_entity_hierarchy_for_company(session.state.company_id)
+                fx_table = load_fx_rates_for_company(session.state.company_id, session.state.period)
+                prof = company_manager.get_company(session.state.company_id)
+                logo_path = company_manager.get_logo_path(session.state.company_id)
+                writer = ExcelReportWriter(
+                    coa,
+                    hierarchy,
+                    fx_table,
+                    company_name=prof.company_name if prof else None,
+                    logo_path=logo_path,
+                    denomination=getattr(session.state, "denomination", "units") or "units",
+                    denomination_factor=getattr(session.state, "denomination_factor", 1.0) or 1.0,
+                    as_on_date=session.state.period,
+                    run_name=session.active_run_name,
+                )
+                merged_disclosures = _collect_merged_disclosures(session.state)
+                custom_disclosures_payload = _resolve_custom_disclosures_for_export(session.state)
+                cf_payload = _resolve_cash_flow_for_export(session.state)
+                socie_payload = _resolve_equity_changes_for_export(session.state)
+                export_jes = []
+                export_ver_label = None
+                export_versions = []
+                if active_ver >= 1 and getattr(session.state, "journal_entries", None):
+                    export_jes = [
+                        je for je in session.state.journal_entries
+                        if int(getattr(je, "version", 1)) <= active_ver
+                    ]
+                    export_ver_label = f"Post-Audit v{active_ver}.0"
+                    export_versions = list((getattr(session.state, "audit_versions", None) or {}).values())
+                writer.write_workbook(
+                    output_path=excel_path,
+                    raw_tbs=session.state.raw_tbs,
+                    translated_tbs=session.state.translated_tbs,
+                    elimination_result=session.state.elimination_result,
+                    consolidated_tb=session.state.consolidated_tb,
+                    audit_log=session.state.audit_trail,
+                    note_disclosures=merged_disclosures,
+                    custom_disclosures=custom_disclosures_payload,
+                    cash_flow_statement=cf_payload,
+                    non_tb_workbooks=getattr(session.state, "non_tb_workbooks", None),
+                    equity_changes_statement=socie_payload,
+                    mapping_decisions=session.state.mapping_decisions,
+                    goodwill_schedule=session.state.goodwill_schedule,
+                    journal_entries=export_jes,
+                    audit_version_label=export_ver_label,
+                    audit_versions=export_versions,
+                )
+            except HTTPException:
                 raise
-            raise
-    else:
-        if session.state and session.state.raw_tbs and config.validate_api_key_strict() and not getattr(session.state, "is_finalized", False):
-            async with pipeline_lock:
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Failed to generate Excel workbook: {sanitize_error_message(str(exc))}",
+                )
+        else:
+            if session.state and session.state.raw_tbs and config.validate_api_key_strict() and not getattr(session.state, "is_finalized", False):
                 result = session.graph.invoke(session.state)
                 session.state = ConsolidationState(**result)
-        if not session.state or not session.state.consolidated_tb or not excel_path.exists():
-            raise HTTPException(status_code=400, detail="Excel report not generated yet for this run. Run consolidation pipeline first.")
+            if not session.state or not session.state.consolidated_tb or not excel_path.exists():
+                raise HTTPException(status_code=400, detail="Excel report not generated yet for this run. Run consolidation pipeline first.")
 
-    return FileResponse(
-        path=str(excel_path),
-        filename="Consolidated_Financial_Statements.xlsx",
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    )
+        dl_filename = f"Consolidated_Financial_Statements{ver_dl}.xlsx"
+        return FileResponse(
+            path=str(excel_path),
+            filename=dl_filename,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -3811,8 +3910,12 @@ async def ingest_step7_note(
     if not meta:
         raise HTTPException(status_code=404, detail=f"Unknown Step 7 Note tag '{line_item_tag}'.")
 
+    if session.state and session.state.is_audit_locked and mode != "format_only":
+        raise HTTPException(status_code=403, detail="Run is Audit-Locked and permanently sealed.")
     if session.state and session.state.is_finalized and mode != "format_only":
         raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock a revision version to ingest run numbers.")
+    if mode != "format_only":
+        _assert_audit_version_editable()
 
     company_id = session.active_company_id or (session.state.company_id if session.state else "company-p")
     prof = company_manager.get_company(company_id)
@@ -3910,6 +4013,7 @@ async def ingest_step7_note(
             state_mutations=["note_disclosures"],
             details=parsed.get("reasoning"),
         ))
+        _sync_step7_to_active_draft(session.state)
         if session.active_run_id:
             run_manager.save_run_state(prof.company_id, session.active_run_id, session.state)
 
@@ -3927,8 +4031,11 @@ async def save_step7_note(line_item_tag: str, req: SaveNoteDisclosureRequest):
     meta = FinancialStatementBuilder.get_note_catalog_map().get(line_item_tag)
     if not meta:
         raise HTTPException(status_code=404, detail=f"Unknown Step 7 Note tag '{line_item_tag}'.")
+    if session.state and session.state.is_audit_locked:
+        raise HTTPException(status_code=403, detail="Run is Audit-Locked and permanently sealed.")
     if session.state and session.state.is_finalized:
         raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock a revision version to edit Note values.")
+    _assert_audit_version_editable()
 
     company_id = session.active_company_id or (session.state.company_id if session.state else "company-p")
     prof = company_manager.get_company(company_id)
@@ -3982,6 +4089,7 @@ async def save_step7_note(line_item_tag: str, req: SaveNoteDisclosureRequest):
             extraction_method=ext_method,
         )
         session.state.note_disclosures[line_item_tag] = run_data.model_dump(mode="json")
+        _sync_step7_to_active_draft(session.state)
         if session.active_run_id:
             run_manager.save_run_state(prof.company_id, session.active_run_id, session.state)
 
@@ -3992,8 +4100,11 @@ async def save_step7_note(line_item_tag: str, req: SaveNoteDisclosureRequest):
 async def copy_note_from_company(req: CopyNoteDisclosureRequest):
     """Clones a saved Note format from another company into the active company & target Note slot."""
     company_id = session.active_company_id or (session.state.company_id if session.state else "company-p")
+    if session.state and session.state.is_audit_locked:
+        raise HTTPException(status_code=403, detail="Run is Audit-Locked and permanently sealed.")
     if session.state and session.state.is_finalized:
         raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock a revision version to attach formats.")
+    _assert_audit_version_editable()
 
     try:
         cloned_tpl = disclosure_manager.copy_disclosure(
@@ -4020,6 +4131,7 @@ async def copy_note_from_company(req: CopyNoteDisclosureRequest):
             extraction_method=cloned_tpl.extraction_method,
         )
         session.state.note_disclosures[req.target_tag] = run_data.model_dump(mode="json")
+        _sync_step7_to_active_draft(session.state)
         if session.active_run_id:
             run_manager.save_run_state(company_id, session.active_run_id, session.state)
 
@@ -4729,14 +4841,18 @@ async def reload_company_cash_flow_template():
     """Reloads the Company Profile's saved Cash Flow format into the active run with this run's figures."""
     if not session.state:
         raise HTTPException(status_code=400, detail="No active consolidation run available.")
+    if session.state.is_audit_locked:
+        raise HTTPException(status_code=403, detail="Run is Audit-Locked and permanently sealed.")
     if session.state.is_finalized:
         raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock a revision version to reload the format.")
+    _assert_audit_version_editable()
 
     tpl_state = cash_flow_template_manager.instantiate_run_state(session.state.company_id)
     if not tpl_state:
         raise HTTPException(status_code=404, detail="No saved Cash Flow format found for this Company Profile.")
 
     session.state.cash_flow_statement = tpl_state.model_dump(mode="json")
+    _sync_step7_to_active_draft(session.state)
     if session.active_run_id:
         run_manager.save_run_state(session.state.company_id, session.active_run_id, session.state)
 
@@ -4900,8 +5016,11 @@ async def upload_cash_flow_non_tb_workbook(
     """Parses all sheets of an uploaded Non-TB Excel/CSV workbook and deploys Gemini AI (plus optional template hints) to pre-populate Sheet, Cell, and Denomination."""
     if not session.state:
         raise HTTPException(status_code=400, detail="Start or select a consolidation run before uploading a Non-TB workbook.")
+    if session.state.is_audit_locked:
+        raise HTTPException(status_code=403, detail="Run is Audit-Locked and permanently sealed.")
     if session.state.is_finalized:
         raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock a revision version to upload Non-TB workbooks.")
+    _assert_audit_version_editable()
 
     raw_bytes = await file.read()
     try:
@@ -5557,10 +5676,12 @@ async def ingest_step7_socie_part(
     fmt_only = (mode or "keep_numbers").strip().lower() == "format_only"
     action = (ingest_action or "replace").strip().lower()
 
-    if session.state and session.state.is_audit_locked:
+    if session.state and session.state.is_audit_locked and not fmt_only:
         raise HTTPException(status_code=403, detail="Run is Audit-Locked and permanently sealed.")
     if session.state and session.state.is_finalized and not fmt_only:
         raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock a revision version to ingest run numbers.")
+    if not fmt_only:
+        _assert_audit_version_editable()
 
     company_id = session.active_company_id or (session.state.company_id if session.state else "company-p")
     prof = company_manager.get_company(company_id)
@@ -5673,9 +5794,7 @@ async def ingest_step7_socie_part(
             prev_socie_state=prior_ctx.get("prior_socie_state"),
         )
         session.state.equity_changes_statement = computed.model_dump(mode="json")
-    _av = str(getattr(session.state, "active_audit_version", 0))
-    if getattr(session.state, "audit_versions", None) and _av in session.state.audit_versions and session.state.audit_versions[_av].status == "DRAFT":
-        session.state.audit_versions[_av].equity_changes_statement = copy.deepcopy(session.state.equity_changes_statement)
+        _sync_step7_to_active_draft(session.state)
 
         # Strict Code vs AI Agent Audit & Telemetry logging
         tok = parsed.get("token_usage") or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
@@ -5780,6 +5899,7 @@ async def copy_socie_part_from_company(part_id: str, req: CopySociePartRequest):
         raise HTTPException(status_code=403, detail="Run is Audit-Locked and permanently sealed.")
     if session.state.is_finalized:
         raise HTTPException(status_code=403, detail="Run is finalized and locked.")
+    _assert_audit_version_editable()
 
     target_pid = _normalize_socie_part_id(part_id)
     src_pid = _normalize_socie_part_id(req.source_part_id)
@@ -6070,11 +6190,13 @@ async def reload_company_socie_template():
         raise HTTPException(status_code=403, detail="Run is Audit-Locked and permanently sealed.")
     if session.state.is_finalized:
         raise HTTPException(status_code=403, detail="Run is finalized and locked.")
+    _assert_audit_version_editable()
 
     tpl_state = equity_changes_template_manager.instantiate_run_state(session.state.company_id)
     if not tpl_state:
         raise HTTPException(status_code=404, detail="No saved SOCIE format found for this Company Profile.")
     session.state.equity_changes_statement = tpl_state.model_dump(mode="json")
+    _sync_step7_to_active_draft(session.state)
     if session.active_run_id:
         run_manager.save_run_state(session.state.company_id, session.active_run_id, session.state)
     return _build_socie_payload(session.state, auto_hydrated_now=True)
@@ -6285,6 +6407,7 @@ async def save_step7_custom_disclosure(req: SaveCustomDisclosureRequest):
         raise HTTPException(status_code=403, detail="Run is Audit-Locked and permanently sealed.")
     if session.state and getattr(session.state, "is_finalized", False):
         raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock as a new revision to edit disclosures.")
+    _assert_audit_version_editable()
 
     note_payload = CustomDisclosureNote(
         note_id=req.note_id or f"disc_{uuid.uuid4().hex[:10]}",
@@ -6297,6 +6420,7 @@ async def save_step7_custom_disclosure(req: SaveCustomDisclosureRequest):
     saved = custom_disclosure_manager.save_note(comp_id, note_payload)
 
     payload = _build_custom_disclosures_payload(session.state, comp_id)
+    _sync_step7_to_active_draft(session.state)
     if session.state and session.active_run_id:
         run_manager.save_run_state(comp_id, session.active_run_id, session.state)
     resolved_saved = next((n for n in payload["notes"] if n["note_id"] == saved.note_id), saved.model_dump(mode="json"))
@@ -6313,11 +6437,13 @@ async def delete_step7_custom_disclosure(note_id: str):
         raise HTTPException(status_code=403, detail="Run is Audit-Locked and permanently sealed.")
     if session.state and getattr(session.state, "is_finalized", False):
         raise HTTPException(status_code=403, detail="Run is finalized and locked.")
+    _assert_audit_version_editable()
 
     deleted = custom_disclosure_manager.delete_note(comp_id, note_id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Disclosure note '{note_id}' not found.")
     payload = _build_custom_disclosures_payload(session.state, comp_id)
+    _sync_step7_to_active_draft(session.state)
     if session.state and session.active_run_id:
         run_manager.save_run_state(comp_id, session.active_run_id, session.state)
     return payload
@@ -6331,9 +6457,11 @@ async def reorder_step7_custom_disclosures(req: ReorderCustomDisclosuresRequest)
         raise HTTPException(status_code=400, detail="No active company selected.")
     if session.state and (getattr(session.state, "is_audit_locked", False) or getattr(session.state, "is_finalized", False)):
         raise HTTPException(status_code=403, detail="Run is locked.")
+    _assert_audit_version_editable()
 
     custom_disclosure_manager.reorder_notes(comp_id, req.ordered_note_ids)
     payload = _build_custom_disclosures_payload(session.state, comp_id)
+    _sync_step7_to_active_draft(session.state)
     if session.state and session.active_run_id:
         run_manager.save_run_state(comp_id, session.active_run_id, session.state)
     return payload
@@ -6357,6 +6485,7 @@ async def copy_step7_custom_disclosure(req: CopyCustomDisclosureRequest):
         raise HTTPException(status_code=400, detail="No active company selected.")
     if session.state and (getattr(session.state, "is_audit_locked", False) or getattr(session.state, "is_finalized", False)):
         raise HTTPException(status_code=403, detail="Run is locked.")
+    _assert_audit_version_editable()
 
     try:
         copied = custom_disclosure_manager.copy_note(
@@ -6368,6 +6497,7 @@ async def copy_step7_custom_disclosure(req: CopyCustomDisclosureRequest):
         raise HTTPException(status_code=404, detail=str(exc))
 
     payload = _build_custom_disclosures_payload(session.state, comp_id)
+    _sync_step7_to_active_draft(session.state)
     if session.state and session.active_run_id:
         run_manager.save_run_state(comp_id, session.active_run_id, session.state)
     copied_resolved = next((n for n in payload["notes"] if n["note_id"] == copied.note_id), copied.model_dump(mode="json"))
@@ -6391,11 +6521,39 @@ class JournalEntryPayload(BaseModel):
     credit_account_code: Optional[str] = None
     credit_amount: Optional[float] = None
     lines: Optional[List[Dict[str, Any]]] = None
-    # Presentational Move Out Of -> Move Into
+    # Presentational Move Out Of -> Move Into (or 1-to-many SPLIT target_lines)
     source_account_code: Optional[str] = None
     target_account_code: Optional[str] = None
+    target_lines: Optional[List[Dict[str, Any]]] = None
     move_mode: Optional[str] = "PARTIAL"
     amount: Optional[float] = None
+
+    @field_validator("debit_amount", "credit_amount", "amount", mode="before")
+    @classmethod
+    def _validate_finite_amount(cls, v: Any) -> Any:
+        if v is None or v == "":
+            return None if v == "" else v
+        fv = float(v)
+        if not math.isfinite(fv) or abs(fv) > 1e15:
+            raise ValueError("Amount must be finite and within bounds (<= 1e15).")
+        return fv
+
+    @field_validator("lines", "target_lines", mode="before")
+    @classmethod
+    def _validate_finite_line_amounts(cls, v: Any) -> Any:
+        if not v:
+            return v
+        if not isinstance(v, list):
+            raise ValueError("Lines payload must be a list.")
+        for item in v:
+            if not isinstance(item, dict):
+                raise ValueError("Each line item must be an object.")
+            for k in ("debit", "credit", "amount"):
+                if item.get(k) not in (None, ""):
+                    fv = float(item[k])
+                    if not math.isfinite(fv) or abs(fv) > 1e15:
+                        raise ValueError(f"Line field '{k}' must be finite and within bounds.")
+        return v
 
 
 class ReverseJournalEntryPayload(BaseModel):
@@ -6462,6 +6620,7 @@ def _step6_response_payload(comp_id: str, coa: Any, extra: Optional[Dict[str, An
         "is_viewing_frozen": _is_active_audit_version_frozen(st),
         "is_run_locked": is_run_locked,
         "versions": _summarize_audit_versions(st),
+        "health_checks": _compute_step6_health_checks_safe(st),
         "entries": entries_out,
     }
     if extra:
@@ -6701,9 +6860,102 @@ async def select_step6_audit_version(req: SelectAuditVersionPayload):
     try:
         async with pipeline_lock:
             snap = JournalEntryEngine.apply_version_to_state_view(session.state, int(req.version_num))
+            is_sealed = bool(getattr(session.state, "is_finalized", False) or getattr(session.state, "is_audit_locked", False))
+            if comp_id and session.active_run_id and not is_sealed:
+                run_manager.save_run_state(comp_id, session.active_run_id, session.state)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    return _step6_response_payload(comp_id, coa, extra={"selected_version": snap.version_num})
+
+
+@app.post("/api/step6/versions/discard-draft")
+async def discard_step6_draft_version():
+    """Discards all un-frozen Draft journal entries and reverts cleanly to the latest Frozen version."""
+    _assert_run_not_finalized()
+    comp_id, coa, _h, _p, _valid_entities = _step6_context_objects()
+    try:
+        async with pipeline_lock:
+            snap = JournalEntryEngine.discard_draft_version(session.state, coa=coa)
+            _log_event(
+                session.state,
+                "Version Control",
+                "Step6BVersionController",
+                f"Discarded Draft and reverted to {snap.version_label}",
+                "PASSED",
+                "Unfrozen draft entries cleared; active view restored to latest frozen version.",
+                "DETERMINISTIC",
+            )
             if comp_id and session.active_run_id:
                 run_manager.save_run_state(comp_id, session.active_run_id, session.state)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
     return _step6_response_payload(comp_id, coa, extra={"selected_version": snap.version_num})
+
+
+@app.get("/api/step6/row-lineage/{account_code}")
+async def get_step6_row_lineage(account_code: str):
+    """Returns full Step 2 -> Step 3 -> Step 4 -> Step 5 -> Step 6B lineage breakdown for one Consolidated TB account."""
+    comp_id, coa, _h, _p, _valid_entities = _step6_context_objects()
+    try:
+        lineage = JournalEntryEngine.build_row_lineage_breakdown(session.state, coa, account_code)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return {"success": True, **lineage}
+
+
+@app.get("/api/step6/compare")
+async def compare_step6_audit_version(against: int = 0):
+    """Returns baseline figures from a target audit version (e.g. 0=Pre-Audit, 1=v1.0) for side-by-side comparison."""
+    from fs_conso.core.aggregator import ConsolidatedTrialBalance
+
+    _comp_id, coa, hierarchy, _prof, _valid = _step6_context_objects()
+    if _comp_id:
+        coa = _resolve_company_coa(_comp_id)
+    st = session.state
+    snap = (getattr(st, "audit_versions", None) or {}).get(str(int(against)))
+    if not snap:
+        raise HTTPException(status_code=404, detail=f"Version {against} snapshot not found on this run.")
+
+    tb_by_code: Dict[str, float] = {}
+    ctb = getattr(snap, "consolidated_tb", None)
+    ctb_rows = ctb.get("rows") if isinstance(ctb, dict) else getattr(ctb, "rows", None)
+    if ctb_rows:
+        for r in ctb_rows:
+            code = str(r.get("account_code") if isinstance(r, dict) else getattr(r, "account_code", "") or "").strip()
+            tot = float((r.get("consolidated_total") if isinstance(r, dict) else getattr(r, "consolidated_total", 0.0)) or 0.0)
+            if code:
+                tb_by_code[code] = tot
+
+    def _stmt_map(stmt: Optional[Dict[str, Any]]) -> Dict[str, float]:
+        out: Dict[str, float] = {}
+        for r in ((stmt or {}).get("rows") or []):
+            vals = r.get("values") or {}
+            key = str(r.get("tag") or r.get("coa_code") or r.get("title") or "").strip()
+            if key:
+                out[key] = float(vals.get("consolidated_net", vals.get("Consolidated Net", 0.0)) or 0.0)
+        return out
+
+    # Rebuild BS/PL dynamically with the same active COA + EntityHierarchy as Step 7 so historical baselines compare apples-to-apples
+    bs_stmt = None
+    pl_stmt = None
+    if ctb is not None:
+        try:
+            ctb_obj = ConsolidatedTrialBalance(**ctb) if isinstance(ctb, dict) else ctb
+            bs_stmt = FinancialStatementBuilder.build_balance_sheet(ctb_obj, coa=coa, entity_hierarchy=hierarchy)
+            pl_stmt = FinancialStatementBuilder.build_profit_and_loss(ctb_obj, coa=coa, entity_hierarchy=hierarchy)
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning(f"Step 6 compare statement rebuild failed for v{against}: {exc}")
+            bs_stmt = None
+            pl_stmt = None
+    fs = getattr(snap, "financial_statements", None) or {}
+    return {
+        "success": True,
+        "against_version": int(snap.version_num),
+        "against_label": snap.version_label,
+        "tb_by_code": tb_by_code,
+        "bs_by_tag": _stmt_map(bs_stmt if bs_stmt is not None else fs.get("balance_sheet")),
+        "pl_by_tag": _stmt_map(pl_stmt if pl_stmt is not None else fs.get("profit_and_loss")),
+    }

@@ -52,7 +52,7 @@
     <header
         class="h-16 bg-white border-b border-slate-200/90 shadow-xs px-4 md:px-6 flex items-center justify-between sticky top-0 z-40 relative">
         <!-- Left: Merged KPMG Brand / Sidebar Toggle (Morphs to Hamburger on Hover) & Title -->
-        <div class="flex items-center space-x-3">
+        <div class="flex items-center space-x-2 lg:space-x-3 flex-shrink-0">
             <!-- Merged KPMG Logo / Hamburger Toggle Button (Morphs to Hamburger on Hover) -->
             <button id="btn-toggle-sidebar" onclick="toggleSidebar()"
                 class="group relative h-10 px-2.5 rounded-lg hover:bg-slate-100 text-kpmg-navy transition-all duration-200 flex items-center justify-center focus:outline-none border border-transparent hover:border-slate-200/80 btn-tactile cursor-pointer"
@@ -74,29 +74,29 @@
 
             <div class="h-5 w-[1px] bg-slate-200 hidden sm:block"></div>
 
-            <div class="flex items-center">
-                <span class="font-bold text-sm md:text-base tracking-tight text-kpmg-navy">Enterprise
+            <div class="flex items-center min-w-0">
+                <span class="font-bold text-sm lg:text-base tracking-tight text-kpmg-navy whitespace-nowrap">Enterprise
                     Consolidation</span>
             </div>
         </div>
 
-        <!-- Center: Co-Branded Client Lockup (Absolute Center of Screen) -->
+        <!-- Center: Co-Branded Client Lockup (Flex on compact/tablet to avoid overlaps, Absolute Center on Desktop) -->
         <div id="header-center-title-container"
-            class="hidden sm:flex flex-row items-center justify-center gap-3 absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none max-w-[46vw]">
+            class="hidden sm:flex flex-row items-center justify-center gap-2 lg:gap-3 min-w-0 flex-1 mx-2 lg:mx-0 lg:flex-none lg:absolute lg:left-1/2 lg:top-1/2 lg:-translate-x-1/2 lg:-translate-y-1/2 pointer-events-none lg:max-w-[46vw]">
             <img id="header-active-company-logo" src="" alt=""
-                class="hidden h-9 w-auto max-w-[60px] object-contain flex-shrink-0 pointer-events-auto" />
+                class="hidden h-7 lg:h-9 w-auto max-w-[48px] lg:max-w-[60px] object-contain flex-shrink-0 pointer-events-auto" />
             <div id="header-active-company-divider"
-                class="hidden w-[1px] h-9 bg-slate-200 flex-shrink-0"></div>
+                class="hidden w-[1px] h-7 lg:h-9 bg-slate-200 flex-shrink-0"></div>
             <div id="header-center-text-stack"
                 class="flex flex-col items-start justify-center min-w-0 text-left pointer-events-auto leading-none space-y-0.5">
                 <span id="header-active-company-name"
-                    class="font-bold text-[13px] md:text-sm tracking-tight text-kpmg-navy leading-tight truncate max-w-full">No
+                    class="font-bold text-xs lg:text-sm tracking-tight text-kpmg-navy leading-tight truncate max-w-full">No
                     Active Profile</span>
                 <div id="header-run-meta"
                     class="hidden flex-col items-start justify-center space-y-[1px] max-w-full">
                     <div class="flex items-center space-x-1.5 max-w-full">
                         <span id="header-active-run-name"
-                            class="text-[11px] font-semibold text-slate-600 leading-tight truncate max-w-[28vw]"></span>
+                            class="text-[11px] font-semibold text-slate-600 leading-tight truncate max-w-[20vw] lg:max-w-[28vw]"></span>
                         <span id="header-active-lock-pill"
                             class="hidden inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-medium bg-slate-100 text-slate-600 border border-slate-200 flex-shrink-0">
                             <svg class="w-2.5 h-2.5 mr-0.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
@@ -104,13 +104,13 @@
                         </span>
                     </div>
                     <span id="header-active-run-id"
-                        class="text-[9.5px] font-mono text-slate-400 font-medium leading-tight truncate max-w-[30vw]"></span>
+                        class="hidden lg:block text-[9.5px] font-mono text-slate-400 font-medium leading-tight truncate max-w-[30vw]"></span>
                 </div>
             </div>
         </div>
 
         <!-- Right Actions: HITL Review, Period, API Key -->
-        <div class="flex items-center space-x-2 sm:space-x-3">
+        <div class="flex items-center space-x-2 sm:space-x-3 flex-shrink-0">
             <!-- HITL Review Drawer Trigger -->
             <button id="btn-hitl-trigger" onclick="toggleHITLDrawer()"
                 class="hidden items-center space-x-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 transition shadow-2xs">
@@ -247,9 +247,9 @@
         <!-- 2. Pipeline Controls & Stepper Bar -->
         <div id="pipeline-stepper-container">
             <!-- Gated 7-Step Primary Stepper Bar -->
-            <nav class="bg-white border-b border-kpmg-border px-6 py-3 sticky top-16 z-30 shadow-xs">
-                <div class="w-full px-2 md:px-4 flex items-center justify-between">
-                    <div class="flex items-center space-x-2 md:space-x-3 w-full">
+            <nav class="bg-white border-b border-kpmg-border px-4 lg:px-6 py-3 sticky top-16 z-30 shadow-xs">
+                <div class="w-full px-1 lg:px-4 overflow-x-auto">
+                    <div class="flex items-center space-x-2 md:space-x-3 w-full min-w-max">
                         <!-- Step 1: Ingestion -->
                         <div id="step-btn-1" onclick="switchStep(1)"
                             class="step-tab active flex items-center space-x-2 px-2.5 py-1.5 rounded text-xs font-semibold cursor-pointer">
@@ -1777,6 +1777,58 @@
                 </div>
             </div>
         </div>
+    </div>
+
+    <!-- 6j. Step 6B Branded Audit Action Modal (Replaces browser prompt/confirm) -->
+    <div id="modal-step6-audit-action"
+        class="hidden fixed inset-0 z-[88] overflow-y-auto bg-slate-900/65 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="modal-dialog-card relative bg-white rounded-2xl shadow-2xl border border-kpmg-border max-w-md w-full overflow-hidden flex flex-col">
+            <div class="px-5 py-3.5 glass-kpmg-drawer-header text-white flex items-center justify-between">
+                <div class="flex items-center space-x-2">
+                    <svg class="w-4 h-4 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                    </svg>
+                    <h3 id="s6-modal-title" class="font-bold text-sm text-white">Confirm Audit Action</h3>
+                </div>
+                <button type="button" onclick="closeStep6AuditActionModal()" aria-label="Close Modal"
+                    class="w-7 h-7 rounded-lg hover:bg-white/15 text-white/80 hover:text-white flex items-center justify-center transition cursor-pointer">&times;</button>
+            </div>
+            <div class="p-5 space-y-3 text-xs">
+                <p id="s6-modal-desc" class="text-slate-600 leading-relaxed"></p>
+                <div id="s6-modal-author-wrap" class="hidden">
+                    <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Authorized By *</label>
+                    <input id="s6-modal-author" type="text" placeholder="Auditor / Controller Name"
+                        class="w-full h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
+                </div>
+                <div id="s6-modal-input-wrap" class="hidden">
+                    <label id="s6-modal-input-label" class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Notes / Rationale</label>
+                    <textarea id="s6-modal-input" rows="2" placeholder="Enter audit note or rationale..."
+                        class="w-full p-2.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-kpmg-blue resize-none"></textarea>
+                </div>
+            </div>
+            <div class="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end space-x-2">
+                <button type="button" onclick="closeStep6AuditActionModal()"
+                    class="h-8 px-4 rounded-lg bg-white border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-slate-100 transition cursor-pointer">Cancel</button>
+                <button type="button" id="s6-modal-confirm-btn" onclick="submitStep6AuditActionModal()"
+                    class="h-8 px-4 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold transition shadow-xs btn-tactile cursor-pointer">Confirm</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 6k. Step 6A Row Local GL & Consolidation Lineage Slide-Over Drawer -->
+    <div id="step6-lineage-drawer"
+        class="fixed top-0 right-0 h-full w-full max-w-2xl bg-white shadow-2xl border-l border-kpmg-border z-[79] transform translate-x-full transition-transform duration-300 flex flex-col">
+        <div class="px-5 py-3.5 glass-kpmg-drawer-header text-white flex items-center justify-between gap-3 flex-shrink-0">
+            <div class="min-w-0">
+                <h3 id="s6-lineage-title" class="font-bold text-sm text-white truncate">Account Lineage &amp; Rollup</h3>
+                <p id="s6-lineage-subtitle" class="text-[11px] font-mono text-blue-200/90 truncate"></p>
+            </div>
+            <button type="button" onclick="closeStep6RowLineageDrawer()" aria-label="Close Lineage Drawer"
+                class="w-7 h-7 rounded-lg hover:bg-white/15 text-white/80 hover:text-white flex items-center justify-center transition cursor-pointer">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+            </button>
+        </div>
+        <div id="s6-lineage-body" class="flex-1 overflow-y-auto p-5 space-y-4 bg-slate-50/50 text-xs"></div>
     </div>
 
     <!-- 7. Batch File Upload Modal (Supports 10-15+ Mixed Files) -->

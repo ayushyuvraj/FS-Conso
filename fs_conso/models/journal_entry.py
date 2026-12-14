@@ -74,3 +74,5 @@ class ConsolidationVersionSnapshot(BaseModel):
     presentational_count: int = 0
     net_pnl_impact: float = 0.0
     reclass_volume: float = 0.0
+    summary_metrics: Dict[str, float] = Field(default_factory=dict)
+    health_checks: Dict[str, Any] = Field(default_factory=dict)

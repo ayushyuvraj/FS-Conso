@@ -288,6 +288,13 @@ class _WorkbookFormulaEvaluator:
                         return i
         return -1
 
+    @staticmethod
+    def _is_pure_range_arg(arg: str) -> bool:
+        if ":" not in arg:
+            return False
+        unquoted = re.sub(r"'(?:[^']|'')*'", "", arg)
+        return not any(op in unquoted for op in ("+", "-", "*", "/", "(", '"'))
+
     def _eval_function(self, func_name: str, args_raw: List[str], current_sheet: str) -> Any:
         fn = func_name.upper()
 
@@ -296,7 +303,7 @@ class _WorkbookFormulaEvaluator:
             for arg in args_raw:
                 if not arg:
                     continue
-                if ":" in arg and not any(op in arg for op in ("+", "-", "*", "/", "(", '"')):
+                if self._is_pure_range_arg(arg):
                     for v in self._iter_range_values(arg, current_sheet):
                         fv = _to_float(v)
                         if fv is not None:
@@ -313,7 +320,7 @@ class _WorkbookFormulaEvaluator:
             for arg in args_raw:
                 if not arg:
                     continue
-                if ":" in arg and not any(op in arg for op in ("+", "-", "*", "/", "(", '"')):
+                if self._is_pure_range_arg(arg):
                     vals.extend(self._iter_range_values(arg, current_sheet))
                 else:
                     vals.append(self.evaluate_expr(arg, current_sheet))
@@ -516,8 +523,8 @@ class _WorkbookFormulaEvaluator:
             return 0.0
 
         # Pure string literal
-        if len(s) >= 2 and s[0] == '"' and s[-1] == '"' and '"' not in s[1:-1]:
-            return s[1:-1]
+        if len(s) >= 2 and s[0] == '"' and s[-1] == '"' and self._is_single_quoted_literal(s):
+            return s[1:-1].replace('""', '"')
 
         # Pure number literal
         num_lit = _to_float(s)
@@ -568,12 +575,12 @@ class _WorkbookFormulaEvaluator:
             i += 1
 
         expr_no_funcs = "".join(rebuilt).strip()
-        if len(expr_no_funcs) >= 2 and expr_no_funcs[0] == '"' and expr_no_funcs[-1] == '"' and '"' not in expr_no_funcs[1:-1]:
-            return expr_no_funcs[1:-1]
+        if len(expr_no_funcs) >= 2 and expr_no_funcs[0] == '"' and expr_no_funcs[-1] == '"' and self._is_single_quoted_literal(expr_no_funcs):
+            return expr_no_funcs[1:-1].replace('""', '"')
 
         # Substitute cell references (cross-sheet and local) outside double quotes
         token_re = re.compile(
-            r"""("(?:[^"\\]|\\.)*")|((?:'(?:[^']|'')+'|[A-Za-z0-9_.-]+)\s*!\s*\$?[A-Za-z]{1,3}\$?\d{1,7})|(\$?[A-Za-z]{1,3}\$?\d{1,7})"""
+            r"""("(?:""|[^"])*")|((?:'(?:[^']|'')+'|[A-Za-z0-9_.-]+)\s*!\s*\$?[A-Za-z]{1,3}\$?\d{1,7})|(\$?[A-Za-z]{1,3}\$?\d{1,7})"""
         )
 
         def _repl_token(m: re.Match) -> str:
@@ -601,7 +608,8 @@ class _WorkbookFormulaEvaluator:
             fv = _to_float(val)
             if fv is not None:
                 return repr(fv)
-            return f'"{str(val)}"'
+            escaped_val = str(val).replace('"', '""')
+            return f'"{escaped_val}"'
 
         resolved_expr = token_re.sub(_repl_token, expr_no_funcs).strip()
         if len(resolved_expr) >= 2 and resolved_expr[0] == '"' and resolved_expr[-1] == '"' and self._is_single_quoted_literal(resolved_expr):

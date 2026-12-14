@@ -500,7 +500,194 @@ def test_step6_journal_entries_api_end_to_end(isolate_live_workspaces):
         rs_v0 = client.get("/api/financial-statements").json()
         cash_v0 = next(r for r in rs_v0["balance_sheet"]["rows"] if "cash" in (r.get("title") or "").lower() and not r.get("is_header"))
         assert cash_v0["values"]["Consolidated Net"] == 1000.0
+
+        # Frozen-version write guards block edits on v0/v1 while Draft v2.0 is open
+        r_denom_blk = client.post("/api/runs/denomination", json={"denomination": "crores"})
+        assert r_denom_blk.status_code == 403
+
+        # Switch back to v2.0 Draft, freeze v2.0, open v3.0, discard v3.0
+        client.post("/api/step6/versions/select", json={"version_num": 2})
+        rf2 = client.post("/api/step6/versions/freeze", json={"frozen_by": "Partner", "freeze_note": "v2 locked"})
+        assert rf2.status_code == 200
+        rn3 = client.post("/api/step6/versions/new")
+        assert rn3.status_code == 200
+        assert rn3.json()["new_version"] == 3
+
+        # Post a v3 entry, verify compare vs Pre-Audit (0) and row-lineage endpoint
+        r3 = client.post("/api/step6/journal-entries", json={
+            "entry_type": "TRANSACTIONAL",
+            "entity_scope": "GROUP",
+            "created_by": "Priya",
+            "rationale": "v3 adjustment",
+            "debit_account_code": "A120301",
+            "debit_amount": 250.0,
+            "credit_account_code": "I410101",
+            "credit_amount": 250.0,
+        })
+        assert r3.status_code == 200
+        rcmp = client.get("/api/step6/compare?against=0")
+        assert rcmp.status_code == 200
+        assert rcmp.json()["tb_by_code"]["A120301"] == 1000.0
+        rlin = client.get("/api/step6/row-lineage/A120301")
+        assert rlin.status_code == 200
+        assert rlin.json()["consolidated_total"] == 1250.0
+
+        # NaN / Inf payload rejected cleanly (400 or 422, never 500)
+        rnan = client.post("/api/step6/journal-entries", json={
+            "entry_type": "TRANSACTIONAL",
+            "entity_scope": "GROUP",
+            "created_by": "Priya",
+            "rationale": "NaN test",
+            "debit_account_code": "A120301",
+            "debit_amount": "NaN",
+            "credit_account_code": "I410101",
+            "credit_amount": "NaN",
+        })
+        assert rnan.status_code in (400, 422)
+
+        # Discard Draft v3.0 -> reverts cleanly to frozen v2.0
+        rdisc = client.post("/api/step6/versions/discard-draft")
+        assert rdisc.status_code == 200
+        assert rdisc.json()["active_audit_version"] == 2
+        assert rdisc.json()["current_draft_version"] is None
     finally:
         web_app.session.state = prev_state
         web_app.session.active_company_id = prev_cid
         web_app.session.active_run_id = prev_rid
+
+
+def test_presentational_one_to_many_split():
+    coa, state = _build_sample_coa_and_tb()
+    je, _ = JournalEntryEngine.add_journal_entry(
+        state=state,
+        payload={
+            "entry_type": "PRESENTATIONAL",
+            "entity_scope": "GROUP",
+            "created_by": "Controller",
+            "rationale": "Split Non-Current Investments into Current Investments and Receivables",
+            "source_account_code": "A110501",
+            "move_mode": "SPLIT",
+            "target_lines": [
+                {"account_code": "A120501", "amount": 300.0},
+                {"account_code": "A120201", "amount": 200.0},
+            ],
+        },
+        coa=coa,
+    )
+    assert len(je.lines) == 3
+    by_code = {r.account_code: r for r in state.consolidated_tb.rows}
+    assert by_code["A110501"].presentational_reclass == -500.0
+    assert by_code["A120501"].presentational_reclass == 300.0
+    assert by_code["A120201"].presentational_reclass == 200.0
+    assert state.consolidated_tb.total_consolidated == 0.0
+
+
+def test_subsidiary_pl_je_nci_attribution_and_audit_summary_excel(tmp_path: Path):
+    from fs_conso.models.entity import LegalEntity, EntityHierarchy
+    from fs_conso.excel.formula_hydrator import _WorkbookFormulaEvaluator
+    from fs_conso.excel.formula_builder import escape_csv_formula_injection
+
+    # Verify formula injection hardening on leading whitespace and '|'/'%'
+    assert escape_csv_formula_injection("  =CMD()").startswith("'")
+    assert escape_csv_formula_injection("|calc").startswith("'")
+    assert escape_csv_formula_injection("%OS%").startswith("'")
+
+    coa, state = _build_sample_coa_and_tb()
+    hierarchy = EntityHierarchy(
+        parent_code="P",
+        entities={
+            "P": LegalEntity(entity_code="P", entity_name="Parent", input_currency="INR", holding_percentage=1.0),
+            "SUB_1": LegalEntity(entity_code="SUB_1", entity_name="Sub 1", input_currency="INR", parent_entity_code="P", holding_percentage=0.80),
+        }
+    )
+    # Build two-entity TB where SUB_1 has 1000 Revenue (-1000) and 600 Cash (+600) + 400 Expense (+400)
+    ctb = ConsolidatedTrialBalance(
+        period="2026-03-31",
+        currency="INR",
+        entity_codes=["P", "SUB_1"],
+        parent_entity_code="P",
+        subsidiary_codes=["SUB_1"],
+        rows=[
+            ConsolidatedTBRow(account_code="A120301", account_description="Cash and cash equivalents", entity_balances={"P": 500.0, "SUB_1": 600.0}, entity_translated_amounts={"P": 500.0, "SUB_1": 600.0}, total_entities=1100.0, consolidated_total=1100.0),
+            ConsolidatedTBRow(account_code="E210101", account_description="Equity Share Capital", entity_balances={"P": -500.0, "SUB_1": 0.0}, entity_translated_amounts={"P": -500.0, "SUB_1": 0.0}, total_entities=-500.0, consolidated_total=-500.0),
+            ConsolidatedTBRow(account_code="I410101", account_description="Revenue from Operations", entity_balances={"P": 0.0, "SUB_1": -1000.0}, entity_translated_amounts={"P": 0.0, "SUB_1": -1000.0}, total_entities=-1000.0, consolidated_total=-1000.0),
+            ConsolidatedTBRow(account_code="X580101", account_description="Bad Debts Expense", entity_balances={"P": 0.0, "SUB_1": 400.0}, entity_translated_amounts={"P": 0.0, "SUB_1": 400.0}, total_entities=400.0, consolidated_total=400.0),
+        ],
+    )
+    state.consolidated_tb = ctb
+
+    # Post SUB_1-scoped P&L JE: +100 Cash Dr / -100 Revenue Cr (increases SUB_1 profit by +100 -> NCI share = +20.00!)
+    JournalEntryEngine.add_journal_entry(
+        state=state,
+        payload={
+            "entry_type": "TRANSACTIONAL",
+            "entity_scope": "SUB_1",
+            "created_by": "Partner",
+            "rationale": "SUB_1 unrecorded service income",
+            "debit_account_code": "A120301",
+            "debit_amount": 100.0,
+            "credit_account_code": "I410101",
+            "credit_amount": 100.0,
+        },
+        coa=coa,
+        hierarchy=hierarchy,
+        valid_entities=["P", "SUB_1"],
+    )
+    pl_ui = FinancialStatementBuilder.build_profit_and_loss(state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy)
+    nci_row = next(r for r in pl_ui["rows"] if r.get("tag") == "PAT_NCI")
+    # Pre-audit SUB_1 PAT = 600 -> 20% NCI = 120.0; JE profit +100 -> 20% NCI = 20.0 -> Consolidated NCI = 140.0
+    assert nci_row["values"]["Pre-Audit"] == 120.0
+    assert nci_row["values"]["Trans. Adj"] == 20.0
+    assert nci_row["values"]["Consolidated Net"] == 140.0
+
+    # Export Excel and verify Audit_Summary, Pre-Audit columns, Journal_Entries Col P, and hydrated PAT_NCI == 140.0!
+    raw_p = RawTrialBalance(entity_code="P", period="2026-03-31", currency="INR", rows=[
+        RawTBRow(account_code="A120301", account_description="Cash and cash equivalents", debit=500.0, credit=0.0, amount=500.0),
+        RawTBRow(account_code="E210101", account_description="Equity Share Capital", debit=0.0, credit=500.0, amount=-500.0),
+    ])
+    raw_s = RawTrialBalance(entity_code="SUB_1", period="2026-03-31", currency="INR", rows=[
+        RawTBRow(account_code="A120301", account_description="Cash and cash equivalents", debit=600.0, credit=0.0, amount=600.0),
+        RawTBRow(account_code="I410101", account_description="Revenue from Operations", debit=0.0, credit=1000.0, amount=-1000.0),
+        RawTBRow(account_code="X580101", account_description="Bad Debts Expense", debit=400.0, credit=0.0, amount=400.0),
+    ])
+    t_p = TranslatedTrialBalance(entity_code="P", period="2026-03-31", reporting_currency="INR", rows=[
+        TranslatedRow(account_code="A120301", account_description="Cash and cash equivalents", source_currency="INR", source_amount=500.0, rate_applied=1.0, rate_type="Closing", translated_amount=500.0),
+        TranslatedRow(account_code="E210101", account_description="Equity Share Capital", source_currency="INR", source_amount=-500.0, rate_applied=1.0, rate_type="Historical", translated_amount=-500.0),
+    ])
+    t_s = TranslatedTrialBalance(entity_code="SUB_1", period="2026-03-31", reporting_currency="INR", rows=[
+        TranslatedRow(account_code="A120301", account_description="Cash and cash equivalents", source_currency="INR", source_amount=600.0, rate_applied=1.0, rate_type="Closing", translated_amount=600.0),
+        TranslatedRow(account_code="I410101", account_description="Revenue from Operations", source_currency="INR", source_amount=-1000.0, rate_applied=1.0, rate_type="Average", translated_amount=-1000.0),
+        TranslatedRow(account_code="X580101", account_description="Bad Debts Expense", source_currency="INR", source_amount=400.0, rate_applied=1.0, rate_type="Average", translated_amount=400.0),
+    ])
+    writer = ExcelReportWriter(coa=coa, hierarchy=hierarchy, fx_table=FXRateTable(reporting_currency="INR"))
+    out_xlsx = tmp_path / "post_audit_nci.xlsx"
+    writer.write_workbook(
+        output_path=out_xlsx,
+        raw_tbs=[raw_p, raw_s],
+        translated_tbs=[t_p, t_s],
+        elimination_result=None,
+        consolidated_tb=state.consolidated_tb,
+        journal_entries=state.journal_entries,
+        audit_version_label="Post-Audit v1.0",
+        audit_versions=list(state.audit_versions.values()),
+    )
+
+    wb_v = openpyxl.load_workbook(out_xlsx, data_only=True)
+    assert "Audit_Summary" in wb_v.sheetnames
+    assert wb_v.sheetnames[0] == "Audit_Summary"
+    ctb_hdrs = [wb_v["Consolidated_TB"].cell(row=3, column=c).value for c in range(1, wb_v["Consolidated_TB"].max_column + 1)]
+    assert "Pre-Audit" in ctb_hdrs and "Trans. Adj" in ctb_hdrs and "Reclass" in ctb_hdrs
+    pl_ws = wb_v["Profit_and_Loss"]
+    nci_r_xl = next(r for r in range(4, pl_ws.max_row + 1) if "non-controlling" in str(pl_ws.cell(row=r, column=1).value or "").lower())
+    assert abs(float(pl_ws.cell(row=nci_r_xl, column=pl_ws.max_column).value) - 140.0) < 0.01
+
+    # Verify formula hydrator handles hyphenated sheet names inside SUM(...)
+    wb_h = openpyxl.Workbook()
+    ws_dash = wb_h.create_sheet("My-Hyphen-Sheet")
+    ws_dash["A1"] = 10.5
+    ws_dash["A2"] = 20.5
+    ws_sum = wb_h.active
+    ws_sum.title = "Summary"
+    ws_sum["B1"] = "=SUM('My-Hyphen-Sheet'!A1:A2)"
+    ev = _WorkbookFormulaEvaluator(wb_h)
+    assert abs(ev.get_cell("Summary", 1, 2) - 31.0) < 0.001
