@@ -256,7 +256,10 @@ def build_preset_permissions(preset_id: str) -> Dict[str, bool]:
     pid = (preset_id or "blank").strip().lower()
 
     if pid == "full_company_controller":
-        return {k: True for k in all_keys}
+        perms = {k: True for k in all_keys}
+        perms["audit.telemetry"] = False
+        perms["settings.ai_engine"] = False
+        return normalize_permissions_map(perms)
 
     if pid == "blank":
         return {k: False for k in all_keys}
@@ -299,7 +302,7 @@ def build_preset_permissions(preset_id: str) -> Dict[str, bool]:
             "pipeline.step_5", "pipeline.step_5.view",
             "pipeline.step_6", "pipeline.step_6.view",
             "pipeline.step_7", "pipeline.step_7.view", "pipeline.step_7.export",
-            "audit", "audit.view", "audit.telemetry", "audit.comments", "audit.lock", "audit.export",
+            "audit", "audit.view", "audit.comments", "audit.lock", "audit.export",
             "multi_period", "multi_period.view", "multi_period.export",
             "settings", "settings.general",
         }
@@ -326,9 +329,9 @@ def build_preset_permissions(preset_id: str) -> Dict[str, bool]:
 
 PERSONA_PRESETS: List[Dict[str, str]] = [
     {"id": "blank", "name": "Blank Custom (All Disabled)", "description": "Start with every toggle disabled and hand-pick specific pages and facilities."},
-    {"id": "full_company_controller", "name": "Full Company Controller", "description": "All pages, steps, and facilities enabled for this company."},
+    {"id": "full_company_controller", "name": "Full Company Controller", "description": "All operational pages, steps, and exports enabled (AI Engine credentials & Telemetry remain OFF by default unless explicitly granted)."},
     {"id": "preparer", "name": "Consolidation Preparer", "description": "Upload TBs, resolve mappings, post JEs, edit statements & export; cannot delete company, audit-lock, or edit AI keys."},
-    {"id": "auditor", "name": "Statutory Auditor", "description": "Read-only pipeline inspection plus Audit Ledger, Telemetry, Comments, Audit Lock, and Exports."},
+    {"id": "auditor", "name": "Statutory Auditor", "description": "Read-only pipeline inspection plus Audit Ledger, Comments, Audit Lock, and Exports (Telemetry OFF by default)."},
     {"id": "viewer", "name": "Executive Viewer", "description": "Read-only Dashboards, Step 7 Financial Statements, and Multi-Period comparisons."},
 ]
 

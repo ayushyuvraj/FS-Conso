@@ -19,6 +19,7 @@ TokenKind = Literal[
     "ENTITY_INFO",
     "STMT_LINE",
     "SUM_FORMULA",
+    "FORMULA_EXPR",
 ]
 
 StatementSourceType = Literal["BS", "PL", "CFS", "SOCIE", "NOTE"]
@@ -33,6 +34,7 @@ class DisclosureTokenOperand(BaseModel):
     entity_code: Optional[str] = None
     cell_ref: Optional[str] = None
     socie_part: Optional[Literal["PART_A", "PART_B"]] = None
+    period_scope: Literal["CUR", "PREV"] = "CUR"
     label: str = ""
 
 
@@ -47,7 +49,11 @@ class DisclosureTokenSpec(BaseModel):
     entity_field: Optional[Literal["name", "currency", "ownership_pct", "nci_pct", "code"]] = None
     cell_ref: Optional[str] = None
     socie_part: Optional[Literal["PART_A", "PART_B"]] = None
+    period_scope: Literal["CUR", "PREV"] = "CUR"
     operands: List[DisclosureTokenOperand] = Field(default_factory=list)
+    formula_expr: str = ""
+    formula_bindings: Dict[str, DisclosureTokenOperand] = Field(default_factory=dict)
+    value_format: Literal["number", "percent", "ratio"] = "number"
     use_denomination: bool = True
     show_currency: bool = False
     decimals: int = Field(2, ge=0, le=6)

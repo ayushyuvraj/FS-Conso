@@ -22,7 +22,7 @@ body.copilot-bar-active #copilot-host {
     left: 0;
     right: 0;
     height: 0;
-    z-index: 41; /* Above <header> (z-40) bottom hairline & #sidebar-nav (z-30), below z-50 modals & z-90 fullscreen */
+    z-index: 55; /* Above #pipeline-progress (z-50) so chat works mid-run; below drawers (z-62), settings (z-85), fullscreen (z-90) */
     pointer-events: none;
 }
 
@@ -183,7 +183,7 @@ body.copilot-bar-active #copilot-host {
     color: #001D48;
     cursor: pointer;
     pointer-events: auto;
-    z-index: 42;
+    z-index: 56;
     opacity: 1;
     transition: transform 180ms var(--copilot-ease-out), opacity 180ms var(--copilot-ease-out), background-color 150ms ease;
 }
@@ -285,7 +285,7 @@ body.copilot-bar-active #copilot-host {
     display: flex;
     align-items: center;
     gap: 10px;
-    z-index: 43;
+    z-index: 57;
     pointer-events: auto;
     opacity: 1;
     transition: opacity 200ms var(--copilot-ease-out), transform 220ms var(--copilot-ease-out), visibility 0s linear 0s;
@@ -391,7 +391,7 @@ body.copilot-bar-active #copilot-host {
     transform-origin: var(--copilot-origin, top center);
     width: min(var(--copilot-max-w, 560px), calc(100vw - 24px));
     max-height: calc(100dvh - 82px);
-    z-index: 45; /* Above <header> (z-40) & seam (z-41); below modals (z-50), drawers (z-62), fullscreen (z-90) */
+    z-index: 58; /* Above #pipeline-progress (z-50) & seam (z-55); below drawers (z-62), settings (z-85), fullscreen (z-90) */
     border-radius: 18px;
     background: rgba(255, 255, 255, 0.87);
     backdrop-filter: blur(28px) saturate(185%);

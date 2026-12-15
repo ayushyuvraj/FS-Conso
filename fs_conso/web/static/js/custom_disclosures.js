@@ -21,8 +21,9 @@ const customDisclosureState = {
     lastFocusTarget: null, // { kind: 'header' | 'block' | 'cell', blockId, rowIdx, colIdx, range }
     slash: {
         open: false,
-        mode: "ROOT", // "ROOT" | "STMT" | "ENTITY" | "SUM"
+        mode: "ROOT", // "ROOT" | "STMT" | "ENTITY" | "SUM" | "FORMULA"
         stmtType: "BS",
+        periodScope: "CUR", // "CUR" | "PREV"
         entityScope: "",
         query: "",
         activeIdx: 0,
@@ -31,12 +32,27 @@ const customDisclosureState = {
         slashCharLen: 1,
         sumOperands: [],
         sumLabel: "",
-        editingTokenTarget: null, // if editing existing SUM_FORMULA chip
+        formulaExpr: "=",
+        formulaBindings: {},
+        formulaLabel: "",
+        formulaFormat: "number", // "number" | "percent" | "ratio"
+        formulaDecimals: 2,
+        formulaNextVarIdx: 1,
+        editingTokenTarget: null, // if editing existing SUM_FORMULA or FORMULA_EXPR chip
     },
     inspector: {
         open: false,
         chipEl: null,
         token: null,
+    },
+    agent: {
+        open: false,
+        loading: false,
+        prompt: "",
+        responseFormat: "auto", // "auto" | "bullets_2_3" | "paragraph" | "single_sentence"
+        targetContext: "",
+        result: null,
+        error: null,
     },
 };
 
@@ -64,24 +80,27 @@ function _discTokenChipLabel(seg) {
     const tok = seg.token || {};
     if (seg.resolved_text && !seg.is_preview) return seg.resolved_text;
     if (seg.is_preview) {
-        if (tok.kind === "STMT_LINE" || tok.kind === "SUM_FORMULA") {
+        if (tok.kind === "STMT_LINE" || tok.kind === "SUM_FORMULA" || tok.kind === "FORMULA_EXPR") {
             const cur = customDisclosureState.catalog?.currency || "";
             const pfx = tok.show_currency && cur ? `${cur} ` : "";
-            return `${pfx}— (${tok.label || tok.statement_tag || "Populates on run"})`;
+            return `${pfx}— (${tok.label || tok.formula_expr || tok.statement_tag || "Populates on run"})`;
         }
     }
-    return seg.resolved_text || tok.label || `/${String(tok.kind || "token").toLowerCase()}`;
+    return seg.resolved_text || tok.label || tok.formula_expr || `/${String(tok.kind || "token").toLowerCase()}`;
 }
 
 function _discTokenBadgeTypeLabel(tok) {
     const k = String(tok?.kind || "").toUpperCase();
+    const isPrev = String(tok?.period_scope || "CUR").toUpperCase() === "PREV";
+    const pPfx = isPrev ? "PREV·" : "";
     if (k === "DATE") return "DATE";
     if (k === "CURRENCY") return "FX";
     if (k === "COMPANY_NAME" || k === "COMPANY_CODE" || k === "RUN_NAME" || k === "SUBSIDIARY_COUNT") return "META";
     if (k === "DENOMINATION") return "SCALE";
     if (k === "ENTITY_INFO") return tok.entity_code || "ENT";
-    if (k === "STMT_LINE") return tok.source_type || "STMT";
+    if (k === "STMT_LINE") return `${pPfx}${tok.source_type || "STMT"}`;
     if (k === "SUM_FORMULA") return "SUM";
+    if (k === "FORMULA_EXPR") return "FX=";
     return "LINK";
 }
 
@@ -603,6 +622,11 @@ function _renderCustomDisclosureWorkspace(containerEl) {
         ? `<span class="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-mono">Cloned from ${escapeHtml(note.copied_from)}</span>`
         : "";
 
+    const priorMeta = (customDisclosureState.catalog && customDisclosureState.catalog.prior_baseline) || {};
+    const baselineBadge = priorMeta.has_baseline
+        ? `<span class="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-semibold" title="Step 7 Prior Baseline (used by PREV tokens & Reasoning Agent)">Baseline: ${escapeHtml(priorMeta.prior_run_name || priorMeta.prior_run_id || "")}${priorMeta.prior_run_period ? ` (${escapeHtml(priorMeta.prior_run_period)})` : ""}</span>`
+        : "";
+
     containerEl.innerHTML = `
         <div class="bg-white rounded-xl border border-kpmg-border shadow-2xs overflow-visible">
             <!-- Note Document Top Bar -->
@@ -617,15 +641,28 @@ function _renderCustomDisclosureWorkspace(containerEl) {
                             class="w-10 text-xs font-mono font-bold text-kpmg-navy bg-transparent focus:outline-none text-center" />
                     </div>
                     ${previewBadge}
+                    ${baselineBadge}
                     ${copiedBadge}
                 </div>
                 <div class="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                    <button type="button" onclick="openDisclosureReasoningModal()"
+                        class="h-7 px-2.5 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 font-semibold transition cursor-pointer flex items-center space-x-1"
+                        title="On-Demand Read-Only Reasoning Agent (analyzes Prior Baseline vs Current Run numbers)">
+                        <span class="font-mono font-bold text-amber-700">&#10022;</span>
+                        <span>Ask Reasoning Agent</span>
+                    </button>
                     ${locked ? "" : `
                         <button type="button" onclick="openSlashPaletteFromToolbar(event)"
                             class="h-7 px-2.5 rounded-md bg-blue-50 hover:bg-blue-100 text-kpmg-blue border border-blue-200 font-semibold transition cursor-pointer flex items-center space-x-1"
                             title="Insert dynamic / link at cursor">
                             <span class="font-mono font-bold">/</span>
                             <span>Insert Dynamic Link</span>
+                        </button>
+                        <button type="button" onclick="openFormulaComposerFromToolbar(event)"
+                            class="h-7 px-2.5 rounded-md bg-teal-50 hover:bg-teal-100 text-[#0D9488] border border-teal-200 font-semibold transition cursor-pointer flex items-center space-x-1"
+                            title="Compose = Excel-like formula (+ - * / SUM AVG)">
+                            <span class="font-mono font-bold">=</span>
+                            <span>Formula</span>
                         </button>
                         <button type="button" onclick="addDisclosureBlock('table')"
                             class="h-7 px-2.5 rounded-md bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-medium transition cursor-pointer">
@@ -769,8 +806,19 @@ function _renderTableBlockHtml(blk, gutterHtml, locked) {
         </div>
     `;
 
+function _discExcelColLetter(idx) {
+    let n = idx;
+    let s = "";
+    while (n >= 0) {
+        s = String.fromCharCode((n % 26) + 65) + s;
+        n = Math.floor(n / 26) - 1;
+    }
+    return s;
+}
+
     const rowsHtml = rows.map((row, rIdx) => {
         const cellsHtml = row.map((cell, cIdx) => {
+            const cellCoord = `${_discExcelColLetter(cIdx)}${rIdx + 1}`;
             const isHdr = Boolean(cell.is_header);
             const isTot = Boolean(cell.is_total);
             const align = cell.align || (cIdx > 0 && !isHdr ? "right" : "left");
@@ -781,12 +829,13 @@ function _renderTableBlockHtml(blk, gutterHtml, locked) {
                     : "bg-white text-slate-800 text-xs border border-slate-200");
             const alignCls = align === "right" ? "text-right font-mono" : (align === "center" ? "text-center" : "text-left");
             return `
-                <td class="p-0 ${tdCls}">
+                <td class="p-0 ${tdCls}" title="Cell ${cellCoord}">
                     <div contenteditable="${locked ? "false" : "true"}"
                         data-disc-cell-block="${bid}"
                         data-disc-row="${rIdx}"
                         data-disc-col="${cIdx}"
-                        data-placeholder="${isHdr ? "Header" : "Text or /"}"
+                        data-disc-coord="${cellCoord}"
+                        data-placeholder="${isHdr ? "Header" : `Text, /, or = (${cellCoord})`}"
                         class="disc-editable-area px-2.5 py-1.5 min-h-[28px] focus:outline-none focus:bg-blue-50/40 ${alignCls}"
                     >${_renderSegmentsToHtml(cell.segments || [])}</div>
                 </td>
@@ -1064,8 +1113,29 @@ function _detectSlashTrigger(el) {
     }
     const textBefore = (node.nodeValue || "").slice(0, range.startOffset);
     const slashIdx = textBefore.lastIndexOf("/");
+    const eqIdx = textBefore.lastIndexOf("=");
+
+    if (eqIdx !== -1 && eqIdx > slashIdx && (eqIdx === 0 || /\s/.test(textBefore[eqIdx - 1]))) {
+        const afterEq = textBefore.slice(eqIdx + 1);
+        if (!afterEq) {
+            const rClone = range.cloneRange();
+            rClone.setStart(node, eqIdx);
+            rClone.setEnd(node, range.startOffset);
+            const rect = rClone.getBoundingClientRect();
+            _resetFormulaDraftState();
+            openSlashPalette({
+                anchorEl: el,
+                savedRange: rClone,
+                query: "",
+                rect,
+                mode: "FORMULA",
+            });
+            return;
+        }
+    }
+
     if (slashIdx === -1) {
-        if (customDisclosureState.slash.open) closeSlashPalette();
+        if (customDisclosureState.slash.open && customDisclosureState.slash.mode !== "FORMULA") closeSlashPalette();
         return;
     }
     // Trigger only if '/' is at start or preceded by whitespace
@@ -1115,6 +1185,43 @@ function _ensureSlashPaletteEl() {
         document.body.appendChild(el);
     }
     return el;
+}
+
+function _resetFormulaDraftState() {
+    customDisclosureState.slash.formulaExpr = "=";
+    customDisclosureState.slash.formulaBindings = {};
+    customDisclosureState.slash.formulaLabel = "";
+    customDisclosureState.slash.formulaFormat = "number";
+    customDisclosureState.slash.formulaDecimals = 2;
+    customDisclosureState.slash.formulaNextVarIdx = 1;
+    customDisclosureState.slash.editingTokenTarget = null;
+}
+
+function openFormulaComposerFromToolbar(e) {
+    if (e) e.stopPropagation();
+    if (customDisclosureState.isLocked) return;
+    let target = customDisclosureState.lastFocusTarget?.el;
+    if (!target || !document.body.contains(target)) {
+        const firstBlk = document.querySelector("[data-disc-block-editor], [data-disc-cell-block]");
+        target = firstBlk || document.getElementById("disc-header-editor");
+    }
+    if (!target) return;
+    target.focus();
+    const sel = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(target);
+    range.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(range);
+    const rect = target.getBoundingClientRect();
+    _resetFormulaDraftState();
+    openSlashPalette({
+        anchorEl: target,
+        savedRange: range,
+        query: "",
+        rect: { left: rect.left + 12, bottom: rect.bottom, top: rect.top },
+        mode: "FORMULA",
+    });
 }
 
 function openSlashPaletteFromToolbar(e) {
@@ -1240,6 +1347,28 @@ function _getFilteredSlashItems() {
             action: () => _switchSlashSubMode("SUM"),
         },
         {
+            id: "FORMULA_EXPR",
+            group: "Dynamic Calculations",
+            cmd: "/formula or =",
+            label: "Excel Formula (= arithmetic / ratios / SUM)",
+            preview: "e.g. =V1/V2",
+            action: () => {
+                _resetFormulaDraftState();
+                _switchSlashSubMode("FORMULA");
+            },
+        },
+        {
+            id: "REASONING_AGENT",
+            group: "AI Analysis (Read-Only)",
+            cmd: "/agent",
+            label: "Ask Reasoning Agent (Prior vs Current)",
+            preview: "2-3 variance bullets",
+            action: () => {
+                closeSlashPalette();
+                openDisclosureReasoningModal();
+            },
+        },
+        {
             id: "ENTITY_INFO",
             group: "Group Hierarchy",
             cmd: "/entity",
@@ -1290,6 +1419,10 @@ function _renderSlashPaletteContent() {
         pal.innerHTML = _buildSlashSumSubHtml();
         return;
     }
+    if (s.mode === "FORMULA") {
+        pal.innerHTML = _buildSlashFormulaSubHtml();
+        return;
+    }
 
     const items = _getFilteredSlashItems();
     const qDisplay = s.query ? `<span class="font-mono text-kpmg-blue">/${escapeHtml(s.query)}</span>` : `<span class="text-slate-400">Type to filter (e.g. date, bs, sum)...</span>`;
@@ -1333,18 +1466,35 @@ function _triggerSlashItemByIdx(idx) {
     if (item && typeof item.action === "function") item.action();
 }
 
+function _setSlashPeriodScope(scope) {
+    customDisclosureState.slash.periodScope = String(scope || "CUR").toUpperCase() === "PREV" ? "PREV" : "CUR";
+    _renderSlashPaletteContent();
+}
+
 function _buildSlashStmtSubHtml() {
     const cat = customDisclosureState.catalog || {};
     const st = customDisclosureState.slash.stmtType || "BS";
+    const pScope = (customDisclosureState.slash.periodScope || "CUR").toUpperCase();
     const entScope = customDisclosureState.slash.entityScope || "";
     const entities = cat.entity_codes || [];
+    const priorMeta = cat.prior_baseline || {};
+
+    const periodToggleHtml = `
+        <div class="inline-flex rounded border border-slate-200 overflow-hidden bg-white">
+            <button type="button" onclick="_setSlashPeriodScope('CUR')"
+                class="px-2 py-0.5 text-[10px] font-bold cursor-pointer ${pScope === 'CUR' ? 'bg-kpmg-navy text-white' : 'text-slate-600 hover:bg-slate-50'}">Current (CUR)</button>
+            <button type="button" onclick="_setSlashPeriodScope('PREV')"
+                class="px-2 py-0.5 text-[10px] font-bold border-l border-slate-200 cursor-pointer ${pScope === 'PREV' ? 'bg-indigo-700 text-white' : 'text-slate-600 hover:bg-slate-50'}"
+                title="${priorMeta.has_baseline ? `Baseline: ${escapeHtml(priorMeta.prior_run_name || '')}` : 'No Step 7 baseline configured'}">Prior Baseline (PREV)</button>
+        </div>
+    `;
 
     const tabs = ["BS", "PL", "CFS", "SOCIE", "NOTE"].map(k =>
         `<button type="button" onclick="_switchSlashSubMode('STMT', '${k}')"
             class="px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${st === k ? 'bg-kpmg-blue text-white' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'}">${k}</button>`
     ).join("");
 
-    const entSelector = (st === "BS" || st === "PL") && entities.length ? `
+    const entSelector = pScope === "CUR" && (st === "BS" || st === "PL") && entities.length ? `
         <select id="disc-slash-ent-scope" onchange="customDisclosureState.slash.entityScope = this.value"
             class="h-7 px-2 rounded border border-slate-200 bg-white text-[11px] font-medium text-kpmg-navy">
             <option value="" ${!entScope ? "selected" : ""}>Consolidated Net</option>
@@ -1353,25 +1503,35 @@ function _buildSlashStmtSubHtml() {
     ` : "";
 
     let items = [];
-    if (st === "BS") items = cat.bs_items || [];
-    else if (st === "PL") items = cat.pl_items || [];
-    else if (st === "CFS") items = cat.cfs_items || [];
-    else if (st === "SOCIE") items = cat.socie_cells || [];
-    else if (st === "NOTE") items = cat.note_schedules || [];
+    if (pScope === "PREV") {
+        if (st === "BS") items = cat.prior_bs_items || [];
+        else if (st === "PL") items = cat.prior_pl_items || [];
+        else if (st === "CFS") items = cat.prior_cfs_items || [];
+    } else {
+        if (st === "BS") items = cat.bs_items || [];
+        else if (st === "PL") items = cat.pl_items || [];
+        else if (st === "CFS") items = cat.cfs_items || [];
+        else if (st === "SOCIE") items = cat.socie_cells || [];
+        else if (st === "NOTE") items = cat.note_schedules || [];
+    }
+
+    const noPriorBanner = (pScope === "PREV" && !priorMeta.has_baseline)
+        ? `<div class="p-3 bg-amber-50 border-b border-amber-200 text-[11px] text-amber-900">No Step 7 Prior Baseline run configured yet (set a baseline in Cash Flow / SOCIE or Audit-Lock a prior run).</div>`
+        : "";
 
     const itemsHtml = !items.length
-        ? `<div class="p-4 text-center text-slate-400 text-[11px]">No items available in ${escapeHtml(st)} yet.</div>`
+        ? `<div class="p-4 text-center text-slate-400 text-[11px]">No items available in ${pScope} ${escapeHtml(st)} yet.</div>`
         : items.map((it, i) => {
             const pVal = it.preview_value !== null && it.preview_value !== undefined
                 ? _discFormatPreviewNum(it.preview_value)
                 : (it.total_cell_ref ? `Cell ${it.total_cell_ref}` : "—");
             const prefix = it.note ? `Note ${it.note} &bull; ` : (it.note_number ? `Note ${it.note_number} &bull; ` : "");
             return `
-                <button type="button" onclick="_selectSlashStmtItem('${st}', ${i})"
+                <button type="button" onclick="_selectSlashStmtItem('${st}', ${i}, '${pScope}')"
                     class="w-full px-3 py-2 text-left flex items-center justify-between gap-2 hover:bg-blue-50/70 transition border-b border-slate-100/80 cursor-pointer">
                     <div class="min-w-0">
                         <div class="text-xs font-medium text-slate-800 truncate">${prefix}${escapeHtml(it.title)}</div>
-                        ${it.tag ? `<div class="text-[10px] font-mono text-slate-400 truncate">${escapeHtml(it.tag)}</div>` : ""}
+                        ${it.tag ? `<div class="text-[10px] font-mono text-slate-400 truncate">${pScope === 'PREV' ? 'PREV &bull; ' : ''}${escapeHtml(it.tag)}</div>` : ""}
                     </div>
                     <span class="font-mono text-[11px] font-semibold text-kpmg-blue shrink-0">${escapeHtml(pVal)}</span>
                 </button>
@@ -1380,18 +1540,20 @@ function _buildSlashStmtSubHtml() {
 
     return `
         <div class="px-3 py-2 bg-slate-50 border-b border-slate-200 space-y-2">
-            <div class="flex items-center justify-between">
-                <button type="button" onclick="_switchSlashSubMode('ROOT')" class="text-[11px] font-semibold text-kpmg-blue hover:underline cursor-pointer">&larr; All Commands</button>
+            <div class="flex items-center justify-between gap-2">
+                <button type="button" onclick="_switchSlashSubMode('ROOT')" class="text-[11px] font-semibold text-kpmg-blue hover:underline cursor-pointer">&larr; All</button>
+                ${periodToggleHtml}
                 <div class="flex items-center space-x-1">${tabs}</div>
             </div>
             <div class="flex items-center gap-2">
                 <input id="disc-slash-stmt-search" type="text" oninput="_filterSlashStmtRows(this.value)"
-                    placeholder="Filter ${escapeHtml(st)} lines..."
+                    placeholder="Filter ${pScope} ${escapeHtml(st)} lines..."
                     class="flex-1 h-7 px-2.5 rounded border border-slate-200 bg-white text-[11px] focus:outline-none focus:border-kpmg-blue" />
                 ${entSelector}
             </div>
         </div>
-        <div id="disc-slash-stmt-list" class="max-h-64 overflow-y-auto">${itemsHtml}</div>
+        ${noPriorBanner}
+        <div id="disc-slash-stmt-list" class="max-h-60 overflow-y-auto">${itemsHtml}</div>
     `;
 }
 
@@ -1405,18 +1567,25 @@ function _filterSlashStmtRows(q) {
     });
 }
 
-function _selectSlashStmtItem(st, idx) {
+function _selectSlashStmtItem(st, idx, periodScope = "CUR") {
     const cat = customDisclosureState.catalog || {};
+    const pScope = String(periodScope || customDisclosureState.slash.periodScope || "CUR").toUpperCase();
     let list = [];
-    if (st === "BS") list = cat.bs_items || [];
-    else if (st === "PL") list = cat.pl_items || [];
-    else if (st === "CFS") list = cat.cfs_items || [];
-    else if (st === "SOCIE") list = cat.socie_cells || [];
-    else if (st === "NOTE") list = cat.note_schedules || [];
+    if (pScope === "PREV") {
+        if (st === "BS") list = cat.prior_bs_items || [];
+        else if (st === "PL") list = cat.prior_pl_items || [];
+        else if (st === "CFS") list = cat.prior_cfs_items || [];
+    } else {
+        if (st === "BS") list = cat.bs_items || [];
+        else if (st === "PL") list = cat.pl_items || [];
+        else if (st === "CFS") list = cat.cfs_items || [];
+        else if (st === "SOCIE") list = cat.socie_cells || [];
+        else if (st === "NOTE") list = cat.note_schedules || [];
+    }
 
     const item = list[idx];
     if (!item) return;
-    const entScope = (st === "BS" || st === "PL") ? (customDisclosureState.slash.entityScope || null) : null;
+    const entScope = (pScope === "CUR" && (st === "BS" || st === "PL")) ? (customDisclosureState.slash.entityScope || null) : null;
 
     if (st === "NOTE") {
         const cellRef = item.total_cell_ref || prompt(`Enter cell coordinate in Note ${item.note_number || item.title} (e.g. D10):`, "D10");
@@ -1428,6 +1597,7 @@ function _selectSlashStmtItem(st, idx) {
             source_type: "NOTE",
             statement_tag: item.tag,
             cell_ref: cellRef.trim().toUpperCase(),
+            period_scope: pScope,
             use_denomination: true,
             show_currency: false,
             decimals: 2,
@@ -1443,6 +1613,7 @@ function _selectSlashStmtItem(st, idx) {
             source_type: "SOCIE",
             socie_part: item.socie_part || "PART_A",
             cell_ref: item.cell_ref,
+            period_scope: pScope,
             use_denomination: true,
             show_currency: false,
             decimals: 2,
@@ -1451,13 +1622,15 @@ function _selectSlashStmtItem(st, idx) {
     }
 
     const entLabel = entScope ? ` (${entScope})` : "";
+    const pPrefix = pScope === "PREV" ? "Prior: " : "";
     _insertTokenFromSlash({
         token_id: _discUid("tok"),
         kind: "STMT_LINE",
-        label: `${item.title}${entLabel}`,
+        label: `${pPrefix}${item.title}${entLabel}`,
         source_type: st,
         statement_tag: item.tag,
         entity_code: entScope,
+        period_scope: pScope,
         use_denomination: true,
         show_currency: false,
         decimals: 2,
@@ -1514,7 +1687,7 @@ function _buildSlashSumSubHtml() {
                 <div class="flex items-center space-x-1.5 min-w-0">
                     <button type="button" onclick="_toggleSumOperandSign(${i})"
                         class="w-5 h-5 rounded font-mono font-bold text-xs flex items-center justify-center cursor-pointer ${op.operator === '-' ? 'bg-rose-100 text-rose-700' : 'bg-blue-100 text-kpmg-blue'}">${escapeHtml(op.operator)}</button>
-                    <span class="px-1 py-0.5 rounded bg-white border border-slate-200 font-mono text-[9px] font-bold text-slate-600">${escapeHtml(op.source_type)}</span>
+                    <span class="px-1 py-0.5 rounded bg-white border border-slate-200 font-mono text-[9px] font-bold text-slate-600">${op.period_scope === 'PREV' ? 'PREV·' : ''}${escapeHtml(op.source_type)}</span>
                     <span class="font-medium text-slate-800 truncate">${escapeHtml(op.label)}</span>
                 </div>
                 <button type="button" onclick="_removeSumOperand(${i})" class="text-slate-400 hover:text-rose-600 font-bold px-1 cursor-pointer">&times;</button>
@@ -1529,7 +1702,11 @@ function _buildSlashSumSubHtml() {
         <div class="p-3 space-y-2.5 max-h-80 overflow-y-auto">
             <div class="space-y-1.5">${opsHtml}</div>
             <div class="p-2.5 rounded-lg bg-blue-50/40 border border-blue-100 space-y-2">
-                <div class="grid grid-cols-3 gap-1.5">
+                <div class="grid grid-cols-4 gap-1.5">
+                    <select id="disc-sum-period" onchange="_refreshSumLineDropdown()" class="h-7 px-1.5 rounded border border-slate-200 bg-white text-[11px] font-semibold">
+                        <option value="CUR">CUR</option>
+                        <option value="PREV">PREV</option>
+                    </select>
                     <select id="disc-sum-src" onchange="_refreshSumLineDropdown()" class="h-7 px-1.5 rounded border border-slate-200 bg-white text-[11px] font-semibold">
                         <option value="BS">BS</option>
                         <option value="PL">PL</option>
@@ -1540,7 +1717,7 @@ function _buildSlashSumSubHtml() {
                         <option value="-">- Subtract</option>
                     </select>
                     <select id="disc-sum-ent" class="h-7 px-1.5 rounded border border-slate-200 bg-white text-[11px]">
-                        <option value="">Consolidated</option>
+                        <option value="">Conso</option>
                         ${entities.map(ec => `<option value="${escapeHtml(ec)}">${escapeHtml(ec)}</option>`).join("")}
                     </select>
                 </div>
@@ -1566,12 +1743,114 @@ function _buildSlashSumSubHtml() {
     `;
 }
 
-// Populate line dropdown immediately after _renderSlashPaletteContent renders SUM
+function _buildSlashFormulaSubHtml() {
+    const s = customDisclosureState.slash;
+    const cat = customDisclosureState.catalog || {};
+    const entities = cat.entity_codes || [];
+    const bindings = s.formulaBindings || {};
+    const bindEntries = Object.entries(bindings);
+
+    const bindingsHtml = !bindEntries.length
+        ? `<div class="text-[10px] text-slate-400">Tip: Bind metrics as <code class="font-mono text-kpmg-blue">V1, V2</code> below, or reference table cells like <code class="font-mono text-kpmg-blue">B2 / C2</code> or <code class="font-mono text-kpmg-blue">SUM(B2:B4)</code>.</div>`
+        : `<div class="flex flex-wrap gap-1.5">` + bindEntries.map(([vName, op]) => `
+            <span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-[10px] text-kpmg-navy">
+                <strong class="font-mono text-kpmg-blue">${escapeHtml(vName)}</strong>
+                <span class="text-slate-500">${op.period_scope === 'PREV' ? '[PREV]' : ''}[${escapeHtml(op.source_type)}]</span>
+                <span class="truncate max-w-[140px]">${escapeHtml(op.label || op.statement_tag)}</span>
+                <button type="button" onclick="_removeFormulaBinding('${escapeHtml(vName)}')" class="text-slate-400 hover:text-rose-600 font-bold cursor-pointer ml-1">&times;</button>
+            </span>
+        `).join("") + `</div>`;
+
+    return `
+        <div class="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+            <button type="button" onclick="_switchSlashSubMode('ROOT')" class="text-[11px] font-semibold text-kpmg-blue hover:underline cursor-pointer">&larr; All</button>
+            <span class="text-[11px] font-bold text-kpmg-navy">Inline Formula Composer (=)</span>
+        </div>
+        <div class="p-3 space-y-2.5 max-h-[340px] overflow-y-auto">
+            <div>
+                <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Formula Expression (= arithmetic, (), SUM, AVERAGE, MIN, MAX, ABS, ROUND)</label>
+                <input id="disc-formula-expr-input" type="text" value="${escapeHtml(s.formulaExpr || '=')}"
+                    oninput="customDisclosureState.slash.formulaExpr = this.value"
+                    onkeydown="if(event.key==='Enter'){event.preventDefault(); _commitFormulaExprToken();}"
+                    placeholder="e.g. =V1 / V2 or =(V1 - V2) / V2"
+                    class="w-full h-8 px-2.5 rounded border border-kpmg-blue bg-white text-xs font-mono text-kpmg-navy focus:outline-none focus:ring-1 focus:ring-kpmg-blue" />
+            </div>
+            <div class="p-2 rounded-lg bg-blue-50/40 border border-blue-100 space-y-1.5">
+                <div class="text-[10px] font-bold text-slate-500 uppercase">Insert Statement / Prior Metric Variable</div>
+                <div class="grid grid-cols-3 gap-1.5">
+                    <select id="disc-fx-period" onchange="_refreshFormulaMetricDropdown()" class="h-7 px-1.5 rounded border border-slate-200 bg-white text-[11px] font-semibold">
+                        <option value="CUR">CUR (Current)</option>
+                        <option value="PREV">PREV (Prior Baseline)</option>
+                    </select>
+                    <select id="disc-fx-src" onchange="_refreshFormulaMetricDropdown()" class="h-7 px-1.5 rounded border border-slate-200 bg-white text-[11px] font-semibold">
+                        <option value="BS">BS</option>
+                        <option value="PL">PL</option>
+                        <option value="CFS">CFS</option>
+                    </select>
+                    <select id="disc-fx-ent" class="h-7 px-1.5 rounded border border-slate-200 bg-white text-[11px]">
+                        <option value="">Conso Net</option>
+                        ${entities.map(ec => `<option value="${escapeHtml(ec)}">${escapeHtml(ec)}</option>`).join("")}
+                    </select>
+                </div>
+                <div class="flex items-center gap-1.5">
+                    <select id="disc-fx-tag" class="flex-1 h-7 px-2 rounded border border-slate-200 bg-white text-[11px]"></select>
+                    <button type="button" onclick="_bindMetricIntoFormula()"
+                        class="h-7 px-2.5 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold cursor-pointer shrink-0">+ Bind V${s.formulaNextVarIdx || 1}</button>
+                </div>
+            </div>
+            ${bindingsHtml}
+            <div class="grid grid-cols-3 gap-2">
+                <div>
+                    <label class="block text-[10px] font-bold text-slate-500 uppercase mb-0.5">Format</label>
+                    <select id="disc-fx-format" onchange="customDisclosureState.slash.formulaFormat = this.value"
+                        class="w-full h-7 px-1.5 rounded border border-slate-200 bg-white text-[11px] font-semibold">
+                        <option value="number" ${s.formulaFormat === 'number' ? 'selected' : ''}>Number</option>
+                        <option value="percent" ${s.formulaFormat === 'percent' ? 'selected' : ''}>Percent (% &times;100)</option>
+                        <option value="ratio" ${s.formulaFormat === 'ratio' ? 'selected' : ''}>Ratio (x)</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-[10px] font-bold text-slate-500 uppercase mb-0.5">Decimals</label>
+                    <select id="disc-fx-decimals" onchange="customDisclosureState.slash.formulaDecimals = Number(this.value)"
+                        class="w-full h-7 px-1.5 rounded border border-slate-200 bg-white text-[11px]">
+                        <option value="0" ${Number(s.formulaDecimals) === 0 ? 'selected' : ''}>0</option>
+                        <option value="2" ${Number(s.formulaDecimals ?? 2) === 2 ? 'selected' : ''}>2</option>
+                        <option value="4" ${Number(s.formulaDecimals) === 4 ? 'selected' : ''}>4</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-[10px] font-bold text-slate-500 uppercase mb-0.5">Chip Label</label>
+                    <input type="text" value="${escapeHtml(s.formulaLabel || '')}"
+                        oninput="customDisclosureState.slash.formulaLabel = this.value"
+                        placeholder="e.g. Current Ratio"
+                        class="w-full h-7 px-2 rounded border border-slate-200 text-[11px]" />
+                </div>
+            </div>
+            <div class="flex justify-end pt-1">
+                <button type="button" onclick="_commitFormulaExprToken()"
+                    class="h-7 px-3.5 rounded bg-[#0D9488] hover:bg-teal-700 text-white text-[11px] font-semibold cursor-pointer">
+                    Insert Formula
+                </button>
+            </div>
+        </div>
+    `;
+}
+
+// Populate line dropdown immediately after _renderSlashPaletteContent renders SUM, STMT, or FORMULA
 const _origRenderSlash = _renderSlashPaletteContent;
 _renderSlashPaletteContent = function () {
     _origRenderSlash();
     if (customDisclosureState.slash.mode === "SUM") {
         _refreshSumLineDropdown();
+    } else if (customDisclosureState.slash.mode === "FORMULA") {
+        _refreshFormulaMetricDropdown();
+        setTimeout(() => {
+            const inp = document.getElementById("disc-formula-expr-input");
+            if (inp) {
+                inp.focus();
+                inp.selectionStart = inp.selectionEnd = inp.value.length;
+            }
+        }, 10);
     } else if (customDisclosureState.slash.mode === "STMT") {
         setTimeout(() => {
             const searchEl = document.getElementById("disc-slash-stmt-search");
@@ -1581,21 +1860,117 @@ _renderSlashPaletteContent = function () {
 };
 
 function _refreshSumLineDropdown() {
+    const pScope = (document.getElementById("disc-sum-period")?.value || "CUR").toUpperCase();
     const srcSel = document.getElementById("disc-sum-src");
     const tagSel = document.getElementById("disc-sum-tag");
     if (!srcSel || !tagSel) return;
     const st = srcSel.value;
     const cat = customDisclosureState.catalog || {};
-    const list = st === "BS" ? (cat.bs_items || []) : (st === "PL" ? (cat.pl_items || []) : (cat.cfs_items || []));
-    tagSel.innerHTML = list.map(it =>
-        `<option value="${escapeHtml(it.tag)}">${escapeHtml(it.title)}</option>`
-    ).join("");
+    let list = [];
+    if (pScope === "PREV") {
+        list = st === "BS" ? (cat.prior_bs_items || []) : (st === "PL" ? (cat.prior_pl_items || []) : (cat.prior_cfs_items || []));
+    } else {
+        list = st === "BS" ? (cat.bs_items || []) : (st === "PL" ? (cat.pl_items || []) : (cat.cfs_items || []));
+    }
+    tagSel.innerHTML = list.length
+        ? list.map(it => `<option value="${escapeHtml(it.tag)}">${escapeHtml(it.title)}</option>`).join("")
+        : `<option value="">(No ${pScope} ${st} items)</option>`;
+}
+
+function _refreshFormulaMetricDropdown() {
+    const pScope = (document.getElementById("disc-fx-period")?.value || "CUR").toUpperCase();
+    const srcSel = document.getElementById("disc-fx-src");
+    const tagSel = document.getElementById("disc-fx-tag");
+    if (!srcSel || !tagSel) return;
+    const st = srcSel.value;
+    const cat = customDisclosureState.catalog || {};
+    let list = [];
+    if (pScope === "PREV") {
+        list = st === "BS" ? (cat.prior_bs_items || []) : (st === "PL" ? (cat.prior_pl_items || []) : (cat.prior_cfs_items || []));
+    } else {
+        list = st === "BS" ? (cat.bs_items || []) : (st === "PL" ? (cat.pl_items || []) : (cat.cfs_items || []));
+    }
+    tagSel.innerHTML = list.length
+        ? list.map(it => `<option value="${escapeHtml(it.tag)}">${escapeHtml(it.title)}</option>`).join("")
+        : `<option value="">(No ${pScope} ${st} items)</option>`;
+}
+
+function _bindMetricIntoFormula() {
+    const pScope = (document.getElementById("disc-fx-period")?.value || "CUR").toUpperCase();
+    const st = document.getElementById("disc-fx-src")?.value || "BS";
+    const ent = (pScope === "CUR" && (st === "BS" || st === "PL")) ? (document.getElementById("disc-fx-ent")?.value || null) : null;
+    const tagSel = document.getElementById("disc-fx-tag");
+    const tag = tagSel?.value;
+    if (!tag) return;
+    const title = tagSel.options[tagSel.selectedIndex]?.text || tag;
+    const s = customDisclosureState.slash;
+    let idx = Number(s.formulaNextVarIdx || 1);
+    while (s.formulaBindings[`V${idx}`]) idx += 1;
+    const varName = `V${idx}`;
+    s.formulaNextVarIdx = idx + 1;
+    s.formulaBindings[varName] = {
+        operand_id: _discUid("op"),
+        operator: "+",
+        source_type: st,
+        statement_tag: tag,
+        entity_code: ent,
+        period_scope: pScope,
+        label: `${pScope === 'PREV' ? 'Prior: ' : ''}${title}${ent ? ` (${ent})` : ''}`,
+    };
+    const expr = String(s.formulaExpr || "=").trim();
+    s.formulaExpr = (expr === "=" || /[+\-*/(,]\s*$/.test(expr)) ? `${expr}${varName}` : `${expr} + ${varName}`;
+    _renderSlashPaletteContent();
+}
+
+function _removeFormulaBinding(varName) {
+    if (customDisclosureState.slash.formulaBindings) {
+        delete customDisclosureState.slash.formulaBindings[varName];
+    }
+    _renderSlashPaletteContent();
+}
+
+function _commitFormulaExprToken() {
+    const s = customDisclosureState.slash;
+    const inpVal = document.getElementById("disc-formula-expr-input")?.value;
+    let expr = String(inpVal !== undefined ? inpVal : (s.formulaExpr || "")).trim();
+    if (!expr || expr === "=") return;
+    if (!expr.startsWith("=")) expr = `=${expr}`;
+    const lbl = (s.formulaLabel || "").trim() || expr;
+    const editChip = s.editingTokenTarget;
+    if (editChip) {
+        try {
+            const existing = JSON.parse(editChip.getAttribute("data-token-json") || "{}");
+            existing.kind = "FORMULA_EXPR";
+            existing.label = lbl;
+            existing.formula_expr = expr;
+            existing.formula_bindings = JSON.parse(JSON.stringify(s.formulaBindings || {}));
+            existing.value_format = s.formulaFormat || "number";
+            existing.decimals = Number(s.formulaDecimals ?? 2);
+            editChip.setAttribute("data-token-json", JSON.stringify(existing));
+        } catch (_) {}
+        closeSlashPalette();
+        saveActiveCustomDisclosure({ reRender: true });
+        return;
+    }
+
+    _insertTokenFromSlash({
+        token_id: _discUid("tok"),
+        kind: "FORMULA_EXPR",
+        label: lbl,
+        formula_expr: expr,
+        formula_bindings: JSON.parse(JSON.stringify(s.formulaBindings || {})),
+        value_format: s.formulaFormat || "number",
+        use_denomination: true,
+        show_currency: false,
+        decimals: Number(s.formulaDecimals ?? 2),
+    });
 }
 
 function _addSumOperandFromSelect() {
+    const pScope = (document.getElementById("disc-sum-period")?.value || "CUR").toUpperCase();
     const st = document.getElementById("disc-sum-src")?.value || "BS";
     const opSign = document.getElementById("disc-sum-sign")?.value || "+";
-    const ent = (st === "BS" || st === "PL") ? (document.getElementById("disc-sum-ent")?.value || null) : null;
+    const ent = (pScope === "CUR" && (st === "BS" || st === "PL")) ? (document.getElementById("disc-sum-ent")?.value || null) : null;
     const tagSel = document.getElementById("disc-sum-tag");
     const tag = tagSel?.value;
     if (!tag) return;
@@ -1606,7 +1981,8 @@ function _addSumOperandFromSelect() {
         source_type: st,
         statement_tag: tag,
         entity_code: ent,
-        label: ent ? `${title} (${ent})` : title,
+        period_scope: pScope,
+        label: `${pScope === 'PREV' ? 'Prior: ' : ''}${title}${ent ? ` (${ent})` : ''}`,
     });
     _renderSlashPaletteContent();
 }
@@ -1704,7 +2080,7 @@ function openTokenChipInspector(chipEl) {
     } catch (_) {}
 
     customDisclosureState.inspector = { open: true, chipEl, token: tok };
-    const isNum = tok.kind === "STMT_LINE" || tok.kind === "SUM_FORMULA";
+    const isNum = tok.kind === "STMT_LINE" || tok.kind === "SUM_FORMULA" || tok.kind === "FORMULA_EXPR";
     const locked = customDisclosureState.isLocked;
     const valTxt = chipEl.querySelector(".disc-token-val")?.textContent || "—";
 
@@ -1719,18 +2095,33 @@ function openTokenChipInspector(chipEl) {
                 <input type="checkbox" ${tok.use_denomination !== false ? "checked" : ""} onchange="_updateInspectedTokenOpt('use_denomination', this.checked)" class="accent-kpmg-blue">
             </label>
             <div class="flex items-center justify-between text-[11px] text-slate-700">
+                <span>Display Format</span>
+                <select onchange="_updateInspectedTokenOpt('value_format', this.value)" class="h-6 px-1.5 rounded border border-slate-200 bg-white text-[11px]">
+                    <option value="number" ${(tok.value_format || 'number') === 'number' ? 'selected' : ''}>Number</option>
+                    <option value="percent" ${tok.value_format === 'percent' ? 'selected' : ''}>Percent (% &times;100)</option>
+                    <option value="ratio" ${tok.value_format === 'ratio' ? 'selected' : ''}>Ratio (x)</option>
+                </select>
+            </div>
+            <div class="flex items-center justify-between text-[11px] text-slate-700">
                 <span>Decimals</span>
                 <select onchange="_updateInspectedTokenOpt('decimals', Number(this.value))" class="h-6 px-1.5 rounded border border-slate-200 bg-white text-[11px]">
                     <option value="0" ${Number(tok.decimals) === 0 ? "selected" : ""}>0</option>
                     <option value="2" ${Number(tok.decimals ?? 2) === 2 ? "selected" : ""}>2</option>
+                    <option value="4" ${Number(tok.decimals) === 4 ? "selected" : ""}>4</option>
                 </select>
             </div>
         </div>
     ` : "";
 
+    const editFormulaBtn = tok.kind === "SUM_FORMULA"
+        ? `<button type="button" onclick="_editInspectedSumToken()" class="h-6 px-2.5 rounded bg-blue-50 hover:bg-blue-100 text-kpmg-blue font-semibold text-[11px] cursor-pointer">Edit Sum</button>`
+        : (tok.kind === "FORMULA_EXPR"
+            ? `<button type="button" onclick="_editInspectedFormulaToken()" class="h-6 px-2.5 rounded bg-teal-50 hover:bg-teal-100 text-[#0D9488] font-semibold text-[11px] cursor-pointer">Edit Formula</button>`
+            : `<span></span>`);
+
     const actionBtns = locked ? "" : `
         <div class="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
-            ${tok.kind === "SUM_FORMULA" ? `<button type="button" onclick="_editInspectedSumToken()" class="h-6 px-2.5 rounded bg-blue-50 hover:bg-blue-100 text-kpmg-blue font-semibold text-[11px] cursor-pointer">Edit Formula</button>` : `<span></span>`}
+            ${editFormulaBtn}
             <button type="button" onclick="_removeInspectedToken()" class="h-6 px-2.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold text-[11px] cursor-pointer">Remove</button>
         </div>
     `;
@@ -1792,6 +2183,219 @@ function _editInspectedSumToken() {
         rect,
         mode: "SUM",
     });
+}
+
+function _editInspectedFormulaToken() {
+    const { chipEl, token } = customDisclosureState.inspector;
+    closeTokenChipInspector();
+    if (!chipEl || !token) return;
+    customDisclosureState.slash.formulaExpr = token.formula_expr || "=";
+    customDisclosureState.slash.formulaBindings = token.formula_bindings ? JSON.parse(JSON.stringify(token.formula_bindings)) : {};
+    customDisclosureState.slash.formulaLabel = token.label || "";
+    customDisclosureState.slash.formulaFormat = token.value_format || "number";
+    customDisclosureState.slash.formulaDecimals = Number(token.decimals ?? 2);
+    customDisclosureState.slash.formulaNextVarIdx = Object.keys(customDisclosureState.slash.formulaBindings).length + 1;
+    customDisclosureState.slash.editingTokenTarget = chipEl;
+    const rect = chipEl.getBoundingClientRect();
+    openSlashPalette({
+        anchorEl: chipEl.closest(".disc-editable-area"),
+        savedRange: null,
+        query: "",
+        rect,
+        mode: "FORMULA",
+    });
+}
+
+// ---------------------------------------------------------------------------
+// On-Demand Read-Only Disclosure Reasoning Agent UI
+// ---------------------------------------------------------------------------
+
+function _ensureDisclosureReasoningModal() {
+    let modal = document.getElementById("disc-reasoning-modal");
+    if (!modal) {
+        modal = document.createElement("div");
+        modal.id = "disc-reasoning-modal";
+        modal.className = "hidden fixed inset-0 z-[99] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4";
+        document.body.appendChild(modal);
+    }
+    return modal;
+}
+
+function openDisclosureReasoningModal(prefillContext = "") {
+    _syncActiveNoteFromDom();
+    customDisclosureState.agent.open = true;
+    customDisclosureState.agent.loading = false;
+    customDisclosureState.agent.error = null;
+    if (prefillContext) customDisclosureState.agent.targetContext = prefillContext;
+    if (!customDisclosureState.agent.prompt) {
+        customDisclosureState.agent.prompt = "Explain the key variance drivers between Prior Baseline and Current Run in 2-3 crisp audit bullets.";
+    }
+    _renderDisclosureReasoningModal();
+    document.getElementById("disc-reasoning-modal")?.classList.remove("hidden");
+    setTimeout(() => document.getElementById("disc-agent-prompt")?.focus(), 20);
+}
+
+function closeDisclosureReasoningModal() {
+    customDisclosureState.agent.open = false;
+    document.getElementById("disc-reasoning-modal")?.classList.add("hidden");
+}
+
+function _renderDisclosureReasoningModal() {
+    const modal = _ensureDisclosureReasoningModal();
+    const a = customDisclosureState.agent;
+    const priorMeta = (customDisclosureState.catalog && customDisclosureState.catalog.prior_baseline) || {};
+    const baselineInfoHtml = priorMeta.has_baseline
+        ? `<div class="px-3 py-2 rounded-lg bg-indigo-50 border border-indigo-200 text-[11px] text-indigo-900 flex items-center justify-between gap-2">
+               <span><strong>Active Step 7 Baseline:</strong> ${escapeHtml(priorMeta.prior_run_name || priorMeta.prior_run_id || "")}${priorMeta.prior_run_period ? ` (${escapeHtml(priorMeta.prior_run_period)})` : ""}</span>
+               <span class="px-1.5 py-0.5 rounded bg-white border border-indigo-200 font-mono text-[10px]">Read-Only</span>
+           </div>`
+        : `<div class="px-3 py-2 rounded-lg bg-slate-100 border border-slate-200 text-[11px] text-slate-600">
+               No prior Step 7 baseline detected yet — agent will reason strictly across current run statements, notes &amp; JEs.
+           </div>`;
+
+    const fmts = [
+        ["auto", "Auto (Follow Prompt)"],
+        ["bullets_2_3", "2–3 Crisp Bullets"],
+        ["paragraph", "Single Paragraph"],
+        ["single_sentence", "One Sentence"],
+    ];
+
+    let resultHtml = "";
+    if (a.loading) {
+        resultHtml = `<div class="p-6 text-center text-xs text-slate-500 border border-slate-200 rounded-xl bg-slate-50 animate-pulse">Analyzing financial statements, Step 7 baseline, notes &amp; journal entries...</div>`;
+    } else if (a.error) {
+        resultHtml = `<div class="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">${escapeHtml(a.error)}</div>`;
+    } else if (a.result) {
+        const res = a.result;
+        if (res.in_scope === false) {
+            resultHtml = `<div class="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">${escapeHtml(res.narrative || "Out of scope.")}</div>`;
+        } else {
+            const listHtml = (res.bullets && res.bullets.length)
+                ? `<ul class="list-disc pl-5 space-y-1.5 text-xs text-slate-800">${res.bullets.map(b => `<li>${escapeHtml(b)}</li>`).join("")}</ul>`
+                : `<p class="text-xs text-slate-800 leading-relaxed">${escapeHtml(res.narrative || "")}</p>`;
+            const populateBtn = !customDisclosureState.isLocked && (res.suggested_blocks || []).length > 0
+                ? `<button type="button" onclick="populateReasoningResultIntoNote()" class="h-8 px-3.5 rounded-lg bg-[#0D9488] hover:bg-teal-700 text-white text-xs font-semibold cursor-pointer btn-tactile">Populate into Active Note</button>`
+                : "";
+            resultHtml = `
+                <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                    <div class="flex items-center justify-between">
+                        <span class="text-[10px] font-bold uppercase tracking-wider text-kpmg-navy">Verified Variance &amp; Reasoning Output</span>
+                        <span class="text-[10px] font-mono text-slate-400">Read-Only &middot; Zero Mutations</span>
+                    </div>
+                    ${listHtml}
+                    <div class="pt-2 border-t border-slate-200 flex justify-end gap-2">
+                        ${populateBtn}
+                    </div>
+                </div>
+            `;
+        }
+    }
+
+    modal.innerHTML = `
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl overflow-hidden">
+            <div class="px-5 py-3.5 glass-kpmg-drawer-header text-white flex items-center justify-between">
+                <div>
+                    <h3 class="font-bold text-sm">On-Demand Reasoning Agent (Step 7 Disclosures)</h3>
+                    <p class="text-[11px] text-white/80">Real-time read-only comparison across Prior Baseline, Current Run, Notes &amp; Audit JEs.</p>
+                </div>
+                <button type="button" onclick="closeDisclosureReasoningModal()" class="text-white/80 hover:text-white text-lg font-bold cursor-pointer">&times;</button>
+            </div>
+            <div class="p-5 space-y-3.5 max-h-[75vh] overflow-y-auto">
+                ${baselineInfoHtml}
+                <div>
+                    <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">What should the agent analyze or draft?</label>
+                    <textarea id="disc-agent-prompt" rows="3"
+                        oninput="customDisclosureState.agent.prompt = this.value"
+                        placeholder="e.g. Why did Debt-to-Equity / this ratio move from 16% to 20%? Explain in 2-3 crisp bullets."
+                        class="w-full p-2.5 rounded-lg border border-slate-300 text-xs text-kpmg-navy focus:outline-none focus:ring-1 focus:ring-kpmg-blue">${escapeHtml(a.prompt || "")}</textarea>
+                    <div class="mt-1.5 flex flex-wrap gap-1.5">
+                        <button type="button" onclick="customDisclosureState.agent.prompt = 'Explain why the key ratios/metrics in this note moved vs Prior Baseline in 2-3 crisp bullets.'; document.getElementById('disc-agent-prompt').value = customDisclosureState.agent.prompt;"
+                            class="px-2 py-0.5 rounded bg-slate-100 hover:bg-blue-50 text-[10px] text-slate-600 hover:text-kpmg-blue border border-slate-200 cursor-pointer">Variance Drivers (2-3 bullets)</button>
+                        <button type="button" onclick="customDisclosureState.agent.prompt = 'Draft a concise 1-paragraph disclosure note explaining revenue and margin movement vs Prior Baseline.'; document.getElementById('disc-agent-prompt').value = customDisclosureState.agent.prompt;"
+                            class="px-2 py-0.5 rounded bg-slate-100 hover:bg-blue-50 text-[10px] text-slate-600 hover:text-kpmg-blue border border-slate-200 cursor-pointer">Draft Narrative Paragraph</button>
+                    </div>
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        <span class="text-[10px] font-bold text-slate-500 uppercase mr-1">Format:</span>
+                        ${fmts.map(([k, lbl]) => `
+                            <button type="button" onclick="customDisclosureState.agent.responseFormat = '${k}'; _renderDisclosureReasoningModal();"
+                                class="px-2.5 py-1 rounded text-[11px] font-semibold cursor-pointer ${a.responseFormat === k ? 'bg-kpmg-navy text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">${lbl}</button>
+                        `).join("")}
+                    </div>
+                    <button type="button" onclick="runDisclosureReasoningAgent()" ${a.loading ? "disabled" : ""}
+                        class="h-8 px-4 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold cursor-pointer btn-tactile disabled:opacity-50">
+                        ${a.loading ? "Analyzing..." : "Analyze (Read-Only)"}
+                    </button>
+                </div>
+                ${resultHtml}
+            </div>
+        </div>
+    `;
+}
+
+async function runDisclosureReasoningAgent() {
+    _syncActiveNoteFromDom();
+    const activeNote = _discGetActiveNote();
+    const a = customDisclosureState.agent;
+    const promptVal = (document.getElementById("disc-agent-prompt")?.value || a.prompt || "").trim();
+    if (!promptVal) {
+        a.error = "Enter a question or instruction for the Reasoning Agent.";
+        _renderDisclosureReasoningModal();
+        return;
+    }
+    a.prompt = promptVal;
+    a.loading = true;
+    a.error = null;
+    a.result = null;
+    _renderDisclosureReasoningModal();
+
+    try {
+        const res = await fetch("/api/step7/custom-disclosures/analyze", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                prompt: promptVal,
+                response_format: a.responseFormat || "auto",
+                note_id: activeNote ? activeNote.note_id : null,
+                note_draft: activeNote || null,
+                target_context: a.targetContext || null,
+            }),
+        });
+        const data = await res.json();
+        a.loading = false;
+        if (!res.ok || !data.success) {
+            a.error = data.error || data.detail || "Reasoning Agent is currently unavailable.";
+        } else {
+            a.result = data;
+        }
+    } catch (err) {
+        a.loading = false;
+        a.error = err.message || "Network error contacting Reasoning Agent.";
+    }
+    _renderDisclosureReasoningModal();
+}
+
+async function populateReasoningResultIntoNote() {
+    if (customDisclosureState.isLocked) return;
+    const res = customDisclosureState.agent.result;
+    const activeNote = _discGetActiveNote();
+    if (!res || !activeNote || !Array.isArray(res.suggested_blocks) || !res.suggested_blocks.length) return;
+    _syncActiveNoteFromDom();
+    res.suggested_blocks.forEach(sb => {
+        activeNote.blocks.push({
+            block_id: _discUid("blk"),
+            block_type: sb.block_type || "bullet",
+            segments: sb.segments || [],
+            rows: [],
+        });
+    });
+    closeDisclosureReasoningModal();
+    _renderCustomDisclosureWorkspace(document.getElementById("step7-disclosures-container"));
+    await saveActiveCustomDisclosure({ reRender: true });
+    if (typeof showToast === "function") {
+        showToast("Populated into Note", `Inserted ${res.suggested_blocks.length} reasoned block(s) into Note ${activeNote.note_number || ""}.`, "success");
+    }
 }
 
 // ---------------------------------------------------------------------------

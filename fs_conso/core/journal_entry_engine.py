@@ -149,6 +149,191 @@ class JournalEntryEngine:
         options.sort(key=lambda o: (0 if o["fs_statement"] == "BS" else 1, o["rollup_prefix"], o["account_code"]))
         return options
 
+    @staticmethod
+    def _resolve_fx_for_entity(
+        entity_code: str,
+        state: Any = None,
+        hierarchy: Any = None,
+        company_profile: Any = None,
+    ) -> Tuple[str, str, float, float, float]:
+        """Resolves (entity_currency, reporting_currency, closing_rate, average_rate, historical_rate) for an entity."""
+        rep_curr = (
+            (getattr(company_profile, "reporting_currency", None) if company_profile else None)
+            or (getattr(getattr(state, "consolidated_tb", None), "currency", None) if state else None)
+            or "INR"
+        ).strip().upper()
+
+        ent_curr = None
+        if hierarchy and getattr(hierarchy, "entities", None):
+            ent_obj = hierarchy.get_entity(entity_code) if hasattr(hierarchy, "get_entity") else None
+            if not ent_obj:
+                for k, v in hierarchy.entities.items():
+                    if k.lower() == entity_code.lower():
+                        ent_obj = v
+                        break
+            if ent_obj and getattr(ent_obj, "input_currency", None):
+                ent_curr = str(ent_obj.input_currency).strip().upper()
+
+        if not ent_curr and state and getattr(state, "raw_tbs", None):
+            for tb in state.raw_tbs:
+                if str(getattr(tb, "entity_code", "")).strip().lower() == entity_code.lower():
+                    if getattr(tb, "currency", None):
+                        ent_curr = str(tb.currency).strip().upper()
+                    break
+
+        ent_curr = ent_curr or rep_curr
+        if ent_curr == rep_curr:
+            return ent_curr, rep_curr, 1.0, 1.0, 1.0
+
+        closing_r = average_r = historical_r = 1.0
+        fx_table = None
+        if company_profile and hasattr(company_profile, "get_fx_table_for_period"):
+            period = getattr(state, "period", None) if state else None
+            fx_table = company_profile.get_fx_table_for_period(period)
+        if not fx_table and getattr(company_profile, "company_id", None):
+            try:
+                from fs_conso.core.loader import load_fx_rates_for_company
+                fx_table = load_fx_rates_for_company(
+                    company_profile.company_id,
+                    period=(getattr(state, "period", None) if state else None),
+                )
+            except Exception:
+                fx_table = None
+
+        fx_entry = fx_table.get_rate(ent_curr, rep_curr) if fx_table else None
+        if fx_entry is not None:
+            closing_r = float(getattr(fx_entry, "closing_rate", 1.0) or 1.0)
+            average_r = float(getattr(fx_entry, "average_rate", closing_r) or closing_r)
+            historical_r = float(getattr(fx_entry, "historical_rate", closing_r) or closing_r)
+        elif state and getattr(state, "translated_tbs", None):
+            # Fallback: infer rates from Step 3 translated rows if FX table wasn't passed
+            for tb in state.translated_tbs:
+                if str(getattr(tb, "entity_code", "")).strip().lower() == entity_code.lower():
+                    for r in (getattr(tb, "rows", None) or []):
+                        rt = str(getattr(r, "rate_type", "") or "").lower()
+                        rv = float(getattr(r, "rate_applied", 1.0) or 1.0)
+                        if rt == "closing" and rv > 0:
+                            closing_r = rv
+                        elif rt == "average" and rv > 0:
+                            average_r = rv
+                        elif rt == "historical" and rv > 0:
+                            historical_r = rv
+                    break
+            if average_r == 1.0 and closing_r != 1.0:
+                average_r = closing_r
+            if historical_r == 1.0 and closing_r != 1.0:
+                historical_r = closing_r
+
+        return ent_curr, rep_curr, closing_r, average_r, historical_r
+
+    @classmethod
+    def build_entity_tb_account_options(
+        cls,
+        state: Any,
+        coa: Optional[ChartOfAccounts],
+        hierarchy: Any = None,
+        company_profile: Any = None,
+    ) -> Tuple[Dict[str, List[Dict[str, Any]]], Dict[str, str], Dict[str, Dict[str, float]], str]:
+        """Builds unit-level Step 1 Trial Balance line catalogs per entity for Transactional JEs."""
+        rep_curr = (
+            (getattr(company_profile, "reporting_currency", None) if company_profile else None)
+            or (getattr(getattr(state, "consolidated_tb", None), "currency", None) if state else None)
+            or "INR"
+        ).strip().upper()
+
+        coa_tree = coa.get_hierarchy_tree() if coa else {"l0_to_meta": {}}
+        l0_meta = coa_tree.get("l0_to_meta", {})
+
+        # Map (entity_upper, local_code) -> group_code from Step 2 mapping_decisions
+        mapping_by_ent_local: Dict[Tuple[str, str], str] = {}
+        mapping_by_local: Dict[str, str] = {}
+        for d in (getattr(state, "mapping_decisions", None) or []):
+            lc = str(getattr(d, "local_code", None) or getattr(d, "source_account_code", "") or "").strip()
+            gc = str(getattr(d, "group_code", "") or "").strip()
+            ec = str(getattr(d, "entity_code", "") or "").strip().upper()
+            if lc and gc and gc != "999999":
+                if ec:
+                    mapping_by_ent_local[(ec, lc)] = gc
+                mapping_by_local.setdefault(lc, gc)
+
+        # Also accumulate any already-posted Transactional local adjustments per (ent, local_code)
+        posted_local_delta: Dict[Tuple[str, str], float] = {}
+        for je in (getattr(state, "journal_entries", None) or []):
+            if getattr(je, "entry_type", "") == "TRANSACTIONAL":
+                esc = str(getattr(je, "entity_scope", "") or "").strip().upper()
+                for ln in (getattr(je, "lines", None) or []):
+                    lc = str(getattr(ln, "local_account_code", "") or "").strip()
+                    if esc and lc:
+                        posted_local_delta[(esc, lc)] = round(
+                            posted_local_delta.get((esc, lc), 0.0) + float(getattr(ln, "actual_signed_amount", 0.0) or 0.0),
+                            2,
+                        )
+
+        entity_tb_accounts: Dict[str, List[Dict[str, Any]]] = {}
+        entity_currencies: Dict[str, str] = {}
+        entity_fx_rates: Dict[str, Dict[str, float]] = {}
+
+        for tb in (getattr(state, "raw_tbs", None) or []):
+            ec = str(getattr(tb, "entity_code", "") or "").strip()
+            if not ec:
+                continue
+            ent_curr, _, closing_r, average_r, historical_r = cls._resolve_fx_for_entity(
+                ec, state=state, hierarchy=hierarchy, company_profile=company_profile
+            )
+            entity_currencies[ec] = ent_curr
+            entity_fx_rates[ec] = {
+                "closing_rate": closing_r,
+                "average_rate": average_r,
+                "historical_rate": historical_r,
+            }
+            rows_out: List[Dict[str, Any]] = []
+            seen_local = set()
+            for r in (getattr(tb, "rows", None) or []):
+                lc = str(getattr(r, "account_code", "") or "").strip()
+                if not lc or lc in seen_local:
+                    continue
+                seen_local.add(lc)
+                ldesc = str(getattr(r, "account_description", None) or getattr(r, "account_name", "") or lc).strip()
+                native_amt = float(getattr(r, "amount", None) if getattr(r, "amount", None) is not None else (float(getattr(r, "debit", 0.0) or 0.0) - float(getattr(r, "credit", 0.0) or 0.0)))
+                native_amt = round(native_amt + posted_local_delta.get((ec.upper(), lc), 0.0), 2)
+
+                gc = mapping_by_ent_local.get((ec.upper(), lc)) or mapping_by_local.get(lc) or (lc if (coa and coa.get_item(lc)) else "")
+                meta = l0_meta.get(gc, {}) if gc else {}
+                coa_item = coa.get_item(gc) if (coa and gc) else None
+                acc_type = meta.get("account_type") or (coa_item.account_type.value if (coa_item and hasattr(coa_item.account_type, "value")) else (str(coa_item.account_type) if coa_item else "Asset"))
+                fs_stmt = meta.get("fs_statement") or ("PL" if acc_type in ("Income", "Expense") else "BS")
+                grp_desc = meta.get("account_name") or (coa_item.level_0_account or coa_item.account_name if coa_item else gc or ldesc)
+                rollup_prefix = meta.get("rollup_prefix") or acc_type
+
+                if ent_curr == rep_curr:
+                    fx_rate, fx_type = 1.0, "Identity"
+                elif acc_type in ("Income", "Expense"):
+                    fx_rate, fx_type = average_r, "Average"
+                elif acc_type == "Equity":
+                    fx_rate, fx_type = historical_r, "Historical"
+                else:
+                    fx_rate, fx_type = closing_r, "Closing"
+
+                rows_out.append({
+                    "account_code": lc,
+                    "local_account_code": lc,
+                    "local_description": ldesc,
+                    "group_coa_code": gc or lc,
+                    "group_coa_desc": grp_desc,
+                    "account_type": acc_type,
+                    "fs_statement": fs_stmt,
+                    "rollup_prefix": rollup_prefix,
+                    "rollup_path": f"{rollup_prefix} › {gc or lc} - {grp_desc}",
+                    "native_currency": ent_curr,
+                    "native_balance": native_amt,
+                    "base_balance": round(native_amt * fx_rate, 2),
+                    "fx_rate": fx_rate,
+                    "fx_rate_type": fx_type,
+                })
+            entity_tb_accounts[ec] = rows_out
+
+        return entity_tb_accounts, entity_currencies, entity_fx_rates, rep_curr
+
     @classmethod
     def validate_and_build_entry(
         cls,
@@ -157,6 +342,9 @@ class JournalEntryEngine:
         consolidated_tb: Optional[ConsolidatedTrialBalance],
         valid_entities: Optional[List[str]] = None,
         require_author_and_rationale: bool = True,
+        state: Any = None,
+        hierarchy: Any = None,
+        company_profile: Any = None,
     ) -> Dict[str, Any]:
         """Validates an incoming Transactional or Presentational entry and resolves normalized lines."""
         entry_type = str(payload.get("entry_type") or "TRANSACTIONAL").strip().upper()
@@ -164,6 +352,20 @@ class JournalEntryEngine:
             entry_type = "TRANSACTIONAL"
 
         raw_scope = str(payload.get("entity_scope") or "GROUP").strip() or "GROUP"
+        if not valid_entities:
+            inferred: List[str] = []
+            for ec in (getattr(consolidated_tb, "entity_codes", None) or []):
+                if ec and ec not in inferred:
+                    inferred.append(ec)
+            for tb in (getattr(state, "raw_tbs", None) or []):
+                ec = str(getattr(tb, "entity_code", "") or "").strip()
+                if ec and ec not in inferred:
+                    inferred.append(ec)
+            if hierarchy and getattr(hierarchy, "entities", None):
+                for ec in hierarchy.entities.keys():
+                    if ec and ec not in inferred:
+                        inferred.append(ec)
+            valid_entities = inferred
         entity_scope = "GROUP"
         scope_error = None
         if raw_scope.upper() == "GROUP":
@@ -190,6 +392,11 @@ class JournalEntryEngine:
         warnings: List[str] = []
         lines: List[JournalEntryLine] = []
         presentational_meta: Optional[Dict[str, Any]] = None
+        actual_currency = ""
+        reporting_currency = ""
+        actual_total_debit = 0.0
+        actual_total_credit = 0.0
+        fctr_amount = 0.0
 
         if scope_error:
             errors.append(scope_error)
@@ -198,19 +405,123 @@ class JournalEntryEngine:
         if entry_type == "PRESENTATIONAL":
             src_code = str(payload.get("source_account_code") or "").strip()
             move_mode = str(payload.get("move_mode") or "PARTIAL").strip().upper()
-            if move_mode not in ("FULL", "PARTIAL", "SPLIT"):
+            if move_mode not in ("FULL", "PARTIAL", "SPLIT", "CONSOLIDATE"):
                 move_mode = "PARTIAL"
 
+            raw_sources = payload.get("source_lines") or []
             raw_targets = payload.get("target_lines") or []
             if not raw_targets and payload.get("target_account_code"):
                 raw_targets = [{"account_code": payload.get("target_account_code"), "amount": payload.get("amount")}]
-            if move_mode != "SPLIT" and len(raw_targets) > 1:
+            if move_mode != "CONSOLIDATE" and len(raw_sources) > 1:
+                move_mode = "CONSOLIDATE"
+            elif move_mode not in ("SPLIT", "CONSOLIDATE") and len(raw_targets) > 1:
                 move_mode = "SPLIT"
 
             src_opt = opt_by_code.get(src_code)
             src_bal = float(src_opt["current_balance"]) if src_opt else 0.0
 
-            if move_mode == "SPLIT" or len(raw_targets) > 1:
+            if move_mode == "CONSOLIDATE":
+                # Many-to-One Reverse-Distribute: merge multiple source COA lines into 1 target COA account
+                tgt_code = str(payload.get("target_account_code") or (raw_targets[0].get("account_code") if raw_targets else "") or "").strip()
+                tgt_opt = opt_by_code.get(tgt_code)
+                valid_sources: List[Tuple[Dict[str, Any], float]] = []
+                bad_src = False
+                bad_src_amt = False
+                seen_srcs = set()
+                for rs in raw_sources:
+                    s_code = str(rs.get("account_code") or "").strip()
+                    s_opt = opt_by_code.get(s_code)
+                    s_amt = _parse_finite_float(rs.get("amount"))
+                    if not s_opt or s_code == tgt_code or s_code in seen_srcs:
+                        bad_src = True
+                    else:
+                        seen_srcs.add(s_code)
+                    if s_amt is None or s_amt <= 0.009:
+                        bad_src_amt = True
+                    elif s_opt:
+                        valid_sources.append((s_opt, s_amt))
+
+                if not tgt_opt or bad_src or len(valid_sources) < 2:
+                    errors.append("Select at least 2 distinct Source COA accounts and a distinct Target COA account.")
+                    checks.append({"id": "accounts", "label": "Valid Distinct COA Accounts", "status": "FAIL", "detail": "Need >=2 distinct sources & 1 target"})
+                else:
+                    checks.append({"id": "accounts", "label": "Valid Distinct COA Accounts", "status": "PASS", "detail": f"{len(valid_sources)} sources → {tgt_code}"})
+
+                total_merged = round(sum(a for _, a in valid_sources), 2)
+                if bad_src_amt or total_merged <= 0.009:
+                    errors.append("Every source line must have a positive finite amount.")
+                    checks.append({"id": "amount", "label": "Non-Zero Reclass Amount", "status": "FAIL", "detail": "Check source amounts"})
+                else:
+                    checks.append({"id": "amount", "label": "Non-Zero Reclass Amount", "status": "PASS", "detail": f"{total_merged:,.2f}"})
+
+                if tgt_opt and not bad_src and not bad_src_amt and len(valid_sources) >= 2 and total_merged > 0.009:
+                    src_meta_list = []
+                    net_target_delta = 0.0
+                    cross_stmt = False
+                    for s_opt, s_amt in valid_sources:
+                        s_bal = float(s_opt["current_balance"])
+                        if abs(s_bal) >= 0.01:
+                            s_dir = 1.0 if s_bal > 0 else -1.0
+                        else:
+                            s_dir = -1.0 if s_opt.get("account_type") in ("Liability", "Equity", "Income") else 1.0
+                        s_moved_signed = round(s_amt * s_dir, 2)
+                        s_delta = round(-s_moved_signed, 2)
+                        net_target_delta = round(net_target_delta + s_moved_signed, 2)
+                        if s_opt["fs_statement"] != tgt_opt["fs_statement"]:
+                            cross_stmt = True
+                        lines.append(JournalEntryLine(
+                            account_code=s_opt["account_code"],
+                            account_description=s_opt["account_name"],
+                            coa_rollup_path=s_opt["rollup_path"],
+                            fs_statement=s_opt["fs_statement"],
+                            account_type=s_opt["account_type"],
+                            debit=round(s_delta, 2) if s_delta > 0 else 0.0,
+                            credit=round(-s_delta, 2) if s_delta < 0 else 0.0,
+                            signed_amount=s_delta,
+                        ))
+                        src_meta_list.append({
+                            "account_code": s_opt["account_code"],
+                            "account_name": s_opt["account_name"],
+                            "amount": s_amt,
+                            "before": s_bal,
+                            "after": round(s_bal + s_delta, 2),
+                        })
+
+                    tgt_bal = float(tgt_opt["current_balance"])
+                    lines.append(JournalEntryLine(
+                        account_code=tgt_code,
+                        account_description=tgt_opt["account_name"],
+                        coa_rollup_path=tgt_opt["rollup_path"],
+                        fs_statement=tgt_opt["fs_statement"],
+                        account_type=tgt_opt["account_type"],
+                        debit=round(net_target_delta, 2) if net_target_delta > 0 else 0.0,
+                        credit=round(-net_target_delta, 2) if net_target_delta < 0 else 0.0,
+                        signed_amount=net_target_delta,
+                    ))
+                    presentational_meta = {
+                        "source_account_code": valid_sources[0][0]["account_code"],
+                        "source_account_name": f"{len(valid_sources)} source accounts",
+                        "source_lines": src_meta_list,
+                        "target_account_code": tgt_code,
+                        "target_account_name": tgt_opt["account_name"],
+                        "move_mode": "CONSOLIDATE",
+                        "amount": total_merged,
+                        "moved_signed": net_target_delta,
+                        "target_before": tgt_bal,
+                        "target_after": round(tgt_bal + net_target_delta, 2),
+                    }
+                    if abs(sum(l.signed_amount for l in lines)) >= 0.01:
+                        errors.append("Merged source signs net to zero; ensure source accounts do not cancel each other.")
+                        checks.append({"id": "balance", "label": "Zero-Sum Reclass (Dr = Cr)", "status": "FAIL", "detail": "Net 0 move"})
+                    else:
+                        checks.append({"id": "balance", "label": "Zero-Sum Reclass (Dr = Cr)", "status": "PASS", "detail": "Net 0.00"})
+                    if cross_stmt:
+                        w = f"Cross-statement merge into {tgt_opt['fs_statement']} changes Net Profit — consider Transactional if adjusting earnings."
+                        warnings.append(w)
+                        checks.append({"id": "cross_stmt", "label": "Same Statement Check", "status": "WARN", "detail": w})
+                    else:
+                        checks.append({"id": "cross_stmt", "label": "Same Statement Check", "status": "PASS", "detail": f"All in {tgt_opt['fs_statement']}"})
+            elif move_mode == "SPLIT" or len(raw_targets) > 1:
                 # 1-to-Many Presentational Split: move sum(targets) out of source into multiple target COA accounts
                 valid_targets: List[Tuple[Dict[str, Any], float]] = []
                 bad_tgt = False
@@ -401,46 +712,108 @@ class JournalEntryEngine:
                     {"account_code": payload.get("credit_account_code"), "debit": 0.0, "credit": c_amt},
                 ]
 
+            entity_tb_by_local: Dict[str, Dict[str, Any]] = {}
+            ent_curr = (getattr(consolidated_tb, "currency", None) or "INR").strip().upper()
+            rep_curr = ent_curr
+            if state is not None and entity_scope != "GROUP":
+                tb_map, cur_map, _, resolved_rep = cls.build_entity_tb_account_options(
+                    state=state, coa=coa, hierarchy=hierarchy, company_profile=company_profile
+                )
+                rep_curr = resolved_rep
+                ent_curr = cur_map.get(entity_scope, rep_curr)
+                for item in tb_map.get(entity_scope, []):
+                    entity_tb_by_local[item["local_account_code"]] = item
+            elif company_profile is not None:
+                rep_curr = (getattr(company_profile, "reporting_currency", None) or rep_curr).strip().upper()
+                ent_curr = rep_curr
+
+            actual_currency = ent_curr
+            reporting_currency = rep_curr
+            use_unit_tb_fx = bool(entity_scope != "GROUP" and entity_tb_by_local)
+
             if len(raw_lines) < 2:
                 errors.append("Transactional journal entry must have at least 2 lines (Debit and Credit).")
                 checks.append({"id": "lines", "label": "Minimum 2 Lines", "status": "FAIL", "detail": "Provide at least 1 Debit and 1 Credit line"})
             else:
                 bad_acct = False
                 bad_amt = False
-                line_codes: List[str] = []
+                line_keys: List[str] = []
                 for rl in raw_lines:
-                    code = str(rl.get("account_code") or "").strip()
-                    opt = opt_by_code.get(code)
-                    dr = _parse_finite_float(rl.get("debit"))
-                    cr = _parse_finite_float(rl.get("credit"))
+                    lcode = str(rl.get("local_account_code") or rl.get("account_code") or "").strip()
+                    tb_opt = entity_tb_by_local.get(lcode) if use_unit_tb_fx else None
+                    grp_code = tb_opt["group_coa_code"] if tb_opt else str(rl.get("account_code") or lcode).strip()
+                    opt = opt_by_code.get(grp_code)
 
-                    if not opt:
-                        bad_acct = True
-                    if dr is None or cr is None or dr < 0 or cr < 0 or (dr > 0 and cr > 0) or (dr == 0 and cr == 0):
+                    dr_raw = _parse_finite_float(rl.get("actual_debit") if rl.get("actual_debit") not in (None, "") else rl.get("debit"))
+                    cr_raw = _parse_finite_float(rl.get("actual_credit") if rl.get("actual_credit") not in (None, "") else rl.get("credit"))
+
+                    if use_unit_tb_fx:
+                        if not tb_opt or (not opt and not tb_opt.get("group_coa_code")):
+                            bad_acct = True
+                    else:
+                        if not opt:
+                            bad_acct = True
+
+                    if dr_raw is None or cr_raw is None or dr_raw < 0 or cr_raw < 0 or (dr_raw > 0 and cr_raw > 0) or (dr_raw == 0 and cr_raw == 0):
                         bad_amt = True
 
-                    if opt and dr is not None and cr is not None:
-                        line_codes.append(code)
-                        signed_amt = round(dr - cr, 2)
+                    if (tb_opt or opt) and dr_raw is not None and cr_raw is not None:
+                        line_keys.append(lcode if use_unit_tb_fx else grp_code)
+                        act_signed = round(dr_raw - cr_raw, 2)
+                        if tb_opt:
+                            fx_rate = float(tb_opt.get("fx_rate") or 1.0)
+                            fx_type = str(tb_opt.get("fx_rate_type") or "Identity")
+                            acc_name = tb_opt.get("group_coa_desc") or (opt["account_name"] if opt else tb_opt["local_description"])
+                            rollup_path = tb_opt.get("rollup_path") or (opt["rollup_path"] if opt else grp_code)
+                            fs_stmt = tb_opt.get("fs_statement") or (opt["fs_statement"] if opt else "BS")
+                            acc_type = tb_opt.get("account_type") or (opt["account_type"] if opt else "Asset")
+                            loc_code = tb_opt["local_account_code"]
+                            loc_desc = tb_opt["local_description"]
+                        else:
+                            fx_rate = 1.0
+                            fx_type = "Identity"
+                            acc_name = opt["account_name"]
+                            rollup_path = opt["rollup_path"]
+                            fs_stmt = opt["fs_statement"]
+                            acc_type = opt["account_type"]
+                            loc_code = None
+                            loc_desc = ""
+
+                        base_dr = round(dr_raw * fx_rate, 2)
+                        base_cr = round(cr_raw * fx_rate, 2)
+                        base_signed = round(base_dr - base_cr, 2)
                         lines.append(JournalEntryLine(
-                            account_code=code,
-                            account_description=opt["account_name"],
-                            coa_rollup_path=opt["rollup_path"],
-                            fs_statement=opt["fs_statement"],
-                            account_type=opt["account_type"],
-                            debit=dr,
-                            credit=cr,
-                            signed_amount=signed_amt,
+                            account_code=grp_code,
+                            account_description=acc_name,
+                            coa_rollup_path=rollup_path,
+                            fs_statement=fs_stmt,
+                            account_type=acc_type,
+                            debit=base_dr,
+                            credit=base_cr,
+                            signed_amount=base_signed,
+                            local_account_code=loc_code,
+                            local_description=loc_desc,
+                            actual_currency=ent_curr,
+                            actual_debit=dr_raw,
+                            actual_credit=cr_raw,
+                            actual_signed_amount=act_signed,
+                            fx_rate=fx_rate,
+                            fx_rate_type=fx_type,
+                            is_fctr_plug=False,
                         ))
 
                 if bad_acct:
-                    errors.append("Every journal line must map to a valid Level 0 COA account.")
-                    checks.append({"id": "accounts", "label": "Valid COA Accounts", "status": "FAIL", "detail": "Invalid or missing account code"})
-                elif len(set(line_codes)) < 2:
-                    errors.append("Debit and Credit must target distinct COA accounts.")
+                    errors.append(
+                        "Every journal line must map to a valid entity Trial Balance account."
+                        if use_unit_tb_fx
+                        else "Every journal line must map to a valid Level 0 COA account."
+                    )
+                    checks.append({"id": "accounts", "label": "Valid TB Accounts" if use_unit_tb_fx else "Valid COA Accounts", "status": "FAIL", "detail": "Invalid or missing account"})
+                elif len(set(line_keys)) < 2:
+                    errors.append("Debit and Credit must target distinct accounts.")
                     checks.append({"id": "accounts", "label": "Distinct Accounts", "status": "FAIL", "detail": "Same account used on all lines"})
                 else:
-                    checks.append({"id": "accounts", "label": "Valid Distinct COA Accounts", "status": "PASS", "detail": f"{len(lines)} lines valid"})
+                    checks.append({"id": "accounts", "label": "Valid Distinct Accounts", "status": "PASS", "detail": f"{len(lines)} lines valid"})
 
                 if bad_amt:
                     errors.append("Each line must have a finite positive amount in either Debit or Credit (never both, zero, or NaN).")
@@ -448,18 +821,46 @@ class JournalEntryEngine:
                 else:
                     checks.append({"id": "amount", "label": "Positive Line Amounts", "status": "PASS", "detail": "All lines > 0"})
 
-                tot_dr = round(sum(l.debit for l in lines), 2)
-                tot_cr = round(sum(l.credit for l in lines), 2)
-                diff = round(tot_dr - tot_cr, 2)
-                if bad_amt or abs(diff) >= 0.01:
+                actual_total_debit = round(sum(l.actual_debit for l in lines), 2)
+                actual_total_credit = round(sum(l.actual_credit for l in lines), 2)
+                act_diff = round(actual_total_debit - actual_total_credit, 2)
+                if bad_amt or abs(act_diff) >= 0.01:
                     if not bad_amt:
-                        errors.append(f"Journal entry is out of balance by {abs(diff):,.2f} (Debit {tot_dr:,.2f} vs Credit {tot_cr:,.2f}).")
-                    checks.append({"id": "balance", "label": "Debit = Credit", "status": "FAIL", "detail": "Invalid amounts" if bad_amt else f"Diff {diff:+,.2f}"})
-                elif tot_dr <= 0:
+                        errors.append(f"Journal entry is out of balance in {ent_curr} by {abs(act_diff):,.2f} (Debit {actual_total_debit:,.2f} vs Credit {actual_total_credit:,.2f}).")
+                    checks.append({"id": "balance", "label": f"Debit = Credit ({ent_curr})", "status": "FAIL", "detail": "Invalid amounts" if bad_amt else f"Diff {act_diff:+,.2f}"})
+                elif actual_total_debit <= 0:
                     errors.append("Total Debit/Credit must be greater than zero.")
-                    checks.append({"id": "balance", "label": "Debit = Credit", "status": "FAIL", "detail": "Zero total"})
+                    checks.append({"id": "balance", "label": f"Debit = Credit ({ent_curr})", "status": "FAIL", "detail": "Zero total"})
                 else:
-                    checks.append({"id": "balance", "label": "Debit = Credit", "status": "PASS", "detail": f"Balanced at {tot_dr:,.2f}"})
+                    checks.append({"id": "balance", "label": f"Debit = Credit ({ent_curr})", "status": "PASS", "detail": f"Balanced at {ent_curr} {actual_total_debit:,.2f}"})
+
+                    # Ind AS 21 per-transaction FCTR plug when crossing rate types in foreign currency
+                    net_base_before_fctr = round(sum(l.signed_amount for l in lines), 2)
+                    if ent_curr != rep_curr and abs(net_base_before_fctr) >= 0.01:
+                        fctr_amount = round(-net_base_before_fctr, 2)
+                        fctr_opt = opt_by_code.get("O620102")
+                        lines.append(JournalEntryLine(
+                            account_code="O620102",
+                            account_description=(fctr_opt["account_name"] if fctr_opt else "Foreign Currency Translation Reserve (FCTR Plug)"),
+                            coa_rollup_path=(fctr_opt["rollup_path"] if fctr_opt else "BS › Equity › O620102 - Foreign Currency Translation Reserve (FCTR)"),
+                            fs_statement="BS",
+                            account_type="Equity",
+                            debit=round(fctr_amount, 2) if fctr_amount > 0 else 0.0,
+                            credit=round(-fctr_amount, 2) if fctr_amount < 0 else 0.0,
+                            signed_amount=fctr_amount,
+                            local_account_code="O620102",
+                            local_description="FCTR Translation Plug (Ind AS 21)",
+                            actual_currency=ent_curr,
+                            actual_debit=0.0,
+                            actual_credit=0.0,
+                            actual_signed_amount=0.0,
+                            fx_rate=1.0,
+                            fx_rate_type="FCTR_Plug",
+                            is_fctr_plug=True,
+                        ))
+                        checks.append({"id": "fctr", "label": f"Ind AS 21 FCTR ({rep_curr})", "status": "PASS", "detail": f"O620102 {fctr_amount:+,.2f}"})
+                    elif ent_curr != rep_curr:
+                        checks.append({"id": "fctr", "label": f"Ind AS 21 FCTR ({rep_curr})", "status": "PASS", "detail": "0.00 (Same rate type)"})
 
         if require_author_and_rationale:
             if not created_by:
@@ -482,6 +883,11 @@ class JournalEntryEngine:
             "rationale": rationale,
             "audit_ref": audit_ref,
             "entry_date": entry_date,
+            "actual_currency": actual_currency or reporting_currency,
+            "reporting_currency": reporting_currency,
+            "actual_total_debit": actual_total_debit,
+            "actual_total_credit": actual_total_credit,
+            "fctr_amount": fctr_amount,
             "lines": lines,
             "presentational_meta": presentational_meta,
             "total_debit": round(sum(l.debit for l in lines), 2),
@@ -831,6 +1237,9 @@ class JournalEntryEngine:
             consolidated_tb=base_ctb,
             valid_entities=valid_entities,
             require_author_and_rationale=True,
+            state=state,
+            hierarchy=hierarchy,
+            company_profile=company_profile,
         )
         if not res["valid"]:
             raise ValueError("; ".join(res["errors"]))
@@ -858,6 +1267,11 @@ class JournalEntryEngine:
             created_at=now_str,
             audit_ref=res["audit_ref"],
             rationale=res["rationale"],
+            actual_currency=res.get("actual_currency", ""),
+            reporting_currency=res.get("reporting_currency", ""),
+            actual_total_debit=float(res.get("actual_total_debit", 0.0) or 0.0),
+            actual_total_credit=float(res.get("actual_total_credit", 0.0) or 0.0),
+            fctr_amount=float(res.get("fctr_amount", 0.0) or 0.0),
             lines=res["lines"],
             presentational_meta=res["presentational_meta"],
             validation_summary={"checks": res["checks"], "warnings": res["warnings"]},
@@ -905,6 +1319,9 @@ class JournalEntryEngine:
             consolidated_tb=base_ctb,
             valid_entities=valid_entities,
             require_author_and_rationale=True,
+            state=state,
+            hierarchy=hierarchy,
+            company_profile=company_profile,
         )
         if not res["valid"]:
             raise ValueError("; ".join(res["errors"]))
@@ -917,6 +1334,11 @@ class JournalEntryEngine:
         target.updated_at = now_str
         target.audit_ref = res["audit_ref"]
         target.rationale = res["rationale"]
+        target.actual_currency = res.get("actual_currency", "")
+        target.reporting_currency = res.get("reporting_currency", "")
+        target.actual_total_debit = float(res.get("actual_total_debit", 0.0) or 0.0)
+        target.actual_total_credit = float(res.get("actual_total_credit", 0.0) or 0.0)
+        target.fctr_amount = float(res.get("fctr_amount", 0.0) or 0.0)
         target.lines = res["lines"]
         target.presentational_meta = res["presentational_meta"]
         target.validation_summary = {"checks": res["checks"], "warnings": res["warnings"]}
@@ -945,8 +1367,15 @@ class JournalEntryEngine:
         if target.reverses_entry_id:
             for e in entries:
                 if e.entry_id == target.reverses_entry_id:
-                    e.reversed_by_entry_id = None
-                    e.reversed_in_version = None
+                    pr_list = [p for p in (getattr(e, "partial_reversals", None) or []) if p.get("entry_id") != entry_id]
+                    e.partial_reversals = pr_list
+                    if pr_list:
+                        e.reversed_amount_total = round(sum(float(p.get("amount", 0.0) or 0.0) for p in pr_list), 2)
+                    else:
+                        e.reversed_amount_total = 0.0
+                    if e.reversed_by_entry_id == entry_id:
+                        e.reversed_by_entry_id = None
+                        e.reversed_in_version = None
 
         state.journal_entries = [e for e in entries if e.entry_id != entry_id]
         state.active_audit_version = draft_ver
@@ -962,36 +1391,161 @@ class JournalEntryEngine:
         coa: Optional[ChartOfAccounts],
         hierarchy: Any = None,
         company_profile: Any = None,
+        reverse_mode: str = "FULL",
+        partial_amount: Optional[float] = None,
     ) -> Tuple[JournalEntry, ConsolidationVersionSnapshot]:
-        draft_ver = getattr(state, "current_draft_version", None)
-        if draft_ver is None:
-            raise ValueError("Start a new Post-Audit draft version before reversing a frozen entry.")
-
         entries = list(getattr(state, "journal_entries", None) or [])
         orig = next((e for e in entries if e.entry_id == entry_id), None)
         if not orig:
             raise ValueError(f"Journal entry '{entry_id}' not found.")
-        if orig.status == "DRAFT" or int(orig.version) >= int(draft_ver):
+        if orig.status == "DRAFT":
             raise ValueError(f"Entry '{entry_id}' belongs to the active Draft version — edit or delete it directly instead of reversing.")
         if orig.reversed_by_entry_id:
-            raise ValueError(f"Entry '{entry_id}' has already been reversed by '{orig.reversed_by_entry_id}'.")
+            raise ValueError(f"Entry '{entry_id}' has already been fully reversed by '{orig.reversed_by_entry_id}'.")
 
+        draft_ver = getattr(state, "current_draft_version", None)
+        if draft_ver is None:
+            cls.start_next_version(state, coa=coa, hierarchy=hierarchy, company_profile=company_profile)
+            draft_ver = getattr(state, "current_draft_version", None)
+        if draft_ver is None:
+            raise ValueError("Unable to initialize a Post-Audit draft version for reversal.")
+        if int(orig.version) >= int(draft_ver):
+            raise ValueError(f"Entry '{entry_id}' belongs to the active Draft version — edit or delete it directly instead of reversing.")
+
+        non_fctr_lines = [ln for ln in orig.lines if not getattr(ln, "is_fctr_plug", False)]
+        has_actual = bool(getattr(orig, "actual_total_debit", 0.0) and float(orig.actual_total_debit) > 0.0)
+        orig_magnitude = round(
+            float(orig.actual_total_debit) if has_actual else sum(float(ln.debit or 0.0) for ln in non_fctr_lines),
+            2,
+        )
+        already_rev = round(float(getattr(orig, "reversed_amount_total", 0.0) or 0.0), 2)
+        remaining_cap = round(max(0.0, orig_magnitude - already_rev), 2)
+        if remaining_cap <= 0.009:
+            raise ValueError(f"Entry '{entry_id}' has 0.00 remaining reversible balance.")
+
+        mode_u = str(reverse_mode or "FULL").strip().upper()
+        if mode_u == "PARTIAL":
+            req_amt = _parse_finite_float(partial_amount)
+            if req_amt is None or req_amt <= 0.009:
+                raise ValueError("Partial reversal amount must be greater than zero.")
+            if req_amt > remaining_cap + 0.01:
+                raise ValueError(f"Partial reversal amount ({req_amt:,.2f}) exceeds remaining reversible amount ({remaining_cap:,.2f}).")
+            rev_amt = min(req_amt, remaining_cap)
+            ratio = rev_amt / orig_magnitude if orig_magnitude > 0 else 1.0
+        else:
+            rev_amt = remaining_cap
+            ratio = remaining_cap / orig_magnitude if orig_magnitude > 0 else 1.0
+
+        is_full_remainder = abs(rev_amt - remaining_cap) <= 0.01
         clean_author = _sanitize_text(author or "", 120) or "Auditor"
-        clean_rationale = _sanitize_text(rationale or "", 1000) or f"Reversal of {orig.entry_id} ({orig.rationale})"
+        clean_rationale = _sanitize_text(rationale or "", 1000) or (
+            f"Reversal of {orig.entry_id} ({orig.rationale})"
+            if is_full_remainder
+            else f"Partial reversal ({rev_amt:,.2f}) of {orig.entry_id} ({orig.rationale})"
+        )
 
-        rev_lines = [
-            JournalEntryLine(
-                account_code=ln.account_code,
-                account_description=ln.account_description,
-                coa_rollup_path=ln.coa_rollup_path,
-                fs_statement=ln.fs_statement,
-                account_type=ln.account_type,
-                debit=float(ln.credit or 0.0),
-                credit=float(ln.debit or 0.0),
-                signed_amount=round(-float(ln.signed_amount or 0.0), 2),
-            )
-            for ln in orig.lines
-        ]
+        rev_lines: List[JournalEntryLine] = []
+        if abs(ratio - 1.0) < 1e-6:
+            for ln in orig.lines:
+                rev_lines.append(JournalEntryLine(
+                    account_code=ln.account_code,
+                    account_description=ln.account_description,
+                    coa_rollup_path=ln.coa_rollup_path,
+                    fs_statement=ln.fs_statement,
+                    account_type=ln.account_type,
+                    debit=float(ln.credit or 0.0),
+                    credit=float(ln.debit or 0.0),
+                    signed_amount=round(-float(ln.signed_amount or 0.0), 2),
+                    local_account_code=getattr(ln, "local_account_code", None),
+                    local_description=getattr(ln, "local_description", "") or "",
+                    actual_currency=getattr(ln, "actual_currency", "") or "",
+                    actual_debit=float(getattr(ln, "actual_credit", 0.0) or 0.0),
+                    actual_credit=float(getattr(ln, "actual_debit", 0.0) or 0.0),
+                    actual_signed_amount=round(-float(getattr(ln, "actual_signed_amount", 0.0) or 0.0), 2),
+                    fx_rate=float(getattr(ln, "fx_rate", 1.0) or 1.0),
+                    fx_rate_type=getattr(ln, "fx_rate_type", "Identity") or "Identity",
+                    is_fctr_plug=bool(getattr(ln, "is_fctr_plug", False)),
+                ))
+        else:
+            for ln in non_fctr_lines:
+                fx_r = float(getattr(ln, "fx_rate", 1.0) or 1.0)
+                if has_actual:
+                    act_dr = round(float(getattr(ln, "actual_credit", 0.0) or 0.0) * ratio, 2)
+                    act_cr = round(float(getattr(ln, "actual_debit", 0.0) or 0.0) * ratio, 2)
+                    base_dr = round(act_dr * fx_r, 2)
+                    base_cr = round(act_cr * fx_r, 2)
+                else:
+                    act_dr = 0.0
+                    act_cr = 0.0
+                    base_dr = round(float(ln.credit or 0.0) * ratio, 2)
+                    base_cr = round(float(ln.debit or 0.0) * ratio, 2)
+                rev_lines.append(JournalEntryLine(
+                    account_code=ln.account_code,
+                    account_description=ln.account_description,
+                    coa_rollup_path=ln.coa_rollup_path,
+                    fs_statement=ln.fs_statement,
+                    account_type=ln.account_type,
+                    debit=base_dr,
+                    credit=base_cr,
+                    signed_amount=round(base_dr - base_cr, 2),
+                    local_account_code=getattr(ln, "local_account_code", None),
+                    local_description=getattr(ln, "local_description", "") or "",
+                    actual_currency=getattr(ln, "actual_currency", "") or "",
+                    actual_debit=act_dr,
+                    actual_credit=act_cr,
+                    actual_signed_amount=round(act_dr - act_cr, 2),
+                    fx_rate=fx_r,
+                    fx_rate_type=getattr(ln, "fx_rate_type", "Identity") or "Identity",
+                    is_fctr_plug=False,
+                ))
+
+            # Penny-rounding reconciliation in actual (or base if no actual) currency
+            if has_actual:
+                act_diff = round(sum(l.actual_debit for l in rev_lines) - sum(l.actual_credit for l in rev_lines), 2)
+                if abs(act_diff) >= 0.01 and rev_lines:
+                    tgt_ln = max(rev_lines, key=lambda l: max(l.actual_debit, l.actual_credit))
+                    if tgt_ln.actual_credit > 0:
+                        tgt_ln.actual_credit = round(tgt_ln.actual_credit + act_diff, 2)
+                    else:
+                        tgt_ln.actual_debit = round(tgt_ln.actual_debit - act_diff, 2)
+                    tgt_ln.actual_signed_amount = round(tgt_ln.actual_debit - tgt_ln.actual_credit, 2)
+                    tgt_ln.debit = round(tgt_ln.actual_debit * tgt_ln.fx_rate, 2)
+                    tgt_ln.credit = round(tgt_ln.actual_credit * tgt_ln.fx_rate, 2)
+                    tgt_ln.signed_amount = round(tgt_ln.debit - tgt_ln.credit, 2)
+            else:
+                base_diff = round(sum(l.debit for l in rev_lines) - sum(l.credit for l in rev_lines), 2)
+                if abs(base_diff) >= 0.01 and rev_lines:
+                    tgt_ln = max(rev_lines, key=lambda l: max(l.debit, l.credit))
+                    if tgt_ln.credit > 0:
+                        tgt_ln.credit = round(tgt_ln.credit + base_diff, 2)
+                    else:
+                        tgt_ln.debit = round(tgt_ln.debit - base_diff, 2)
+                    tgt_ln.signed_amount = round(tgt_ln.debit - tgt_ln.credit, 2)
+
+            # Recompute FCTR plug for foreign-currency partial reversals so Base Dr == Base Cr
+            fctr_net = round(sum(l.signed_amount for l in rev_lines), 2)
+            if abs(fctr_net) >= 0.01:
+                fctr_val = round(-fctr_net, 2)
+                orig_fctr = next((l for l in orig.lines if getattr(l, "is_fctr_plug", False)), None)
+                rev_lines.append(JournalEntryLine(
+                    account_code="O620102",
+                    account_description=(orig_fctr.account_description if orig_fctr else "Foreign Currency Translation Reserve (FCTR Plug)"),
+                    coa_rollup_path=(orig_fctr.coa_rollup_path if orig_fctr else "BS › Equity › O620102 - Foreign Currency Translation Reserve (FCTR)"),
+                    fs_statement="BS",
+                    account_type="Equity",
+                    debit=round(fctr_val, 2) if fctr_val > 0 else 0.0,
+                    credit=round(-fctr_val, 2) if fctr_val < 0 else 0.0,
+                    signed_amount=fctr_val,
+                    local_account_code="O620102",
+                    local_description="FCTR Translation Plug (Ind AS 21)",
+                    actual_currency=getattr(orig, "actual_currency", "") or "",
+                    actual_debit=0.0,
+                    actual_credit=0.0,
+                    actual_signed_amount=0.0,
+                    fx_rate=1.0,
+                    fx_rate_type="FCTR_Plug",
+                    is_fctr_plug=True,
+                ))
 
         seq_num = len(entries) + 1
         prefix = "RCL" if orig.entry_type == "PRESENTATIONAL" else "JE"
@@ -1002,6 +1556,54 @@ class JournalEntryEngine:
             rev_id = f"{prefix}-{seq_num:03d}"
 
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        rev_fctr = round(sum(l.signed_amount for l in rev_lines if getattr(l, "is_fctr_plug", False)), 2)
+        rev_pres_meta = None
+        if orig.entry_type == "PRESENTATIONAL" and orig.presentational_meta:
+            pm = copy.deepcopy(orig.presentational_meta)
+            # Invert move direction metadata for cloning convenience
+            if pm.get("move_mode") in ("FULL", "PARTIAL") and pm.get("source_account_code") and pm.get("target_account_code"):
+                rev_pres_meta = {
+                    "source_account_code": pm["target_account_code"],
+                    "source_account_name": pm.get("target_account_name", ""),
+                    "target_account_code": pm["source_account_code"],
+                    "target_account_name": pm.get("source_account_name", ""),
+                    "move_mode": "PARTIAL",
+                    "amount": rev_amt,
+                }
+            elif pm.get("move_mode") == "CONSOLIDATE" and isinstance(pm.get("source_lines"), list):
+                rev_pres_meta = {
+                    "source_account_code": pm.get("target_account_code", ""),
+                    "source_account_name": pm.get("target_account_name", ""),
+                    "move_mode": "SPLIT",
+                    "target_lines": [
+                        {
+                            "account_code": sl.get("account_code", ""),
+                            "account_name": sl.get("account_name", ""),
+                            "amount": round(float(sl.get("amount", 0.0)) * ratio, 2),
+                        }
+                        for sl in pm["source_lines"]
+                    ],
+                    "amount": rev_amt,
+                }
+            elif pm.get("move_mode") == "SPLIT" and isinstance(pm.get("target_lines"), list):
+                rev_pres_meta = {
+                    "target_account_code": pm.get("source_account_code", ""),
+                    "target_account_name": pm.get("source_account_name", ""),
+                    "move_mode": "CONSOLIDATE",
+                    "source_lines": [
+                        {
+                            "account_code": tl.get("account_code", ""),
+                            "account_name": tl.get("account_name", ""),
+                            "amount": round(float(tl.get("amount", 0.0)) * ratio, 2),
+                        }
+                        for tl in pm["target_lines"]
+                    ],
+                    "amount": rev_amt,
+                }
+            else:
+                rev_pres_meta = pm
+                rev_pres_meta["amount"] = rev_amt
+
         rev_je = JournalEntry(
             entry_id=rev_id,
             entry_type=orig.entry_type,
@@ -1014,12 +1616,23 @@ class JournalEntryEngine:
             audit_ref=f"REV-{orig.entry_id}",
             rationale=clean_rationale,
             reverses_entry_id=orig.entry_id,
+            actual_currency=getattr(orig, "actual_currency", "") or "",
+            reporting_currency=getattr(orig, "reporting_currency", "") or "",
+            actual_total_debit=round(sum(getattr(l, "actual_debit", 0.0) or 0.0 for l in rev_lines), 2),
+            actual_total_credit=round(sum(getattr(l, "actual_credit", 0.0) or 0.0 for l in rev_lines), 2),
+            fctr_amount=rev_fctr,
             lines=rev_lines,
-            validation_summary={"checks": [{"id": "reversal", "label": "Mirror Reversal (Dr = Cr)", "status": "PASS", "detail": f"Reverses {orig.entry_id}"}], "warnings": []},
+            presentational_meta=rev_pres_meta,
+            validation_summary={"checks": [{"id": "reversal", "label": "Partial Reversal (Dr = Cr)" if not is_full_remainder else "Mirror Reversal (Dr = Cr)", "status": "PASS", "detail": f"Reverses {rev_amt:,.2f} of {orig.entry_id}"}], "warnings": []},
         )
-        # Keep orig.status == "FROZEN" so prior frozen snapshots remain untagged; track reversal link
-        orig.reversed_by_entry_id = rev_id
-        orig.reversed_in_version = int(draft_ver)
+        # Keep orig.status == "FROZEN" so prior frozen snapshots remain untouched; track cumulative reversal
+        orig.reversed_amount_total = round(already_rev + rev_amt, 2)
+        pr_list = list(getattr(orig, "partial_reversals", None) or [])
+        pr_list.append({"entry_id": rev_id, "version": int(draft_ver), "amount": rev_amt, "created_at": now_str})
+        orig.partial_reversals = pr_list
+        if orig.reversed_amount_total >= orig_magnitude - 0.01:
+            orig.reversed_by_entry_id = rev_id
+            orig.reversed_in_version = int(draft_ver)
 
         entries.append(rev_je)
         state.journal_entries = entries

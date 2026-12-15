@@ -58,6 +58,15 @@ class _FakeModels:
         self.calls += 1
         if self.error:
             raise self.error
+        schema = getattr(config, "response_schema", None)
+        schema_name = getattr(schema, "__name__", "") if schema else ""
+        if schema_name == "_AskLLMOutput":
+            payload = {
+                "in_scope": True,
+                "answer": "Net consolidated balance is balanced with 0.00 variance.",
+                "cited_facts": ["Net balance: 0.00"],
+            }
+            return SimpleNamespace(text=json.dumps(payload), usage_metadata=_DummyUsage())
         return SimpleNamespace(text=json.dumps(self.payload_dict), usage_metadata=_DummyUsage())
 
 
@@ -560,9 +569,10 @@ async def test_option4_deltas_session_arc_multiturn_history_and_sse_stream(monke
     assert ask_msg.count("</CONVERSATION_HISTORY>") == 1
     assert "\\u003c/CONVERSATION_HISTORY\\u003e" in ask_msg
 
-    # 3. SSE /api/copilot/ask/stream emits delta phrases + done event cleanly
+    # 3. SSE /api/copilot/ask/stream emits delta phrases + done event cleanly (mocked offline)
     copilot_routes._rate_buckets.clear()
     monkeypatch.setattr(config, "gemini_api_key", "")
+    monkeypatch.setattr(type(config), "validate_api_key_strict", lambda self: False)
     stream_res = client.post(
         "/api/copilot/ask/stream",
         json={
@@ -575,3 +585,66 @@ async def test_option4_deltas_session_arc_multiturn_history_and_sse_stream(monke
     assert "text/event-stream" in stream_res.headers.get("content-type", "")
     assert "event: delta" in stream_res.text
     assert "event: done" in stream_res.text
+    # Strictly LLM-only: offline/no-key returns explicit inaccessible error notice instead of synthetic summary
+    assert "not accessible" in stream_res.text.lower()
+
+
+@pytest.mark.asyncio
+async def test_strict_llm_only_chat_running_and_domain_guardrail(monkeypatch):
+    prof = _first_company()
+    state = _build_rich_state(prof.company_id)
+    req = CopilotContextRequest(screen="PIPELINE", step=4, company_id=prof.company_id, run_id="run_active_chat")
+
+    # 1. Offline without API key returns explicit inaccessible notice (zero deterministic fallback bullets)
+    monkeypatch.setattr(config, "gemini_api_key", "")
+    monkeypatch.setattr(type(config), "validate_api_key_strict", lambda self: False)
+    fake_sess_idle = SimpleNamespace(
+        is_running=False,
+        is_launcher_active=False,
+        active_company_id=prof.company_id,
+        active_run_id="run_active_chat",
+        active_run_name="Active Run",
+        state=state,
+    )
+    offline_res = await ambient_copilot_engine.ask(
+        CopilotAskRequest(question="What is Ind AS 21?", context=req),
+        fake_sess_idle,
+    )
+    assert offline_res.ai_status == "OFFLINE"
+    assert "not accessible" in offline_res.answer.lower()
+
+    # 2. Chat remains enabled while consolidation pipeline is actively running (is_running=True)
+    monkeypatch.setattr(config, "gemini_api_key", "AIzaSyTestKey12345678901234567890")
+    monkeypatch.setattr(type(config), "validate_api_key_strict", lambda self: True)
+    fake_sess_running = SimpleNamespace(
+        is_running=True,
+        is_launcher_active=False,
+        active_company_id=prof.company_id,
+        active_run_id="run_active_chat",
+        active_run_name="Active Run",
+        state=state,
+    )
+    fake_client = _FakeGeminiClient()
+    running_res = await ambient_copilot_engine.ask(
+        CopilotAskRequest(question="How does FCTR work during translation?", context=req),
+        fake_sess_running,
+        gemini_client=fake_client,
+    )
+    assert running_res.ai_status == "READY"
+
+    # 3. Domain guardrail cleanly refuses out-of-scope trivia when in_scope=False
+    class _OutOfScopeModels:
+        def generate_content(self, model=None, contents=None, config=None):
+            return SimpleNamespace(
+                text=json.dumps({"in_scope": False, "answer": "Irrelevant trivia.", "cited_facts": []}),
+                usage_metadata=_DummyUsage(),
+            )
+
+    refusal_client = SimpleNamespace(models=_OutOfScopeModels())
+    refusal_res = await ambient_copilot_engine.ask(
+        CopilotAskRequest(question="Tell me a joke about pizza.", context=req),
+        fake_sess_idle,
+        gemini_client=refusal_client,
+    )
+    assert refusal_res.ai_status == "READY"
+    assert "only assist with financial consolidation" in refusal_res.answer.lower()

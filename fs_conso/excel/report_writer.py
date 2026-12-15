@@ -108,6 +108,7 @@ class ExcelReportWriter:
         journal_entries: Optional[List[Any]] = None,
         audit_version_label: Optional[str] = None,
         audit_versions: Optional[List[Any]] = None,
+        prior_baseline_ctx: Optional[Dict[str, Any]] = None,
     ) -> Path:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         wb = openpyxl.Workbook()
@@ -117,6 +118,8 @@ class ExcelReportWriter:
         self._je_tot_row = 4
         self._ctb_tot_row = 4
         self._ctb_net_letter = "E"
+        self._prior_baseline_ctx = prior_baseline_ctx or {}
+        self._prior_ref_rows: Dict[str, int] = {}
 
         # Prepare Note Disclosure sheet tab titles (custom + COA-backed auto notes)
         auto_notes = self._build_auto_coa_note_specs(
@@ -218,6 +221,8 @@ class ExcelReportWriter:
 
         # 11b. Custom Narrative & Dynamic-Linked Disclosures (Step 7 5th Tab)
         if custom_disclosures:
+            if self._custom_disclosures_use_prior(custom_disclosures) and self._prior_baseline_ctx.get("prior_run_id"):
+                self._write_prior_baseline_ref_sheet(wb, self._prior_baseline_ctx)
             self._write_custom_disclosure_sheets(
                 wb=wb,
                 custom_disclosures=custom_disclosures,
@@ -984,7 +989,7 @@ class ExcelReportWriter:
         ws = wb.create_sheet(title="Journal_Entries")
         ws.views.sheetView[0].showGridLines = True
 
-        total_cols = 16
+        total_cols = 23
         last_col_letter = get_column_letter(total_cols)
         ver_suffix = f" ({audit_version_label})" if audit_version_label else ""
         apply_company_header_banner(
@@ -1012,6 +1017,13 @@ class ExcelReportWriter:
             "Rationale",
             "Status",
             "FS Statement",
+            "Local GL Code",
+            "Actual Currency",
+            "Actual Debit",
+            "Actual Credit",
+            "FX Rate",
+            "Rate Type",
+            "Txn FCTR (Base)",
         ]
         for ci, h in enumerate(headers, start=1):
             c = ws.cell(row=3, column=ci, value=h)
@@ -1079,6 +1091,28 @@ class ExcelReportWriter:
                 fs_stmt = _resolve_je_fs_stmt(str(ln_d.get("account_code") or ""), str(ln_d.get("account_description") or ""))
                 ws.cell(row=curr_row, column=16, value=fs_stmt).alignment = Alignment(horizontal="center")
 
+                # Unit-level Actual Currency, FX Rate, and Per-Transaction FCTR (Cols 17..23)
+                loc_gl = str(ln_d.get("local_account_code") or "")
+                act_curr = str(ln_d.get("actual_currency") or je_d.get("actual_currency") or "")
+                act_dr = float(ln_d.get("actual_debit") or 0.0)
+                act_cr = float(ln_d.get("actual_credit") or 0.0)
+                fx_r = float(ln_d.get("fx_rate") or 1.0)
+                fx_type = str(ln_d.get("fx_rate_type") or "Identity")
+                is_fctr = bool(ln_d.get("is_fctr_plug", False))
+                fctr_val = float(ln_d.get("signed_amount") or 0.0) if is_fctr else 0.0
+
+                ws.cell(row=curr_row, column=17, value=escape_csv_formula_injection(loc_gl)).alignment = Alignment(horizontal="center")
+                ws.cell(row=curr_row, column=18, value=escape_csv_formula_injection(act_curr)).alignment = Alignment(horizontal="center")
+                c_adr = ws.cell(row=curr_row, column=19, value=act_dr)
+                c_adr.number_format = "#,##0.00"
+                c_acr = ws.cell(row=curr_row, column=20, value=act_cr)
+                c_acr.number_format = "#,##0.00"
+                c_fx = ws.cell(row=curr_row, column=21, value=fx_r)
+                c_fx.number_format = "0.0000"
+                ws.cell(row=curr_row, column=22, value=escape_csv_formula_injection(fx_type)).alignment = Alignment(horizontal="center")
+                c_fctr = ws.cell(row=curr_row, column=23, value=fctr_val)
+                c_fctr.number_format = "#,##0.00"
+
                 for ci in range(1, total_cols + 1):
                     ws.cell(row=curr_row, column=ci).border = self.thin_border
                 curr_row += 1
@@ -1087,7 +1121,7 @@ class ExcelReportWriter:
         tot_row = curr_row
         self._je_tot_row = tot_row
         ws.cell(row=tot_row, column=7, value="Total Journal Entries").font = self.font_bold
-        for ci in (8, 9, 10):
+        for ci in (8, 9, 10, 19, 20, 23):
             cl = get_column_letter(ci)
             tc = ws.cell(row=tot_row, column=ci, value=f"=SUM({cl}4:{cl}{tot_row-1})" if tot_row > 4 else "=0.00")
             tc.font = self.font_bold
@@ -3362,6 +3396,97 @@ class ExcelReportWriter:
             mapping[nid] = candidate
         return mapping
 
+    @staticmethod
+    def _custom_disclosures_use_prior(custom_disclosures: List[Dict[str, Any]]) -> bool:
+        def _seg_uses_prior(seg: Dict[str, Any]) -> bool:
+            tok = seg.get("token") or {}
+            if str(tok.get("period_scope") or "CUR").upper() == "PREV":
+                return True
+            for op in (tok.get("operands") or []):
+                if str(op.get("period_scope") or "CUR").upper() == "PREV":
+                    return True
+            for op in (tok.get("formula_bindings") or {}).values():
+                if str(op.get("period_scope") or "CUR").upper() == "PREV":
+                    return True
+            return False
+
+        for disc in (custom_disclosures or []):
+            if any(_seg_uses_prior(s) for s in (disc.get("header_segments") or [])):
+                return True
+            for blk in (disc.get("blocks") or []):
+                if any(_seg_uses_prior(s) for s in (blk.get("segments") or [])):
+                    return True
+                for row in (blk.get("rows") or []):
+                    for cell in row:
+                        if any(_seg_uses_prior(s) for s in (cell.get("segments") or [])):
+                            return True
+        return False
+
+    def _write_prior_baseline_ref_sheet(self, wb: openpyxl.Workbook, pctx: Dict[str, Any]) -> None:
+        """Writes a clean reference sheet of Prior Baseline metrics linked via Entity_Structure!$G$4."""
+        if "Prior_Baseline_Ref" in wb.sheetnames:
+            return
+        ws = wb.create_sheet(title="Prior_Baseline_Ref")
+        ws.views.sheetView[0].showGridLines = True
+        p_name = str(pctx.get("prior_run_name") or pctx.get("prior_run_id") or "Prior Baseline")
+        p_period = str(pctx.get("prior_run_period") or "")
+        apply_company_header_banner(
+            ws,
+            title=f"PRIOR BASELINE REFERENCE — {p_name} ({p_period})",
+            last_col_letter="D",
+            company_name=self.company_name,
+            logo_path=self.logo_path,
+            horizontal_align="left",
+        )
+        headers = ["Metric Key", "Statement Line Item", "Base Amount (Units)", "Display Amount"]
+        for c_idx, h in enumerate(headers, start=1):
+            c = ws.cell(row=4, column=c_idx, value=h)
+            c.font = self.font_header
+            c.fill = self.fill_blue
+            c.alignment = Alignment(horizontal="right" if c_idx >= 3 else "left", vertical="center")
+            c.border = self.thin_border
+
+        r_cur = 5
+        has_es = "Entity_Structure" in wb.sheetnames
+        rows_added: List[Tuple[str, str, float]] = []
+        for stmt_code, p_data in [("BS", pctx.get("prior_bs_data")), ("PL", pctx.get("prior_pl_data"))]:
+            for r in ((p_data or {}).get("rows") or []):
+                tag = r.get("tag") or r.get("coa_tag") or (f"COA_{r.get('coa_code')}" if r.get("coa_code") else None)
+                if not tag:
+                    continue
+                val = float((r.get("values") or {}).get("consolidated_net", 0.0) or 0.0)
+                rows_added.append((f"{stmt_code}::{tag}", str(r.get("title") or tag), val))
+        p_cf = pctx.get("prior_cf_state")
+        if p_cf:
+            for key, title in [("CFO", "Net Cash Flow from Operating Activities"), ("CFI", "Net Cash Flow from Investing Activities"), ("CFF", "Net Cash Flow from Financing Activities")]:
+                rows_added.append((f"CFS::{key}", title, float((p_cf.section_totals or {}).get(key, 0.0) or 0.0)))
+            rows_added.append(("CFS::NET_CASH_FLOW", "Net Increase/(Decrease) in Cash", float(p_cf.net_cash_flow or 0.0)))
+            if p_cf.opening_cash:
+                rows_added.append(("CFS::OPENING_CASH", "Opening Cash & Equivalents", float(p_cf.opening_cash.resolved_amount or 0.0)))
+            rows_added.append(("CFS::CLOSING_CASH", "Closing Cash & Equivalents", float(p_cf.closing_cash or 0.0)))
+            for it in (p_cf.items or []):
+                rows_added.append((f"CFS::{it.id}", str(it.title or it.id), float(it.resolved_amount or 0.0)))
+
+        self._prior_ref_rows = {}
+        for k, title, base_val in rows_added:
+            if k in self._prior_ref_rows:
+                continue
+            self._prior_ref_rows[k] = r_cur
+            ws.cell(row=r_cur, column=1, value=escape_csv_formula_injection(k)).font = self.font_regular
+            ws.cell(row=r_cur, column=2, value=escape_csv_formula_injection(title)).font = self.font_regular
+            c_base = ws.cell(row=r_cur, column=3, value=round(base_val, 2))
+            c_base.number_format = "#,##0.00"
+            c_disp = ws.cell(
+                row=r_cur,
+                column=4,
+                value=f"=C{r_cur}/Entity_Structure!$G$4" if has_es else round(base_val / (self.denomination_factor or 1.0), 2),
+            )
+            c_disp.number_format = "#,##0.00"
+            for ci in range(1, 5):
+                ws.cell(row=r_cur, column=ci).border = self.thin_border
+            r_cur += 1
+        self._auto_fit_columns(ws)
+
     def _resolve_stmt_operand_excel_ref(
         self,
         wb: openpyxl.Workbook,
@@ -3376,10 +3501,18 @@ class ExcelReportWriter:
         pl_net_col: str,
         note_sheet_map: Dict[str, str],
         use_denomination: bool = True,
+        period_scope: str = "CUR",
     ) -> Optional[str]:
         """Translates a single statement/schedule token reference into an Excel cell/expression."""
         st = (source_type or "BS").upper()
         tag = str(statement_tag or "").strip()
+
+        if (period_scope or "CUR").upper() == "PREV":
+            r_prior = self._prior_ref_rows.get(f"{st}::{tag}")
+            if r_prior and "Prior_Baseline_Ref" in wb.sheetnames:
+                col_l = "D" if use_denomination else "C"
+                return f"Prior_Baseline_Ref!{col_l}{r_prior}"
+            return None
 
         if st in ("BS", "PL"):
             row_map = bs_row_map if st == "BS" else pl_row_map
@@ -3448,6 +3581,52 @@ class ExcelReportWriter:
 
         return None
 
+    @staticmethod
+    def _custom_excel_number_format(value_format: str, decimals: int) -> str:
+        vf = str(value_format or "number").lower()
+        decs = max(0, min(6, int(decimals or 2)))
+        if vf == "percent":
+            return "0%" if decs == 0 else f"0.{'0' * decs}%"
+        if vf == "ratio":
+            return '0"x"' if decs == 0 else f"#,##0.{'0' * decs}\"x\""
+        return "#,##0" if decs == 0 else f"#,##0.{'0' * decs}"
+
+    def _translate_disclosure_formula_expr_to_excel(
+        self,
+        raw_expr: str,
+        var_excel_map: Dict[str, str],
+        table_start_row: Optional[int] = None,
+    ) -> Optional[str]:
+        expr = str(raw_expr or "").strip()
+        if not expr:
+            return None
+        if expr.startswith("="):
+            expr = expr[1:].strip()
+        if not expr:
+            return None
+
+        # Normalize AVG( -> AVERAGE( for native Excel compatibility
+        expr = re.sub(r"\bAVG\s*\(", "AVERAGE(", expr, flags=re.IGNORECASE)
+        var_lookup = {k.upper(): v for k, v in (var_excel_map or {}).items()}
+        shift_delta = (int(table_start_row) - 1) if (table_start_row and int(table_start_row) >= 1) else 0
+
+        def _shift_token(match: re.Match) -> str:
+            full = match.group(0)
+            # Keep function names intact (lookahead isn't needed if followed by '(' check or known name)
+            u = full.upper()
+            if u in var_lookup:
+                return f"({var_lookup[u]})"
+            m_cell = re.match(r"^(\$?)([A-Za-z]{1,3})(\$?)(\d{1,4})$", full)
+            if m_cell and shift_delta:
+                p1, col_s, p2, row_s = m_cell.groups()
+                # Skip plain function-like tokens if any; A1..ZZ999 in table formulas shift to sheet row
+                return f"{p1}{col_s.upper()}{p2}{int(row_s) + shift_delta}"
+            return full
+
+        # Replace identifiers and cell coordinates without double-replacing already replaced sheet refs
+        pattern = re.compile(r"\$?[A-Za-z_][A-Za-z0-9_]*\$?\d*|\$?[A-Za-z]{1,3}\$?\d{1,4}")
+        return pattern.sub(_shift_token, expr)
+
     def _resolve_custom_token_excel_expr(
         self,
         wb: openpyxl.Workbook,
@@ -3457,6 +3636,7 @@ class ExcelReportWriter:
         pl_row_map: Dict[str, int],
         pl_net_col: str,
         note_sheet_map: Dict[str, str],
+        table_start_row: Optional[int] = None,
     ) -> Tuple[Optional[str], bool]:
         """Returns (excel_expr_without_equals, is_numeric) for a DisclosureTokenSpec dict."""
         kind = str(token.get("kind") or "").upper()
@@ -3501,6 +3681,7 @@ class ExcelReportWriter:
                 pl_net_col=pl_net_col,
                 note_sheet_map=note_sheet_map,
                 use_denomination=use_denom,
+                period_scope=str(token.get("period_scope") or "CUR"),
             )
             return ref, True
 
@@ -3521,6 +3702,7 @@ class ExcelReportWriter:
                     pl_net_col=pl_net_col,
                     note_sheet_map=note_sheet_map,
                     use_denomination=use_denom,
+                    period_scope=str(op.get("period_scope") or "CUR"),
                 )
                 if not op_ref:
                     return None, True
@@ -3532,6 +3714,36 @@ class ExcelReportWriter:
             if not parts:
                 return None, True
             return f"({''.join(parts)})", True
+
+        if kind == "FORMULA_EXPR":
+            raw_expr = str(token.get("formula_expr") or "").strip()
+            bindings = token.get("formula_bindings") or {}
+            var_excel_map: Dict[str, str] = {}
+            for var_name, op in bindings.items():
+                op_ref = self._resolve_stmt_operand_excel_ref(
+                    wb=wb,
+                    source_type=str(op.get("source_type") or "BS"),
+                    statement_tag=op.get("statement_tag"),
+                    entity_code=op.get("entity_code"),
+                    cell_ref=op.get("cell_ref"),
+                    socie_part=op.get("socie_part"),
+                    bs_row_map=bs_row_map,
+                    bs_net_col=bs_net_col,
+                    pl_row_map=pl_row_map,
+                    pl_net_col=pl_net_col,
+                    note_sheet_map=note_sheet_map,
+                    use_denomination=use_denom,
+                    period_scope=str(op.get("period_scope") or "CUR"),
+                )
+                if not op_ref:
+                    return None, True
+                var_excel_map[str(var_name)] = op_ref
+            translated = self._translate_disclosure_formula_expr_to_excel(
+                raw_expr=raw_expr,
+                var_excel_map=var_excel_map,
+                table_start_row=table_start_row,
+            )
+            return translated, True
 
         return None, False
 
@@ -3546,6 +3758,7 @@ class ExcelReportWriter:
         note_sheet_map: Dict[str, str],
         allow_pure_numeric: bool = False,
         prefix_text: str = "",
+        table_start_row: Optional[int] = None,
     ) -> Tuple[Any, bool, Optional[str]]:
         """Builds either a pure numeric Excel formula, a live string-concatenation formula, or plain text."""
         segs = segments or []
@@ -3559,13 +3772,16 @@ class ExcelReportWriter:
         if allow_pure_numeric and not prefix_text and len(segs) == 1 and segs[0].get("type") == "token":
             tok = segs[0].get("token") or {}
             kind = str(tok.get("kind") or "").upper()
-            if kind in ("STMT_LINE", "SUM_FORMULA", "SUBSIDIARY_COUNT"):
+            if kind in ("STMT_LINE", "SUM_FORMULA", "FORMULA_EXPR", "SUBSIDIARY_COUNT"):
                 expr, is_num = self._resolve_custom_token_excel_expr(
-                    wb, tok, bs_row_map, bs_net_col, pl_row_map, pl_net_col, note_sheet_map
+                    wb, tok, bs_row_map, bs_net_col, pl_row_map, pl_net_col, note_sheet_map,
+                    table_start_row=table_start_row,
                 )
                 if expr and is_num:
-                    decs = max(0, min(6, int(tok.get("decimals", 2))))
-                    num_fmt = "#,##0" if decs == 0 else f"#,##0.{'0' * decs}"
+                    num_fmt = self._custom_excel_number_format(
+                        str(tok.get("value_format") or "number"),
+                        int(tok.get("decimals", 2)),
+                    )
                     return f"={expr}", True, num_fmt
 
         concat_terms: List[str] = []
@@ -3581,7 +3797,8 @@ class ExcelReportWriter:
             elif seg.get("type") == "token":
                 tok = seg.get("token") or {}
                 expr, is_num = self._resolve_custom_token_excel_expr(
-                    wb, tok, bs_row_map, bs_net_col, pl_row_map, pl_net_col, note_sheet_map
+                    wb, tok, bs_row_map, bs_net_col, pl_row_map, pl_net_col, note_sheet_map,
+                    table_start_row=table_start_row,
                 )
                 if expr:
                     kind = str(tok.get("kind") or "").upper()
@@ -3591,9 +3808,11 @@ class ExcelReportWriter:
                         elif kind == "SUBSIDIARY_COUNT":
                             concat_terms.append(f'TEXT({expr}, "0")')
                         else:
-                            decs = max(0, min(6, int(tok.get("decimals", 2))))
-                            fmt_str = "#,##0" if decs == 0 else f"#,##0.{'0' * decs}"
-                            if tok.get("show_currency") and "Entity_Structure" in wb.sheetnames:
+                            fmt_str = self._custom_excel_number_format(
+                                str(tok.get("value_format") or "number"),
+                                int(tok.get("decimals", 2)),
+                            )
+                            if str(tok.get("value_format") or "number").lower() == "number" and tok.get("show_currency") and "Entity_Structure" in wb.sheetnames:
                                 concat_terms.append('Entity_Structure!$G$5 & " "')
                             concat_terms.append(f'TEXT({expr}, "{fmt_str}")')
                     else:
@@ -3672,6 +3891,7 @@ class ExcelReportWriter:
                 if btype == "table":
                     numbered_idx = 0
                     t_rows = blk.get("rows") or []
+                    table_start_row = curr_row
                     for r_obj in t_rows:
                         for c_idx, cell_obj in enumerate(r_obj):
                             xc = ws.cell(row=curr_row, column=c_idx + 1)
@@ -3687,6 +3907,7 @@ class ExcelReportWriter:
                                 pl_net_col,
                                 note_sheet_map,
                                 allow_pure_numeric=True,
+                                table_start_row=table_start_row,
                             )
                             xc.value = val_out
                             if is_num_f and num_fmt:

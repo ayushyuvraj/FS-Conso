@@ -37,6 +37,8 @@ let step6JeSearchQuery = '';
 let step6ComposerMode = 'TRANSACTIONAL'; // 'TRANSACTIONAL' | 'PRESENTATIONAL'
 let step6SplitMode = false;
 let step6PresentationalSplitMode = false;
+let step6PresentationalMergeMode = false;
+let step6JeWorkspaceRunKey = null;
 let step6InputScale = 'DISPLAY'; // 'DISPLAY' | 'UNITS'
 let step6EditingEntryId = null;
 let step6Draft = null;
@@ -79,12 +81,14 @@ function resetRunClientCaches() {
     step7SelectedEntity = 'ALL';
     step6ActiveTab = 'CONSO_TB';
     step6JeWorkspace = null;
+    step6JeWorkspaceRunKey = null;
     step6JeTypeFilter = 'ALL';
     step6JeVersionFilter = 'ALL';
     step6JeSearchQuery = '';
     step6ComposerMode = 'TRANSACTIONAL';
     step6SplitMode = false;
     step6PresentationalSplitMode = false;
+    step6PresentationalMergeMode = false;
     step6EditingEntryId = null;
     step6Draft = null;
     step6ActivePickerCtx = null;
@@ -6466,9 +6470,10 @@ async function renderStep5(el) {
     const sched = goodwillScheduleData.schedule;
     const parentTbAccounts = goodwillScheduleData.parent_tb_accounts || [];
     const entities = sched.entities || [];
-    const adjs = (sched.adjustments && sched.adjustments.length > 0)
-        ? sched.adjustments
-        : [{ id: "adj-1", name: "Adjustments", remarks: "", amounts_by_entity: {} }];
+    if (!sched.adjustments || sched.adjustments.length === 0) {
+        sched.adjustments = [{ id: "adj-1", name: "Fair Value & PPA Adjustments", remarks: "", amounts_by_entity: {} }];
+    }
+    const adjs = sched.adjustments;
     const dataByEnt = sched.data_by_entity || {};
 
     // Build header columns: Particulars | Parent Company | Sub 1 | Sub 2 ... | Remarks
@@ -6583,6 +6588,7 @@ async function renderStep5(el) {
             <td class="py-2 px-3 text-xs align-middle border-r border-slate-100 bg-slate-50/50 min-w-[160px]">
                 <div class="num-cell font-mono font-bold text-xs text-kpmg-navy formula-interactive py-1 text-right"
                     id="goodwill-net-assets-${escapeHtml(ent)}"
+                    data-gw-net-assets="${escapeHtml(ent)}"
                     onmouseenter="showFormula(event, '=${formatNum(d.share_capital_amount)} + Adjustments + ${formatNum(d.retained_earnings_amount)}', 'Net Assets at Acquisition Date')"
                     onmouseleave="hideFormula()">
                     ${formatNum(d.net_assets_at_acquisition)}
@@ -6636,6 +6642,7 @@ async function renderStep5(el) {
             <td class="py-2.5 px-3 text-xs align-middle border-r border-slate-100 min-w-[160px] ${isGoodwill ? 'bg-emerald-50/60' : ''}">
                 <div class="num-cell font-mono font-bold text-xs ${isGoodwill ? 'text-emerald-700' : 'text-slate-400'} formula-interactive text-right"
                     id="goodwill-gw-val-${escapeHtml(ent)}"
+                    data-gw-val="${escapeHtml(ent)}"
                     onmouseenter="showFormula(event, '=MAX(0, ${formatNum(d.investment_amount)} - ${formatNum(d.net_assets_at_acquisition)})', 'Goodwill on Acquisition')"
                     onmouseleave="hideFormula()">
                     ${formatNum(d.goodwill_amount || 0.0)}
@@ -6652,6 +6659,7 @@ async function renderStep5(el) {
             <td class="py-2.5 px-3 text-xs align-middle border-r border-slate-100 min-w-[160px] ${isReserve ? 'bg-amber-50/60' : ''}">
                 <div class="num-cell font-mono font-bold text-xs ${isReserve ? 'text-amber-800' : 'text-slate-400'} formula-interactive text-right"
                     id="goodwill-cr-val-${escapeHtml(ent)}"
+                    data-gw-cr="${escapeHtml(ent)}"
                     onmouseenter="showFormula(event, '=MAX(0, ${formatNum(d.net_assets_at_acquisition)} - ${formatNum(d.investment_amount)})', 'Capital Reserve (Bargain Purchase Gain)')"
                     onmouseleave="hideFormula()">
                     ${formatNum(d.capital_reserve_amount || 0.0)}
@@ -6767,6 +6775,7 @@ async function renderStep5(el) {
             </div>
         </div>
     `;
+    recalcGoodwillClientSide();
 }
 
 // Global Level 0 Floating Dropdown Popover for Step 5 Goodwill
@@ -6868,7 +6877,31 @@ async function selectGoodwillL0(entityCode, l0Code) {
 
     if (goodwillScheduleData && goodwillScheduleData.schedule) {
         const d = (goodwillScheduleData.schedule.data_by_entity || {})[entityCode];
-        if (d) d.share_capital_l0_code = l0Code;
+        if (d) {
+            d.share_capital_l0_code = l0Code;
+            // Compute immediate client-side Share Capital amount from translated TBs before server save completes
+            const normEnt = String(entityCode || "").trim().toUpperCase();
+            const normL0 = String(l0Code || "").trim();
+            const tbs = (pipelineData && pipelineData.translated_tbs) || [];
+            let sumSc = 0.0;
+            let matched = false;
+            for (const tb of tbs) {
+                if (String(tb.entity_code || "").trim().toUpperCase() === normEnt) {
+                    for (const row of (tb.rows || [])) {
+                        if (String(row.account_code || "").trim() === normL0) {
+                            sumSc += Math.abs(parseFloat(row.translated_amount) || 0.0);
+                            matched = true;
+                        }
+                    }
+                }
+            }
+            if (matched) {
+                d.share_capital_amount = roundNum(sumSc);
+                const elSc = document.getElementById(`goodwill-sc-val-${entityCode}`);
+                if (elSc) elSc.textContent = formatNum(d.share_capital_amount);
+            }
+            recalcGoodwillClientSide();
+        }
     }
 
     const saved = await saveGoodwillScheduleManual(true);
@@ -6995,33 +7028,40 @@ function recalcGoodwillClientSide() {
     let totalGw = 0.0;
     let totalCr = 0.0;
 
-    sched.entities.forEach(ent => {
+    (sched.entities || []).forEach(ent => {
         const d = dataByEnt[ent];
         if (!d) return;
 
-        const adjSum = adjs.reduce((acc, a) => acc + (parseFloat(a.amounts_by_entity[ent]) || 0.0), 0.0);
-        const netAssets = roundNum(d.share_capital_amount + adjSum + (parseFloat(d.retained_earnings_amount) || 0.0));
+        const isParent = Boolean(d.is_parent || ent === sched.parent_entity_code);
+        const shareCap = parseFloat(d.share_capital_amount) || 0.0;
+        const adjSum = adjs.reduce((acc, a) => acc + (parseFloat((a.amounts_by_entity || {})[ent]) || 0.0), 0.0);
+        const retEarn = parseFloat(d.retained_earnings_amount) || 0.0;
+        const netAssets = roundNum(shareCap + adjSum + retEarn);
         d.net_assets_at_acquisition = netAssets;
 
-        const diff = roundNum((parseFloat(d.investment_amount) || 0.0) - netAssets);
-        if (diff > 0.001) {
-            d.goodwill_amount = diff;
-            d.capital_reserve_amount = 0.0;
-        } else if (diff < -0.001) {
+        if (isParent) {
             d.goodwill_amount = 0.0;
-            d.capital_reserve_amount = Math.abs(diff);
+            d.capital_reserve_amount = 0.0;
         } else {
-            d.goodwill_amount = 0.0;
-            d.capital_reserve_amount = 0.0;
+            const diff = roundNum((parseFloat(d.investment_amount) || 0.0) - netAssets);
+            if (diff > 0.001) {
+                d.goodwill_amount = diff;
+                d.capital_reserve_amount = 0.0;
+            } else if (diff < -0.001) {
+                d.goodwill_amount = 0.0;
+                d.capital_reserve_amount = Math.abs(diff);
+            } else {
+                d.goodwill_amount = 0.0;
+                d.capital_reserve_amount = 0.0;
+            }
+            totalGw += d.goodwill_amount;
+            totalCr += d.capital_reserve_amount;
         }
 
-        totalGw += d.goodwill_amount;
-        totalCr += d.capital_reserve_amount;
-
-        // Update DOM elements if present
-        const elNa = document.getElementById(`goodwill-net-assets-${ent}`);
+        const escEnt = (typeof CSS !== "undefined" && typeof CSS.escape === "function") ? CSS.escape(ent) : ent;
+        const elNa = document.querySelector(`[data-gw-net-assets="${escEnt}"]`) || document.getElementById(`goodwill-net-assets-${ent}`);
         if (elNa) elNa.textContent = formatNum(d.net_assets_at_acquisition);
-        const elGw = document.getElementById(`goodwill-gw-val-${ent}`);
+        const elGw = document.querySelector(`[data-gw-val="${escEnt}"]`) || document.getElementById(`goodwill-gw-val-${ent}`);
         if (elGw) {
             elGw.textContent = formatNum(d.goodwill_amount);
             if (d.goodwill_amount > 0) {
@@ -7032,7 +7072,7 @@ function recalcGoodwillClientSide() {
                 elGw.classList.add('text-slate-400');
             }
         }
-        const elCr = document.getElementById(`goodwill-cr-val-${ent}`);
+        const elCr = document.querySelector(`[data-gw-cr="${escEnt}"]`) || document.getElementById(`goodwill-cr-val-${ent}`);
         if (elCr) {
             elCr.textContent = formatNum(d.capital_reserve_amount);
             if (d.capital_reserve_amount > 0) {
@@ -7101,6 +7141,7 @@ async function saveGoodwillScheduleManual(silent = false) {
         const data = await res.json();
         if (data.success && data.schedule) {
             goodwillScheduleData.schedule = data.schedule;
+            step6JeWorkspace = null;
             recalcGoodwillClientSide();
             if (!silent) {
                 showToast("Saved", "Goodwill and acquisition parameters saved successfully.", "success");
@@ -7254,6 +7295,8 @@ async function confirmGoodwillSchedule() {
         const data = await res.json();
         if (data.success) {
             appStatus.completed_steps = data.completed_steps || [];
+            step6JeWorkspace = null;
+            statementsData = null;
             showToast("Goodwill Verified", `Consolidation schedule updated.`, "success");
             await loadPipelineData();
             switchStep(6);
@@ -7426,14 +7469,37 @@ function _buildAuditVersionSwitcherHtml(contextPrefix = "step6") {
     `;
 }
 
-function renderStep6(el) {
+let _step6Hydrating = false;
+
+async function _hydrateStep6AndRender(el) {
+    if (_step6Hydrating) return;
+    _step6Hydrating = true;
+    try {
+        await fetchStatus();
+        await loadPipelineData();
+    } finally {
+        _step6Hydrating = false;
+    }
+    const sc = document.getElementById("step-content") || el;
+    if (sc && activeStep === 6) {
+        renderStep6(sc, { skipAutoHydrate: true });
+    }
+}
+
+function renderStep6(el, opts = {}) {
     if (typeof window.hasPerm === "function" && !window.hasPerm("pipeline.step_6.view")) {
         el.innerHTML = `<div class="p-10 text-center rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-500">Consolidated Matrix &amp; Journal Entries viewing is restricted for your active persona.</div>`;
         return;
     }
     const isFinalized = isRunFinalized();
-    const ctb = pipelineData.consolidated_tb;
+    const completedSteps = (appStatus && appStatus.completed_steps) || [];
+    const ctb = pipelineData && pipelineData.consolidated_tb;
     if (!ctb || !ctb.rows) {
+        if (!opts.skipAutoHydrate && (completedSteps.includes(6) || completedSteps.includes(7))) {
+            el.innerHTML = `<div class="p-12 text-center bg-white rounded border border-kpmg-border shadow-xs text-xs text-slate-500">Loading Consolidated Matrix &amp; Step 6B Journal Entries...</div>`;
+            _hydrateStep6AndRender(el);
+            return;
+        }
         el.innerHTML = `
             <div class="p-12 text-center bg-white rounded border border-kpmg-border shadow-xs">
                 <svg class="w-12 h-12 text-kpmg-muted mx-auto mb-3 opacity-40" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -8127,15 +8193,54 @@ function toggleStep6InputScale() {
     (d.target_lines || []).forEach(l => {
         l.amount = conv(l.amount);
     });
+    (d.source_lines || []).forEach(l => {
+        l.amount = conv(l.amount);
+    });
     renderStep6(document.getElementById("step-content"));
+}
+
+function _getActiveRunKey() {
+    const cid = typeof activeCompanyId !== "undefined" ? (activeCompanyId || "") : "";
+    const rid = (appStatus && appStatus.active_run_id) || "";
+    return `${cid}::${rid}`;
+}
+
+function _getTransactionalDefaultScope() {
+    const ents = (step6JeWorkspace && Array.isArray(step6JeWorkspace.entities)) ? step6JeWorkspace.entities : [];
+    return ents.length > 0 ? ents[0] : "GROUP";
+}
+
+function _isTransactionalUnitScope(scope) {
+    return Boolean(
+        step6ComposerMode === "TRANSACTIONAL"
+        && scope
+        && scope !== "GROUP"
+        && step6JeWorkspace
+        && step6JeWorkspace.entity_tb_accounts
+        && Array.isArray(step6JeWorkspace.entity_tb_accounts[scope])
+    );
+}
+
+function _getEntityNativeCurrency(scope) {
+    if (!scope || scope === "GROUP") {
+        return (step6JeWorkspace && step6JeWorkspace.reporting_currency) || (appStatus && appStatus.reporting_currency) || "INR";
+    }
+    return (
+        (step6JeWorkspace && step6JeWorkspace.entity_currencies && step6JeWorkspace.entity_currencies[scope])
+        || (step6JeWorkspace && step6JeWorkspace.reporting_currency)
+        || (appStatus && appStatus.reporting_currency)
+        || "INR"
+    );
 }
 
 function _resetStep6Draft() {
     step6EditingEntryId = null;
     step6SplitMode = false;
     step6PresentationalSplitMode = false;
+    step6PresentationalMergeMode = false;
+    const defaultScope = step6ComposerMode === "TRANSACTIONAL" ? _getTransactionalDefaultScope() : "GROUP";
     step6Draft = {
-        entity_scope: "GROUP",
+        entity_scope: defaultScope,
         created_by: _getRememberedJeAuthor(),
         audit_ref: "",
         rationale: "",
@@ -8148,6 +8253,10 @@ function _resetStep6Draft() {
             { account_code: "", debit: "", credit: "" },
         ],
         source_account_code: "",
+        source_lines: [
+            { account_code: "", amount: "" },
+            { account_code: "", amount: "" },
+        ],
         target_account_code: "",
         target_lines: [
             { account_code: "", amount: "" },
@@ -8170,6 +8279,13 @@ async function _refreshStep6JeWorkspace() {
         throw new Error(data.detail || "Unable to load Step 6B Journal Entries.");
     }
     step6JeWorkspace = data;
+    step6JeWorkspaceRunKey = _getActiveRunKey();
+    if (step6Draft && step6ComposerMode === "TRANSACTIONAL" && !step6EditingEntryId) {
+        const ents = Array.isArray(data.entities) ? data.entities : [];
+        if (ents.length > 0 && (!step6Draft.entity_scope || step6Draft.entity_scope === "GROUP" || !ents.includes(step6Draft.entity_scope))) {
+            step6Draft.entity_scope = ents[0];
+        }
+    }
     return data;
 }
 
@@ -8183,6 +8299,22 @@ function _findCoaOption(code) {
     return opts.find(o => o.account_code === code) || null;
 }
 
+function _findUnitTbOption(scope, code) {
+    if (!scope || !code) return null;
+    const rows = (step6JeWorkspace && step6JeWorkspace.entity_tb_accounts && step6JeWorkspace.entity_tb_accounts[scope]) || [];
+    return rows.find(o => o.local_account_code === code || o.account_code === code) || null;
+}
+
+function _getActivePickerOptions(fieldKey) {
+    const d = _ensureStep6Draft();
+    const isTxnField = step6ComposerMode === "TRANSACTIONAL"
+        && (fieldKey === "debit" || fieldKey === "credit" || String(fieldKey || "").startsWith("split_"));
+    if (isTxnField && _isTransactionalUnitScope(d.entity_scope)) {
+        return (step6JeWorkspace && step6JeWorkspace.entity_tb_accounts && step6JeWorkspace.entity_tb_accounts[d.entity_scope]) || [];
+    }
+    return (step6JeWorkspace && step6JeWorkspace.coa_accounts) || [];
+}
+
 function _evaluateStep6DraftChecks() {
     const d = _ensureStep6Draft();
     const balMap = _getScopeBalanceMap(d.entity_scope);
@@ -8190,12 +8322,80 @@ function _evaluateStep6DraftChecks() {
     let isValid = true;
     let presentationalPreview = null;
     let transactionalPreview = null;
+    const repCurr = (step6JeWorkspace && step6JeWorkspace.reporting_currency) || (appStatus && appStatus.reporting_currency) || "INR";
 
     if (step6ComposerMode === "PRESENTATIONAL") {
         const srcOpt = _findCoaOption(d.source_account_code);
         const srcBal = srcOpt ? Number(balMap[srcOpt.account_code] ?? srcOpt.current_balance ?? 0) : 0;
 
-        if (step6PresentationalSplitMode) {
+        if (step6PresentationalMergeMode) {
+            const tgtOpt = _findCoaOption(d.target_account_code);
+            const tgtBal = tgtOpt ? Number(balMap[tgtOpt.account_code] ?? tgtOpt.current_balance ?? 0) : 0;
+            const sLines = d.source_lines || [];
+            const validSources = [];
+            let sumSourceRaw = 0;
+            let sourcesOk = sLines.length >= 2;
+            const seenCodes = new Set();
+            if (tgtOpt) seenCodes.add(tgtOpt.account_code);
+
+            sLines.forEach(sl => {
+                const sOpt = _findCoaOption(sl.account_code);
+                const rawA = _step6ToRaw(sl.amount);
+                if (!sOpt || seenCodes.has(sOpt.account_code) || !(rawA > 0.009)) {
+                    sourcesOk = false;
+                } else {
+                    seenCodes.add(sOpt.account_code);
+                }
+                sumSourceRaw += Math.max(0, rawA);
+                if (sOpt) {
+                    const sBal = Number(balMap[sOpt.account_code] ?? sOpt.current_balance ?? 0);
+                    validSources.push({ opt: sOpt, rawAmt: rawA, before: sBal });
+                }
+            });
+
+            if (!tgtOpt || !sourcesOk) {
+                checks.push({ label: "Merge Sources & Target", status: "FAIL", detail: "Pick >=2 distinct sources > 0 & 1 target" });
+                isValid = false;
+            } else {
+                checks.push({ label: "Merge Sources", status: "PASS", detail: `${sLines.length} sources -> ${tgtOpt.account_code}` });
+            }
+
+            if (!(sumSourceRaw > 0.009)) {
+                checks.push({ label: "Non-Zero Total", status: "FAIL", detail: "Enter source merge amounts" });
+                isValid = false;
+            } else {
+                checks.push({ label: "Zero-Sum Merge", status: "PASS", detail: `${_formatDrCrAmount(sumSourceRaw)} net 0` });
+            }
+
+            if (tgtOpt && validSources.length > 0 && sumSourceRaw > 0.009) {
+                const crossStmt = validSources.some(v => v.opt.fs_statement !== tgtOpt.fs_statement);
+                checks.push(crossStmt
+                    ? { label: "Same-Statement", status: "WARN", detail: "Cross-statement merge" }
+                    : { label: "Same-Statement", status: "PASS", detail: tgtOpt.fs_statement });
+                let netTargetSigned = 0;
+                const prevSources = validSources.map(v => {
+                    const sDir = Math.abs(v.before) >= 0.01 ? (v.before > 0 ? 1 : -1) : (["Liability", "Equity", "Income"].includes(v.opt.account_type) ? -1 : 1);
+                    const movedSigned = sDir * v.rawAmt;
+                    netTargetSigned += movedSigned;
+                    return {
+                        code: v.opt.account_code,
+                        name: v.opt.account_name,
+                        before: v.before,
+                        after: v.before - movedSigned,
+                    };
+                });
+                presentationalPreview = {
+                    isMerge: true,
+                    sources: prevSources,
+                    targets: [{
+                        code: tgtOpt.account_code,
+                        name: tgtOpt.account_name,
+                        before: tgtBal,
+                        after: tgtBal + netTargetSigned,
+                    }],
+                };
+            }
+        } else if (step6PresentationalSplitMode) {
             const tLines = d.target_lines || [];
             const validTargets = [];
             let sumTargetRaw = 0;
@@ -8312,82 +8512,152 @@ function _evaluateStep6DraftChecks() {
                 }
             }
         }
-    } else if (step6SplitMode) {
-        const lines = d.split_lines || [];
-        let totDr = 0;
-        let totCr = 0;
-        let acctOk = lines.length >= 2;
-        let amtOk = lines.length >= 2;
-        const codes = new Set();
-        const prevItems = [];
-        lines.forEach(ln => {
-            const opt = _findCoaOption(ln.account_code);
-            if (!opt) acctOk = false;
-            else codes.add(opt.account_code);
-            const dr = _step6ToRaw(ln.debit);
-            const cr = _step6ToRaw(ln.credit);
-            totDr += dr;
-            totCr += cr;
-            if (dr < 0 || cr < 0 || (dr > 0 && cr > 0) || (dr === 0 && cr === 0)) amtOk = false;
-            if (opt && (dr > 0 || cr > 0)) {
-                const bef = Number(balMap[opt.account_code] ?? opt.current_balance ?? 0);
-                prevItems.push({ code: opt.account_code, name: opt.account_name, before: bef, after: bef + dr - cr });
-            }
-        });
-        if (!acctOk || codes.size < 2) {
-            checks.push({ label: "Valid Distinct COA", status: "FAIL", detail: "Select >= 2 distinct accounts" });
-            isValid = false;
-        } else {
-            checks.push({ label: "Valid Distinct COA", status: "PASS", detail: `${lines.length} lines` });
-        }
-        if (!amtOk) {
-            checks.push({ label: "Line Amounts > 0", status: "FAIL", detail: "Each line needs Dr or Cr > 0" });
-            isValid = false;
-        } else {
-            checks.push({ label: "Line Amounts > 0", status: "PASS", detail: "Valid" });
-        }
-        const diff = Math.round((totDr - totCr) * 100) / 100;
-        if (Math.abs(diff) >= 0.01 || totDr <= 0) {
-            checks.push({ label: "Debit = Credit", status: "FAIL", detail: totDr <= 0 ? "Zero total" : `Diff ${formatNum(diff)}` });
-            isValid = false;
-        } else {
-            checks.push({ label: "Debit = Credit", status: "PASS", detail: `Balanced ${formatNum(totDr)}` });
-            if (prevItems.length > 0) transactionalPreview = prevItems;
-        }
     } else {
-        const drOpt = _findCoaOption(d.debit_account_code);
-        const crOpt = _findCoaOption(d.credit_account_code);
-        if (!drOpt || !crOpt) {
-            checks.push({ label: "Valid COA Accounts", status: "FAIL", detail: "Pick Debit & Credit accounts" });
-            isValid = false;
-        } else if (drOpt.account_code === crOpt.account_code) {
-            checks.push({ label: "Distinct Accounts", status: "FAIL", detail: "Debit & Credit cannot match" });
+        const isUnitTb = _isTransactionalUnitScope(d.entity_scope);
+        const nativeCurr = _getEntityNativeCurrency(d.entity_scope);
+        if (!isUnitTb) {
+            checks.push({ label: "Unit TB Entity", status: "FAIL", detail: "Select a unit entity (Parent / Subsidiary)" });
             isValid = false;
         } else {
-            checks.push({ label: "Valid Distinct COA", status: "PASS", detail: `${drOpt.account_code} / ${crOpt.account_code}` });
+            checks.push({ label: "Unit TB Scope", status: "PASS", detail: `${d.entity_scope} (${nativeCurr})` });
         }
 
-        const drAmt = _step6ToRaw(d.debit_amount);
-        const crAmt = _step6ToRaw(d.credit_amount !== "" ? d.credit_amount : d.debit_amount);
-        if (!(drAmt > 0.009) || !(crAmt > 0.009)) {
-            checks.push({ label: "Non-Zero Amount", status: "FAIL", detail: "Enter Dr & Cr > 0" });
-            isValid = false;
+        if (step6SplitMode) {
+            const lines = d.split_lines || [];
+            let totDr = 0;
+            let totCr = 0;
+            let baseSignedNet = 0;
+            let acctOk = lines.length >= 2;
+            let amtOk = lines.length >= 2;
+            const codes = new Set();
+            const prevItems = [];
+
+            lines.forEach(ln => {
+                const opt = isUnitTb ? _findUnitTbOption(d.entity_scope, ln.account_code) : _findCoaOption(ln.account_code);
+                if (!opt) acctOk = false;
+                else codes.add(opt.local_account_code || opt.account_code);
+                const dr = _step6ToRaw(ln.debit);
+                const cr = _step6ToRaw(ln.credit);
+                totDr += dr;
+                totCr += cr;
+                if (dr < 0 || cr < 0 || (dr > 0 && cr > 0) || (dr === 0 && cr === 0)) amtOk = false;
+                if (opt && (dr > 0 || cr > 0)) {
+                    const fxRate = Number(opt.fx_rate || 1.0);
+                    const actualSigned = dr - cr;
+                    const baseSigned = Math.round(actualSigned * fxRate * 100) / 100;
+                    baseSignedNet = Math.round((baseSignedNet + baseSigned) * 100) / 100;
+                    const bef = isUnitTb ? Number(opt.native_balance ?? 0) : Number(balMap[opt.account_code] ?? opt.current_balance ?? 0);
+                    prevItems.push({
+                        code: opt.local_account_code || opt.account_code,
+                        name: opt.local_description || opt.account_name,
+                        before: bef,
+                        after: bef + actualSigned,
+                        nativeCurr,
+                        repCurr,
+                        baseDelta: baseSigned,
+                        fxRate,
+                        fxType: opt.fx_rate_type || "Closing",
+                        groupCode: opt.group_coa_code || opt.account_code,
+                    });
+                }
+            });
+
+            if (!acctOk || codes.size < 2) {
+                checks.push({ label: "Valid Distinct TB Lines", status: "FAIL", detail: "Select >= 2 distinct TB accounts" });
+                isValid = false;
+            } else {
+                checks.push({ label: "Valid Distinct TB Lines", status: "PASS", detail: `${lines.length} lines` });
+            }
+            if (!amtOk) {
+                checks.push({ label: "Line Amounts > 0", status: "FAIL", detail: "Each line needs Dr or Cr > 0" });
+                isValid = false;
+            } else {
+                checks.push({ label: "Line Amounts > 0", status: "PASS", detail: "Valid" });
+            }
+            const diff = Math.round((totDr - totCr) * 100) / 100;
+            if (Math.abs(diff) >= 0.01 || totDr <= 0) {
+                checks.push({ label: `Debit = Credit (${nativeCurr})`, status: "FAIL", detail: totDr <= 0 ? "Zero total" : `Diff ${formatNum(diff)}` });
+                isValid = false;
+            } else {
+                checks.push({ label: `Debit = Credit (${nativeCurr})`, status: "PASS", detail: `${formatNum(totDr)} ${nativeCurr}` });
+                if (prevItems.length > 0) {
+                    transactionalPreview = {
+                        items: prevItems,
+                        nativeCurr,
+                        repCurr,
+                        fctrDelta: Math.abs(baseSignedNet) >= 0.01 ? -baseSignedNet : 0,
+                    };
+                }
+            }
         } else {
-            checks.push({ label: "Non-Zero Amount", status: "PASS", detail: formatNum(drAmt) });
-        }
-        const diff = Math.round((drAmt - crAmt) * 100) / 100;
-        if (Math.abs(diff) >= 0.01 || !(drAmt > 0.009)) {
-            checks.push({ label: "Debit = Credit", status: "FAIL", detail: Math.abs(diff) >= 0.01 ? `Out by ${formatNum(Math.abs(diff))}` : "Zero" });
-            isValid = false;
-        } else {
-            checks.push({ label: "Debit = Credit", status: "PASS", detail: "Balanced" });
-            if (drOpt && crOpt && drOpt.account_code !== crOpt.account_code) {
-                const drBef = Number(balMap[drOpt.account_code] ?? drOpt.current_balance ?? 0);
-                const crBef = Number(balMap[crOpt.account_code] ?? crOpt.current_balance ?? 0);
-                transactionalPreview = [
-                    { code: drOpt.account_code, name: drOpt.account_name, before: drBef, after: drBef + drAmt },
-                    { code: crOpt.account_code, name: crOpt.account_name, before: crBef, after: crBef - crAmt },
-                ];
+            const drOpt = isUnitTb ? _findUnitTbOption(d.entity_scope, d.debit_account_code) : _findCoaOption(d.debit_account_code);
+            const crOpt = isUnitTb ? _findUnitTbOption(d.entity_scope, d.credit_account_code) : _findCoaOption(d.credit_account_code);
+            const drCode = drOpt ? (drOpt.local_account_code || drOpt.account_code) : "";
+            const crCode = crOpt ? (crOpt.local_account_code || crOpt.account_code) : "";
+            if (!drOpt || !crOpt) {
+                checks.push({ label: "Valid TB Accounts", status: "FAIL", detail: "Pick Debit & Credit TB lines" });
+                isValid = false;
+            } else if (drCode === crCode) {
+                checks.push({ label: "Distinct TB Lines", status: "FAIL", detail: "Debit & Credit cannot match" });
+                isValid = false;
+            } else {
+                checks.push({ label: "Valid Distinct TB Lines", status: "PASS", detail: `${drCode} / ${crCode}` });
+            }
+
+            const drAmt = _step6ToRaw(d.debit_amount);
+            const crAmt = _step6ToRaw(d.credit_amount !== "" ? d.credit_amount : d.debit_amount);
+            if (!(drAmt > 0.009) || !(crAmt > 0.009)) {
+                checks.push({ label: "Non-Zero Amount", status: "FAIL", detail: `Enter Dr & Cr (${nativeCurr}) > 0` });
+                isValid = false;
+            } else {
+                checks.push({ label: "Non-Zero Amount", status: "PASS", detail: `${formatNum(drAmt)} ${nativeCurr}` });
+            }
+            const diff = Math.round((drAmt - crAmt) * 100) / 100;
+            if (Math.abs(diff) >= 0.01 || !(drAmt > 0.009)) {
+                checks.push({ label: `Debit = Credit (${nativeCurr})`, status: "FAIL", detail: Math.abs(diff) >= 0.01 ? `Out by ${formatNum(Math.abs(diff))}` : "Zero" });
+                isValid = false;
+            } else {
+                checks.push({ label: `Debit = Credit (${nativeCurr})`, status: "PASS", detail: "Balanced" });
+                if (drOpt && crOpt && drCode !== crCode) {
+                    const drBef = isUnitTb ? Number(drOpt.native_balance ?? 0) : Number(balMap[drCode] ?? drOpt.current_balance ?? 0);
+                    const crBef = isUnitTb ? Number(crOpt.native_balance ?? 0) : Number(balMap[crCode] ?? crOpt.current_balance ?? 0);
+                    const drFx = Number(drOpt.fx_rate || 1.0);
+                    const crFx = Number(crOpt.fx_rate || 1.0);
+                    const drBase = Math.round(drAmt * drFx * 100) / 100;
+                    const crBase = Math.round(-crAmt * crFx * 100) / 100;
+                    const netBase = Math.round((drBase + crBase) * 100) / 100;
+                    transactionalPreview = {
+                        nativeCurr,
+                        repCurr,
+                        fctrDelta: Math.abs(netBase) >= 0.01 ? -netBase : 0,
+                        items: [
+                            {
+                                code: drCode,
+                                name: drOpt.local_description || drOpt.account_name,
+                                before: drBef,
+                                after: drBef + drAmt,
+                                nativeCurr,
+                                repCurr,
+                                baseDelta: drBase,
+                                fxRate: drFx,
+                                fxType: drOpt.fx_rate_type || "Closing",
+                                groupCode: drOpt.group_coa_code || drCode,
+                            },
+                            {
+                                code: crCode,
+                                name: crOpt.local_description || crOpt.account_name,
+                                before: crBef,
+                                after: crBef - crAmt,
+                                nativeCurr,
+                                repCurr,
+                                baseDelta: crBase,
+                                fxRate: crFx,
+                                fxType: crOpt.fx_rate_type || "Closing",
+                                groupCode: crOpt.group_coa_code || crCode,
+                            },
+                        ],
+                    };
+                }
             }
         }
     }
@@ -8428,9 +8698,14 @@ function _refreshStep6ValidationUi() {
             const tgtHtml = (presentationalPreview.targets || []).map(t => `
                 <span class="text-slate-600"><strong class="text-[#0D9488]">${escapeHtml(t.code)} (${escapeHtml(t.name)}):</strong> ${_formatDrCrAmount(t.before)} &rarr; <span class="font-bold text-[#0D9488]">${_formatDrCrAmount(t.after)}</span></span>
             `).join('<span class="text-slate-300">|</span>');
+            const srcHtml = presentationalPreview.isMerge
+                ? (presentationalPreview.sources || []).map(s => `
+                    <span class="text-slate-600"><strong class="text-kpmg-navy">${escapeHtml(s.code)} (${escapeHtml(s.name)}):</strong> ${_formatDrCrAmount(s.before)} &rarr; <span class="font-bold text-kpmg-blue">${_formatDrCrAmount(s.after)}</span></span>
+                `).join('<span class="text-slate-300">|</span>')
+                : `<span class="text-slate-600"><strong class="text-kpmg-navy">${escapeHtml(presentationalPreview.srcCode)} (${escapeHtml(presentationalPreview.srcName)}):</strong> ${_formatDrCrAmount(presentationalPreview.srcBefore)} &rarr; <span class="font-bold text-kpmg-blue">${_formatDrCrAmount(presentationalPreview.srcAfter)}</span></span>`;
             previewEl.innerHTML = `
                 <div class="flex flex-wrap items-center gap-2.5 text-[11px] font-mono">
-                    <span class="text-slate-600"><strong class="text-kpmg-navy">${escapeHtml(presentationalPreview.srcCode)} (${escapeHtml(presentationalPreview.srcName)}):</strong> ${_formatDrCrAmount(presentationalPreview.srcBefore)} &rarr; <span class="font-bold text-kpmg-blue">${_formatDrCrAmount(presentationalPreview.srcAfter)}</span></span>
+                    ${srcHtml}
                     <span class="text-slate-300">|</span>
                     ${tgtHtml}
                 </div>
@@ -8441,13 +8716,19 @@ function _refreshStep6ValidationUi() {
         }
     }
     if (transPreviewEl) {
-        if (transactionalPreview && transactionalPreview.length > 0) {
+        if (transactionalPreview && transactionalPreview.items && transactionalPreview.items.length > 0) {
             transPreviewEl.classList.remove("hidden");
-            transPreviewEl.innerHTML = `
-                <div class="flex flex-wrap items-center gap-2.5 text-[11px] font-mono">
-                    ${transactionalPreview.map(it => `<span class="text-slate-600"><strong class="text-kpmg-navy">${escapeHtml(it.code)} (${escapeHtml(it.name)}):</strong> ${_formatDrCrAmount(it.before)} &rarr; <span class="font-bold text-kpmg-blue">${_formatDrCrAmount(it.after)}</span></span>`).join('<span class="text-slate-300">|</span>')}
-                </div>
-            `;
+            const fctr = Number(transactionalPreview.fctrDelta || 0);
+            const itemsHtml = transactionalPreview.items.map(it => {
+                const fxNote = it.nativeCurr !== it.repCurr
+                    ? ` <span class="text-[10px] text-slate-500">[Base ${it.repCurr}: ${_formatDrCrAmount(it.baseDelta)} @ ${Number(it.fxRate).toFixed(4)} ${escapeHtml(it.fxType)} &rarr; L0 ${escapeHtml(it.groupCode)}]</span>`
+                    : ` <span class="text-[10px] text-slate-500">[&rarr; L0 ${escapeHtml(it.groupCode)}]</span>`;
+                return `<span class="text-slate-600"><strong class="text-kpmg-navy">${escapeHtml(it.code)} (${escapeHtml(it.name)}):</strong> ${_formatDrCrAmount(it.before)} &rarr; <span class="font-bold text-kpmg-blue">${_formatDrCrAmount(it.after)}</span> ${escapeHtml(it.nativeCurr)}${fxNote}</span>`;
+            }).join('<span class="text-slate-300">|</span>');
+            const fctrHtml = Math.abs(fctr) >= 0.01
+                ? `<span class="text-slate-300">|</span><span class="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900 font-semibold">Auto FCTR (O620102): ${_formatDrCrAmount(fctr)} ${escapeHtml(transactionalPreview.repCurr)}</span>`
+                : "";
+            transPreviewEl.innerHTML = `<div class="flex flex-wrap items-center gap-2.5 text-[11px] font-mono">${itemsHtml}${fctrHtml}</div>`;
         } else {
             transPreviewEl.classList.add("hidden");
             transPreviewEl.innerHTML = "";
@@ -8456,9 +8737,11 @@ function _refreshStep6ValidationUi() {
     if (equivEl && step6Draft) {
         if (activeDenominationFactor && activeDenominationFactor > 1.0) {
             const sampleAmt = step6ComposerMode === "PRESENTATIONAL"
-                ? (step6PresentationalSplitMode
-                    ? (step6Draft.target_lines || []).reduce((s, t) => s + Number(t.amount || 0), 0)
-                    : Number(step6Draft.amount || 0))
+                ? (step6PresentationalMergeMode
+                    ? (step6Draft.source_lines || []).reduce((s, l) => s + Number(l.amount || 0), 0)
+                    : (step6PresentationalSplitMode
+                        ? (step6Draft.target_lines || []).reduce((s, t) => s + Number(t.amount || 0), 0)
+                        : Number(step6Draft.amount || 0)))
                 : (step6SplitMode
                     ? (step6Draft.split_lines || []).reduce((s, l) => s + Number(l.debit || 0), 0)
                     : Number(step6Draft.debit_amount || 0));
@@ -8480,9 +8763,10 @@ function _refreshStep6ValidationUi() {
         const cr = lines.reduce((s, l) => s + _step6ToRaw(l.credit), 0);
         const diff = Math.round((dr - cr) * 100) / 100;
         const ok = Math.abs(diff) < 0.01 && dr > 0;
+        const natC = _getEntityNativeCurrency(step6Draft.entity_scope);
         splitBalEl.innerHTML = `
-            <span class="text-[11px] font-mono text-slate-600">Total Debit: <strong class="text-kpmg-navy">${formatNum(dr)}</strong></span>
-            <span class="text-[11px] font-mono text-slate-600">Total Credit: <strong class="text-kpmg-navy">${formatNum(cr)}</strong></span>
+            <span class="text-[11px] font-mono text-slate-600">Total Debit (${escapeHtml(natC)}): <strong class="text-kpmg-navy">${formatNum(dr)}</strong></span>
+            <span class="text-[11px] font-mono text-slate-600">Total Credit (${escapeHtml(natC)}): <strong class="text-kpmg-navy">${formatNum(cr)}</strong></span>
             <span class="text-[11px] font-mono font-bold ${ok ? 'text-emerald-700' : 'text-rose-600'}">${ok ? 'Balanced ✓' : `Variance: ${formatNum(diff)}`}</span>
         `;
     }
@@ -8492,8 +8776,42 @@ function _refreshStep6ValidationUi() {
 }
 
 function _buildCoaPickerTriggerHtml(fieldKey, selectedCode, placeholder) {
+    const d = _ensureStep6Draft();
+    const isTxnField = step6ComposerMode === "TRANSACTIONAL"
+        && (fieldKey === "debit" || fieldKey === "credit" || String(fieldKey || "").startsWith("split_"));
+    const isUnitTb = isTxnField && _isTransactionalUnitScope(d.entity_scope);
+
+    if (isUnitTb) {
+        const tbOpt = _findUnitTbOption(d.entity_scope, selectedCode);
+        if (!tbOpt) {
+            return `
+                <button type="button" onclick="openStep6CoaPicker('${escapeHtml(fieldKey)}', event)"
+                    class="w-full h-8 px-2.5 rounded border border-slate-300 bg-white hover:border-kpmg-blue text-left text-xs text-slate-400 flex items-center justify-between transition cursor-pointer">
+                    <span class="truncate">${escapeHtml(placeholder)}</span>
+                    <svg class="w-3.5 h-3.5 text-slate-400 shrink-0 ml-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+                </button>
+            `;
+        }
+        const natBal = Number(tbOpt.native_balance ?? 0);
+        const repCurr = (step6JeWorkspace && step6JeWorkspace.reporting_currency) || (appStatus && appStatus.reporting_currency) || "INR";
+        const fxTag = tbOpt.native_currency !== repCurr
+            ? `${tbOpt.fx_rate_type} @ ${Number(tbOpt.fx_rate || 1).toFixed(4)} → L0 ${tbOpt.group_coa_code}`
+            : `→ L0 ${tbOpt.group_coa_code} · ${tbOpt.group_coa_desc}`;
+        return `
+            <button type="button" onclick="openStep6CoaPicker('${escapeHtml(fieldKey)}', event)"
+                title="${escapeHtml(tbOpt.rollup_path || '')}"
+                class="w-full min-h-[32px] px-2.5 py-1 rounded border border-slate-300 bg-white hover:border-kpmg-blue text-left flex items-center justify-between gap-2 transition cursor-pointer">
+                <div class="min-w-0">
+                    <div class="text-[9px] text-slate-400 truncate leading-tight">${escapeHtml(fxTag)}</div>
+                    <div class="text-[11px] font-semibold text-kpmg-navy truncate leading-tight"><span class="font-mono text-kpmg-blue">${escapeHtml(tbOpt.local_account_code)}</span> &middot; ${escapeHtml(tbOpt.local_description)}</div>
+                </div>
+                <div class="text-[10px] font-mono font-semibold text-slate-600 shrink-0">${_formatDrCrAmount(natBal)} ${escapeHtml(tbOpt.native_currency)}</div>
+            </button>
+        `;
+    }
+
     const opt = _findCoaOption(selectedCode);
-    const balMap = _getScopeBalanceMap(_ensureStep6Draft().entity_scope);
+    const balMap = _getScopeBalanceMap(d.entity_scope);
     if (!opt) {
         return `
             <button type="button" onclick="openStep6CoaPicker('${escapeHtml(fieldKey)}', event)"
@@ -8537,8 +8855,13 @@ function openStep6CoaPicker(fieldKey, event) {
     step6ActivePickerCtx = { fieldKey };
     step6PickerHighlightIdx = 0;
 
+    const d = _ensureStep6Draft();
+    const isTxnField = step6ComposerMode === "TRANSACTIONAL"
+        && (fieldKey === "debit" || fieldKey === "credit" || String(fieldKey || "").startsWith("split_"));
+    const isUnitTb = isTxnField && _isTransactionalUnitScope(d.entity_scope);
+
     const rect = triggerBtn.getBoundingClientRect();
-    const popW = Math.min(440, Math.max(280, window.innerWidth - 16));
+    const popW = Math.min(460, Math.max(280, window.innerWidth - 16));
     const pop = document.createElement("div");
     pop.id = "step6-coa-picker-popover";
     pop.className = "fixed z-[120] bg-white border border-slate-300 rounded-lg shadow-2xl overflow-hidden popover-menu-spring";
@@ -8548,9 +8871,13 @@ function openStep6CoaPicker(fieldKey, event) {
     pop.style.top = `${Math.max(8, topPos)}px`;
     pop.style.left = `${leftPos}px`;
 
+    const searchPh = isUnitTb
+        ? `Search ${escapeHtml(d.entity_scope)} local GL code, TB name, or Group COA (↑/↓/Enter)...`
+        : "Search code, Level 0 name, or L1/L2/L3 rollup (↑/↓/Enter)...";
+
     pop.innerHTML = `
         <div class="p-2 border-b border-slate-200 bg-slate-50 space-y-1">
-            <input type="text" id="step6-coa-picker-search" placeholder="Search code, Level 0 name, or L1/L2/L3 rollup (↑/↓/Enter)..."
+            <input type="text" id="step6-coa-picker-search" placeholder="${searchPh}"
                 oninput="step6PickerHighlightIdx = 0; filterStep6CoaPickerList(this.value)"
                 onkeydown="onStep6CoaSearchKeyDown(event)"
                 class="w-full h-7 px-2.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-1 focus:ring-kpmg-blue font-mono">
@@ -8606,7 +8933,59 @@ function filterStep6CoaPickerList(query) {
     const metaEl = document.getElementById("step6-coa-picker-meta");
     if (!listEl || !step6JeWorkspace) return;
     const q = (query || "").trim().toLowerCase();
-    const balMap = _getScopeBalanceMap(_ensureStep6Draft().entity_scope);
+    const d = _ensureStep6Draft();
+    const fk = (step6ActivePickerCtx && step6ActivePickerCtx.fieldKey) || "";
+    const isTxnField = step6ComposerMode === "TRANSACTIONAL"
+        && (fk === "debit" || fk === "credit" || String(fk).startsWith("split_"));
+    const isUnitTb = isTxnField && _isTransactionalUnitScope(d.entity_scope);
+
+    if (isUnitTb) {
+        const allTb = _getActivePickerOptions(fk);
+        const opts = allTb.filter(o => {
+            if (!q) return true;
+            return (
+                (o.local_account_code || "").toLowerCase().includes(q)
+                || (o.local_description || "").toLowerCase().includes(q)
+                || (o.group_coa_code || "").toLowerCase().includes(q)
+                || (o.group_coa_desc || "").toLowerCase().includes(q)
+                || (o.rollup_path || "").toLowerCase().includes(q)
+            );
+        });
+        if (metaEl) {
+            metaEl.textContent = opts.length > 150
+                ? `Showing first 150 of ${opts.length} ${d.entity_scope} TB lines — type to filter`
+                : `${opts.length} ${d.entity_scope} TB line${opts.length === 1 ? '' : 's'} shown`;
+        }
+        if (opts.length === 0) {
+            listEl.innerHTML = `<div class="p-4 text-center text-xs text-slate-400">No matching Step 1 TB accounts for ${escapeHtml(d.entity_scope)}.</div>`;
+            return;
+        }
+        const shown = opts.slice(0, 150);
+        const repCurr = (step6JeWorkspace && step6JeWorkspace.reporting_currency) || (appStatus && appStatus.reporting_currency) || "INR";
+        listEl.innerHTML = shown.map((o, i) => {
+            const bal = Number(o.native_balance ?? 0);
+            const fxNote = o.native_currency !== repCurr
+                ? `${o.fx_rate_type} @ ${Number(o.fx_rate || 1).toFixed(4)}`
+                : "Base Currency";
+            return `
+                <button type="button" data-coa-code="${escapeHtml(o.local_account_code)}" onclick="selectStep6CoaOption('${escapeHtml(o.local_account_code)}')"
+                    class="w-full px-3 py-2 text-left hover:bg-blue-50/70 transition flex items-center justify-between gap-2 cursor-pointer ${i === step6PickerHighlightIdx ? 'bg-blue-50' : ''}">
+                    <div class="min-w-0">
+                        <div class="text-[10px] text-slate-400 truncate">L0 ${escapeHtml(o.group_coa_code)} (${escapeHtml(o.group_coa_desc)}) &middot; ${escapeHtml(fxNote)}</div>
+                        <div class="text-xs font-semibold text-kpmg-navy truncate">
+                            <span class="font-mono text-kpmg-blue">${escapeHtml(o.local_account_code)}</span> &mdash; ${escapeHtml(o.local_description)}
+                        </div>
+                    </div>
+                    <div class="text-[11px] font-mono font-semibold ${Math.abs(bal) > 0.009 ? 'text-slate-700' : 'text-slate-300'} shrink-0">
+                        ${_formatDrCrAmount(bal)} ${escapeHtml(o.native_currency)}
+                    </div>
+                </button>
+            `;
+        }).join("");
+        return;
+    }
+
+    const balMap = _getScopeBalanceMap(d.entity_scope);
     const allOpts = step6JeWorkspace.coa_accounts || [];
     const opts = allOpts.filter(o => {
         if (!q) return true;
@@ -8659,6 +9038,11 @@ function selectStep6CoaOption(code) {
         if (d.target_lines && d.target_lines[idx]) {
             d.target_lines[idx].account_code = code;
         }
+    } else if (fk.startsWith("psrc_")) {
+        const idx = Number(fk.split("_")[1]);
+        if (d.source_lines && d.source_lines[idx]) {
+            d.source_lines[idx].account_code = code;
+        }
     }
     if (fk === "source" && d.move_mode === "FULL") {
         const balMap = _getScopeBalanceMap(d.entity_scope);
@@ -8684,20 +9068,46 @@ window.addEventListener("scroll", e => {
 
 function setStep6ComposerMode(mode) {
     step6ComposerMode = mode === "PRESENTATIONAL" ? "PRESENTATIONAL" : "TRANSACTIONAL";
+    const d = _ensureStep6Draft();
+    if (step6ComposerMode === "TRANSACTIONAL") {
+        const ents = (step6JeWorkspace && Array.isArray(step6JeWorkspace.entities)) ? step6JeWorkspace.entities : [];
+        if (ents.length > 0 && (!d.entity_scope || d.entity_scope === "GROUP" || !ents.includes(d.entity_scope))) {
+            d.entity_scope = ents[0];
+        }
+    } else {
+        d.entity_scope = "GROUP";
+    }
     closeStep6CoaPicker();
     renderStep6(document.getElementById("step-content"));
 }
 
-function setStep6PresentationalSplitMode(enabled) {
+function setStep6PresentationalMode(mode) {
     const d = _ensureStep6Draft();
-    step6PresentationalSplitMode = Boolean(enabled);
+    const m = String(mode || "ONE_TO_ONE").toUpperCase();
+    step6PresentationalSplitMode = (m === "SPLIT");
+    step6PresentationalMergeMode = (m === "CONSOLIDATE");
     if (step6PresentationalSplitMode && (!d.target_lines || d.target_lines.length < 2)) {
         d.target_lines = [
             { account_code: d.target_account_code || "", amount: d.amount || "" },
             { account_code: "", amount: "" },
         ];
     }
+    if (step6PresentationalMergeMode && (!d.source_lines || d.source_lines.length < 2)) {
+        d.source_lines = [
+            { account_code: d.source_account_code || "", amount: d.amount || "" },
+            { account_code: "", amount: "" },
+        ];
+    }
+    closeStep6CoaPicker();
     renderStep6(document.getElementById("step-content"));
+}
+
+function setStep6PresentationalSplitMode(enabled) {
+    setStep6PresentationalMode(enabled ? "SPLIT" : "ONE_TO_ONE");
+}
+
+function setStep6PresentationalMergeMode(enabled) {
+    setStep6PresentationalMode(enabled ? "CONSOLIDATE" : "ONE_TO_ONE");
 }
 
 function addStep6TargetLine() {
@@ -8710,6 +9120,20 @@ function removeStep6TargetLine(idx) {
     const d = _ensureStep6Draft();
     if (d.target_lines.length <= 2) return;
     d.target_lines.splice(idx, 1);
+    renderStep6(document.getElementById("step-content"));
+}
+
+function addStep6SourceLine() {
+    const d = _ensureStep6Draft();
+    if (!Array.isArray(d.source_lines)) d.source_lines = [];
+    d.source_lines.push({ account_code: "", amount: "" });
+    renderStep6(document.getElementById("step-content"));
+}
+
+function removeStep6SourceLine(idx) {
+    const d = _ensureStep6Draft();
+    if (!Array.isArray(d.source_lines) || d.source_lines.length <= 2) return;
+    d.source_lines.splice(idx, 1);
     renderStep6(document.getElementById("step-content"));
 }
 
@@ -8744,6 +9168,10 @@ function onStep6DraftFieldChange(field, value, splitIdx = null) {
         if (d.target_lines && d.target_lines[splitIdx]) {
             d.target_lines[splitIdx].amount = value;
         }
+    } else if (field === "psrc_amount" && splitIdx !== null) {
+        if (d.source_lines && d.source_lines[splitIdx]) {
+            d.source_lines[splitIdx].amount = value;
+        }
     } else if (splitIdx !== null) {
         if (d.split_lines[splitIdx]) {
             d.split_lines[splitIdx][field] = value;
@@ -8763,6 +9191,12 @@ function onStep6DraftFieldChange(field, value, splitIdx = null) {
         if (field === "credit_amount") d._creditManuallyEdited = Boolean(value);
         if (field === "amount") d.move_mode = "PARTIAL";
         if (field === "entity_scope") {
+            if (step6ComposerMode === "TRANSACTIONAL") {
+                d.debit_account_code = "";
+                d.credit_account_code = "";
+                (d.split_lines || []).forEach(l => { l.account_code = ""; });
+            }
+            closeStep6CoaPicker();
             renderStep6(document.getElementById("step-content"));
             return;
         }
@@ -8791,7 +9225,7 @@ function cancelStep6Edit() {
 function _loadEntryIntoComposer(je, isClone = false) {
     step6EditingEntryId = isClone ? null : je.entry_id;
     const d = _ensureStep6Draft();
-    d.entity_scope = je.entity_scope || "GROUP";
+    d.entity_scope = je.entity_scope || (je.entry_type === "PRESENTATIONAL" ? "GROUP" : _getTransactionalDefaultScope());
     d.created_by = isClone ? (_getRememberedJeAuthor() || je.created_by || "") : (je.created_by || _getRememberedJeAuthor());
     d.audit_ref = je.audit_ref || "";
     d.rationale = isClone ? `Copy of ${je.entry_id}: ${je.rationale || ""}` : (je.rationale || "");
@@ -8799,15 +9233,27 @@ function _loadEntryIntoComposer(je, isClone = false) {
     if (je.entry_type === "PRESENTATIONAL" && je.presentational_meta) {
         step6ComposerMode = "PRESENTATIONAL";
         step6SplitMode = false;
-        d.source_account_code = je.presentational_meta.source_account_code || "";
-        if (je.presentational_meta.move_mode === "SPLIT" && Array.isArray(je.presentational_meta.target_lines)) {
+        const mm = String(je.presentational_meta.move_mode || "PARTIAL").toUpperCase();
+        if (mm === "CONSOLIDATE" && Array.isArray(je.presentational_meta.source_lines)) {
+            step6PresentationalSplitMode = false;
+            step6PresentationalMergeMode = true;
+            d.target_account_code = je.presentational_meta.target_account_code || "";
+            d.source_lines = je.presentational_meta.source_lines.map(s => ({
+                account_code: s.account_code,
+                amount: _step6FromRawInput(s.amount),
+            }));
+        } else if (mm === "SPLIT" && Array.isArray(je.presentational_meta.target_lines)) {
             step6PresentationalSplitMode = true;
+            step6PresentationalMergeMode = false;
+            d.source_account_code = je.presentational_meta.source_account_code || "";
             d.target_lines = je.presentational_meta.target_lines.map(t => ({
                 account_code: t.account_code,
                 amount: _step6FromRawInput(t.amount),
             }));
         } else {
             step6PresentationalSplitMode = false;
+            step6PresentationalMergeMode = false;
+            d.source_account_code = je.presentational_meta.source_account_code || "";
             d.target_account_code = je.presentational_meta.target_account_code || "";
             d.move_mode = je.presentational_meta.move_mode || "PARTIAL";
             d.amount = _step6FromRawInput(je.presentational_meta.amount || "");
@@ -8815,20 +9261,29 @@ function _loadEntryIntoComposer(je, isClone = false) {
     } else {
         step6ComposerMode = "TRANSACTIONAL";
         step6PresentationalSplitMode = false;
-        const lns = je.lines || [];
-        if (lns.length === 2 && lns[0].debit > 0 && lns[1].credit > 0) {
+        step6PresentationalMergeMode = false;
+        if (d.entity_scope === "GROUP") {
+            const defEnt = _getTransactionalDefaultScope();
+            if (defEnt && defEnt !== "GROUP") d.entity_scope = defEnt;
+        }
+        // Filter out auto-generated FCTR balancing legs so re-saving recomputes FCTR cleanly
+        const lns = (je.lines || []).filter(l => !(l.is_fctr_plug || l.is_auto_fctr));
+        const lineCode = l => (l.local_account_code || l.account_code || "");
+        const lineDr = l => (Number(l.actual_debit || 0) > 0 ? Number(l.actual_debit) : Number(l.debit || 0));
+        const lineCr = l => (Number(l.actual_credit || 0) > 0 ? Number(l.actual_credit) : Number(l.credit || 0));
+        if (lns.length === 2 && lineDr(lns[0]) > 0 && lineCr(lns[1]) > 0) {
             step6SplitMode = false;
-            d.debit_account_code = lns[0].account_code;
-            d.debit_amount = _step6FromRawInput(lns[0].debit);
-            d.credit_account_code = lns[1].account_code;
-            d.credit_amount = _step6FromRawInput(lns[1].credit);
+            d.debit_account_code = lineCode(lns[0]);
+            d.debit_amount = _step6FromRawInput(lineDr(lns[0]));
+            d.credit_account_code = lineCode(lns[1]);
+            d.credit_amount = _step6FromRawInput(lineCr(lns[1]));
             d._creditManuallyEdited = true;
         } else {
             step6SplitMode = true;
             d.split_lines = lns.map(l => ({
-                account_code: l.account_code,
-                debit: l.debit > 0 ? _step6FromRawInput(l.debit) : "",
-                credit: l.credit > 0 ? _step6FromRawInput(l.credit) : "",
+                account_code: lineCode(l),
+                debit: lineDr(l) > 0 ? _step6FromRawInput(lineDr(l)) : "",
+                credit: lineCr(l) > 0 ? _step6FromRawInput(lineCr(l)) : "",
             }));
         }
     }
@@ -8842,12 +9297,39 @@ function startEditStep6Entry(entryId) {
     _loadEntryIntoComposer(je, false);
 }
 
-function cloneStep6Entry(entryId) {
+async function cloneStep6Entry(entryId) {
     const entries = (step6JeWorkspace && step6JeWorkspace.entries) || [];
     const je = entries.find(e => e.entry_id === entryId);
     if (!je) return;
-    _loadEntryIntoComposer(je, true);
-    showToast("Entry Cloned to Composer", `Pre-filled fields from ${entryId} as a new entry.`, "info");
+    const isFinalized = isRunFinalized();
+    if (isFinalized) return;
+
+    const { versions, activeVer, draftVer } = _getAuditVersionMeta();
+    try {
+        if (versions.length > 0 && draftVer === null) {
+            const res = await fetch("/api/step6/versions/new", { method: "POST" });
+            const data = await res.json();
+            if (!res.ok || !data.success) throw new Error(data.detail || "Unable to open Draft version for cloning.");
+            step6JeWorkspace = data;
+            step6JeWorkspaceRunKey = _getActiveRunKey();
+            await Promise.all([fetchStatus(), loadPipelineData()]);
+        } else if (draftVer !== null && Number(draftVer) !== activeVer) {
+            const res = await fetch("/api/step6/versions/select", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ version_num: Number(draftVer) }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data.success) throw new Error(data.detail || "Unable to switch to Draft version.");
+            step6JeWorkspace = data;
+            step6JeWorkspaceRunKey = _getActiveRunKey();
+            await Promise.all([fetchStatus(), loadPipelineData()]);
+        }
+        _loadEntryIntoComposer(je, true);
+        showToast("Entry Cloned to Composer", `Pre-filled fields from ${entryId} inside active Draft composer.`, "info");
+    } catch (err) {
+        showToast("Clone Failed", err.message || String(err), "error");
+    }
 }
 
 async function saveStep6JournalEntry() {
@@ -8857,20 +9339,28 @@ async function saveStep6JournalEntry() {
 
     const payload = {
         entry_type: step6ComposerMode,
-        entity_scope: d.entity_scope || "GROUP",
+        entity_scope: d.entity_scope || (step6ComposerMode === "PRESENTATIONAL" ? "GROUP" : _getTransactionalDefaultScope()),
         created_by: (d.created_by || "").trim(),
         audit_ref: (d.audit_ref || "").trim(),
         rationale: (d.rationale || "").trim(),
     };
     if (step6ComposerMode === "PRESENTATIONAL") {
-        payload.source_account_code = d.source_account_code;
-        if (step6PresentationalSplitMode) {
+        if (step6PresentationalMergeMode) {
+            payload.move_mode = "CONSOLIDATE";
+            payload.target_account_code = d.target_account_code;
+            payload.source_lines = (d.source_lines || []).map(sl => ({
+                account_code: sl.account_code,
+                amount: _step6ToRaw(sl.amount),
+            }));
+        } else if (step6PresentationalSplitMode) {
+            payload.source_account_code = d.source_account_code;
             payload.move_mode = "SPLIT";
             payload.target_lines = (d.target_lines || []).map(tl => ({
                 account_code: tl.account_code,
                 amount: _step6ToRaw(tl.amount),
             }));
         } else {
+            payload.source_account_code = d.source_account_code;
             payload.target_account_code = d.target_account_code;
             payload.move_mode = d.move_mode || "PARTIAL";
             payload.amount = _step6ToRaw(d.amount);
@@ -8903,6 +9393,7 @@ async function saveStep6JournalEntry() {
         const data = await res.json();
         if (!res.ok || !data.success) throw new Error(data.detail || "Unable to save journal entry.");
         step6JeWorkspace = data;
+        step6JeWorkspaceRunKey = _getActiveRunKey();
         _setRememberedJeAuthor(d.created_by);
         _resetStep6Draft();
         _cancelPendingStep7Autosaves();
@@ -8921,6 +9412,25 @@ async function saveStep6JournalEntry() {
     }
 }
 
+function setStep6ReverseModalMode(mode) {
+    if (!step6ModalCtx || !step6ModalCtx.reverseMeta) return;
+    const m = String(mode || "FULL").toUpperCase() === "PARTIAL" ? "PARTIAL" : "FULL";
+    step6ModalCtx.reverseMeta.mode = m;
+    const fullBtn = document.getElementById("s6-modal-rev-full");
+    const partBtn = document.getElementById("s6-modal-rev-partial");
+    const amtWrap = document.getElementById("s6-modal-rev-amt-wrap");
+    const amtInp = document.getElementById("s6-modal-rev-amt");
+    if (fullBtn && partBtn) {
+        fullBtn.className = `flex-1 h-7 rounded text-[11px] font-semibold cursor-pointer ${m === "FULL" ? "bg-kpmg-navy text-white border border-kpmg-navy" : "border border-slate-300 bg-white text-slate-600"}`;
+        partBtn.className = `flex-1 h-7 rounded text-[11px] font-semibold cursor-pointer ${m === "PARTIAL" ? "bg-kpmg-navy text-white border border-kpmg-navy" : "border border-slate-300 bg-white text-slate-600"}`;
+    }
+    if (amtWrap) amtWrap.classList.toggle("hidden", m !== "PARTIAL");
+    if (m === "PARTIAL" && amtInp && !amtInp.value) {
+        const rem = Number(step6ModalCtx.reverseMeta.remaining || 0);
+        amtInp.value = rem > 0 ? String(Math.round((rem / 2) * 100) / 100) : "";
+    }
+}
+
 function openStep6AuditActionModal(cfg) {
     step6ModalCtx = cfg;
     const modal = document.getElementById("modal-step6-audit-action");
@@ -8929,6 +9439,7 @@ function openStep6AuditActionModal(cfg) {
     document.getElementById("s6-modal-desc").textContent = cfg.description || "";
     const authorWrap = document.getElementById("s6-modal-author-wrap");
     const inputWrap = document.getElementById("s6-modal-input-wrap");
+    const revWrap = document.getElementById("s6-modal-reverse-wrap");
     const authorEl = document.getElementById("s6-modal-author");
     const inputEl = document.getElementById("s6-modal-input");
     const confirmBtn = document.getElementById("s6-modal-confirm-btn");
@@ -8938,6 +9449,23 @@ function openStep6AuditActionModal(cfg) {
         authorEl.value = cfg.defaultAuthor || _getRememberedJeAuthor() || "Auditor";
     } else {
         authorWrap.classList.add("hidden");
+    }
+    if (revWrap) {
+        if (cfg.reverseMeta) {
+            revWrap.classList.remove("hidden");
+            const rem = Number(cfg.reverseMeta.remaining || 0);
+            const ccy = cfg.reverseMeta.currency || "";
+            const maxEl = document.getElementById("s6-modal-rev-max");
+            const amtInp = document.getElementById("s6-modal-rev-amt");
+            if (maxEl) maxEl.textContent = `Max reversible: ${formatNum(rem)} ${ccy}`.trim();
+            if (amtInp) {
+                amtInp.max = String(rem);
+                amtInp.value = "";
+            }
+            setStep6ReverseModalMode(cfg.reverseMeta.mode || "FULL");
+        } else {
+            revWrap.classList.add("hidden");
+        }
     }
     if (cfg.showInput) {
         inputWrap.classList.remove("hidden");
@@ -8964,10 +9492,23 @@ async function submitStep6AuditActionModal() {
     const cfg = step6ModalCtx;
     const authorVal = (document.getElementById("s6-modal-author")?.value || "").trim() || "Auditor";
     const inputVal = (document.getElementById("s6-modal-input")?.value || "").trim();
+    let reverseMode = null;
+    let partialAmount = null;
+    if (cfg.reverseMeta) {
+        reverseMode = cfg.reverseMeta.mode || "FULL";
+        if (reverseMode === "PARTIAL") {
+            partialAmount = Number(document.getElementById("s6-modal-rev-amt")?.value || 0);
+            const maxRem = Number(cfg.reverseMeta.remaining || 0);
+            if (!(partialAmount > 0.009) || (maxRem > 0 && partialAmount > maxRem + 0.01)) {
+                showToast("Invalid Partial Amount", `Enter an amount between 0.01 and ${formatNum(maxRem)}.`, "warning");
+                return;
+            }
+        }
+    }
     if (cfg.showAuthor) _setRememberedJeAuthor(authorVal);
     closeStep6AuditActionModal();
     if (typeof cfg.onConfirm === "function") {
-        await cfg.onConfirm({ author: authorVal, input: inputVal });
+        await cfg.onConfirm({ author: authorVal, input: inputVal, reversal_mode: reverseMode, partial_amount: partialAmount });
     }
 }
 
@@ -8983,6 +9524,7 @@ function deleteStep6Entry(entryId) {
                 const data = await res.json();
                 if (!res.ok || !data.success) throw new Error(data.detail || "Unable to delete entry.");
                 step6JeWorkspace = data;
+                step6JeWorkspaceRunKey = _getActiveRunKey();
                 statementsData = null;
                 cashFlowData = null;
                 if (typeof cfsWorkspace !== "undefined" && cfsWorkspace) cfsWorkspace.state = null;
@@ -9000,25 +9542,39 @@ function deleteStep6Entry(entryId) {
 }
 
 function reverseStep6Entry(entryId) {
+    const entries = (step6JeWorkspace && step6JeWorkspace.entries) || [];
+    const je = entries.find(e => e.entry_id === entryId);
+    const remaining = je ? Number(je.remaining_reversible_amount ?? je.original_magnitude ?? 0) : 0;
+    const revCurr = je ? (je.actual_currency || (step6JeWorkspace && step6JeWorkspace.reporting_currency) || "") : "";
     openStep6AuditActionModal({
-        title: `Reverse Locked Entry ${entryId}`,
-        description: `Post a 1-click mirror reversal inside the active Draft version to offset ${entryId} without altering frozen history.`,
+        title: `Reverse Frozen Entry ${entryId}`,
+        description: `Post a full or partial reversal inside the active Draft version to offset ${entryId} without altering frozen history.`,
         showAuthor: true,
         defaultAuthor: _ensureStep6Draft().created_by || _getRememberedJeAuthor() || "Auditor",
         showInput: true,
         inputLabel: "Reversal Rationale *",
         defaultInput: `Reversal of ${entryId}`,
+        reverseMeta: { mode: "FULL", remaining, currency: revCurr },
         confirmLabel: "Post Reversal",
-        onConfirm: async ({ author, input }) => {
+        onConfirm: async ({ author, input, reversal_mode, partial_amount }) => {
             try {
+                const body = {
+                    created_by: author,
+                    rationale: input || `Reversal of ${entryId}`,
+                    reverse_mode: reversal_mode || "FULL",
+                };
+                if (reversal_mode === "PARTIAL" && partial_amount !== null) {
+                    body.partial_amount = partial_amount;
+                }
                 const res = await fetch(`/api/step6/journal-entries/${encodeURIComponent(entryId)}/reverse`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ created_by: author, rationale: input || `Reversal of ${entryId}` }),
+                    body: JSON.stringify(body),
                 });
                 const data = await res.json();
                 if (!res.ok || !data.success) throw new Error(data.detail || "Unable to reverse entry.");
                 step6JeWorkspace = data;
+                step6JeWorkspaceRunKey = _getActiveRunKey();
                 statementsData = null;
                 cashFlowData = null;
                 if (typeof cfsWorkspace !== "undefined" && cfsWorkspace) cfsWorkspace.state = null;
@@ -9027,7 +9583,7 @@ function reverseStep6Entry(entryId) {
                 step7ShellSig = null;
                 await Promise.all([fetchStatus(), loadPipelineData()]);
                 renderStep6(document.getElementById("step-content"));
-                showToast("Entry Reversed", `Created mirror reversal for ${entryId} in current Draft version.`, "success");
+                showToast("Entry Reversed", `Created ${reversal_mode === "PARTIAL" ? "partial" : "full"} reversal for ${entryId} in active Draft version.`, "success");
             } catch (err) {
                 showToast("Reverse Failed", err.message || String(err), "error");
             }
@@ -9046,6 +9602,7 @@ async function handleSelectAuditVersion(verNum) {
         const data = await res.json();
         if (!res.ok || !data.success) throw new Error(data.detail || "Unable to switch version.");
         step6JeWorkspace = data;
+        step6JeWorkspaceRunKey = _getActiveRunKey();
         statementsData = null;
         cashFlowData = null;
         step6CompareVer = 'NONE';
@@ -9259,6 +9816,7 @@ async function handleStartNextAuditVersion() {
         const data = await res.json();
         if (!res.ok || !data.success) throw new Error(data.detail || "Unable to start new version.");
         step6JeWorkspace = data;
+        step6JeWorkspaceRunKey = _getActiveRunKey();
         statementsData = null;
         await Promise.all([fetchStatus(), loadPipelineData()]);
         const sc = document.getElementById("step-content");
@@ -9274,7 +9832,8 @@ async function handleStartNextAuditVersion() {
 
 async function renderStep6JournalEntries(container) {
     if (!container) return;
-    if (!step6JeWorkspace) {
+    const expectedRunKey = _getActiveRunKey();
+    if (!step6JeWorkspace || (step6JeWorkspaceRunKey && step6JeWorkspaceRunKey !== expectedRunKey)) {
         container.innerHTML = `<div class="p-10 text-center text-xs text-slate-500 bg-white border border-kpmg-border rounded-lg">Loading Step 6B Audit Journal Entries...</div>`;
         try {
             await _refreshStep6JeWorkspace();
@@ -9288,9 +9847,13 @@ async function renderStep6JournalEntries(container) {
     const d = _ensureStep6Draft();
     const { versions, activeVer, draftVer, activeSnap, isViewingFrozen } = _getAuditVersionMeta();
     const isFinalized = isRunFinalized();
-    const repCurr = (appStatus && appStatus.reporting_currency) || "INR";
+    const repCurr = ws.reporting_currency || (appStatus && appStatus.reporting_currency) || "INR";
     const entries = ws.entries || [];
     const entities = ws.entities || [];
+
+    if (step6ComposerMode === "TRANSACTIONAL" && entities.length > 0 && (!d.entity_scope || d.entity_scope === "GROUP" || !entities.includes(d.entity_scope))) {
+        d.entity_scope = entities[0];
+    }
 
     // Can add/edit if run isn't finalized AND either no versions exist yet (auto-starts v1.0) or viewing an active draft
     const canManageJEs = (typeof window.hasPerm !== "function") || window.hasPerm("pipeline.step_6.journal_entries");
@@ -9300,15 +9863,30 @@ async function renderStep6JournalEntries(container) {
     const totalReclassVol = activeSnap ? Number(activeSnap.reclass_volume || 0) : 0;
     const healthChecks = (ws.health_checks && ws.health_checks.checks) || [];
     const scaleLbl = _step6ScaleLabel();
+    const nativeCurr = _getEntityNativeCurrency(d.entity_scope);
+    const fxRatesObj = (ws.entity_fx_rates && ws.entity_fx_rates[d.entity_scope]) || null;
     const canToggleScale = Boolean(activeDenominationFactor && activeDenominationFactor > 1.0);
     const scaleToggleBtnHtml = canToggleScale
         ? `<button type="button" onclick="toggleStep6InputScale()" class="px-2 py-0.5 rounded bg-slate-100 hover:bg-blue-50 text-kpmg-navy hover:text-kpmg-blue border border-slate-200 font-mono text-[10px] font-semibold transition cursor-pointer" title="Switch entry input scale between Display Denomination and Raw Units">Input: ${escapeHtml(scaleLbl)} ⇄</button>`
-        : `<span class="font-mono text-[10px]">Amounts in ${escapeHtml(repCurr)} (${escapeHtml(scaleLbl)})</span>`;
+        : `<span class="font-mono text-[10px]">Amounts in ${escapeHtml(step6ComposerMode === "TRANSACTIONAL" ? nativeCurr : repCurr)} (${escapeHtml(scaleLbl)})</span>`;
 
-    const scopeOptionsHtml = `
+    const presentationalScopeOptionsHtml = `
         <option value="GROUP" ${d.entity_scope === "GROUP" ? "selected" : ""}>Consolidated Group</option>
         ${entities.map(e => `<option value="${escapeHtml(e)}" ${d.entity_scope === e ? "selected" : ""}>${escapeHtml(e)}</option>`).join("")}
     `;
+    const unitScopeOptionsHtml = entities.length > 0
+        ? entities.map(e => {
+            const ccy = (ws.entity_currencies && ws.entity_currencies[e]) || repCurr;
+            return `<option value="${escapeHtml(e)}" ${d.entity_scope === e ? "selected" : ""}>${escapeHtml(e)} (${escapeHtml(ccy)})</option>`;
+        }).join("")
+        : `<option value="">No unit TB entities loaded</option>`;
+
+    const txnAmtUnit = nativeCurr !== repCurr
+        ? `${nativeCurr}${canToggleScale ? ' · ' + scaleLbl : ''}`
+        : scaleLbl;
+    const fxBannerHtml = (step6ComposerMode === "TRANSACTIONAL" && nativeCurr !== repCurr && fxRatesObj)
+        ? `<span class="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-kpmg-blue font-mono text-[10px]" title="Ind AS 21 Rates applied automatically -> Base ${escapeHtml(repCurr)} + Auto FCTR">FX ${escapeHtml(nativeCurr)}→${escapeHtml(repCurr)}: Cls ${Number(fxRatesObj.closing_rate || 1).toFixed(4)} · Avg ${Number(fxRatesObj.average_rate || 1).toFixed(4)} · Hist ${Number(fxRatesObj.historical_rate || 1).toFixed(4)}</span>`
+        : "";
 
     let composerBodyHtml = "";
     if (!canCompose) {
@@ -9316,7 +9894,7 @@ async function renderStep6JournalEntries(container) {
             ? "Consolidation run is finalized and locked. Unlock or branch a revision from Step 7 to make further entries."
             : (draftVer !== null
                 ? `You are viewing a locked snapshot (${escapeHtml(activeSnap?.version_label || "Pre-Audit")}). Switch to Draft v${Number(draftVer)}.0 to add or edit entries.`
-                : `All existing Post-Audit versions are frozen. Click "New Version" above to start Post-Audit v${versions.length}.0.`);
+                : `All existing Post-Audit versions are frozen. Click "New Version" above to start Post-Audit v${versions.length}.0 (or click Clone / Reverse on any row below to auto-open it).`);
         composerBodyHtml = `
             <div class="p-4 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-700">
                 <div class="flex items-center space-x-2">
@@ -9327,9 +9905,10 @@ async function renderStep6JournalEntries(container) {
             </div>
         `;
     } else {
+        const presMode = step6PresentationalMergeMode ? "CONSOLIDATE" : (step6PresentationalSplitMode ? "SPLIT" : "ONE_TO_ONE");
         const modeSwitchHtml = `
             <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
-                <div class="flex items-center space-x-1.5">
+                <div class="flex flex-wrap items-center gap-1.5">
                     <button type="button" onclick="setStep6ComposerMode('TRANSACTIONAL')"
                         class="px-3 py-1 rounded text-[11px] font-semibold transition cursor-pointer ${step6ComposerMode === 'TRANSACTIONAL' ? 'bg-kpmg-navy text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">
                         Transactional Entry
@@ -9344,13 +9923,24 @@ async function renderStep6JournalEntries(container) {
                             ${step6SplitMode ? '1-Row Mode' : '+ Split Line'}
                         </button>
                     ` : `
-                        <button type="button" onclick="setStep6PresentationalSplitMode(${!step6PresentationalSplitMode})"
-                            class="ml-2 px-2.5 py-1 rounded text-[11px] font-semibold border border-slate-200 ${step6PresentationalSplitMode ? 'bg-teal-50 text-[#0D9488] border-teal-200' : 'bg-white text-slate-600 hover:bg-slate-50'} transition cursor-pointer">
-                            ${step6PresentationalSplitMode ? '1-to-1 Mode' : '+ Split Targets'}
-                        </button>
+                        <div class="ml-2 inline-flex rounded border border-slate-200 overflow-hidden bg-white">
+                            <button type="button" onclick="setStep6PresentationalMode('ONE_TO_ONE')"
+                                class="px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${presMode === 'ONE_TO_ONE' ? 'bg-teal-50 text-[#0D9488]' : 'text-slate-600 hover:bg-slate-50'}">
+                                1-to-1
+                            </button>
+                            <button type="button" onclick="setStep6PresentationalMode('SPLIT')"
+                                class="px-2.5 py-1 text-[11px] font-semibold border-l border-slate-200 transition cursor-pointer ${presMode === 'SPLIT' ? 'bg-teal-50 text-[#0D9488]' : 'text-slate-600 hover:bg-slate-50'}">
+                                1 → Many Split
+                            </button>
+                            <button type="button" onclick="setStep6PresentationalMode('CONSOLIDATE')"
+                                class="px-2.5 py-1 text-[11px] font-semibold border-l border-slate-200 transition cursor-pointer ${presMode === 'CONSOLIDATE' ? 'bg-teal-50 text-[#0D9488]' : 'text-slate-600 hover:bg-slate-50'}">
+                                Many → 1 Merge
+                            </button>
+                        </div>
                     `}
                 </div>
-                <div class="flex items-center space-x-2 text-[11px] text-slate-500">
+                <div class="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                    ${fxBannerHtml}
                     ${scaleToggleBtnHtml}
                     <span id="step6-scale-equiv-hint" class="font-mono text-[10px] text-slate-400"></span>
                     ${step6EditingEntryId ? `<span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold">Editing ${escapeHtml(step6EditingEntryId)}</span>` : ""}
@@ -9359,7 +9949,54 @@ async function renderStep6JournalEntries(container) {
         `;
 
         let fieldsHtml = "";
-        if (step6ComposerMode === "PRESENTATIONAL" && step6PresentationalSplitMode) {
+        if (step6ComposerMode === "PRESENTATIONAL" && step6PresentationalMergeMode) {
+            const sLinesHtml = (d.source_lines || []).map((sl, idx) => `
+                <div class="grid grid-cols-12 gap-2 items-center">
+                    <div class="col-span-7">${_buildCoaPickerTriggerHtml(`psrc_${idx}`, sl.account_code, `Source ${idx + 1}: Move Out Of COA...`)}</div>
+                    <div class="col-span-3">
+                        <input type="number" step="0.01" min="0" value="${escapeHtml(sl.amount)}"
+                            oninput="onStep6DraftFieldChange('psrc_amount', this.value, ${idx})"
+                            placeholder="Amount (${escapeHtml(scaleLbl)})"
+                            class="w-full h-8 px-2 rounded border border-slate-300 text-xs font-mono text-right focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
+                    </div>
+                    <div class="col-span-2 flex items-center justify-end">
+                        ${(d.source_lines.length > 2) ? `<button type="button" onclick="removeStep6SourceLine(${idx})" class="w-7 h-7 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer text-xs font-bold">&times;</button>` : ""}
+                    </div>
+                </div>
+            `).join("");
+            fieldsHtml = `
+                <div class="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-end pt-2.5">
+                    <div class="lg:col-span-2">
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Scope</label>
+                        <select onchange="onStep6DraftFieldChange('entity_scope', this.value)"
+                            class="w-full h-8 px-2 rounded border border-slate-300 bg-white text-xs font-semibold text-kpmg-navy">
+                            ${presentationalScopeOptionsHtml}
+                        </select>
+                    </div>
+                    <div class="lg:col-span-5">
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Move Into (1 Target COA)</label>
+                        ${_buildCoaPickerTriggerHtml("target", d.target_account_code, "Select target COA account...")}
+                    </div>
+                    <div class="lg:col-span-3">
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Audit Ref</label>
+                        <input type="text" value="${escapeHtml(d.audit_ref)}"
+                            oninput="onStep6DraftFieldChange('audit_ref', this.value)"
+                            placeholder="e.g. WP-206"
+                            class="w-full h-8 px-2 rounded border border-slate-300 text-xs focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
+                    </div>
+                    <div class="lg:col-span-2 flex justify-end">
+                        <button type="button" onclick="addStep6SourceLine()"
+                            class="h-8 px-2.5 rounded bg-white hover:bg-teal-50 text-[#0D9488] border border-teal-200 text-[11px] font-semibold cursor-pointer">
+                            + Add Source
+                        </button>
+                    </div>
+                </div>
+                <div class="mt-2 space-y-2 p-2.5 rounded bg-teal-50/40 border border-teal-200/70">
+                    ${sLinesHtml}
+                </div>
+                <div id="step6-reclass-preview-bar" class="hidden mt-2 px-3 py-1.5 rounded bg-teal-50/60 border border-teal-200"></div>
+            `;
+        } else if (step6ComposerMode === "PRESENTATIONAL" && step6PresentationalSplitMode) {
             const tLinesHtml = (d.target_lines || []).map((tl, idx) => `
                 <div class="grid grid-cols-12 gap-2 items-center">
                     <div class="col-span-7">${_buildCoaPickerTriggerHtml(`ptgt_${idx}`, tl.account_code, `Target ${idx + 1}: Move Into COA...`)}</div>
@@ -9380,7 +10017,7 @@ async function renderStep6JournalEntries(container) {
                         <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Scope</label>
                         <select onchange="onStep6DraftFieldChange('entity_scope', this.value)"
                             class="w-full h-8 px-2 rounded border border-slate-300 bg-white text-xs font-semibold text-kpmg-navy">
-                            ${scopeOptionsHtml}
+                            ${presentationalScopeOptionsHtml}
                         </select>
                     </div>
                     <div class="lg:col-span-5">
@@ -9413,7 +10050,7 @@ async function renderStep6JournalEntries(container) {
                         <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Scope</label>
                         <select onchange="onStep6DraftFieldChange('entity_scope', this.value)"
                             class="w-full h-8 px-2 rounded border border-slate-300 bg-white text-xs font-semibold text-kpmg-navy">
-                            ${scopeOptionsHtml}
+                            ${presentationalScopeOptionsHtml}
                         </select>
                     </div>
                     <div class="lg:col-span-3">
@@ -9451,17 +10088,17 @@ async function renderStep6JournalEntries(container) {
         } else if (step6SplitMode) {
             const splitRowsHtml = (d.split_lines || []).map((ln, idx) => `
                 <div class="grid grid-cols-12 gap-2 items-center">
-                    <div class="col-span-6">${_buildCoaPickerTriggerHtml(`split_${idx}`, ln.account_code, `Line ${idx + 1}: Select COA account...`)}</div>
+                    <div class="col-span-6">${_buildCoaPickerTriggerHtml(`split_${idx}`, ln.account_code, `Line ${idx + 1}: Select ${d.entity_scope} TB account...`)}</div>
                     <div class="col-span-2">
                         <input type="number" step="0.01" min="0" value="${escapeHtml(ln.debit)}"
                             oninput="onStep6DraftFieldChange('debit', this.value, ${idx})"
-                            placeholder="Debit (${escapeHtml(scaleLbl)})"
+                            placeholder="Debit (${escapeHtml(txnAmtUnit)})"
                             class="w-full h-8 px-2 rounded border border-slate-300 text-xs font-mono text-right focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
                     </div>
                     <div class="col-span-2">
                         <input type="number" step="0.01" min="0" value="${escapeHtml(ln.credit)}"
                             oninput="onStep6DraftFieldChange('credit', this.value, ${idx})"
-                            placeholder="Credit (${escapeHtml(scaleLbl)})"
+                            placeholder="Credit (${escapeHtml(txnAmtUnit)})"
                             class="w-full h-8 px-2 rounded border border-slate-300 text-xs font-mono text-right focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
                     </div>
                     <div class="col-span-2 flex items-center justify-end space-x-1">
@@ -9472,10 +10109,10 @@ async function renderStep6JournalEntries(container) {
             fieldsHtml = `
                 <div class="grid grid-cols-1 lg:grid-cols-12 gap-2.5 pt-2.5">
                     <div class="lg:col-span-2">
-                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Scope</label>
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Unit TB Entity</label>
                         <select onchange="onStep6DraftFieldChange('entity_scope', this.value)"
                             class="w-full h-8 px-2 rounded border border-slate-300 bg-white text-xs font-semibold text-kpmg-navy">
-                            ${scopeOptionsHtml}
+                            ${unitScopeOptionsHtml}
                         </select>
                     </div>
                     <div class="lg:col-span-2">
@@ -9502,29 +10139,29 @@ async function renderStep6JournalEntries(container) {
             fieldsHtml = `
                 <div class="grid grid-cols-1 lg:grid-cols-12 gap-2 items-end pt-2.5">
                     <div class="lg:col-span-2">
-                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Scope</label>
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Unit TB Entity</label>
                         <select onchange="onStep6DraftFieldChange('entity_scope', this.value)"
                             class="w-full h-8 px-2 rounded border border-slate-300 bg-white text-xs font-semibold text-kpmg-navy">
-                            ${scopeOptionsHtml}
+                            ${unitScopeOptionsHtml}
                         </select>
                     </div>
                     <div class="lg:col-span-3">
-                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Debit Account (Dr.)</label>
-                        ${_buildCoaPickerTriggerHtml("debit", d.debit_account_code, "Select Debit COA account...")}
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Debit TB Account (Dr.)</label>
+                        ${_buildCoaPickerTriggerHtml("debit", d.debit_account_code, `Select ${d.entity_scope || ''} Debit TB line...`)}
                     </div>
                     <div class="lg:col-span-1">
-                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Debit (${escapeHtml(scaleLbl)})</label>
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Dr (${escapeHtml(txnAmtUnit)})</label>
                         <input type="number" step="0.01" min="0" value="${escapeHtml(d.debit_amount)}"
                             oninput="onStep6DraftFieldChange('debit_amount', this.value)"
                             placeholder="0.00"
                             class="w-full h-8 px-2 rounded border border-slate-300 text-xs font-mono text-right focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
                     </div>
                     <div class="lg:col-span-3">
-                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Credit Account (Cr.)</label>
-                        ${_buildCoaPickerTriggerHtml("credit", d.credit_account_code, "Select Credit COA account...")}
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Credit TB Account (Cr.)</label>
+                        ${_buildCoaPickerTriggerHtml("credit", d.credit_account_code, `Select ${d.entity_scope || ''} Credit TB line...`)}
                     </div>
                     <div class="lg:col-span-1">
-                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Credit (${escapeHtml(scaleLbl)})</label>
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Cr (${escapeHtml(txnAmtUnit)})</label>
                         <input id="step6-je-credit-amt" type="number" step="0.01" min="0" value="${escapeHtml(d.credit_amount)}"
                             oninput="onStep6DraftFieldChange('credit_amount', this.value)"
                             placeholder="0.00"
@@ -9585,7 +10222,8 @@ async function renderStep6JournalEntries(container) {
                 e.audit_ref,
                 e.rationale,
                 e.entity_scope,
-                ...(e.lines || []).map(l => `${l.account_code} ${l.account_description}`),
+                e.actual_currency || "",
+                ...(e.lines || []).map(l => `${l.account_code} ${l.local_account_code || ""} ${l.account_description}`),
             ].join(" ").toLowerCase();
             if (!hay.includes(qJe)) return false;
         }
@@ -9598,24 +10236,63 @@ async function renderStep6JournalEntries(container) {
             const typeBadge = je.entry_type === "PRESENTATIONAL"
                 ? `<span class="px-1.5 py-0.5 rounded bg-teal-50 text-[#0D9488] border border-teal-200 text-[10px] font-semibold">Presentational</span>`
                 : `<span class="px-1.5 py-0.5 rounded bg-blue-50 text-kpmg-blue border border-blue-200 text-[10px] font-semibold">Transactional</span>`;
+            const revTot = Number(je.reversed_amount_total || 0);
+            const origMag = Number(je.original_magnitude || 0);
+            const partialBadge = (!je.reversed_by_entry_id && revTot > 0.009)
+                ? `<div class="mt-0.5"><span class="font-mono text-[9px] px-1 py-0.2 rounded bg-amber-50 text-amber-800 border border-amber-200">Part Rev ${formatNum(revTot)}/${formatNum(origMag)}</span></div>`
+                : "";
             const verBadge = `<span class="font-mono text-[10px] px-1.5 py-0.5 rounded ${je.status === 'DRAFT' ? 'bg-amber-50 text-amber-800 border border-amber-200' : 'bg-slate-100 text-slate-600 border border-slate-200'}">v${Number(je.version)}.0 ${je.status === 'DRAFT' ? 'Draft' : (je.status === 'REVERSED' ? 'Reversed' : 'Locked')}</span>`;
+            const jeCurr = je.actual_currency || repCurr;
+            const hasFx = je.entry_type === "TRANSACTIONAL" && jeCurr !== repCurr;
+            const scopeDisplay = je.entity_scope === "GROUP"
+                ? "Group"
+                : `${je.entity_scope}${je.actual_currency ? ` (${je.actual_currency})` : ""}`;
+
             const linesHtml = (je.lines || []).map(ln => {
                 const isDr = Number(ln.debit || 0) > 0;
+                const localTag = ln.local_account_code && ln.local_account_code !== ln.account_code
+                    ? `<span class="text-[9px] font-mono text-slate-400">[Local ${escapeHtml(ln.local_account_code)}]</span> `
+                    : "";
+                const isFctr = Boolean(ln.is_fctr_plug || ln.is_auto_fctr);
+                const fctrTag = isFctr
+                    ? ` <span class="px-1 py-0.2 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[9px] font-mono font-semibold">FCTR Auto</span>`
+                    : "";
+                const fxTag = (hasFx && ln.fx_rate_type && !isFctr)
+                    ? ` <span class="text-[9px] font-mono text-slate-400">@ ${Number(ln.fx_rate || 1).toFixed(4)} ${escapeHtml(ln.fx_rate_type)}</span>`
+                    : "";
                 return `
                     <div class="flex items-center justify-between gap-2 text-[11px] leading-snug ${isDr ? '' : 'pl-3 text-slate-600'}">
                         <div class="min-w-0 truncate" title="${escapeHtml(ln.coa_rollup_path || '')}">
-                            <span class="font-mono font-bold text-kpmg-navy">${escapeHtml(ln.account_code)}</span>
+                            ${localTag}<span class="font-mono font-bold text-kpmg-navy">${escapeHtml(ln.account_code)}</span>
                             <span>${escapeHtml(ln.account_description)}</span>
-                            <span class="text-[9px] text-slate-400 ml-1">${isDr ? 'Dr.' : 'Cr.'}</span>
+                            <span class="text-[9px] text-slate-400 ml-1">${isDr ? 'Dr.' : 'Cr.'}</span>${fctrTag}${fxTag}
                         </div>
                     </div>
                 `;
             }).join("");
-            const drListHtml = (je.lines || []).map(ln => `<div class="font-mono text-[11px] ${Number(ln.debit || 0) > 0 ? 'text-kpmg-navy font-semibold' : 'text-slate-300'}">${Number(ln.debit || 0) > 0 ? formatNum(ln.debit) : '—'}</div>`).join("");
-            const crListHtml = (je.lines || []).map(ln => `<div class="font-mono text-[11px] ${Number(ln.credit || 0) > 0 ? 'text-kpmg-navy font-semibold' : 'text-slate-300'}">${Number(ln.credit || 0) > 0 ? formatNum(ln.credit) : '—'}</div>`).join("");
 
-            const cloneBtnHtml = !isFinalized && (versions.length === 0 || draftVer !== null)
-                ? `<button type="button" onclick="cloneStep6Entry('${escapeHtml(je.entry_id)}')" class="px-2 py-0.5 rounded bg-white hover:bg-blue-50 border border-slate-200 text-[10px] font-semibold text-kpmg-blue cursor-pointer" title="Clone this entry into Composer">Clone</button>`
+            const drListHtml = (je.lines || []).map(ln => {
+                const baseDr = Number(ln.debit || 0);
+                const actDr = Number(ln.actual_debit || 0);
+                if (baseDr <= 0 && actDr <= 0) return `<div class="font-mono text-[11px] text-slate-300">—</div>`;
+                if (hasFx && !(ln.is_fctr_plug || ln.is_auto_fctr) && actDr > 0) {
+                    return `<div class="font-mono text-[11px] leading-tight"><span class="text-kpmg-navy font-semibold">${formatNum(baseDr)}</span> <span class="text-[9px] text-slate-400">${escapeHtml(repCurr)}</span><span class="text-[9px] text-kpmg-blue ml-1">(${formatNum(actDr)} ${escapeHtml(jeCurr)})</span></div>`;
+                }
+                return `<div class="font-mono text-[11px] text-kpmg-navy font-semibold">${formatNum(baseDr)}${hasFx ? ` <span class="text-[9px] text-slate-400">${escapeHtml(repCurr)}</span>` : ''}</div>`;
+            }).join("");
+
+            const crListHtml = (je.lines || []).map(ln => {
+                const baseCr = Number(ln.credit || 0);
+                const actCr = Number(ln.actual_credit || 0);
+                if (baseCr <= 0 && actCr <= 0) return `<div class="font-mono text-[11px] text-slate-300">—</div>`;
+                if (hasFx && !(ln.is_fctr_plug || ln.is_auto_fctr) && actCr > 0) {
+                    return `<div class="font-mono text-[11px] leading-tight"><span class="text-kpmg-navy font-semibold">${formatNum(baseCr)}</span> <span class="text-[9px] text-slate-400">${escapeHtml(repCurr)}</span><span class="text-[9px] text-kpmg-blue ml-1">(${formatNum(actCr)} ${escapeHtml(jeCurr)})</span></div>`;
+                }
+                return `<div class="font-mono text-[11px] text-kpmg-navy font-semibold">${formatNum(baseCr)}${hasFx ? ` <span class="text-[9px] text-slate-400">${escapeHtml(repCurr)}</span>` : ''}</div>`;
+            }).join("");
+
+            const cloneBtnHtml = !isFinalized
+                ? `<button type="button" onclick="cloneStep6Entry('${escapeHtml(je.entry_id)}')" class="px-2 py-0.5 rounded bg-white hover:bg-blue-50 border border-slate-200 text-[10px] font-semibold text-kpmg-blue cursor-pointer" title="Clone this entry into active Draft Composer">Clone</button>`
                 : "";
             let actionsHtml = `<div class="flex items-center justify-end space-x-1">${cloneBtnHtml}<span class="text-[10px] text-slate-400 font-mono">Locked</span></div>`;
             if (!je.is_locked) {
@@ -9637,12 +10314,13 @@ async function renderStep6JournalEntries(container) {
                     <td class="py-2 px-2.5 text-xs font-mono font-bold text-kpmg-navy whitespace-nowrap">
                         <div>${escapeHtml(je.entry_id)}</div>
                         <div class="mt-0.5">${verBadge}</div>
+                        ${partialBadge}
                     </td>
                     <td class="py-2 px-2.5 whitespace-nowrap">${typeBadge}</td>
-                    <td class="py-2 px-2.5 text-[11px] font-semibold text-slate-700 whitespace-nowrap">${escapeHtml(je.entity_scope === 'GROUP' ? 'Group' : je.entity_scope)}</td>
+                    <td class="py-2 px-2.5 text-[11px] font-semibold text-slate-700 whitespace-nowrap">${escapeHtml(scopeDisplay)}</td>
                     <td class="py-2 px-2.5 min-w-[260px] space-y-0.5">${linesHtml}</td>
-                    <td class="py-2 px-2.5 text-right space-y-0.5">${drListHtml}</td>
-                    <td class="py-2 px-2.5 text-right space-y-0.5">${crListHtml}</td>
+                    <td class="py-2 px-2.5 text-right space-y-0.5 whitespace-nowrap">${drListHtml}</td>
+                    <td class="py-2 px-2.5 text-right space-y-0.5 whitespace-nowrap">${crListHtml}</td>
                     <td class="py-2 px-2.5 text-[11px] text-slate-700 whitespace-nowrap">
                         <div class="font-semibold text-kpmg-navy">${escapeHtml(je.created_by)}</div>
                         <div class="text-[10px] font-mono text-slate-400">${escapeHtml(je.created_at)}</div>
@@ -9675,7 +10353,7 @@ async function renderStep6JournalEntries(container) {
             <div class="flex flex-wrap items-center justify-between gap-3 border-b border-kpmg-border pb-2.5">
                 <div>
                     <h3 class="font-bold text-base text-kpmg-navy">Audit Journal Entries &amp; Reclassifications</h3>
-                    <p class="text-xs text-kpmg-muted">Record post-close Transactional adjustments or Presentational COA moves. Posting the first entry locks Pre-Audit and creates Post-Audit v1.0.</p>
+                    <p class="text-xs text-kpmg-muted">Record post-close Transactional adjustments (unit TB in native currency with Ind AS 21 FX &amp; FCTR) or Presentational COA moves. Posting the first entry locks Pre-Audit and creates Post-Audit v1.0.</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2.5 text-xs font-mono">
                     <div class="px-2.5 py-1 rounded bg-slate-50 border border-slate-200"><span class="text-slate-500">Entries:</span> <strong class="text-kpmg-navy">${entries.length}</strong></div>
@@ -9715,7 +10393,7 @@ async function renderStep6JournalEntries(container) {
                                 <th class="text-left py-2 px-2.5">Entry ID</th>
                                 <th class="text-left py-2 px-2.5">Type</th>
                                 <th class="text-left py-2 px-2.5">Scope</th>
-                                <th class="text-left py-2 px-2.5">COA Accounts &amp; Rollup</th>
+                                <th class="text-left py-2 px-2.5">Accounts &amp; Rollup</th>
                                 <th class="text-right py-2 px-2.5">Debit</th>
                                 <th class="text-right py-2 px-2.5">Credit</th>
                                 <th class="text-left py-2 px-2.5">Entered By</th>
@@ -10622,6 +11300,7 @@ async function _executeFinishPipelineNow() {
         const data = await res.json();
         if (res.ok && data.success) {
             showToast("Run Finalized", "All consolidation steps are now locked. Editing is frozen.", "success");
+            step6JeWorkspace = null;
             await fetchStatus();
             await loadPipelineData();
             const el = document.getElementById("step-content");
@@ -10665,6 +11344,7 @@ async function handleUnlockPrompt() {
             showToast("Revision Created", `Created ${escapeHtml(data.run_id || ver)}. Editing is unlocked for this version.`, "success");
             statementsData = null;
             goodwillScheduleData = null;
+            step6JeWorkspace = null;
             await fetchStatus();
             await loadPipelineData();
             const el = document.getElementById("step-content");
@@ -12307,6 +12987,7 @@ async function triggerRunPipeline() {
             showToast("Consolidation Succeeded", `Auditor Score: ${data.teacher_score || 100}/100. Deliverable generated with 100% formulas.`, "success");
             statementsData = null;
             goodwillScheduleData = null;
+            step6JeWorkspace = null;
             currentLineageTrace = null;
             await fetchStatus();
             await loadPipelineData();

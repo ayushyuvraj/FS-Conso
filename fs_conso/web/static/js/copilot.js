@@ -1044,10 +1044,10 @@
                     if (done) break;
                     if (myAskSeq !== askSeq) return;
                     buffer += decoder.decode(value, { stream: true });
-                    const parts = buffer.split("\n\n");
+                    const parts = buffer.split(/\r?\n\r?\n/);
                     buffer = parts.pop() || "";
                     for (const part of parts) {
-                        const lines = part.split("\n");
+                        const lines = part.split(/\r?\n/);
                         let evType = "message";
                         let dataStr = "";
                         for (const line of lines) {
@@ -1072,7 +1072,12 @@
                 }
 
                 if (myAskSeq !== askSeq) return;
-                const finalAns = (finalPayload && finalPayload.answer) ? finalPayload.answer : streamedText;
+                const finalAns = (finalPayload && finalPayload.answer)
+                    ? finalPayload.answer
+                    : (streamedText || "The AI Agent is currently not accessible.");
+                if (!streamedText && finalAns) {
+                    thinkingNode.textContent = finalAns;
+                }
                 const facts = (finalPayload && Array.isArray(finalPayload.cited_facts)) ? finalPayload.cited_facts : [];
                 conversationHistory.push({
                     role: "assistant",
@@ -1207,10 +1212,13 @@
     // Non-Destructive Synchronous Wrappers (Installed Before DOMContentLoaded)
     // ------------------------------------------------------------------
 
-    function wrapGlobalFn(fnName, onAfter) {
+    function wrapGlobalFn(fnName, onAfter, onBefore) {
         const orig = window[fnName];
         if (typeof orig !== "function" || orig.__copilotWrapped) return;
         const wrapped = function () {
+            if (typeof onBefore === "function") {
+                try { onBefore.apply(this, arguments); } catch (_) { }
+            }
             let ret;
             try {
                 ret = orig.apply(this, arguments);
@@ -1342,6 +1350,13 @@
         });
 
         wrapGlobalFn("triggerRunPipeline", () => {
+            isPipelinePolling = false;
+            if (pollWatchTimer) {
+                clearInterval(pollWatchTimer);
+                pollWatchTimer = null;
+            }
+            if (copilotSettings.enabled) scheduleObserve("pipeline_settled", 100);
+        }, () => {
             isPipelinePolling = true;
             if (copilotSettings.enabled) {
                 observeAndNarrate("pipeline_running", true);
@@ -1506,7 +1521,7 @@
                 )) {
                     return;
                 }
-                if (document.querySelector("#dash-fullscreen-host:not(.hidden), #drawer-backdrop:not(.hidden), .fixed.inset-0:not(.hidden)")) {
+                if (document.querySelector("#dash-fullscreen-host:not(.hidden), #drawer-backdrop:not(.hidden), #modal-settings-console:not(.hidden)")) {
                     return;
                 }
                 e.preventDefault();

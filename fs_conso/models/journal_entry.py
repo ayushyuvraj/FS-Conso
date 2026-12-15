@@ -18,7 +18,17 @@ class JournalEntryLine(BaseModel):
     account_type: str = "Asset"
     debit: float = 0.0
     credit: float = 0.0
-    signed_amount: float = 0.0  # Positive (+debit), Negative (-credit)
+    signed_amount: float = 0.0  # Base/reporting currency: Positive (+debit), Negative (-credit)
+    # Unit-level Step 1 TB & native-currency FX fields (backward-compatible defaults)
+    local_account_code: Optional[str] = None
+    local_description: str = ""
+    actual_currency: str = ""
+    actual_debit: float = 0.0
+    actual_credit: float = 0.0
+    actual_signed_amount: float = 0.0
+    fx_rate: float = 1.0
+    fx_rate_type: str = "Identity"
+    is_fctr_plug: bool = False
 
 
 class JournalEntry(BaseModel):
@@ -37,6 +47,13 @@ class JournalEntry(BaseModel):
     reverses_entry_id: Optional[str] = None
     reversed_by_entry_id: Optional[str] = None
     reversed_in_version: Optional[int] = None
+    reversed_amount_total: float = 0.0
+    partial_reversals: List[Dict[str, Any]] = Field(default_factory=list)
+    actual_currency: str = ""
+    reporting_currency: str = ""
+    actual_total_debit: float = 0.0
+    actual_total_credit: float = 0.0
+    fctr_amount: float = 0.0
     lines: List[JournalEntryLine] = Field(default_factory=list)
     presentational_meta: Optional[Dict[str, Any]] = None
     validation_summary: Dict[str, Any] = Field(default_factory=dict)

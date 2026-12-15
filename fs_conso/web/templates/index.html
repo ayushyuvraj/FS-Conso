@@ -45,7 +45,7 @@
     <link rel="stylesheet" href="/static/css/style.css?v=20261215d">
     <link rel="stylesheet" href="/static/css/multi_period.css?v=20261202">
     <link rel="stylesheet" href="/static/css/dashboards.css?v=20261214b">
-    <link rel="stylesheet" href="/static/css/copilot.css?v=20261215b">
+    <link rel="stylesheet" href="/static/css/copilot.css?v=20261215f">
 </head>
 
 <body class="bg-kpmg-canvas text-kpmg-text font-sans antialiased min-h-screen flex flex-col">
@@ -2039,6 +2039,27 @@
             </div>
             <div class="p-5 space-y-3 text-xs">
                 <p id="s6-modal-desc" class="text-slate-600 leading-relaxed"></p>
+                <div id="s6-modal-reverse-wrap" class="hidden space-y-2 p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                    <div class="flex items-center justify-between gap-2">
+                        <label class="text-[10px] font-bold text-slate-500 uppercase">Reversal Scope</label>
+                        <span id="s6-modal-rev-remaining" class="text-[10px] font-mono text-kpmg-navy font-semibold"></span>
+                    </div>
+                    <div class="grid grid-cols-2 gap-1.5">
+                        <button type="button" id="s6-rev-mode-full" onclick="setStep6ReverseModalMode('FULL')"
+                            class="h-7 px-2.5 rounded text-[11px] font-semibold border transition cursor-pointer bg-kpmg-navy text-white border-kpmg-navy">
+                            Full Reversal
+                        </button>
+                        <button type="button" id="s6-rev-mode-partial" onclick="setStep6ReverseModalMode('PARTIAL')"
+                            class="h-7 px-2.5 rounded text-[11px] font-semibold border transition cursor-pointer bg-white text-slate-600 border-slate-300 hover:bg-slate-100">
+                            Partial Amount
+                        </button>
+                    </div>
+                    <div id="s6-rev-partial-amt-wrap" class="hidden">
+                        <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Partial Amount to Reverse</label>
+                        <input id="s6-modal-rev-amount" type="number" step="0.01" min="0.01" placeholder="Enter amount..."
+                            class="w-full h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-mono text-right text-slate-900 focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
+                    </div>
+                </div>
                 <div id="s6-modal-author-wrap" class="hidden">
                     <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">Authorized By *</label>
                     <input id="s6-modal-author" type="text" placeholder="Auditor / Controller Name"
@@ -2620,12 +2641,12 @@
     <script src="/static/js/reference_data.js"></script>
     <script src="/static/js/rbac.js?v=20261215d"></script>
     <script src="/static/js/excel_grid_engine.js?v=20261209"></script>
-    <script src="/static/js/app.js?v=20261215c"></script>
+    <script src="/static/js/app.js?v=20261215f"></script>
     <script src="/static/js/socie.js?v=20261209"></script>
-    <script src="/static/js/custom_disclosures.js?v=20261209"></script>
+    <script src="/static/js/custom_disclosures.js?v=20261215f"></script>
     <script src="/static/js/multi_period.js?v=20261215"></script>
     <script src="/static/js/dashboards.js?v=20261215"></script>
-    <script src="/static/js/copilot.js?v=20261215e"></script>
+    <script src="/static/js/copilot.js?v=20261215f"></script>
 </body>
 
 </html>

@@ -700,13 +700,23 @@ def goodwill_node(state: ConsolidationState) -> ConsolidationState:
 
     sched = state.goodwill_schedule
 
-    # Check if any subsidiary requires human review (unmapped investment account or needs_hitl)
+    # Check if any subsidiary requires human review or manual acquisition inputs/confirmation
+    has_subsidiaries = any(
+        not getattr(ent_data, "is_parent", False)
+        for ent_data in (sched.data_by_entity or {}).values()
+    )
     pending_subs = []
+    requires_manual_confirm = False
     if not sched.is_completed:
         for ent_code, ent_data in sched.data_by_entity.items():
             if not ent_data.is_parent:
                 if getattr(ent_data, "needs_hitl", False) or not ent_data.investment_account_code:
                     pending_subs.append(ent_data.entity_name or ent_code)
+        if has_subsidiaries:
+            requires_manual_confirm = True
+        else:
+            # Single-entity group with 0 subsidiaries has no acquisition goodwill to review
+            sched.is_completed = True
 
     t1 = time.perf_counter()
     elapsed_ms = round((t1 - t0) * 1000, 2)
@@ -714,16 +724,26 @@ def goodwill_node(state: ConsolidationState) -> ConsolidationState:
 
     state.agent_traces = [t for t in state.agent_traces if t.node_id != "goodwill"]
 
-    if pending_subs:
+    if pending_subs or requires_manual_confirm:
         state.is_blocked = True
         state.current_step = 5
         state.completed_steps = [s for s in state.completed_steps if s < 5]
         state.halted_node = "goodwill"
         state.halted_stage = "Goodwill & Acquisition Accounting"
-        state.error_message = f"Goodwill Review Required: Investment accounts require human verification for {', '.join(pending_subs)}."
-        state.remediation_items = [
-            f"Verify and select investment account in Step 5 Goodwill schedule for {', '.join(pending_subs)}."
-        ]
+        if pending_subs:
+            state.error_message = (
+                f"Goodwill Review Required: Investment accounts and acquisition inputs require human verification for {', '.join(pending_subs)}."
+            )
+            state.remediation_items = [
+                f"Review Share Capital, Retained Earnings, PPA Adjustments, and Investment account in Step 5 for {', '.join(pending_subs)}, then click Consolidate."
+            ]
+        else:
+            state.error_message = (
+                "Step 5 Goodwill Review Required: Please review or enter Share Capital, Retained Earnings at Acquisition, and Fair Value / PPA Adjustments, then click Consolidate in Step 5."
+            )
+            state.remediation_items = [
+                "Review or enter Retained Earnings at Acquisition, PPA Adjustments, and Share Capital L0 in Step 5, then click Consolidate."
+            ]
         _log_event(state, "Goodwill", "GoodwillEngineAgent", "Goodwill Review Required", "REVIEW_REQUIRED", state.error_message, "HUMAN_IN_THE_LOOP")
         state.agent_traces.append(AgentNodeTrace(
             node_id="goodwill",
@@ -732,10 +752,10 @@ def goodwill_node(state: ConsolidationState) -> ConsolidationState:
             start_time=start_ts,
             end_time=end_ts,
             execution_time_ms=elapsed_ms,
-            input_summary={"entities": sched.entities, "subsidiaries": len(sched.entities) - 1},
-            output_summary={"pending_subsidiaries": pending_subs, "total_goodwill": sched.total_goodwill, "total_capital_reserve": sched.total_capital_reserve},
+            input_summary={"entities": sched.entities, "subsidiaries": max(0, len(sched.entities) - 1)},
+            output_summary={"pending_subsidiaries": pending_subs, "requires_manual_confirm": requires_manual_confirm, "total_goodwill": sched.total_goodwill, "total_capital_reserve": sched.total_capital_reserve},
             decisions_count=len(sched.entities),
-            details=f"Goodwill acquisition schedule requires human review for {len(pending_subs)} subsidiary/subsidiaries."
+            details=f"Goodwill acquisition schedule paused at Step 5 for manual acquisition inputs/confirmation ({len(pending_subs)} investment HITL pending)."
         ))
     else:
         state.is_blocked = False

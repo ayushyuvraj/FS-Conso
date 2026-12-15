@@ -17,7 +17,7 @@ import re
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -1026,8 +1026,12 @@ def _normalize_resumed_state(state: ConsolidationState, rec: Optional[Dict[str, 
     ):
         valid_completed.append(4)
 
-    # Step 5: Goodwill (requires Step 4 + goodwill_schedule)
+    # Step 5: Goodwill (requires Step 4 + goodwill_schedule + explicit confirmation when subsidiaries exist)
     gw = getattr(state, "goodwill_schedule", None)
+    gw_has_subs = any(
+        not getattr(d, "is_parent", False)
+        for d in (getattr(gw, "data_by_entity", {}) or {}).values()
+    ) if gw is not None else False
     if (
         4 in valid_completed
         and 5 in raw_completed
@@ -1035,11 +1039,7 @@ def _normalize_resumed_state(state: ConsolidationState, rec: Optional[Dict[str, 
         and (
             getattr(gw, "is_completed", False)
             or 6 in raw_completed
-            or not any(
-                getattr(d, "needs_hitl", False)
-                for d in (getattr(gw, "data_by_entity", {}) or {}).values()
-                if not getattr(d, "is_parent", False)
-            )
+            or not gw_has_subs
         )
     ):
         valid_completed.append(5)
@@ -1174,6 +1174,16 @@ async def get_pipeline_steps():
         }
     }
 
+def _can_view_telemetry(ctx: Any) -> bool:
+    """Only active KPMG Master Controllers (outside Persona Preview) or explicit audit.telemetry holders see model/token/cost telemetry."""
+    if ctx is None:
+        return True
+    if getattr(ctx, "is_master_controller", False) and not getattr(ctx, "is_preview_active", False):
+        return True
+    perms = getattr(ctx, "effective_permissions", None) or {}
+    return bool(perms.get("audit.telemetry"))
+
+
 @app.get("/api/runs/{run_id}/details")
 async def get_run_telemetry_details(run_id: str, company_id: Optional[str] = None):
     """Returns deep execution telemetry, step-by-step token and cost drill-down, and audit trail for a run."""
@@ -1183,6 +1193,8 @@ async def get_run_telemetry_details(run_id: str, company_id: Optional[str] = Non
     ctx = get_current_auth_ctx_var()
     if ctx is not None:
         assert_company_access(ctx, rec.get("company_id"))
+        if not _can_view_telemetry(ctx):
+            raise HTTPException(status_code=403, detail="Telemetry drill-down requires KPMG Master or audit.telemetry permission.")
 
     state_dict = rec.get("state") or {}
     raw_traces = state_dict.get("agent_traces") or []
@@ -3286,7 +3298,7 @@ async def get_pipeline_data():
             for ev in st.audit_trail
         ],
         "teacher_evaluation": st.teacher_evaluation,
-        "agent_traces": [t.dict() for t in st.agent_traces],
+        "agent_traces": [t.dict() for t in st.agent_traces] if _can_view_telemetry(get_current_auth_ctx_var()) else [],
         "denomination": getattr(st, "denomination", "units"),
         "denomination_factor": getattr(st, "denomination_factor", 1.0),
         "denomination_label": get_denomination_label(getattr(st, "denomination", "units")),
@@ -3583,7 +3595,7 @@ async def confirm_goodwill_schedule():
 @app.get("/api/agent-traces")
 async def get_agent_traces():
     """Returns real LangGraph runtime execution traces with node latencies and sanitized state deltas."""
-    if not session.state:
+    if not session.state or not _can_view_telemetry(get_current_auth_ctx_var()):
         return {"traces": [], "total_nodes_executed": 0, "total_latency_ms": 0.0}
     sanitized_traces = []
     for t in session.state.agent_traces:
@@ -3804,6 +3816,9 @@ async def export_excel():
                     journal_entries=export_jes,
                     audit_version_label=export_ver_label,
                     audit_versions=export_versions,
+                    prior_baseline_ctx=resolve_active_step7_baseline(
+                        session.state, session.state.company_id, exclude_run_id=session.active_run_id
+                    ),
                 )
             except HTTPException:
                 raise
@@ -4757,6 +4772,19 @@ def _load_prior_baseline_data(
 
     p_bs_items = _extract_live_statement_selector_items(p_bs)
     p_pl_items = _extract_live_statement_selector_items(p_pl)
+    p_denom = normalize_denomination(st_dict.get("denomination") or rec.get("denomination") or "units")
+    p_factor = get_denomination_factor(p_denom) or 1.0
+    p_note_grids: Dict[str, List[List[DisclosureCell]]] = {}
+    for tpl in disclosure_manager.list_company_disclosures(company_id):
+        if tpl.rows:
+            p_note_grids[tpl.line_item_tag] = evaluate_grid_formulas([[c.model_copy(deep=True) for c in r] for r in tpl.rows])
+    for tag, run_d in (st_dict.get("note_disclosures") or {}).items():
+        if isinstance(run_d, dict) and run_d.get("rows"):
+            try:
+                parsed_rows = [[DisclosureCell(**c) if isinstance(c, dict) else c for c in r] for r in run_d["rows"]]
+                p_note_grids[tag] = evaluate_grid_formulas(parsed_rows)
+            except Exception:
+                continue
 
     return {
         "prior_bs_data": p_bs,
@@ -4767,6 +4795,8 @@ def _load_prior_baseline_data(
             if (st_dict.get("equity_changes_statement") or {}).get("initialized")
             else None
         ),
+        "prior_note_grids": p_note_grids,
+        "prior_run_factor": p_factor,
         "prior_run_id": rec.get("run_id", pid),
         "prior_run_name": rec.get("run_name", pid),
         "prior_run_period": rec.get("run_date") or st_dict.get("period") or "",
@@ -4775,6 +4805,32 @@ def _load_prior_baseline_data(
         "prior_pl_items": p_pl_items,
         "error": None,
     }
+
+
+def resolve_active_step7_baseline(
+    state: Optional[ConsolidationState],
+    company_id: str,
+    exclude_run_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Automatically resolves the Step 7 Prior Baseline (Cash Flow -> SOCIE -> latest Audit-Locked run)."""
+    prior_id = None
+    if state:
+        cf_raw = getattr(state, "cash_flow_statement", None) or {}
+        if isinstance(cf_raw, dict) and cf_raw.get("prior_run_id"):
+            prior_id = str(cf_raw.get("prior_run_id")).strip()
+        if not prior_id:
+            socie_raw = getattr(state, "equity_changes_statement", None) or {}
+            if isinstance(socie_raw, dict) and socie_raw.get("prior_run_id"):
+                prior_id = str(socie_raw.get("prior_run_id")).strip()
+    if not prior_id:
+        locked = _list_company_baseline_runs(
+            company_id,
+            exclude_run_id=exclude_run_id,
+            include_non_sealed=False,
+        )
+        if locked:
+            prior_id = locked[0]["run_id"]
+    return _load_prior_baseline_data(company_id, prior_id)
 
 
 def _extract_live_statement_selector_items(stmt_data: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -6598,6 +6654,7 @@ def _resolve_custom_disclosure_context(state: Optional[ConsolidationState], comp
     run_denom = (getattr(state, "denomination", "units") if state else "units") or "units"
     period = (state.period if state else None) or (prof.current_period if prof else None) or config.current_period
     run_name = session.active_run_name or period
+    prior_ctx = resolve_active_step7_baseline(state, company_id, exclude_run_id=session.active_run_id)
     return {
         "company_profile": prof,
         "period": period,
@@ -6608,6 +6665,7 @@ def _resolve_custom_disclosure_context(state: Optional[ConsolidationState], comp
         "cf_state": cf_state,
         "socie_state": socie_state,
         "note_grids": note_grids,
+        "prior_ctx": prior_ctx,
         "is_preview": is_preview,
     }
 
@@ -6636,6 +6694,7 @@ def _resolve_custom_disclosures_for_export(state: ConsolidationState) -> List[Di
         socie_state=ctx["socie_state"],
         note_grids=ctx["note_grids"],
         is_preview=ctx["is_preview"],
+        prior_ctx=ctx["prior_ctx"],
     )
     return [n.model_dump(mode="json") for n in resolved]
 
@@ -6663,6 +6722,7 @@ def _build_custom_disclosures_payload(state: Optional[ConsolidationState], compa
             socie_state=ctx["socie_state"],
             note_grids=ctx["note_grids"],
             is_preview=ctx["is_preview"],
+            prior_ctx=ctx["prior_ctx"],
         )
         if state and not is_locked:
             state.custom_disclosures = [n.model_dump(mode="json") for n in notes_out]
@@ -6690,6 +6750,7 @@ def _build_custom_disclosures_payload(state: Optional[ConsolidationState], compa
         socie_state=ctx["socie_state"],
         note_catalog=note_catalog,
         is_preview=ctx["is_preview"],
+        prior_ctx=ctx["prior_ctx"],
     )
 
     return {
@@ -6701,6 +6762,7 @@ def _build_custom_disclosures_payload(state: Optional[ConsolidationState], compa
         "is_locked": is_locked,
         "notes": [n.model_dump(mode="json") for n in notes_out],
         "catalog": catalog,
+        "prior_baseline": catalog.get("prior_baseline", {}),
     }
 
 
@@ -6828,6 +6890,122 @@ async def copy_step7_custom_disclosure(req: CopyCustomDisclosureRequest):
     return {**payload, "copied_note": copied_resolved}
 
 
+class AnalyzeCustomDisclosureRequest(BaseModel):
+    prompt: str = ""
+    response_format: str = "auto"  # "auto" | "bullets_2_3" | "paragraph" | "single_sentence"
+    note_id: Optional[str] = None
+    note_draft: Optional[Dict[str, Any]] = None
+    target_context: Optional[str] = None
+
+
+@app.post("/api/step7/custom-disclosures/analyze")
+async def analyze_step7_custom_disclosure(req: AnalyzeCustomDisclosureRequest):
+    """On-demand strictly read-only LLM Reasoning Agent for Step 7 Disclosures."""
+    from fs_conso.core.disclosure_reasoning_agent import DisclosureReasoningAgent
+    from fs_conso.models.state import AgentNodeTrace
+
+    comp_id = (session.state.company_id if session.state else None) or session.active_company_id
+    if not comp_id:
+        raise HTTPException(status_code=400, detail="No active company selected.")
+
+    ctx_data = _resolve_custom_disclosure_context(session.state, comp_id)
+    prof = ctx_data.get("company_profile")
+    company_name = (prof.company_name if prof else None) or comp_id.upper()
+    rep_curr = (prof.reporting_currency if prof else None) or "INR"
+
+    active_note_dict = req.note_draft
+    if active_note_dict is None and req.note_id:
+        templates = custom_disclosure_manager.list_notes(comp_id)
+        found = next((n for n in templates if n.note_id == req.note_id), None)
+        if found:
+            resolved_one = resolve_custom_disclosures(
+                notes=[found],
+                company_profile=prof,
+                period=ctx_data["period"],
+                run_name=ctx_data["run_name"],
+                denomination=ctx_data["denomination"],
+                bs_data=ctx_data["bs_data"],
+                pl_data=ctx_data["pl_data"],
+                cf_state=ctx_data["cf_state"],
+                socie_state=ctx_data["socie_state"],
+                note_grids=ctx_data["note_grids"],
+                is_preview=ctx_data["is_preview"],
+                prior_ctx=ctx_data["prior_ctx"],
+            )
+            active_note_dict = resolved_one[0].model_dump(mode="json") if resolved_one else None
+
+    packet = DisclosureReasoningAgent.build_context_packet(
+        company_name=company_name,
+        reporting_currency=rep_curr,
+        denomination=ctx_data["denomination"],
+        current_run_id=session.active_run_id,
+        current_run_name=ctx_data["run_name"],
+        current_period=ctx_data["period"],
+        bs_data=ctx_data["bs_data"],
+        pl_data=ctx_data["pl_data"],
+        cf_state=ctx_data["cf_state"],
+        note_grids=ctx_data["note_grids"],
+        journal_entries=getattr(session.state, "journal_entries", None) if session.state else None,
+        prior_ctx=ctx_data["prior_ctx"],
+        active_note=active_note_dict,
+        target_context=req.target_context,
+    )
+
+    result = await DisclosureReasoningAgent.analyze(
+        prompt=req.prompt,
+        response_format=req.response_format,
+        context_packet=packet,
+    )
+
+    # Record internal AgentNodeTrace & token usage without touching any financial figures
+    tok = result.get("token_usage") or {}
+    if session.state and tok.get("total_tokens"):
+        try:
+            session.state.agent_traces.append(
+                AgentNodeTrace(
+                    node_id="disclosure_reasoning_agent",
+                    agent_role="DisclosureReasoningAgent",
+                    status="SUCCESS" if result.get("in_scope", True) else "WARNING",
+                    execution_time_ms=float(result.get("execution_time_ms") or 0.0),
+                    input_summary={"note_id": req.note_id, "response_format": req.response_format},
+                    output_summary={"bullets_count": len(result.get("bullets") or []), "in_scope": result.get("in_scope", True)},
+                    decisions_count=len(result.get("bullets") or []),
+                    token_usage=tok,
+                    details="Read-only Disclosure Reasoning Agent variance analysis.",
+                )
+            )
+            tu = session.state.token_usage or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+            tu["prompt_tokens"] = int(tu.get("prompt_tokens", 0)) + int(tok.get("prompt_tokens", 0))
+            tu["completion_tokens"] = int(tu.get("completion_tokens", 0)) + int(tok.get("completion_tokens", 0))
+            tu["total_tokens"] = int(tu.get("total_tokens", 0)) + int(tok.get("total_tokens", 0))
+            session.state.token_usage = tu
+            if session.active_run_id:
+                run_manager.save_run_state(comp_id, session.active_run_id, session.state)
+        except Exception:
+            pass
+
+    can_see_tel = _can_view_telemetry(get_current_auth_ctx_var())
+    resp_out = {
+        "success": bool(result.get("success")),
+        "ai_status": result.get("ai_status"),
+        "in_scope": result.get("in_scope", True),
+        "bullets": result.get("bullets") or [],
+        "narrative": result.get("narrative") or "",
+        "cited_metrics": result.get("cited_metrics") or [],
+        "suggested_blocks": result.get("suggested_blocks") or [],
+        "prior_baseline": result.get("prior_baseline") or {},
+        "error": result.get("error"),
+    }
+    if can_see_tel and result.get("token_usage"):
+        resp_out["telemetry"] = {
+            "model_name": result.get("model_name"),
+            "token_usage": result.get("token_usage"),
+            "cost": result.get("cost"),
+            "execution_time_ms": result.get("execution_time_ms"),
+        }
+    return resp_out
+
+
 # ============================================================================
 # Step 6B: Audit Journal Entries & Pre-Audit / Post-Audit Version Control
 # ============================================================================
@@ -6845,8 +7023,9 @@ class JournalEntryPayload(BaseModel):
     credit_account_code: Optional[str] = None
     credit_amount: Optional[float] = None
     lines: Optional[List[Dict[str, Any]]] = None
-    # Presentational Move Out Of -> Move Into (or 1-to-many SPLIT target_lines)
+    # Presentational Move Out Of -> Move Into (1-to-1, 1-to-many SPLIT, or many-to-1 CONSOLIDATE)
     source_account_code: Optional[str] = None
+    source_lines: Optional[List[Dict[str, Any]]] = None
     target_account_code: Optional[str] = None
     target_lines: Optional[List[Dict[str, Any]]] = None
     move_mode: Optional[str] = "PARTIAL"
@@ -6862,7 +7041,7 @@ class JournalEntryPayload(BaseModel):
             raise ValueError("Amount must be finite and within bounds (<= 1e15).")
         return fv
 
-    @field_validator("lines", "target_lines", mode="before")
+    @field_validator("lines", "target_lines", "source_lines", mode="before")
     @classmethod
     def _validate_finite_line_amounts(cls, v: Any) -> Any:
         if not v:
@@ -6872,7 +7051,7 @@ class JournalEntryPayload(BaseModel):
         for item in v:
             if not isinstance(item, dict):
                 raise ValueError("Each line item must be an object.")
-            for k in ("debit", "credit", "amount"):
+            for k in ("debit", "credit", "amount", "actual_debit", "actual_credit"):
                 if item.get(k) not in (None, ""):
                     fv = float(item[k])
                     if not math.isfinite(fv) or abs(fv) > 1e15:
@@ -6883,6 +7062,19 @@ class JournalEntryPayload(BaseModel):
 class ReverseJournalEntryPayload(BaseModel):
     created_by: str = "Auditor"
     rationale: Optional[str] = ""
+    reverse_mode: Literal["FULL", "PARTIAL"] = "FULL"
+    reversal_mode: Optional[Literal["FULL", "PARTIAL"]] = None
+    partial_amount: Optional[float] = None
+
+    @field_validator("partial_amount", mode="before")
+    @classmethod
+    def _validate_partial_amt(cls, v: Any) -> Any:
+        if v is None or v == "":
+            return None
+        fv = float(v)
+        if not math.isfinite(fv) or abs(fv) > 1e15:
+            raise ValueError("Partial reversal amount must be finite and within bounds.")
+        return fv
 
 
 class FreezeAuditVersionPayload(BaseModel):
@@ -6908,8 +7100,13 @@ def _step6_context_objects():
 def _step6_response_payload(comp_id: str, coa: Any, extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     st = session.state
     ctb = st.consolidated_tb
+    hierarchy = load_entity_hierarchy_for_company(comp_id) if comp_id else None
+    prof = company_manager.get_company(comp_id) if comp_id else None
     # For COA dropdown balances, read active version's consolidated TB
     coa_options = JournalEntryEngine.build_coa_account_options(coa, ctb, entity_scope="GROUP")
+    entity_tb_accounts, entity_currencies, entity_fx_rates, rep_curr = JournalEntryEngine.build_entity_tb_account_options(
+        state=st, coa=coa, hierarchy=hierarchy, company_profile=prof
+    )
     # Also compute per-entity balances per code for dynamic scope switching in UI
     ent_codes = list(getattr(ctb, "entity_codes", []) or [])
     bal_by_scope: Dict[str, Dict[str, float]] = {"GROUP": {}}
@@ -6930,13 +7127,34 @@ def _step6_response_payload(comp_id: str, coa: Any, extra: Optional[Dict[str, An
     entries_out = []
     for je in (getattr(st, "journal_entries", None) or []):
         d = je.model_dump() if hasattr(je, "model_dump") else je.dict()
+        non_fctr = [ln for ln in (je.lines or []) if not getattr(ln, "is_fctr_plug", False)]
+        orig_mag = round(
+            float(getattr(je, "actual_total_debit", 0.0) or 0.0)
+            if float(getattr(je, "actual_total_debit", 0.0) or 0.0) > 0
+            else sum(float(l.debit or 0.0) for l in non_fctr),
+            2,
+        )
+        rev_cum = round(float(getattr(je, "reversed_amount_total", 0.0) or 0.0), 2)
+        rem_rev = round(max(0.0, orig_mag - rev_cum), 2)
+        d["original_magnitude"] = orig_mag
+        d["remaining_reversible_amount"] = rem_rev
         d["is_locked"] = (je.status != "DRAFT") or (draft_ver is None) or (int(je.version) != int(draft_ver)) or is_run_locked
-        d["can_reverse"] = (not is_run_locked) and (draft_ver is not None) and (int(je.version) < int(draft_ver)) and (not je.reversed_by_entry_id)
+        d["can_reverse"] = (
+            (not is_run_locked)
+            and (je.status != "DRAFT")
+            and (not je.reversed_by_entry_id)
+            and (rem_rev > 0.01)
+            and (draft_ver is None or int(je.version) < int(draft_ver))
+        )
         entries_out.append(d)
 
     payload = {
         "success": True,
         "coa_accounts": coa_options,
+        "entity_tb_accounts": entity_tb_accounts,
+        "entity_currencies": entity_currencies,
+        "entity_fx_rates": entity_fx_rates,
+        "reporting_currency": rep_curr,
         "balances_by_scope": bal_by_scope,
         "entities": ent_codes,
         "active_audit_version": getattr(st, "active_audit_version", 0),
@@ -6962,13 +7180,16 @@ async def get_step6_journal_entries():
 @app.post("/api/step6/journal-entries/validate")
 async def validate_step6_journal_entry(req: JournalEntryPayload):
     """Performs live real-time accounting & audit validation checks on a journal entry draft."""
-    _comp_id, coa, _h, _p, valid_entities = _step6_context_objects()
+    _comp_id, coa, hierarchy, prof, valid_entities = _step6_context_objects()
     res = JournalEntryEngine.validate_and_build_entry(
         payload=req.model_dump(),
         coa=coa,
         consolidated_tb=session.state.consolidated_tb,
         valid_entities=valid_entities,
         require_author_and_rationale=True,
+        state=session.state,
+        hierarchy=hierarchy,
+        company_profile=prof,
     )
     return {
         "success": True,
@@ -6977,6 +7198,11 @@ async def validate_step6_journal_entry(req: JournalEntryPayload):
         "warnings": res["warnings"],
         "checks": res["checks"],
         "presentational_meta": res["presentational_meta"],
+        "actual_currency": res.get("actual_currency", ""),
+        "reporting_currency": res.get("reporting_currency", ""),
+        "actual_total_debit": res.get("actual_total_debit", 0.0),
+        "actual_total_credit": res.get("actual_total_credit", 0.0),
+        "fctr_amount": res.get("fctr_amount", 0.0),
         "total_debit": res["total_debit"],
         "total_credit": res["total_credit"],
     }
@@ -7097,6 +7323,8 @@ async def reverse_step6_journal_entry(entry_id: str, req: ReverseJournalEntryPay
                 coa=coa,
                 hierarchy=hierarchy,
                 company_profile=prof,
+                reverse_mode=(req.reversal_mode or req.reverse_mode),
+                partial_amount=req.partial_amount,
             )
             _log_event(
                 session.state,

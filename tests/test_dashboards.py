@@ -120,24 +120,27 @@ def test_create_clone_resize_pin_delete_and_limit():
     list_after = client.get(f"/api/dashboards?company_id={cid}").json()
     assert any(d["is_pinned"] for d in list_after["dashboards"])
 
-    # Enforce MAX_DASHBOARDS_PER_SCOPE cap
+    # Enforce MAX_DASHBOARDS_PER_SCOPE cap (accounting for any existing custom dashboards)
+    existing_custom = sum(1 for d in list_after["dashboards"] if not d.get("is_certified"))
+    remaining_slots = max(0, MAX_DASHBOARDS_PER_SCOPE - existing_custom)
     created_ids = []
-    for i in range(MAX_DASHBOARDS_PER_SCOPE):
-        r = client.post(
+    try:
+        for i in range(remaining_slots):
+            r = client.post(
+                "/api/dashboards",
+                json={"scope": "COMPANY", "company_id": cid, "name": f"Extra Dash {i}"},
+            )
+            assert r.status_code == 200
+            created_ids.append(r.json()["dashboard"]["dashboard_id"])
+
+        over = client.post(
             "/api/dashboards",
-            json={"scope": "COMPANY", "company_id": cid, "name": f"Extra Dash {i}"},
+            json={"scope": "COMPANY", "company_id": cid, "name": "One Too Many"},
         )
-        assert r.status_code == 200
-        created_ids.append(r.json()["dashboard"]["dashboard_id"])
-
-    over = client.post(
-        "/api/dashboards",
-        json={"scope": "COMPANY", "company_id": cid, "name": "One Too Many"},
-    )
-    assert over.status_code == 400
-
-    for did in created_ids:
-        client.delete(f"/api/dashboards/{did}?scope=COMPANY&company_id={cid}")
+        assert over.status_code == 400
+    finally:
+        for did in created_ids:
+            client.delete(f"/api/dashboards/{did}?scope=COMPANY&company_id={cid}")
 
 
 def test_security_css_injection_prototype_pollution_traversal_and_wcag():

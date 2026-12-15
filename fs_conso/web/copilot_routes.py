@@ -42,7 +42,18 @@ _ALLOWED_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
 def _get_session() -> Any:
     try:
         from fs_conso.web import app as web_app
-        return getattr(web_app, "session", None)
+        sess = getattr(web_app, "session", None)
+        if sess is not None and hasattr(sess, "_target"):
+            return sess._target()
+        return sess
+    except Exception:
+        return None
+
+
+def _get_auth_ctx() -> Any:
+    try:
+        from fs_conso.web.rbac_deps import get_current_auth_ctx_var
+        return get_current_auth_ctx_var()
     except Exception:
         return None
 
@@ -171,7 +182,7 @@ async def ask_copilot(request: Request) -> Dict[str, Any]:
     _check_rate_limit("ask", request)
     ask_req = await _parse_json_body(request, _MAX_BYTES_ASK, CopilotAskRequest)
     try:
-        resp = await ambient_copilot_engine.ask(ask_req, _get_session())
+        resp = await ambient_copilot_engine.ask(ask_req, _get_session(), auth_ctx=_get_auth_ctx())
         return resp.model_dump()
     except HTTPException:
         raise
@@ -185,8 +196,11 @@ async def ask_copilot_stream(request: Request) -> StreamingResponse:
     _verify_local_origin(request)
     _check_rate_limit("ask", request)
     ask_req = await _parse_json_body(request, _MAX_BYTES_ASK, CopilotAskRequest)
+    # Capture per-request session & auth context before BaseHTTPMiddleware resets ContextVars
+    resolved_session = _get_session()
+    resolved_auth = _get_auth_ctx()
     return StreamingResponse(
-        ambient_copilot_engine.ask_stream(ask_req, _get_session()),
+        ambient_copilot_engine.ask_stream(ask_req, resolved_session, auth_ctx=resolved_auth),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

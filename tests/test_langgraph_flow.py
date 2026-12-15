@@ -42,6 +42,7 @@ def test_end_to_end_langgraph_with_strict_teacher_honors():
         reporting_currency="INR",
         parent_entity_code="Company_P",
         entities=["Company_P", "Company_S1", "Company_S2", "Company_S3"],
+        is_completed=True,
         data_by_entity={
             "Company_P": GoodwillEntityData(entity_code="Company_P", is_parent=True),
             "Company_S1": GoodwillEntityData(entity_code="Company_S1", is_parent=False, investment_account_code="A110501", needs_hitl=False),
