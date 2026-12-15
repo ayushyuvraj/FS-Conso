@@ -269,11 +269,17 @@ def test_security_idor_and_privilege_escalation_defenses():
         },
     ).status_code == 403
 
-    # 2. Cross-tenant Copilot observe against Beta must fail closed with 403
-    assert user_client.post(
-        "/api/copilot/observe",
-        json={"screen": "COMPANIES", "company_id": cid_b},
-    ).status_code == 403
+    # Ensure copilot is enabled for this test (restored after) so observe() enforces company IDOR
+    prev_copilot = cfo_client.get("/api/copilot/settings").json()
+    cfo_client.post("/api/copilot/settings", json={"enabled": True})
+    try:
+        # 2. Cross-tenant Copilot observe against Beta must fail closed with 403
+        assert user_client.post(
+            "/api/copilot/observe",
+            json={"screen": "COMPANIES", "company_id": cid_b},
+        ).status_code == 403
+    finally:
+        cfo_client.post("/api/copilot/settings", json={"enabled": bool(prev_copilot.get("enabled", True))})
 
     # 3. Portfolio dashboard must only expose Beta? NO - strictly Alpha only!
     port_res = user_client.get("/api/dashboards/data?scope=PORTFOLIO")
@@ -341,3 +347,43 @@ def test_security_idor_and_privilege_escalation_defenses():
     assert cfo_client.delete(f"/api/rbac/users/{uid_sec}").status_code == 200
     assert cfo_client.delete(f"/api/companies/{cid_a}").status_code == 200
     assert cfo_client.delete(f"/api/companies/{cid_b}").status_code == 200
+
+
+def test_user_profile_avatar_upload_validation_and_removal():
+    """Verifies profile photo magic-byte validation, IDOR guard, and removal under /api/auth/avatar."""
+    unauth = _make_unauth_client()
+    tiny_png = (
+        b"\x89PNG\r\n\x1a\n"
+        b"\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4"
+        b"\x00\x00\x00\nIDATx\x9cc`\x00\x00\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    assert unauth.post("/api/auth/avatar", files={"file": ("a.png", tiny_png, "image/png")}).status_code == 401
+
+    cfo_client = TestClient(web_app.app)
+    # Reject spoofed SVG / script payload
+    bad = cfo_client.post("/api/auth/avatar", files={"file": ("xss.svg", b"<svg onload=alert(1)>", "image/svg+xml")})
+    assert bad.status_code == 400
+
+    # Reject >2MB payload
+    oversized = cfo_client.post(
+        "/api/auth/avatar",
+        files={"file": ("big.png", b"\x89PNG\r\n\x1a\n" + (b"\x00" * (2 * 1024 * 1024 + 10)), "image/png")},
+    )
+    assert oversized.status_code == 400
+
+    # Upload valid PNG avatar
+    up = cfo_client.post("/api/auth/avatar", files={"file": ("avatar.png", tiny_png, "image/png")})
+    assert up.status_code == 200
+    u_info = up.json()["user"]
+    assert u_info["avatar_url"] and u_info["avatar_url"].startswith("/api/auth/avatar/")
+
+    img_res = cfo_client.get(u_info["avatar_url"])
+    assert img_res.status_code == 200
+    assert img_res.content == tiny_png
+    assert img_res.headers.get("content-type", "").startswith("image/png")
+
+    # Delete avatar restores null avatar_url & 404 on fetch
+    rm_res = cfo_client.delete("/api/auth/avatar")
+    assert rm_res.status_code == 200
+    assert rm_res.json()["user"]["avatar_url"] is None
+    assert cfo_client.get(f"/api/auth/avatar/{u_info['user_id']}").status_code == 404

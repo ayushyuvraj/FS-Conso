@@ -303,38 +303,73 @@
     };
 
     // ------------------------------------------------------------------
-    // Claude-Style Profile Circle, Overlapping Popover & Preview Switcher
+    // Claude-Style Bottom-Left Profile Circle, Non-Occluding Popover & Avatars
     // ------------------------------------------------------------------
+
+    function renderAvatarInto(el, u) {
+        if (!el) return;
+        const init = initialsFromName((u && (u.display_name || u.username)) || "U");
+        if (u && u.avatar_url) {
+            el.innerHTML = `<img src="${esc(u.avatar_url)}" alt="${esc(u.display_name || u.username || "User")}" class="w-full h-full object-cover rounded-full block">`;
+            const img = el.querySelector("img");
+            if (img) {
+                img.addEventListener("error", () => {
+                    el.textContent = init;
+                }, { once: true });
+            }
+        } else {
+            el.textContent = init;
+        }
+    }
+
+    function positionProfilePopover() {
+        const menu = document.getElementById("profile-popover-menu");
+        const trig = document.getElementById("sidebar-profile-trigger");
+        const aside = document.getElementById("sidebar-nav");
+        if (!menu || !trig || menu.classList.contains("hidden")) return;
+
+        const rect = trig.getBoundingClientRect();
+        const isCollapsed = Boolean(aside && aside.classList.contains("collapsed"));
+        const vw = window.innerWidth || 1440;
+        const vh = window.innerHeight || 900;
+
+        if (isCollapsed) {
+            // Keep the bottom-left circle visible on the left; anchor menu cleanly to its right
+            const leftPos = Math.min(rect.right + 10, Math.max(8, vw - 268));
+            const bottomPos = Math.max(8, vh - rect.bottom);
+            menu.style.left = `${Math.round(leftPos)}px`;
+            menu.style.bottom = `${Math.round(bottomPos)}px`;
+            menu.style.transformOrigin = "bottom left";
+        } else {
+            // Keep expanded trigger row visible underneath; anchor menu directly above it
+            const leftPos = Math.min(Math.max(8, rect.left), Math.max(8, vw - 268));
+            const bottomPos = Math.max(8, vh - rect.top + 8);
+            menu.style.left = `${Math.round(leftPos)}px`;
+            menu.style.bottom = `${Math.round(bottomPos)}px`;
+            menu.style.transformOrigin = "bottom left";
+        }
+    }
 
     function syncProfileAnchorAndPopover() {
         const u = rbacState.user;
         if (!u) return;
-        const init = initialsFromName(u.display_name || u.username);
-        const roleLabel = rbacState.preview?.active
+        const subLabel = rbacState.preview?.active
             ? `Preview: ${rbacState.preview.persona_name}`
-            : (u.is_master_controller ? "CFO · All Access" : (u.active_persona_name || "Assigned Persona"));
+            : (u.email || `@${u.username}`);
+
+        renderAvatarInto(document.getElementById("sidebar-profile-avatar"), u);
+        renderAvatarInto(document.getElementById("popover-profile-avatar"), u);
 
         const setEl = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
-        setEl("sidebar-profile-avatar", init);
         setEl("sidebar-profile-name", u.display_name || u.username);
-        setEl("sidebar-profile-role", roleLabel);
-        setEl("popover-profile-avatar", init);
+        setEl("sidebar-profile-role", subLabel);
         setEl("popover-profile-name", u.display_name || u.username);
         setEl("popover-profile-email", u.email || `@${u.username}`);
-        setEl("popover-persona-badge", rbacState.preview?.active ? `Previewing: ${rbacState.preview.persona_name}` : (u.active_persona_name || roleLabel));
-        setEl("settings-console-persona-pill", rbacState.preview?.active ? `Preview: ${rbacState.preview.persona_name}` : (u.active_persona_name || roleLabel));
 
-        const previewSec = document.getElementById("popover-preview-section");
         const personasBtn = document.getElementById("btn-popover-personas-shortcut");
-        const exitPreviewBtn = document.getElementById("btn-popover-exit-preview");
-
-        if (u.is_master_controller) {
-            if (previewSec) previewSec.classList.remove("hidden");
-            if (exitPreviewBtn) exitPreviewBtn.classList.toggle("hidden", !rbacState.preview?.active);
-            if (personasBtn) personasBtn.classList.toggle("hidden", Boolean(rbacState.preview?.active));
-        } else {
-            if (previewSec) previewSec.classList.add("hidden");
-            if (personasBtn) personasBtn.classList.add("hidden");
+        if (personasBtn) {
+            const showPersonas = Boolean(u.is_master_controller && !(rbacState.preview && rbacState.preview.active));
+            personasBtn.classList.toggle("hidden", !showPersonas);
         }
     }
 
@@ -360,9 +395,7 @@
         if (willOpen) {
             menu.classList.remove("hidden");
             if (trig) trig.setAttribute("aria-expanded", "true");
-            if (rbacState.user?.is_master_controller) {
-                await hydratePopoverPreviewCompanies();
-            }
+            positionProfilePopover();
         } else {
             closeProfilePopover();
         }
@@ -375,82 +408,16 @@
         if (trig) trig.setAttribute("aria-expanded", "false");
     };
 
-    async function hydratePopoverPreviewCompanies() {
-        const cSel = document.getElementById("popover-preview-company");
-        if (!cSel) return;
-        try {
-            const res = await fetch("/api/companies");
-            const data = await res.json();
-            const comps = data.companies || [];
-            if (!comps.length) {
-                cSel.innerHTML = `<option value="">No companies created</option>`;
-                const pSel = document.getElementById("popover-preview-persona");
-                if (pSel) pSel.innerHTML = `<option value="">—</option>`;
-                return;
-            }
-            const targetCid = rbacState.preview?.company_id || data.active_company_id || comps[0].company_id;
-            cSel.innerHTML = comps.map((c) =>
-                `<option value="${esc(c.company_id)}" ${c.company_id === targetCid ? "selected" : ""}>${esc(c.company_name)}</option>`
-            ).join("");
-            await window.onPopoverPreviewCompanyChange();
-        } catch (_) { }
-    }
-
-    window.onPopoverPreviewCompanyChange = async function () {
-        const cSel = document.getElementById("popover-preview-company");
-        const pSel = document.getElementById("popover-preview-persona");
-        if (!cSel || !pSel) return;
-        const cid = cSel.value;
-        if (!cid) {
-            pSel.innerHTML = `<option value="">No company</option>`;
-            return;
-        }
-        if (rbacState.preview?.active) {
-            const matchesPreviewComp = !cid || cid === rbacState.preview.company_id;
-            if (matchesPreviewComp) {
-                pSel.innerHTML = `<option value="${esc(rbacState.preview.persona_id || "")}">${esc(rbacState.preview.persona_name || "Active Preview")}</option>`;
-                return;
-            }
-        }
-        try {
-            const res = await fetch(`/api/rbac/companies/${encodeURIComponent(cid)}/personas`);
-            if (!res.ok) {
-                pSel.innerHTML = `<option value="">Preview suspended / restricted</option>`;
-                return;
-            }
-            const data = await res.json();
-            const list = data.personas || [];
-            if (!list.length) {
-                pSel.innerHTML = `<option value="">No personas in company</option>`;
-            } else {
-                pSel.innerHTML = list.map((p) => `<option value="${esc(p.persona_id)}">${esc(p.name)}</option>`).join("");
-            }
-        } catch (_) {
-            pSel.innerHTML = `<option value="">Unable to load personas</option>`;
-        }
-    };
-
-    window.applyPopoverPreview = async function () {
-        const cid = document.getElementById("popover-preview-company")?.value;
-        const pid = document.getElementById("popover-preview-persona")?.value;
-        if (!cid || !pid) return;
-        try {
-            const res = await fetch("/api/rbac/preview", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ company_id: cid, persona_id: pid }),
+    window.addEventListener("resize", () => positionProfilePopover());
+    document.addEventListener("DOMContentLoaded", () => {
+        const aside = document.getElementById("sidebar-nav");
+        if (aside && typeof MutationObserver === "function") {
+            new MutationObserver(() => positionProfilePopover()).observe(aside, {
+                attributes: true,
+                attributeFilter: ["class"],
             });
-            if (!res.ok) {
-                const err = await res.json().catch(() => ({}));
-                alert(err.detail || "Unable to start persona preview.");
-                return;
-            }
-            closeProfilePopover();
-            window.location.reload();
-        } catch (err) {
-            alert("Unable to start persona preview: " + (err.message || err));
         }
-    };
+    });
 
     window.exitPersonaPreview = async function () {
         try {
@@ -525,19 +492,80 @@
                 : `<span class="text-slate-500 italic">No company workspaces assigned yet. Contact your Product Controller (CFO).</span>`);
 
         card.innerHTML = `
-            <div class="flex items-center justify-between gap-3">
-                <div>
-                    <div class="text-sm font-bold text-kpmg-navy">${esc(u.display_name || u.username)}</div>
-                    <div class="text-[11px] font-mono text-slate-500">@${esc(u.username)}${u.email ? ` · ${esc(u.email)}` : ""}</div>
+            <div class="flex flex-wrap items-center justify-between gap-4">
+                <div class="flex items-center space-x-3.5 min-w-0">
+                    <div id="account-avatar-preview"
+                        class="w-14 h-14 rounded-full overflow-hidden bg-kpmg-navy text-white flex items-center justify-center text-base font-bold ring-2 ring-blue-100 flex-shrink-0"></div>
+                    <div class="min-w-0">
+                        <div class="text-sm font-bold text-kpmg-navy truncate">${esc(u.display_name || u.username)}</div>
+                        <div class="text-[11px] font-mono text-slate-500 truncate">@${esc(u.username)}${u.email ? ` · ${esc(u.email)}` : ""}</div>
+                        <div class="flex flex-wrap items-center gap-2 mt-2">
+                            <input id="account-avatar-file-input" type="file" accept="image/png,image/jpeg,image/webp"
+                                class="hidden" onchange="handleAccountAvatarUpload(this)">
+                            <button type="button" onclick="document.getElementById('account-avatar-file-input')?.click()"
+                                class="h-7 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-kpmg-navy text-[11px] font-semibold transition">
+                                ${u.avatar_url ? "Change Photo" : "Upload Photo"}
+                            </button>
+                            ${u.avatar_url ? `
+                                <button type="button" onclick="handleAccountAvatarRemove()"
+                                    class="h-7 px-2.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-medium transition">
+                                    Remove
+                                </button>
+                            ` : ""}
+                        </div>
+                        <div id="account-avatar-msg" class="hidden text-[11px] mt-1"></div>
+                    </div>
                 </div>
-                <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-kpmg-navy text-white">${esc(u.active_persona_name || "Role")}</span>
             </div>
-            <div class="pt-2 border-t border-slate-200/80 space-y-1.5">
+            <div class="pt-3 border-t border-slate-200/80 space-y-1.5">
                 <div class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Company Access Scope</div>
                 <div class="flex flex-wrap gap-1.5">${bindingsHtml}</div>
             </div>
         `;
+        renderAvatarInto(document.getElementById("account-avatar-preview"), u);
     }
+
+    window.handleAccountAvatarUpload = async function (inputEl) {
+        const file = inputEl && inputEl.files && inputEl.files[0];
+        if (!file) return;
+        const msgEl = document.getElementById("account-avatar-msg");
+        if (msgEl) msgEl.classList.add("hidden");
+        try {
+            const fd = new FormData();
+            fd.append("file", file);
+            const res = await fetch("/api/auth/avatar", { method: "POST", body: fd });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.detail || "Failed to upload profile photo");
+            applyAuthPayload(data);
+            renderAccountSummaryCard();
+        } catch (err) {
+            if (msgEl) {
+                msgEl.className = "text-[11px] text-rose-700 font-medium mt-1";
+                msgEl.textContent = err.message || String(err);
+                msgEl.classList.remove("hidden");
+            }
+        } finally {
+            if (inputEl) inputEl.value = "";
+        }
+    };
+
+    window.handleAccountAvatarRemove = async function () {
+        const msgEl = document.getElementById("account-avatar-msg");
+        if (msgEl) msgEl.classList.add("hidden");
+        try {
+            const res = await fetch("/api/auth/avatar", { method: "DELETE" });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.detail || "Failed to remove profile photo");
+            applyAuthPayload(data);
+            renderAccountSummaryCard();
+        } catch (err) {
+            if (msgEl) {
+                msgEl.className = "text-[11px] text-rose-700 font-medium mt-1";
+                msgEl.textContent = err.message || String(err);
+                msgEl.classList.remove("hidden");
+            }
+        }
+    };
 
     function syncSettingsTabsVisibility() {
         const showGen = window.hasPerm("settings.general");
@@ -1649,12 +1677,11 @@
             if (el) el.classList.toggle("hidden", !window.hasPerm(permKey));
         }
 
-        // 2. Top-Right Gemini Dot (only interactive if settings.ai_engine)
+        // 2. Top-Right Gemini Dot stays strictly passive API status indicator
         const keyPill = document.getElementById("key-pill");
         if (keyPill) {
-            const canAiSettings = window.hasPerm("settings.ai_engine");
-            keyPill.style.pointerEvents = canAiSettings ? "auto" : "none";
-            keyPill.style.opacity = canAiSettings ? "1" : "0.6";
+            keyPill.style.pointerEvents = "";
+            keyPill.style.opacity = "";
         }
 
         // 3. Ambient AI Copilot Host

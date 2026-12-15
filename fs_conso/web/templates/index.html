@@ -224,10 +224,10 @@
                 </div>
             </div>
 
-            <!-- Gemini Status Dot (Top Right) -->
+            <!-- Gemini Status Dot (Top Right, passive API configuration indicator) -->
             <div id="key-pill"
-                class="w-7 h-7 rounded-full flex items-center justify-center hover:bg-slate-100 cursor-pointer transition"
-                onclick="toggleSettingsDrawer(true, 'ai')" title="Gemini AI: Active">
+                class="w-7 h-7 rounded-full flex items-center justify-center cursor-default"
+                title="Gemini API: Active">
                 <span class="w-2.5 h-2.5 rounded-full bg-emerald-500" id="key-dot"></span>
                 <span id="key-label" class="hidden"></span>
             </div>
@@ -320,11 +320,11 @@
             <button id="sidebar-profile-trigger" type="button" onclick="toggleProfilePopover(event)" data-tooltip="Account & Settings" title="Account & Settings"
                 aria-haspopup="menu" aria-expanded="false"
                 class="sidebar-profile-btn w-full h-12 px-2.5 rounded-xl flex items-center text-slate-700 hover:bg-slate-100/90 border border-transparent hover:border-slate-200/80 transition cursor-pointer">
-                <div class="sidebar-icon-box flex-shrink-0 w-8 h-8 rounded-full bg-kpmg-navy text-white flex items-center justify-center text-xs font-bold tracking-tight ring-2 ring-blue-100 mr-2.5"
+                <div class="sidebar-icon-box flex-shrink-0 w-8 h-8 rounded-full overflow-hidden bg-kpmg-navy text-white flex items-center justify-center text-xs font-bold tracking-tight ring-2 ring-blue-100 mr-2.5"
                     id="sidebar-profile-avatar">CF</div>
                 <div class="sidebar-label flex-1 min-w-0 text-left">
-                    <div id="sidebar-profile-name" class="font-semibold text-slate-900 text-xs truncate">Product Controller</div>
-                    <div id="sidebar-profile-role" class="text-[10px] font-medium text-kpmg-blue truncate">CFO · All Access</div>
+                    <div id="sidebar-profile-name" class="font-semibold text-slate-900 text-xs truncate">Account</div>
+                    <div id="sidebar-profile-role" class="text-[10px] font-mono text-slate-500 truncate">@user</div>
                 </div>
                 <svg class="sidebar-label w-4 h-4 text-slate-400 flex-shrink-0 ml-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 9l4-4 4 4m0 6l-4 4-4-4" />
@@ -333,54 +333,28 @@
         </div>
     </aside>
 
-    <!-- Claude-Style Overlapping Profile Popover Menu (Fixed bottom-left so it overlaps cleanly in both expanded/collapsed sidebar) -->
+    <!-- Claude-Style Profile Popover Menu (Anchored dynamically beside collapsed circle or above expanded trigger; never occludes trigger) -->
     <div id="profile-popover-menu" role="menu"
-        class="hidden fixed bottom-3 left-3 w-72 rounded-2xl border border-slate-200/90 p-2 z-[78] rbac-spring-pop text-xs">
+        class="hidden fixed w-64 rounded-2xl border border-slate-200/90 p-2 z-[78] rbac-spring-pop text-xs">
         <div class="px-3 py-2.5 border-b border-slate-100 mb-1.5">
             <div class="flex items-center space-x-2.5">
                 <div id="popover-profile-avatar"
-                    class="w-9 h-9 rounded-full bg-kpmg-navy text-white flex items-center justify-center text-xs font-bold flex-shrink-0">CF</div>
+                    class="w-9 h-9 rounded-full overflow-hidden bg-kpmg-navy text-white flex items-center justify-center text-xs font-bold flex-shrink-0">CF</div>
                 <div class="min-w-0 flex-1">
                     <div id="popover-profile-name" class="font-bold text-slate-900 text-xs truncate">—</div>
                     <div id="popover-profile-email" class="text-[11px] text-slate-500 truncate font-mono">—</div>
                 </div>
             </div>
-            <div class="mt-2 flex items-center justify-between gap-2">
-                <span id="popover-persona-badge"
-                    class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-50 text-kpmg-blue border border-blue-200 truncate max-w-full">
-                    Product Controller (CFO)
-                </span>
-            </div>
-        </div>
-
-        <!-- CFO Quick Preview as Persona Switcher -->
-        <div id="popover-preview-section" class="hidden px-2 py-2 mb-1.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
-            <div class="flex items-center justify-between">
-                <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Live Preview as Persona</span>
-                <button id="btn-popover-exit-preview" type="button" onclick="exitPersonaPreview()"
-                    class="hidden text-[10px] font-semibold text-amber-700 hover:text-amber-900 underline">Exit Preview</button>
-            </div>
-            <select id="popover-preview-company" onchange="onPopoverPreviewCompanyChange()"
-                class="w-full h-7 px-2 rounded-md border border-slate-200 bg-white text-[11px] text-slate-700 focus:outline-none focus:border-kpmg-blue"></select>
-            <div class="flex items-center space-x-1.5">
-                <select id="popover-preview-persona"
-                    class="flex-1 h-7 px-2 rounded-md border border-slate-200 bg-white text-[11px] text-slate-700 focus:outline-none focus:border-kpmg-blue"></select>
-                <button type="button" onclick="applyPopoverPreview()"
-                    class="h-7 px-2.5 rounded-md bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition">Go</button>
-            </div>
         </div>
 
         <button type="button" role="menuitem" onclick="openSettingsConsoleFromPopover()"
-            class="w-full px-3 py-2 rounded-lg text-left text-slate-700 hover:bg-slate-100 hover:text-kpmg-navy flex items-center justify-between transition font-medium">
-            <span class="flex items-center space-x-2.5">
-                <svg class="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                        d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                </svg>
-                <span>Settings</span>
-            </span>
-            <span class="text-[10px] font-mono text-slate-400">Tabs &amp; RBAC</span>
+            class="w-full px-3 py-2 rounded-lg text-left text-slate-700 hover:bg-slate-100 hover:text-kpmg-navy flex items-center space-x-2.5 transition font-medium">
+            <svg class="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                    d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+            </svg>
+            <span>Settings</span>
         </button>
 
         <button id="btn-popover-personas-shortcut" type="button" role="menuitem" onclick="openSettingsConsoleFromPopover('personas')"
@@ -871,8 +845,6 @@
                 <div class="flex items-center space-x-2.5">
                     <span class="w-2.5 h-2.5 rounded-full bg-kpmg-blue"></span>
                     <h2 class="text-sm font-bold text-kpmg-navy tracking-tight">Settings &amp; Governance</h2>
-                    <span id="settings-console-persona-pill"
-                        class="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">Product Controller (CFO)</span>
                 </div>
                 <button type="button" onclick="toggleSettingsDrawer()" aria-label="Close Settings"
                     class="w-8 h-8 rounded-lg hover:bg-slate-100 text-slate-500 hover:text-slate-800 flex items-center justify-center text-lg font-bold transition">&times;</button>
@@ -2663,9 +2635,9 @@
 
     <!-- App Scripts -->
     <script src="/static/js/reference_data.js"></script>
-    <script src="/static/js/rbac.js?v=20261215b"></script>
+    <script src="/static/js/rbac.js?v=20261215c"></script>
     <script src="/static/js/excel_grid_engine.js?v=20261209"></script>
-    <script src="/static/js/app.js?v=20261215b"></script>
+    <script src="/static/js/app.js?v=20261215c"></script>
     <script src="/static/js/socie.js?v=20261209"></script>
     <script src="/static/js/custom_disclosures.js?v=20261209"></script>
     <script src="/static/js/multi_period.js?v=20261215"></script>

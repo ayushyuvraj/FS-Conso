@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from fs_conso.core.company_manager import company_manager
@@ -89,6 +90,8 @@ def _serialize_auth_response(ctx: Optional[AuthContext]) -> Dict[str, Any]:
             "active_company_id": ctx.active_company_id,
             "active_persona_id": ctx.active_persona_id,
             "active_persona_name": ctx.active_persona_name,
+            "avatar_updated_at": ctx.avatar_updated_at,
+            "avatar_url": (f"/api/auth/avatar/{ctx.user_id}?v={ctx.avatar_updated_at}" if ctx.avatar_updated_at else None),
             "assignments": [a.model_dump() for a in ctx.assignments],
         },
         "preview": {
@@ -252,6 +255,55 @@ async def auth_change_password(req: ChangePasswordRequest, ctx: AuthContext = De
         return {"success": True, "message": "Password updated."}
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
+
+
+@router.post("/api/auth/avatar")
+async def upload_own_avatar(
+    request: Request,
+    file: UploadFile = File(...),
+    ctx: AuthContext = Depends(get_auth_context),
+):
+    content = await file.read()
+    try:
+        rbac_manager.set_user_avatar(ctx.user_id, content)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    updated_ctx = rbac_manager.resolve_auth_context(
+        request.cookies.get(SESSION_COOKIE_NAME),
+        requested_company_id=ctx.active_company_id,
+    )
+    return _serialize_auth_response(updated_ctx)
+
+
+@router.delete("/api/auth/avatar")
+async def delete_own_avatar(request: Request, ctx: AuthContext = Depends(get_auth_context)):
+    try:
+        rbac_manager.delete_user_avatar(ctx.user_id)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    updated_ctx = rbac_manager.resolve_auth_context(
+        request.cookies.get(SESSION_COOKIE_NAME),
+        requested_company_id=ctx.active_company_id,
+    )
+    return _serialize_auth_response(updated_ctx)
+
+
+@router.get("/api/auth/avatar/{user_id}")
+async def get_user_avatar(user_id: str, ctx: AuthContext = Depends(get_auth_context)):
+    if ctx.user_id != user_id and not (ctx.is_master_controller and not ctx.is_preview_active):
+        raise HTTPException(status_code=403, detail="Access denied.")
+    resolved = rbac_manager.get_user_avatar_path(user_id)
+    if not resolved:
+        raise HTTPException(status_code=404, detail="Profile photo not found.")
+    path, mime = resolved
+    return FileResponse(
+        path=str(path),
+        media_type=mime,
+        headers={
+            "Cache-Control": "private, max-age=300",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 # ------------------------------------------------------------------

@@ -115,6 +115,10 @@ class RBACManager:
     def audit_log_file(self) -> Path:
         return self.rbac_dir / "audit_log.jsonl"
 
+    @property
+    def avatars_dir(self) -> Path:
+        return self.rbac_dir / "avatars"
+
     def set_rbac_dir(self, new_dir: Path) -> None:
         """Re-points RBAC directory (used by test isolation fixtures)."""
         with self._lock:
@@ -543,6 +547,7 @@ class RBACManager:
                         active_persona_name=persona.name,
                         allowed_company_ids=[prof.company_id],
                         assignments=user.assignments,
+                        avatar_updated_at=user.avatar_updated_at,
                         effective_permissions=eff,
                     )
                 # Stale preview target: stay in fail-closed preview mode rather than silently re-escalating to CFO
@@ -560,6 +565,7 @@ class RBACManager:
                     active_persona_name="Preview Unavailable (Removed)",
                     allowed_company_ids=[],
                     assignments=user.assignments,
+                    avatar_updated_at=user.avatar_updated_at,
                     effective_permissions=resolve_effective_permissions(False, {}, is_preview_active=True),
                 )
 
@@ -586,6 +592,7 @@ class RBACManager:
                     active_persona_name=MASTER_CONTROLLER_ROLE_NAME,
                     allowed_company_ids=valid_company_ids,
                     assignments=user.assignments,
+                    avatar_updated_at=user.avatar_updated_at,
                     effective_permissions=resolve_effective_permissions(True),
                 )
 
@@ -635,6 +642,7 @@ class RBACManager:
                 active_persona_name=active_persona.name if active_persona else "Unassigned / Restricted",
                 allowed_company_ids=allowed_ids,
                 assignments=clean_bindings,
+                avatar_updated_at=user.avatar_updated_at,
                 effective_permissions=eff,
             )
 
@@ -871,6 +879,8 @@ class RBACManager:
             "is_master_controller": u.is_master_controller,
             "is_active": u.is_active,
             "assignments": enriched_bindings,
+            "avatar_updated_at": u.avatar_updated_at,
+            "avatar_url": (f"/api/auth/avatar/{u.user_id}?v={u.avatar_updated_at}" if u.avatar_updated_at else None),
             "created_at": u.created_at,
             "updated_at": u.updated_at,
             "last_login_at": u.last_login_at,
@@ -1026,6 +1036,7 @@ class RBACManager:
                     raise ValueError("Cannot delete the last active Product Controller (CFO).")
             del users[user_id]
             self._save_users_unlocked(users)
+            self._delete_avatar_files_unlocked(user_id)
             self.invalidate_user_sessions(user_id)
             self.record_audit_event(
                 action="DELETE_USER",
@@ -1060,6 +1071,119 @@ class RBACManager:
                 actor_username=u.username,
                 target=u.username,
                 details="User updated password.",
+            )
+
+
+    # ------------------------------------------------------------------
+    # Profile Avatar Storage (Strict Magic-Byte Validation & Containment)
+    # ------------------------------------------------------------------
+
+    _MAX_AVATAR_BYTES = 2 * 1024 * 1024  # 2 MB
+    _AVATAR_EXT_TO_MIME = {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".webp": "image/webp",
+    }
+
+    @staticmethod
+    def _safe_avatar_stem(user_id: str) -> str:
+        safe = re.sub(r"[^a-zA-Z0-9_-]", "", str(user_id or ""))
+        if not safe:
+            raise ValueError("Invalid user identifier.")
+        return safe
+
+    @classmethod
+    def _detect_avatar_ext(cls, content: bytes) -> str:
+        if not content:
+            raise ValueError("Uploaded image is empty.")
+        if len(content) > cls._MAX_AVATAR_BYTES:
+            raise ValueError("Profile photo must be 2 MB or smaller.")
+        if content.startswith(b"\x89PNG\r\n\x1a\n"):
+            return ".png"
+        if content.startswith(b"\xff\xd8\xff"):
+            return ".jpg"
+        if len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP":
+            return ".webp"
+        raise ValueError("Only PNG, JPEG, or WebP images are permitted for profile photos.")
+
+    def _delete_avatar_files_unlocked(self, user_id: str) -> None:
+        try:
+            stem = self._safe_avatar_stem(user_id)
+        except ValueError:
+            return
+        if not self.avatars_dir.exists():
+            return
+        root = self.avatars_dir.resolve()
+        for ext in self._AVATAR_EXT_TO_MIME:
+            cand = (root / f"{stem}{ext}").resolve()
+            if cand.is_relative_to(root) and cand.exists():
+                try:
+                    cand.unlink()
+                except Exception:
+                    pass
+
+    def get_user_avatar_path(self, user_id: str) -> Optional[Tuple[Path, str]]:
+        try:
+            stem = self._safe_avatar_stem(user_id)
+        except ValueError:
+            return None
+        if not self.avatars_dir.exists():
+            return None
+        root = self.avatars_dir.resolve()
+        for ext, mime in self._AVATAR_EXT_TO_MIME.items():
+            cand = (root / f"{stem}{ext}").resolve()
+            if cand.is_relative_to(root) and cand.is_file():
+                return cand, mime
+        return None
+
+    def set_user_avatar(self, user_id: str, content: bytes) -> str:
+        ext = self._detect_avatar_ext(content)
+        stem = self._safe_avatar_stem(user_id)
+        with self._lock:
+            users = self._load_users_unlocked()
+            u = users.get(user_id)
+            if not u or not u.is_active:
+                raise ValueError("User account not found.")
+            self.avatars_dir.mkdir(parents=True, exist_ok=True)
+            root = self.avatars_dir.resolve()
+            self._delete_avatar_files_unlocked(user_id)
+            dest = (root / f"{stem}{ext}").resolve()
+            if not dest.is_relative_to(root):
+                raise ValueError("Invalid avatar path.")
+            tmp = dest.with_suffix(ext + f".{uuid.uuid4().hex[:8]}.tmp")
+            tmp.write_bytes(content)
+            os.replace(tmp, dest)
+            version_tag = str(int(_utc_now().timestamp() * 1000))
+            u.avatar_updated_at = version_tag
+            u.updated_at = _utc_iso()
+            users[user_id] = u
+            self._save_users_unlocked(users)
+            self.record_audit_event(
+                action="UPDATE_AVATAR",
+                actor_user_id=u.user_id,
+                actor_username=u.username,
+                target=u.username,
+                details=f"Updated profile photo ({ext}).",
+            )
+            return version_tag
+
+    def delete_user_avatar(self, user_id: str) -> None:
+        with self._lock:
+            users = self._load_users_unlocked()
+            u = users.get(user_id)
+            if not u or not u.is_active:
+                raise ValueError("User account not found.")
+            self._delete_avatar_files_unlocked(user_id)
+            u.avatar_updated_at = None
+            u.updated_at = _utc_iso()
+            users[user_id] = u
+            self._save_users_unlocked(users)
+            self.record_audit_event(
+                action="DELETE_AVATAR",
+                actor_user_id=u.user_id,
+                actor_username=u.username,
+                target=u.username,
+                details="Removed profile photo.",
             )
 
 

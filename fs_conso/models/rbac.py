@@ -61,6 +61,7 @@ class UserAccount(BaseModel):
     is_master_controller: bool = False
     is_active: bool = True
     assignments: List[UserCompanyBinding] = Field(default_factory=list)
+    avatar_updated_at: Optional[str] = None
     created_at: str = ""
     updated_at: str = ""
     last_login_at: Optional[str] = None
@@ -120,4 +121,5 @@ class AuthContext(BaseModel):
     active_persona_name: str = "Product Controller (CFO)"
     allowed_company_ids: List[str] = Field(default_factory=list)
     assignments: List[UserCompanyBinding] = Field(default_factory=list)
+    avatar_updated_at: Optional[str] = None
     effective_permissions: Dict[str, bool] = Field(default_factory=dict)
