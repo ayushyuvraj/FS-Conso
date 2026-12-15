@@ -42,7 +42,7 @@
         }
     </script>
     <link rel="icon" href="/static/img/kpmg-logo.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="/static/css/style.css?v=20261215">
+    <link rel="stylesheet" href="/static/css/style.css?v=20261215d">
     <link rel="stylesheet" href="/static/css/multi_period.css?v=20261202">
     <link rel="stylesheet" href="/static/css/dashboards.css?v=20261214b">
     <link rel="stylesheet" href="/static/css/copilot.css?v=20261215b">
@@ -838,16 +838,15 @@
 
     <!-- 5. Centered Claude-Style Tabbed Settings & RBAC Console Modal -->
     <div id="modal-settings-console"
-        class="hidden fixed inset-0 z-[85] bg-slate-950/55 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6">
-        <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-6xl h-[88vh] max-h-[840px] flex flex-col overflow-hidden rbac-modal-enter">
+        class="hidden fixed inset-0 z-[85] bg-slate-950/45 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6">
+        <div class="bg-white rounded-2xl shadow-2xl border border-slate-200/90 w-full max-w-5xl h-[82vh] max-h-[740px] flex flex-col overflow-hidden rbac-modal-enter">
             <!-- Modal Top Bar -->
-            <div class="h-14 px-5 border-b border-slate-200 flex items-center justify-between bg-white flex-shrink-0">
-                <div class="flex items-center space-x-2.5">
-                    <span class="w-2.5 h-2.5 rounded-full bg-kpmg-blue"></span>
-                    <h2 class="text-sm font-bold text-kpmg-navy tracking-tight">Settings &amp; Governance</h2>
+            <div class="h-12 px-5 border-b border-slate-200/80 flex items-center justify-between bg-white flex-shrink-0">
+                <div class="flex items-center space-x-2">
+                    <h2 class="text-[13.5px] font-semibold text-kpmg-navy tracking-tight">Settings</h2>
                 </div>
                 <button type="button" onclick="toggleSettingsDrawer()" aria-label="Close Settings"
-                    class="w-8 h-8 rounded-lg hover:bg-slate-100 text-slate-500 hover:text-slate-800 flex items-center justify-center text-lg font-bold transition">&times;</button>
+                    class="w-7 h-7 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-700 flex items-center justify-center text-lg leading-none transition active:scale-[0.97]">&times;</button>
             </div>
 
             <!-- Two-Column Claude-Style Body -->
@@ -882,141 +881,125 @@
                     </button>
                 </aside>
 
-                <!-- Right Content Pane -->
-                <div class="flex-1 min-w-0 flex flex-col overflow-hidden bg-white">
-                    <div class="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6 text-xs">
+                <!-- Right Content Pane (Apple / Google Minimalist Hairline Canvas) -->
+                <div class="flex-1 min-w-0 flex flex-col overflow-hidden bg-[#FAFAFB]">
+                    <div class="flex-1 min-h-0 overflow-y-auto px-6 py-5 sm:px-8 sm:py-6 text-xs">
 
                         <!-- TAB 1: Account -->
-                        <section id="settings-pane-account" class="settings-tab-pane space-y-5 max-w-2xl">
-                            <div>
-                                <h3 class="text-sm font-bold text-kpmg-navy">Account &amp; Role Profile</h3>
-                                <p class="text-[11px] text-slate-500 mt-0.5">Active identity, assigned company personas, and password security.</p>
-                            </div>
-                            <div id="account-summary-card" class="p-4 rounded-xl border border-slate-200 bg-slate-50/60 space-y-3"></div>
-                            <form onsubmit="submitChangeOwnPassword(event)" class="p-4 rounded-xl border border-slate-200 space-y-3">
-                                <div class="font-bold text-kpmg-navy">Change Password</div>
-                                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                    <div>
-                                        <label class="block text-[11px] text-slate-600 mb-1">Current Password</label>
-                                        <input id="acct-curr-password" type="password" required
-                                            class="w-full h-9 px-3 rounded-lg border border-slate-300 focus:ring-2 focus:ring-kpmg-electric focus:outline-none">
+                        <section id="settings-pane-account" class="settings-tab-pane space-y-5 max-w-xl">
+                            <div id="account-summary-card" class="space-y-4"></div>
+
+                            <form onsubmit="submitChangeOwnPassword(event)" class="space-y-2">
+                                <div class="text-[11px] font-semibold text-slate-500 px-1">Password</div>
+                                <div class="settings-group">
+                                    <div class="settings-row">
+                                        <label for="acct-curr-password" class="text-xs font-medium text-slate-700 w-36 flex-shrink-0">Current password</label>
+                                        <input id="acct-curr-password" type="password" required placeholder="Required"
+                                            class="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs focus:ring-2 focus:ring-kpmg-electric/40 focus:border-kpmg-blue focus:outline-none">
                                     </div>
-                                    <div>
-                                        <label class="block text-[11px] text-slate-600 mb-1">New Password (min 6 chars)</label>
-                                        <input id="acct-new-password" type="password" required minlength="6"
-                                            class="w-full h-9 px-3 rounded-lg border border-slate-300 focus:ring-2 focus:ring-kpmg-electric focus:outline-none">
+                                    <div class="settings-row">
+                                        <label for="acct-new-password" class="text-xs font-medium text-slate-700 w-36 flex-shrink-0">New password</label>
+                                        <input id="acct-new-password" type="password" required minlength="6" placeholder="Min. 6 characters"
+                                            class="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs focus:ring-2 focus:ring-kpmg-electric/40 focus:border-kpmg-blue focus:outline-none">
                                     </div>
                                 </div>
-                                <div id="acct-password-msg" class="hidden text-[11px]"></div>
-                                <button type="submit" class="h-8 px-4 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold transition">
-                                    Update Password
-                                </button>
+                                <div class="flex items-center justify-between pt-1 px-1">
+                                    <div id="acct-password-msg" class="hidden text-[11px]"></div>
+                                    <button type="submit" class="ml-auto h-8 px-4 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-medium transition btn-tactile">
+                                        Update password
+                                    </button>
+                                </div>
                             </form>
                         </section>
 
                         <!-- TAB 2: General & Formatting -->
-                        <section id="settings-pane-general" class="hidden settings-tab-pane space-y-5 max-w-2xl">
-                            <div>
-                                <h3 class="text-sm font-bold text-kpmg-navy">General &amp; Display Formatting</h3>
-                                <p class="text-[11px] text-slate-500 mt-0.5">Standardize date, timestamp, and workspace presentation preferences.</p>
-                            </div>
-                            <div class="p-4 rounded-xl border border-slate-200 space-y-2.5">
-                                <div class="flex items-center justify-between">
-                                    <label class="font-bold text-kpmg-navy block">Display Date &amp; Time Format</label>
-                                    <span class="text-[10px] text-slate-500 font-mono">Global Preference</span>
+                        <section id="settings-pane-general" class="hidden settings-tab-pane space-y-3 max-w-xl">
+                            <h3 class="text-sm font-semibold text-kpmg-navy tracking-tight">General</h3>
+                            <div class="settings-group">
+                                <div class="settings-row">
+                                    <div class="min-w-0">
+                                        <label for="setting-date-format" class="text-xs font-medium text-slate-800 block">Date &amp; time format</label>
+                                        <span class="text-[11px] text-slate-500">Used in company timestamps and audit logs</span>
+                                    </div>
+                                    <select id="setting-date-format" onchange="handleDateFormatChange(this.value)"
+                                        class="w-60 h-8 px-2.5 rounded-lg border border-slate-200 font-mono text-[11.5px] text-slate-800 bg-white focus:ring-2 focus:ring-kpmg-electric/40 focus:border-kpmg-blue focus:outline-none transition">
+                                        <option value="YYYY-MM-DD HH:mm">2026-11-25 18:56 (ISO)</option>
+                                        <option value="DD-MM-YYYY HH:mm">25-11-2026 18:56 (UK / IN)</option>
+                                        <option value="MM/DD/YYYY hh:mm A">11/25/2026 06:56 PM (US)</option>
+                                        <option value="DD MMM YYYY, HH:mm">25 Nov 2026, 18:56</option>
+                                        <option value="MMM DD, YYYY, hh:mm A">Nov 25, 2026, 06:56 PM</option>
+                                    </select>
                                 </div>
-                                <select id="setting-date-format" onchange="handleDateFormatChange(this.value)"
-                                    class="w-full h-9 px-3 rounded-lg border border-kpmg-border font-mono text-xs text-kpmg-text bg-white focus:ring-2 focus:ring-kpmg-electric focus:outline-none transition">
-                                    <option value="YYYY-MM-DD HH:mm">2026-11-25 18:56 — ISO 8601 (Default)</option>
-                                    <option value="DD-MM-YYYY HH:mm">25-11-2026 18:56 — UK / Europe / India</option>
-                                    <option value="MM/DD/YYYY hh:mm A">11/25/2026 06:56 PM — US Corporate</option>
-                                    <option value="DD MMM YYYY, HH:mm">25 Nov 2026, 18:56 — International Audit</option>
-                                    <option value="MMM DD, YYYY, hh:mm A">Nov 25, 2026, 06:56 PM — Google Workspace</option>
-                                </select>
-                                <p class="text-[11px] text-slate-500 leading-normal">Applied across created and updated timestamps in Company Profiles and Audit Logs.</p>
                             </div>
                         </section>
 
                         <!-- TAB 3: AI & Matching Engine -->
-                        <section id="settings-pane-ai" class="hidden settings-tab-pane space-y-5 max-w-2xl">
-                            <div>
-                                <h3 class="text-sm font-bold text-kpmg-navy">AI &amp; Matching Engine</h3>
-                                <p class="text-[11px] text-slate-500 mt-0.5">Configure Gemini credentials, HITL confidence thresholds, and intercompany tolerances.</p>
-                            </div>
-                            <div class="p-4 rounded-xl border border-slate-200 space-y-2">
-                                <div class="flex items-center justify-between">
-                                    <label class="font-bold text-kpmg-text block">Google Gemini API Key</label>
-                                    <span class="text-[10px] text-emerald-600 font-semibold bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">Active / Saved</span>
-                                </div>
-                                <input id="input-api-key" type="password" placeholder="AIzaSy... (persisted permanently)"
-                                    class="w-full h-9 px-3 rounded-lg border border-kpmg-border font-mono text-xs focus:ring-2 focus:ring-kpmg-electric focus:outline-none">
-                                <p class="text-[11px] text-emerald-700">✓ Saved permanently to local <code class="font-mono bg-emerald-100/60 px-1 rounded">.env</code> and browser storage.</p>
-                            </div>
-                            <div class="p-4 rounded-xl border border-slate-200 space-y-4">
-                                <div>
-                                    <div class="flex items-center justify-between mb-1">
-                                        <label class="font-bold text-kpmg-text">AI Confidence Threshold</label>
-                                        <span id="disp-threshold-val" class="font-mono font-bold text-kpmg-blue text-sm">85%</span>
+                        <section id="settings-pane-ai" class="hidden settings-tab-pane space-y-3 max-w-xl">
+                            <h3 class="text-sm font-semibold text-kpmg-navy tracking-tight">AI &amp; Matching Engine</h3>
+                            <div class="settings-group">
+                                <div class="settings-row">
+                                    <div class="min-w-0">
+                                        <label for="input-api-key" class="text-xs font-medium text-slate-800 block">Gemini API key</label>
+                                        <span class="text-[11px] text-slate-500">Stored securely in local .env</span>
                                     </div>
-                                    <input id="slider-threshold" type="range" min="0" max="100" value="85" step="1"
-                                        oninput="updateThresholdDisplay(this.value)" class="w-full cursor-pointer accent-kpmg-blue">
-                                    <p class="text-[11px] text-kpmg-muted mt-1">Unmapped GL accounts or files with confidence below this threshold route to Human-in-the-Loop review.</p>
+                                    <input id="input-api-key" type="password" placeholder="AIzaSy..."
+                                        class="w-64 h-8 px-2.5 rounded-lg border border-slate-200 bg-white font-mono text-xs focus:ring-2 focus:ring-kpmg-electric/40 focus:border-kpmg-blue focus:outline-none">
                                 </div>
-                                <div class="space-y-2.5 pt-2 border-t border-slate-100">
-                                    <label class="font-bold text-kpmg-text block">Intercompany Matching Tolerances</label>
-                                    <div class="grid grid-cols-2 gap-3">
-                                        <div>
-                                            <span class="text-[11px] text-kpmg-muted block mb-1">Absolute (₹)</span>
-                                            <input id="input-abs-tol" type="number" value="10000"
-                                                class="w-full h-9 px-3 rounded-lg border border-kpmg-border font-mono text-xs focus:ring-2 focus:ring-kpmg-electric focus:outline-none">
-                                        </div>
-                                        <div>
-                                            <span class="text-[11px] text-kpmg-muted block mb-1">Percentage (%)</span>
-                                            <input id="input-pct-tol" type="number" value="1.0" step="0.1"
-                                                class="w-full h-9 px-3 rounded-lg border border-kpmg-border font-mono text-xs focus:ring-2 focus:ring-kpmg-electric focus:outline-none">
-                                        </div>
+                                <div class="settings-row">
+                                    <div class="min-w-0">
+                                        <label for="slider-threshold" class="text-xs font-medium text-slate-800 block">HITL confidence threshold</label>
+                                        <span class="text-[11px] text-slate-500">Matches below this route to review</span>
+                                    </div>
+                                    <div class="flex items-center space-x-3 w-64 justify-end">
+                                        <input id="slider-threshold" type="range" min="0" max="100" value="85" step="1"
+                                            oninput="updateThresholdDisplay(this.value)" class="flex-1 cursor-pointer accent-kpmg-blue">
+                                        <span id="disp-threshold-val" class="font-mono font-semibold text-kpmg-blue text-xs w-9 text-right">85%</span>
                                     </div>
                                 </div>
+                                <div class="settings-row">
+                                    <label for="input-abs-tol" class="text-xs font-medium text-slate-800">IC tolerance (₹ absolute)</label>
+                                    <input id="input-abs-tol" type="number" value="10000"
+                                        class="w-32 h-8 px-2.5 rounded-lg border border-slate-200 bg-white font-mono text-xs text-right focus:ring-2 focus:ring-kpmg-electric/40 focus:border-kpmg-blue focus:outline-none">
+                                </div>
+                                <div class="settings-row">
+                                    <label for="input-pct-tol" class="text-xs font-medium text-slate-800">IC tolerance (%)</label>
+                                    <input id="input-pct-tol" type="number" value="1.0" step="0.1"
+                                        class="w-32 h-8 px-2.5 rounded-lg border border-slate-200 bg-white font-mono text-xs text-right focus:ring-2 focus:ring-kpmg-electric/40 focus:border-kpmg-blue focus:outline-none">
+                                </div>
                             </div>
-                            <div class="flex items-center space-x-3">
+                            <div class="flex justify-end pt-1">
                                 <button type="button" onclick="saveSettings()"
-                                    class="h-9 px-5 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold transition btn-tactile">
-                                    Save &amp; Apply AI Settings
+                                    class="h-8 px-4 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-medium transition btn-tactile">
+                                    Save changes
                                 </button>
                             </div>
                         </section>
 
                         <!-- TAB 4: Ambient AI Copilot -->
-                        <section id="settings-pane-copilot" class="hidden settings-tab-pane space-y-5 max-w-2xl">
-                            <div>
-                                <h3 class="text-sm font-bold text-kpmg-navy">Ambient AI Copilot</h3>
-                                <p class="text-[11px] text-slate-500 mt-0.5">Control companion visibility, narrative verbosity, and client-safe presentation redaction.</p>
-                            </div>
+                        <section id="settings-pane-copilot" class="hidden settings-tab-pane space-y-3 max-w-xl">
+                            <h3 class="text-sm font-semibold text-kpmg-navy tracking-tight">Ambient AI Copilot</h3>
                             <div id="copilot-settings-slot"></div>
-                            <div>
+                            <div class="flex justify-end pt-1">
                                 <button type="button" onclick="saveSettings()"
-                                    class="h-9 px-5 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold transition btn-tactile">
-                                    Save Copilot Settings
+                                    class="h-8 px-4 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-medium transition btn-tactile">
+                                    Save settings
                                 </button>
                             </div>
                         </section>
 
                         <!-- TAB 5: Personas & Access Control (CFO-Only Studio) -->
-                        <section id="settings-pane-personas" class="hidden settings-tab-pane space-y-4 lg:h-full flex flex-col">
-                            <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 flex-shrink-0">
-                                <div>
-                                    <h3 class="text-sm font-bold text-kpmg-navy">Personas &amp; Access Control</h3>
-                                    <p class="text-[11px] text-slate-500">Define company-wise personas with granular page, step, and facility toggles, and assign user logins.</p>
-                                </div>
-                                <div class="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
+                        <section id="settings-pane-personas" class="hidden settings-tab-pane space-y-3 lg:h-full flex flex-col">
+                            <div class="flex flex-wrap items-center justify-between gap-2 pb-1 flex-shrink-0">
+                                <h3 class="text-sm font-semibold text-kpmg-navy tracking-tight">Personas &amp; Access Control</h3>
+                                <div class="inline-flex rounded-lg bg-slate-200/70 p-0.5">
                                     <button type="button" data-rbac-subtab="personas" onclick="switchRbacSubtab('personas')"
-                                        class="rbac-subtab-btn px-3 py-1.5 rounded-md text-[11px] font-semibold bg-white text-kpmg-navy shadow-2xs">Company Personas</button>
+                                        class="rbac-subtab-btn px-3 py-1 rounded-md text-[11px] font-semibold bg-white text-kpmg-navy shadow-2xs">Company Personas</button>
                                     <button type="button" data-rbac-subtab="users" onclick="switchRbacSubtab('users')"
-                                        class="rbac-subtab-btn px-3 py-1.5 rounded-md text-[11px] font-medium text-slate-600 hover:text-kpmg-navy">Users &amp; Logins</button>
+                                        class="rbac-subtab-btn px-3 py-1 rounded-md text-[11px] font-medium text-slate-600 hover:text-kpmg-navy">Users &amp; Logins</button>
                                     <button type="button" data-rbac-subtab="master" onclick="switchRbacSubtab('master')"
-                                        class="rbac-subtab-btn px-3 py-1.5 rounded-md text-[11px] font-medium text-slate-600 hover:text-kpmg-navy">Master Controller</button>
+                                        class="rbac-subtab-btn px-3 py-1 rounded-md text-[11px] font-medium text-slate-600 hover:text-kpmg-navy">Master Role</button>
                                     <button type="button" data-rbac-subtab="audit" onclick="switchRbacSubtab('audit')"
-                                        class="rbac-subtab-btn px-3 py-1.5 rounded-md text-[11px] font-medium text-slate-600 hover:text-kpmg-navy">Access Audit</button>
+                                        class="rbac-subtab-btn px-3 py-1 rounded-md text-[11px] font-medium text-slate-600 hover:text-kpmg-navy">Access Log</button>
                                 </div>
                             </div>
                             <div id="rbac-studio-body" class="flex-1 min-h-0 flex flex-col"></div>
@@ -2635,14 +2618,14 @@
 
     <!-- App Scripts -->
     <script src="/static/js/reference_data.js"></script>
-    <script src="/static/js/rbac.js?v=20261215c"></script>
+    <script src="/static/js/rbac.js?v=20261215d"></script>
     <script src="/static/js/excel_grid_engine.js?v=20261209"></script>
     <script src="/static/js/app.js?v=20261215c"></script>
     <script src="/static/js/socie.js?v=20261209"></script>
     <script src="/static/js/custom_disclosures.js?v=20261209"></script>
     <script src="/static/js/multi_period.js?v=20261215"></script>
     <script src="/static/js/dashboards.js?v=20261215"></script>
-    <script src="/static/js/copilot.js?v=20261215d"></script>
+    <script src="/static/js/copilot.js?v=20261215e"></script>
 </body>
 
 </html>

@@ -481,45 +481,47 @@
         const card = document.getElementById("account-summary-card");
         const u = rbacState.user;
         if (!card || !u) return;
-        const bindingsHtml = u.is_master_controller
-            ? `<span class="inline-flex items-center px-2.5 py-1 rounded-md bg-blue-50 text-kpmg-blue border border-blue-200 font-semibold text-[11px]">Global Master Controller — Unrestricted Access Across All Companies</span>`
+
+        const accessText = u.is_master_controller
+            ? "Unrestricted across all companies"
             : (rbacState.allowedCompanies.length
                 ? rbacState.allowedCompanies.map((c) => {
-                    const bind = (u.assignments || []).find((a) => a.company_id === c.company_id);
                     const isActive = c.company_id === u.active_company_id;
-                    return `<span class="inline-flex items-center px-2.5 py-1 rounded-md text-[11px] border ${isActive ? "bg-blue-50 border-kpmg-blue text-kpmg-navy font-semibold" : "bg-white border-slate-200 text-slate-700"}">${esc(c.company_name)}${isActive && u.active_persona_name ? ` · ${esc(u.active_persona_name)}` : ""}</span>`;
-                }).join(" ")
-                : `<span class="text-slate-500 italic">No company workspaces assigned yet. Contact your Product Controller (CFO).</span>`);
+                    return `${esc(c.company_name)}${isActive && u.active_persona_name ? ` (${esc(u.active_persona_name)})` : ""}`;
+                }).join(", ")
+                : "No companies assigned");
 
         card.innerHTML = `
-            <div class="flex flex-wrap items-center justify-between gap-4">
+            <div class="flex items-center justify-between gap-4 pb-2">
                 <div class="flex items-center space-x-3.5 min-w-0">
                     <div id="account-avatar-preview"
-                        class="w-14 h-14 rounded-full overflow-hidden bg-kpmg-navy text-white flex items-center justify-center text-base font-bold ring-2 ring-blue-100 flex-shrink-0"></div>
+                        class="w-11 h-11 rounded-full overflow-hidden bg-kpmg-navy text-white flex items-center justify-center text-sm font-semibold flex-shrink-0"></div>
                     <div class="min-w-0">
-                        <div class="text-sm font-bold text-kpmg-navy truncate">${esc(u.display_name || u.username)}</div>
+                        <div class="text-sm font-semibold text-kpmg-navy truncate">${esc(u.display_name || u.username)}</div>
                         <div class="text-[11px] font-mono text-slate-500 truncate">@${esc(u.username)}${u.email ? ` · ${esc(u.email)}` : ""}</div>
-                        <div class="flex flex-wrap items-center gap-2 mt-2">
-                            <input id="account-avatar-file-input" type="file" accept="image/png,image/jpeg,image/webp"
-                                class="hidden" onchange="handleAccountAvatarUpload(this)">
-                            <button type="button" onclick="document.getElementById('account-avatar-file-input')?.click()"
-                                class="h-7 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-kpmg-navy text-[11px] font-semibold transition">
-                                ${u.avatar_url ? "Change Photo" : "Upload Photo"}
-                            </button>
-                            ${u.avatar_url ? `
-                                <button type="button" onclick="handleAccountAvatarRemove()"
-                                    class="h-7 px-2.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-medium transition">
-                                    Remove
-                                </button>
-                            ` : ""}
-                        </div>
-                        <div id="account-avatar-msg" class="hidden text-[11px] mt-1"></div>
                     </div>
                 </div>
+                <div class="flex items-center space-x-2 flex-shrink-0">
+                    <input id="account-avatar-file-input" type="file" accept="image/png,image/jpeg,image/webp"
+                        class="hidden" onchange="handleAccountAvatarUpload(this)">
+                    <button type="button" onclick="document.getElementById('account-avatar-file-input')?.click()"
+                        class="h-7 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-medium transition btn-tactile">
+                        ${u.avatar_url ? "Change photo" : "Upload photo"}
+                    </button>
+                    ${u.avatar_url ? `
+                        <button type="button" onclick="handleAccountAvatarRemove()"
+                            class="h-7 px-2.5 rounded-lg text-rose-600 hover:bg-rose-50 text-[11px] font-medium transition btn-tactile">
+                            Remove
+                        </button>
+                    ` : ""}
+                </div>
             </div>
-            <div class="pt-3 border-t border-slate-200/80 space-y-1.5">
-                <div class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Company Access Scope</div>
-                <div class="flex flex-wrap gap-1.5">${bindingsHtml}</div>
+            <div id="account-avatar-msg" class="hidden text-[11px]"></div>
+            <div class="settings-group">
+                <div class="settings-row">
+                    <span class="text-xs font-medium text-slate-700 flex-shrink-0">Access scope</span>
+                    <span class="text-xs text-slate-600 text-right truncate">${accessText}</span>
+                </div>
             </div>
         `;
         renderAvatarInto(document.getElementById("account-avatar-preview"), u);
@@ -669,8 +671,8 @@
         document.querySelectorAll(".rbac-subtab-btn").forEach((btn) => {
             const active = btn.dataset.rbacSubtab === subtab;
             btn.className = active
-                ? "rbac-subtab-btn px-3 py-1.5 rounded-md text-[11px] font-semibold bg-white text-kpmg-navy shadow-2xs"
-                : "rbac-subtab-btn px-3 py-1.5 rounded-md text-[11px] font-medium text-slate-600 hover:text-kpmg-navy";
+                ? "rbac-subtab-btn px-3 py-1 rounded-md text-[11px] font-semibold bg-white text-kpmg-navy shadow-2xs"
+                : "rbac-subtab-btn px-3 py-1 rounded-md text-[11px] font-medium text-slate-600 hover:text-kpmg-navy";
         });
         await renderRbacStudioBody();
     };
@@ -717,32 +719,26 @@
     function renderMasterOverview(host) {
         const totalKeys = (rbacState.catalog?.all_keys || []).length;
         host.innerHTML = `
-            <div class="p-5 rounded-2xl border border-blue-200/80 bg-gradient-to-br from-blue-50/70 to-white space-y-4">
-                <div class="flex items-start justify-between gap-4">
-                    <div>
-                        <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-kpmg-navy text-white">Immutable Super-Admin</span>
-                        <h4 class="text-base font-bold text-kpmg-navy mt-2">Product Controller (CFO)</h4>
-                        <p class="text-xs text-slate-600 mt-1 max-w-2xl">
-                            The Master Controller persona permanently holds unrestricted access across every company workspace, every consolidation step (1..N), all financial statements, AI controls, and persona governance.
-                        </p>
+            <div class="max-w-xl space-y-3">
+                <div class="settings-group">
+                    <div class="settings-row">
+                        <div>
+                            <div class="text-xs font-semibold text-kpmg-navy">Product Controller (CFO)</div>
+                            <div class="text-[11px] text-slate-500">Global immutable super-administrator</div>
+                        </div>
+                        <span class="font-mono text-xs font-semibold text-kpmg-blue tabular-nums">${totalKeys + 1} / ${totalKeys + 1}</span>
                     </div>
-                    <div class="text-right flex-shrink-0">
-                        <div class="text-2xl font-mono font-bold text-kpmg-blue">${totalKeys + 1}/${totalKeys + 1}</div>
-                        <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Controls Active</div>
+                    <div class="settings-row">
+                        <span class="text-xs text-slate-700">Companies &amp; entities</span>
+                        <span class="text-[11px] text-slate-500">Full create, edit, and delete</span>
                     </div>
-                </div>
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
-                    <div class="p-3 rounded-xl bg-white border border-slate-200">
-                        <div class="font-bold text-kpmg-navy text-xs">All Companies &amp; Entities</div>
-                        <p class="text-[11px] text-slate-500 mt-0.5">Create, edit, rename, and delete any company workspace and its master COA/FX.</p>
+                    <div class="settings-row">
+                        <span class="text-xs text-slate-700">Company personas &amp; users</span>
+                        <span class="text-[11px] text-slate-500">Recursive toggle tree and login bindings</span>
                     </div>
-                    <div class="p-3 rounded-xl bg-white border border-slate-200">
-                        <div class="font-bold text-kpmg-navy text-xs">Company-Wise Personas</div>
-                        <p class="text-[11px] text-slate-500 mt-0.5">Create unlimited custom personas per company with recursive page/step toggle trees.</p>
-                    </div>
-                    <div class="p-3 rounded-xl bg-white border border-slate-200">
-                        <div class="font-bold text-kpmg-navy text-xs">Live Persona Preview</div>
-                        <p class="text-[11px] text-slate-500 mt-0.5">Test any company persona live via the bottom-left avatar menu and exit in one click.</p>
+                    <div class="settings-row">
+                        <span class="text-xs text-slate-700">Live preview mode</span>
+                        <span class="text-[11px] text-slate-500">Available inside Company Personas</span>
                     </div>
                 </div>
             </div>
@@ -902,52 +898,48 @@
             const lockedAttr = !parentEnabled ? "disabled" : "";
             const lockClass = !parentEnabled ? "rbac-node-locked" : "";
 
-            let statePill = "";
+            let stateText = "";
             if (hasChildren) {
                 if (!parentEnabled || st.mode === "OFF") {
-                    statePill = `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-100 text-slate-500">Off (0/${st.total})</span>`;
+                    stateText = `<span class="text-[10.5px] font-mono text-slate-400 tabular-nums">0/${st.total}</span>`;
                 } else if (st.mode === "ALL") {
-                    statePill = `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-emerald-50 text-emerald-700 border border-emerald-200">All (${st.enabled}/${st.total})</span>`;
+                    stateText = `<span class="text-[10.5px] font-mono text-kpmg-blue tabular-nums">${st.enabled}/${st.total}</span>`;
                 } else if (st.mode === "EMPTY_PARENT") {
-                    statePill = `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-50 text-amber-800 border border-amber-200">Parent Only (0/${st.total})</span>`;
+                    stateText = `<span class="text-[10.5px] font-mono text-amber-700 tabular-nums">0/${st.total}</span>`;
                 } else {
-                    statePill = `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-blue-50 text-kpmg-blue border border-blue-200">Partial (${st.enabled}/${st.total})</span>`;
+                    stateText = `<span class="text-[10.5px] font-mono text-kpmg-blue tabular-nums">${st.enabled}/${st.total}</span>`;
                 }
             }
 
             const quickGroupActions = hasChildren && parentEnabled ? `
-                <div class="hidden sm:flex items-center space-x-1.5 mr-1">
+                <div class="hidden sm:flex items-center space-x-1.5 mr-1 opacity-0 group-hover/row:opacity-100 focus-within:opacity-100 transition-opacity">
                     <button type="button" onclick="setChildrenInsideParent('${esc(node.key)}', true)"
-                        class="text-[10px] font-medium text-kpmg-blue hover:underline px-1">Enable all</button>
-                    <span class="text-slate-300">|</span>
+                        title="Enable every toggle inside"
+                        class="text-[10.5px] font-medium text-slate-500 hover:text-kpmg-blue px-1">Enable all</button>
+                    <span class="text-slate-300 text-[10px]">·</span>
                     <button type="button" onclick="setChildrenInsideParent('${esc(node.key)}', false)"
-                        class="text-[10px] font-medium text-slate-500 hover:text-rose-700 hover:underline px-1"
-                        title="Keep this parent enabled while disabling every toggle inside so you can hand-pick specific items">Clear all inside</button>
+                        title="Keep parent ON and disable all items inside so you can hand-pick"
+                        class="text-[10.5px] font-medium text-slate-500 hover:text-rose-700 px-1">Clear inside</button>
                 </div>
             ` : "";
 
             html += `
                 <div role="treeitem" aria-level="${depth + 1}" ${hasChildren ? `aria-expanded="${String(isExpanded)}"` : ""}
-                    class="rbac-node-card rounded-xl border ${depth === 0 ? "border-slate-200 bg-white" : "border-slate-200/80 bg-slate-50/40"} ${lockClass} mb-2">
-                    <div class="px-3 py-2.5 flex items-center justify-between gap-2">
-                        <div class="flex items-center space-x-2 min-w-0 flex-1">
+                    class="${depth === 0 ? "border-b border-slate-100 last:border-b-0" : ""} ${lockClass}">
+                    <div class="rbac-tree-row group/row px-3 py-2 flex items-center justify-between gap-2 rounded-lg"
+                        ${node.description ? `title="${esc(node.description)}"` : ""}>
+                        <div class="flex items-center space-x-1.5 min-w-0 flex-1">
                             ${hasChildren
                                 ? `<button type="button" onclick="toggleRbacExpand('${esc(node.key)}')" aria-label="Expand or collapse ${esc(node.label)}"
-                                    class="w-5 h-5 rounded hover:bg-slate-100 text-slate-500 flex items-center justify-center flex-shrink-0 transition">
-                                    <svg class="w-3.5 h-3.5 transition-transform ${isExpanded ? "rotate-90" : ""}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    class="w-5 h-5 rounded hover:bg-slate-100 text-slate-400 hover:text-slate-700 flex items-center justify-center flex-shrink-0 transition">
+                                    <svg class="w-3 h-3 transition-transform ${isExpanded ? "rotate-90" : ""}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
                                     </svg>
                                    </button>`
                                 : `<span class="w-5 h-5 flex-shrink-0"></span>`
                             }
-                            <div class="min-w-0 flex-1">
-                                <div class="flex items-center gap-2 flex-wrap">
-                                    <span class="font-semibold ${depth === 0 ? "text-kpmg-navy text-xs" : "text-slate-800 text-[11.5px]"}">${esc(node.label)}</span>
-                                    ${statePill}
-                                    ${!parentEnabled ? `<span class="text-[10px] text-slate-400 italic">Locked by parent</span>` : ""}
-                                </div>
-                                ${node.description ? `<p class="text-[10.5px] text-slate-500 truncate mt-0.5">${esc(node.description)}</p>` : ""}
-                            </div>
+                            <span class="truncate ${depth === 0 ? "font-semibold text-kpmg-navy text-xs" : "font-medium text-slate-700 text-[11.5px]"}">${esc(node.label)}</span>
+                            ${stateText}
                         </div>
                         <div class="flex items-center space-x-2 flex-shrink-0">
                             ${quickGroupActions}
@@ -960,7 +952,7 @@
                         </div>
                     </div>
                     ${hasChildren && isExpanded ? `
-                        <div role="group" class="rbac-tree-children pb-2.5 pr-3 pt-1">
+                        <div role="group" class="rbac-tree-children pb-1.5 pr-1">
                             ${renderTreeNodesHtml(node.children, Boolean(parentEnabled && st.selfOn), depth + 1)}
                         </div>
                     ` : ""}
@@ -1030,103 +1022,96 @@
         const presets = rbacState.catalog?.presets || [];
 
         host.innerHTML = `
-            <div class="lg:flex-1 lg:min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div class="lg:flex-1 lg:min-h-0 grid grid-cols-1 lg:grid-cols-12 border border-slate-200/90 rounded-xl bg-white overflow-hidden divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80">
                 <!-- Left Column: Company Picker & Persona List -->
-                <div class="lg:col-span-4 flex flex-col border border-slate-200 rounded-xl bg-slate-50/50 overflow-hidden max-h-[290px] lg:max-h-none">
-                    <div class="p-3 border-b border-slate-200 bg-white space-y-2.5">
-                        <div>
-                            <label class="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">Target Company</label>
-                            <select id="rbac-company-select" onchange="onRbacStudioCompanyChange(this.value)"
-                                class="w-full h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-kpmg-navy focus:outline-none focus:border-kpmg-blue">
-                                ${comps.map((c) => `<option value="${esc(c.company_id)}" ${c.company_id === cid ? "selected" : ""}>${esc(c.company_name)} (${esc(c.company_code)})</option>`).join("")}
-                            </select>
-                        </div>
-                        <div class="flex items-center justify-between pt-1">
-                            <span class="text-[11px] font-bold text-slate-700">Personas (${rbacState.studio.personas.length})</span>
+                <div class="lg:col-span-4 flex flex-col bg-[#FAFAFB] overflow-hidden max-h-[270px] lg:max-h-none">
+                    <div class="p-3 border-b border-slate-200/80 bg-white space-y-2">
+                        <select id="rbac-company-select" onchange="onRbacStudioCompanyChange(this.value)"
+                            aria-label="Target company"
+                            class="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-kpmg-navy focus:outline-none focus:border-kpmg-blue">
+                            ${comps.map((c) => `<option value="${esc(c.company_id)}" ${c.company_id === cid ? "selected" : ""}>${esc(c.company_name)}</option>`).join("")}
+                        </select>
+                        <div class="flex items-center justify-between pt-0.5">
+                            <span class="text-[11px] font-medium text-slate-500">Personas (${rbacState.studio.personas.length})</span>
                             <button type="button" onclick="openInlineNewPersonaBox()"
-                                class="h-7 px-2.5 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition">+ New Persona</button>
+                                class="text-[11px] font-semibold text-kpmg-blue hover:text-kpmg-navy transition btn-tactile">+ New</button>
                         </div>
-                        <div id="rbac-new-persona-box" class="hidden p-2.5 rounded-lg bg-blue-50/70 border border-blue-200 space-y-2">
-                            <input id="rbac-new-persona-name" type="text" placeholder="Persona Name (e.g. Statutory Auditor)"
-                                class="w-full h-8 px-2.5 rounded border border-slate-300 bg-white text-xs focus:outline-none focus:border-kpmg-blue">
+                        <div id="rbac-new-persona-box" class="hidden pt-2 border-t border-slate-100 space-y-2">
+                            <input id="rbac-new-persona-name" type="text" placeholder="Persona name"
+                                class="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs focus:outline-none focus:border-kpmg-blue">
                             <select id="rbac-new-persona-preset"
-                                class="w-full h-8 px-2 rounded border border-slate-300 bg-white text-[11px] text-slate-700">
+                                class="w-full h-8 px-2 rounded-lg border border-slate-200 bg-white text-[11px] text-slate-700">
                                 ${presets.map((pr) => `<option value="${esc(pr.id)}">${esc(pr.name)}</option>`).join("")}
                             </select>
-                            <div class="flex items-center justify-end space-x-1.5">
+                            <div class="flex items-center justify-end space-x-2">
                                 <button type="button" onclick="document.getElementById('rbac-new-persona-box').classList.add('hidden')"
-                                    class="h-7 px-2.5 rounded border border-slate-300 bg-white text-slate-600 text-[11px]">Cancel</button>
+                                    class="h-7 px-2.5 rounded-lg text-slate-500 hover:bg-slate-100 text-[11px]">Cancel</button>
                                 <button type="button" onclick="createCompanyPersonaAction()"
-                                    class="h-7 px-3 rounded bg-kpmg-blue text-white text-[11px] font-semibold">Create</button>
+                                    class="h-7 px-3 rounded-lg bg-kpmg-blue text-white text-[11px] font-medium btn-tactile">Create</button>
                             </div>
                         </div>
                     </div>
 
-                    <div class="flex-1 overflow-y-auto p-2 space-y-1.5">
+                    <div class="flex-1 overflow-y-auto divide-y divide-slate-100">
                         ${rbacState.studio.personas.length ? rbacState.studio.personas.map((p) => {
                             const isSel = p.persona_id === rbacState.studio.selectedPersonaId;
                             const onCount = Object.values(p.permissions || {}).filter(Boolean).length;
                             return `
                                 <div onclick="selectRbacPersona('${esc(p.persona_id)}')"
-                                    class="p-2.5 rounded-lg border cursor-pointer transition ${isSel ? "bg-white border-kpmg-blue shadow-2xs ring-1 ring-blue-100" : "bg-white/70 border-slate-200 hover:bg-white"}">
-                                    <div class="flex items-center justify-between gap-2">
-                                        <span class="font-semibold text-xs ${isSel ? "text-kpmg-navy" : "text-slate-800"} truncate">${esc(p.name)}</span>
-                                        <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">${onCount} on</span>
-                                    </div>
-                                    ${p.description ? `<p class="text-[10.5px] text-slate-500 truncate mt-0.5">${esc(p.description)}</p>` : ""}
+                                    class="px-3.5 py-2.5 cursor-pointer transition flex items-center justify-between gap-2 ${isSel ? "bg-white text-kpmg-navy font-semibold" : "text-slate-700 hover:bg-white/70"}">
+                                    <span class="text-xs truncate">${esc(p.name)}</span>
+                                    <span class="text-[11px] font-mono tabular-nums ${isSel ? "text-kpmg-blue" : "text-slate-400"}">${onCount}</span>
                                 </div>
                             `;
-                        }).join("") : `<div class="p-4 text-center text-[11px] text-slate-500">No personas defined for this company yet. Click <strong>+ New Persona</strong> to create one.</div>`}
+                        }).join("") : `<div class="p-6 text-center text-[11px] text-slate-400">No personas yet. Click + New.</div>`}
                     </div>
                 </div>
 
                 <!-- Right Column: Selected Persona Permission Tree -->
-                <div class="lg:col-span-8 flex flex-col border border-slate-200 rounded-xl bg-white overflow-hidden min-h-[340px] lg:min-h-0">
+                <div class="lg:col-span-8 flex flex-col bg-white overflow-hidden min-h-[340px] lg:min-h-0">
                     ${activePersona ? `
-                        <div class="p-3 border-b border-slate-200 bg-slate-50/70 space-y-2.5">
+                        <div class="px-4 py-2.5 border-b border-slate-200/80 space-y-2 flex-shrink-0">
                             <div class="flex flex-wrap items-center justify-between gap-2">
-                                <div class="min-w-0">
-                                    <div class="flex items-center space-x-2">
-                                        <h4 class="font-bold text-sm text-kpmg-navy truncate">${esc(activePersona.name)}</h4>
-                                        <button type="button" onclick="renameActivePersonaPrompt()" class="text-[11px] text-kpmg-blue hover:underline">Rename</button>
-                                    </div>
-                                    <div class="text-[10.5px] font-mono text-slate-400">ID: ${esc(activePersona.persona_id)}</div>
+                                <div class="flex items-center space-x-2 min-w-0">
+                                    <h4 class="font-semibold text-[13px] text-kpmg-navy truncate" title="ID: ${esc(activePersona.persona_id)}">${esc(activePersona.name)}</h4>
+                                    <button type="button" onclick="renameActivePersonaPrompt()" class="text-[11px] text-slate-400 hover:text-kpmg-blue">Rename</button>
                                 </div>
-                                <div class="flex flex-wrap items-center gap-1.5">
+                                <div class="flex items-center gap-3 text-[11px]">
                                     <button type="button" onclick="previewActivePersonaLive()"
-                                        class="h-7 px-2.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-semibold transition">Preview Live</button>
+                                        class="font-medium text-kpmg-blue hover:text-kpmg-navy transition">Preview</button>
                                     <button type="button" onclick="cloneActivePersonaPrompt()"
-                                        class="h-7 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-medium transition">Clone</button>
+                                        class="font-medium text-slate-600 hover:text-kpmg-navy transition">Clone</button>
                                     <button type="button" onclick="deleteActivePersonaAction()"
-                                        class="h-7 px-2.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-medium transition">Delete</button>
+                                        class="font-medium text-rose-600 hover:text-rose-800 transition">Delete</button>
                                 </div>
                             </div>
-                            <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div class="flex items-center justify-between gap-2">
                                 <input id="rbac-tree-search-input" type="text" value="${esc(rbacState.studio.searchQuery)}"
-                                    oninput="onRbacTreeSearch(this.value)" placeholder="Search pages, steps, or facilities..."
-                                    class="flex-1 min-w-[180px] h-8 px-3 rounded-lg border border-slate-300 bg-white text-xs focus:outline-none focus:border-kpmg-blue">
-                                <div class="flex items-center space-x-1.5">
-                                    <button type="button" onclick="expandAllRbacNodes(true)" class="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-[11px] text-slate-600 hover:bg-slate-50">Expand All</button>
-                                    <button type="button" onclick="expandAllRbacNodes(false)" class="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-[11px] text-slate-600 hover:bg-slate-50">Collapse All</button>
+                                    oninput="onRbacTreeSearch(this.value)" placeholder="Filter permissions..."
+                                    class="flex-1 min-w-[160px] h-7 px-2.5 rounded-lg border border-slate-200 bg-[#FAFAFB] text-[11.5px] focus:bg-white focus:outline-none focus:border-kpmg-blue">
+                                <div class="flex items-center space-x-2 text-[11px] text-slate-500 flex-shrink-0">
+                                    <button type="button" onclick="expandAllRbacNodes(true)" class="hover:text-kpmg-navy">Expand</button>
+                                    <span class="text-slate-300">·</span>
+                                    <button type="button" onclick="expandAllRbacNodes(false)" class="hover:text-kpmg-navy">Collapse</button>
                                 </div>
                             </div>
                         </div>
 
                         <div id="rbac-tree-container" role="tree" aria-label="Persona Permissions Tree" aria-multiselectable="true"
-                            class="flex-1 min-h-0 overflow-y-auto p-3.5 bg-slate-50/30"></div>
+                            class="flex-1 min-h-0 overflow-y-auto px-2 py-1.5 bg-white"></div>
 
-                        <div class="px-4 py-2.5 border-t border-slate-200 bg-white flex items-center justify-between gap-3">
+                        <div class="px-4 py-2 border-t border-slate-200/80 bg-[#FAFAFB] flex items-center justify-between gap-3 flex-shrink-0">
                             <div id="rbac-pending-diff" class="text-[11px]"></div>
                             <div class="flex items-center space-x-2">
                                 <button type="button" onclick="discardPersonaPermissionDraft()"
-                                    class="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium">Reset</button>
+                                    class="h-7 px-3 rounded-lg text-slate-600 hover:bg-slate-200/60 text-[11px] font-medium">Reset</button>
                                 <button id="btn-save-persona-perms" type="button" onclick="saveActivePersonaPermissions()"
-                                    class="h-8 px-4 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold transition">Save Permissions</button>
+                                    class="h-7 px-3.5 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-medium transition btn-tactile">Save changes</button>
                             </div>
                         </div>
                     ` : `
-                        <div class="flex-1 flex items-center justify-center p-8 text-center text-slate-500 text-xs">
-                            Select or create a persona on the left to configure its page-wise and step-wise toggles.
+                        <div class="flex-1 flex items-center justify-center p-8 text-center text-slate-400 text-xs">
+                            Select or create a persona to configure permissions.
                         </div>
                     `}
                 </div>
@@ -1328,49 +1313,46 @@
         rbacState.studio.users = data.users || [];
 
         host.innerHTML = `
-            <div class="space-y-4">
+            <div class="space-y-3">
                 <div class="flex items-center justify-between">
-                    <div>
-                        <h4 class="font-bold text-xs text-kpmg-navy">User Logins &amp; Company Persona Assignments</h4>
-                        <p class="text-[11px] text-slate-500">Create credentials and bind each user to either Product Controller (CFO) or specific (Company, Persona) pairs.</p>
-                    </div>
+                    <span class="text-xs font-medium text-slate-500">${rbacState.studio.users.length} account(s)</span>
                     <button type="button" onclick="openUserEditorForm(null)"
-                        class="h-8 px-3 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold transition">+ New User</button>
+                        class="h-8 px-3.5 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-medium transition btn-tactile">+ New user</button>
                 </div>
 
-                <div id="rbac-user-editor-card" class="hidden p-4 rounded-xl border border-blue-200 bg-blue-50/40 space-y-3"></div>
+                <div id="rbac-user-editor-card" class="hidden p-4 rounded-xl border border-slate-200/90 bg-white space-y-3"></div>
 
-                <div class="border border-slate-200 rounded-xl overflow-hidden">
+                <div class="settings-group">
                     <table class="w-full text-left border-collapse text-xs">
                         <thead>
-                            <tr class="bg-slate-50 border-b border-slate-200 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                                <th class="px-3 py-2.5">User</th>
-                                <th class="px-3 py-2.5">Role / Company Personas</th>
-                                <th class="px-3 py-2.5">Status</th>
-                                <th class="px-3 py-2.5 text-right">Actions</th>
+                            <tr class="border-b border-slate-200/80 text-[10.5px] font-medium text-slate-500 bg-[#FAFAFB]">
+                                <th class="px-4 py-2.5">User</th>
+                                <th class="px-4 py-2.5">Access</th>
+                                <th class="px-4 py-2.5">Status</th>
+                                <th class="px-4 py-2.5 text-right">Actions</th>
                             </tr>
                         </thead>
                         <tbody class="divide-y divide-slate-100">
                             ${rbacState.studio.users.map((u) => {
                                 const isSelf = rbacState.user && rbacState.user.user_id === u.user_id;
                                 const roleHtml = u.is_master_controller
-                                    ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-kpmg-navy text-white">Product Controller (CFO)</span>`
+                                    ? `<span class="text-xs font-medium text-kpmg-blue">Global Master (CFO)</span>`
                                     : ((u.assignments && u.assignments.length)
-                                        ? u.assignments.map((a) => `<span class="inline-flex items-center px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10.5px] mr-1 mb-1 border border-slate-200"><strong>${esc(a.company_name)}</strong>: ${esc(a.persona_name)}</span>`).join("")
-                                        : `<span class="text-slate-400 italic text-[11px]">No company bindings</span>`);
+                                        ? `<span class="text-xs text-slate-600">${u.assignments.map((a) => `${esc(a.company_name)}: ${esc(a.persona_name)}`).join(" · ")}</span>`
+                                        : `<span class="text-slate-400 text-[11px]">Unassigned</span>`);
                                 return `
-                                    <tr class="hover:bg-slate-50/60">
-                                        <td class="px-3 py-2.5">
-                                            <div class="font-semibold text-kpmg-navy">${esc(u.display_name)}${isSelf ? ` <span class="text-[10px] text-kpmg-blue">(You)</span>` : ""}</div>
+                                    <tr class="hover:bg-slate-50/70">
+                                        <td class="px-4 py-2.5">
+                                            <div class="font-medium text-kpmg-navy">${esc(u.display_name)}${isSelf ? ` <span class="text-[11px] text-slate-400">(you)</span>` : ""}</div>
                                             <div class="text-[11px] font-mono text-slate-500">@${esc(u.username)}${u.email ? ` · ${esc(u.email)}` : ""}</div>
                                         </td>
-                                        <td class="px-3 py-2.5">${roleHtml}</td>
-                                        <td class="px-3 py-2.5">
-                                            <span class="text-[11px] font-semibold ${u.is_active ? "text-emerald-700" : "text-slate-400"}">${u.is_active ? "Active" : "Disabled"}</span>
+                                        <td class="px-4 py-2.5">${roleHtml}</td>
+                                        <td class="px-4 py-2.5">
+                                            <span class="text-xs ${u.is_active ? "text-slate-700" : "text-slate-400"}">${u.is_active ? "Active" : "Disabled"}</span>
                                         </td>
-                                        <td class="px-3 py-2.5 text-right whitespace-nowrap space-x-1.5">
-                                            <button type="button" onclick="openUserEditorForm('${esc(u.user_id)}')" class="text-[11px] font-semibold text-kpmg-blue hover:underline">Edit</button>
-                                            ${!isSelf ? `<button type="button" onclick="deleteRbacUserAction('${esc(u.user_id)}', '${esc(u.username)}')" class="text-[11px] font-semibold text-rose-600 hover:underline">Delete</button>` : ""}
+                                        <td class="px-4 py-2.5 text-right whitespace-nowrap space-x-3">
+                                            <button type="button" onclick="openUserEditorForm('${esc(u.user_id)}')" class="text-[11.5px] font-medium text-kpmg-blue hover:underline">Edit</button>
+                                            ${!isSelf ? `<button type="button" onclick="deleteRbacUserAction('${esc(u.user_id)}', '${esc(u.username)}')" class="text-[11.5px] font-medium text-rose-600 hover:underline">Delete</button>` : ""}
                                         </td>
                                     </tr>
                                 `;
@@ -1599,38 +1581,38 @@
         host.innerHTML = `
             <div class="space-y-3">
                 <div class="flex items-center justify-between gap-2">
-                    <div class="text-xs font-bold text-kpmg-navy">RBAC Governance &amp; Security Audit Log</div>
-                    <select onchange="onRbacAuditFilterChange(this.value)" class="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs">
-                        <option value="" ${filter === "" ? "selected" : ""}>All Events</option>
-                        <option value="ACCESS_DENIED" ${filter === "ACCESS_DENIED" ? "selected" : ""}>Access Denied (403)</option>
-                        <option value="CREATE_PERSONA" ${filter === "CREATE_PERSONA" ? "selected" : ""}>Create Persona</option>
-                        <option value="UPDATE_PERSONA" ${filter === "UPDATE_PERSONA" ? "selected" : ""}>Update Persona</option>
-                        <option value="DELETE_PERSONA" ${filter === "DELETE_PERSONA" ? "selected" : ""}>Delete Persona</option>
-                        <option value="CREATE_USER" ${filter === "CREATE_USER" ? "selected" : ""}>Create User</option>
-                        <option value="PREVIEW_START" ${filter === "PREVIEW_START" ? "selected" : ""}>Preview Mode</option>
+                    <span class="text-xs font-medium text-slate-500">Recent security events</span>
+                    <select onchange="onRbacAuditFilterChange(this.value)" class="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs">
+                        <option value="" ${filter === "" ? "selected" : ""}>All events</option>
+                        <option value="ACCESS_DENIED" ${filter === "ACCESS_DENIED" ? "selected" : ""}>Access denied (403)</option>
+                        <option value="CREATE_PERSONA" ${filter === "CREATE_PERSONA" ? "selected" : ""}>Create persona</option>
+                        <option value="UPDATE_PERSONA" ${filter === "UPDATE_PERSONA" ? "selected" : ""}>Update persona</option>
+                        <option value="DELETE_PERSONA" ${filter === "DELETE_PERSONA" ? "selected" : ""}>Delete persona</option>
+                        <option value="CREATE_USER" ${filter === "CREATE_USER" ? "selected" : ""}>Create user</option>
+                        <option value="PREVIEW_START" ${filter === "PREVIEW_START" ? "selected" : ""}>Preview mode</option>
                     </select>
                 </div>
-                <div class="border border-slate-200 rounded-xl overflow-hidden max-h-[420px] overflow-y-auto">
+                <div class="settings-group max-h-[420px] overflow-y-auto">
                     <table class="w-full text-left border-collapse text-[11px]">
-                        <thead class="sticky top-0 bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500">
+                        <thead class="sticky top-0 bg-[#FAFAFB] border-b border-slate-200/80 text-[10.5px] font-medium text-slate-500">
                             <tr>
-                                <th class="px-3 py-2">Timestamp</th>
-                                <th class="px-3 py-2">Actor</th>
-                                <th class="px-3 py-2">Action</th>
-                                <th class="px-3 py-2">Target</th>
-                                <th class="px-3 py-2">Details</th>
+                                <th class="px-4 py-2">Timestamp</th>
+                                <th class="px-4 py-2">Actor</th>
+                                <th class="px-4 py-2">Action</th>
+                                <th class="px-4 py-2">Target</th>
+                                <th class="px-4 py-2">Details</th>
                             </tr>
                         </thead>
                         <tbody class="divide-y divide-slate-100">
                             ${rbacState.studio.auditEvents.length ? rbacState.studio.auditEvents.map((ev) => `
                                 <tr>
-                                    <td class="px-3 py-2 font-mono text-slate-500 whitespace-nowrap">${esc(ev.timestamp)}</td>
-                                    <td class="px-3 py-2 font-mono text-slate-700">${esc(ev.actor_username)}</td>
-                                    <td class="px-3 py-2 font-mono font-semibold ${ev.action === "ACCESS_DENIED" ? "text-rose-700" : "text-kpmg-blue"}">${esc(ev.action)}</td>
-                                    <td class="px-3 py-2 font-mono text-slate-600">${esc(ev.target)}</td>
-                                    <td class="px-3 py-2 text-slate-600">${esc(ev.details)}</td>
+                                    <td class="px-4 py-2 font-mono text-slate-500 whitespace-nowrap tabular-nums">${esc(ev.timestamp)}</td>
+                                    <td class="px-4 py-2 font-mono text-slate-700">${esc(ev.actor_username)}</td>
+                                    <td class="px-4 py-2 font-mono ${ev.action === "ACCESS_DENIED" ? "text-rose-700" : "text-slate-800"}">${esc(ev.action)}</td>
+                                    <td class="px-4 py-2 font-mono text-slate-600">${esc(ev.target)}</td>
+                                    <td class="px-4 py-2 text-slate-600">${esc(ev.details)}</td>
                                 </tr>
-                            `).join("") : `<tr><td colspan="5" class="px-3 py-6 text-center text-slate-400">No RBAC events recorded yet.</td></tr>`}
+                            `).join("") : `<tr><td colspan="5" class="px-4 py-6 text-center text-slate-400">No events recorded yet.</td></tr>`}
                         </tbody>
                     </table>
                 </div>

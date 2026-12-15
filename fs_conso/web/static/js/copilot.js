@@ -1121,31 +1121,35 @@
         if (!slot) return null;
         if (!slot.dataset.rendered) {
             slot.dataset.rendered = "true";
-            slot.className = "space-y-3 pt-4 border-t border-slate-200";
+            slot.className = "settings-group";
             slot.innerHTML = `
-                <div class="flex items-center justify-between">
-                    <div>
-                        <label class="font-bold text-kpmg-navy block">Ambient AI Companion</label>
-                        <span class="text-[11px] text-slate-500">Living header seam &amp; Liquid Glass companion across all stages</span>
+                <div class="settings-row">
+                    <div class="min-w-0">
+                        <label for="setting-copilot-enabled" class="text-xs font-medium text-slate-800 block">Ambient companion</label>
+                        <span class="text-[11px] text-slate-500">Header seam and quick insights across screens</span>
                     </div>
-                    <label class="inline-flex items-center cursor-pointer select-none">
+                    <label class="inline-flex items-center cursor-pointer select-none flex-shrink-0">
                         <input id="setting-copilot-enabled" type="checkbox" class="sr-only peer" />
-                        <div class="w-9 h-5 bg-slate-200 rounded-full peer peer-checked:bg-kpmg-blue relative transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
+                        <div class="w-[34px] h-[18px] bg-slate-300 rounded-full peer peer-checked:bg-kpmg-blue relative transition-colors after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-3.5 after:w-3.5 after:shadow-xs after:transition-transform peer-checked:after:translate-x-[16px]"></div>
                     </label>
                 </div>
-                <div>
-                    <label for="setting-copilot-detail" class="font-semibold text-kpmg-text block mb-1">Narrative Detail Level</label>
-                    <select id="setting-copilot-detail" class="w-full h-9 px-3 rounded border border-kpmg-border text-xs text-kpmg-text bg-white focus:ring-2 focus:ring-kpmg-electric focus:outline-none">
-                        <option value="guided">Guided + Recommendations (Default)</option>
-                        <option value="concise">Concise Executive 1-Liner</option>
+                <div class="settings-row">
+                    <label for="setting-copilot-detail" class="text-xs font-medium text-slate-800">Narrative style</label>
+                    <select id="setting-copilot-detail" class="w-56 h-8 px-2.5 rounded-lg border border-slate-200 text-xs text-slate-800 bg-white focus:ring-2 focus:ring-kpmg-electric/40 focus:border-kpmg-blue focus:outline-none">
+                        <option value="guided">Guided recommendations</option>
+                        <option value="concise">Concise 1-liner</option>
                     </select>
                 </div>
-                <label class="flex items-start gap-2 cursor-pointer select-none pt-1">
-                    <input id="setting-copilot-client-safe" type="checkbox" class="mt-0.5 rounded border-slate-300 text-kpmg-blue focus:ring-kpmg-electric" />
-                    <span class="text-[11px] text-slate-600 leading-snug">
-                        <strong class="text-slate-800">Client-Safe Presentation Mode</strong>: Redact internal AI models, token costs, teacher scores, and cross-client summaries across all screens.
-                    </span>
-                </label>
+                <div class="settings-row">
+                    <div class="min-w-0">
+                        <label for="setting-copilot-client-safe" class="text-xs font-medium text-slate-800 block">Client-safe mode</label>
+                        <span class="text-[11px] text-slate-500">Hide AI costs, models, and internal scores</span>
+                    </div>
+                    <label class="inline-flex items-center cursor-pointer select-none flex-shrink-0">
+                        <input id="setting-copilot-client-safe" type="checkbox" class="sr-only peer" />
+                        <div class="w-[34px] h-[18px] bg-slate-300 rounded-full peer peer-checked:bg-kpmg-blue relative transition-colors after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-3.5 after:w-3.5 after:shadow-xs after:transition-transform peer-checked:after:translate-x-[16px]"></div>
+                    </label>
+                </div>
             `;
         }
         return slot;

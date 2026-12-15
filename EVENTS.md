@@ -6,6 +6,17 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-15 10:15] Apple/Google Minimalist Redesign of Settings & Governance Right-Pane Views
+- **Branch**: `feature/ambient-copilot` (left navigation rail and all non-Settings views untouched)
+- **Scope**: Applied Emil Kowalski, Taste, Impeccable (`distill` / *Operate*), and UI/UX Pro Max craft principles to declutter the right-hand Settings & Governance panes (`#modal-settings-console`) into clean `.settings-group` / `.settings-row` hairline grouped containers.
+- **Changes**:
+  - **`fs_conso/web/static/css/style.css` & `fs_conso/web/templates/index.html`**: Added `.settings-group`, `.settings-row`, minimalist `34x18px` smooth pill `.rbac-switch`, and `.rbac-tree-row` hairline list rules; set modal frame to crisp `max-w-5xl h-[82vh] max-h-[740px]`; redesigned **Account**, **General**, and **AI & Matching Engine** into horizontal `label | control` hairline rows without redundant boxes/pills/prose; simplified Personas segmented control (`Company Personas`, `Users & Logins`, `Master Role`, `Access Log`).
+  - **`fs_conso/web/static/js/copilot.js`**: Formatted `#copilot-settings-slot` as a clean 3-row `.settings-group` (`Ambient companion` switch, `Narrative style` select, `Client-safe mode` matching switch).
+  - **`fs_conso/web/static/js/rbac.js`**: Streamlined **Account** (borderless `44px` avatar header + 1-row scope hairline row), **Company Personas** split hairline pane + flat `.rbac-tree-row` tree with subtle tabular fractions (`0/33`, `1/5`) & hover `Enable all · Clear inside` links, **Users & Logins** hairline table (no chip soup), **Master Role** 4-row institutional summary (`66 / 66`), and **Access Log** sticky table.
+- **Verification**:
+  - `node --check` on `rbac.js`, `copilot.js`, `app.js` and full `python -m pytest -q`: **238 passed, 1 skipped** in full batch (with transient Step 4 LLM test passing **4/4** in `test_step4_ic_flag_eliminations.py`).
+  - Live Chrome E2E (`http://127.0.0.1:8000` with `style.css?v=20261215d`, `rbac.js?v=20261215d`, `copilot.js?v=20261215e`): Verified all 5 tabs (`Account` + avatar upload/remove `[200]`, `General`, `AI Engine`, `Ambient Copilot` toggle/save `[200]`, `Personas` create/Clear inside/selective toggle/reload persistence/delete `[200]`, `Users & Logins`, `Master Role`, `Access Log`), desktop `1440x900` (`1425 <= 1425`) & tablet `768x1024` (`753 <= 753`), **`0` application JS console errors**, and **`0` unexpected HTTP 4xx/5xx responses** across 121 tracked requests.
+
 ### [2026-12-15 09:52] Claude-Style Non-Occluding Profile Circle, Simplified Menu, User Profile Photos & Passive API Status Dot
 - **Branch**: `feature/ambient-copilot` (strictly scoped to the 4 agreed profile/menu/avatar refinements)
 - **Changes**:

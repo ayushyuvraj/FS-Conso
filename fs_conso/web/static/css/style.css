@@ -1672,30 +1672,48 @@ body.modal-resizing * {
     font-weight: 600;
 }
 
-/* Accessible Custom Toggle Switch */
+/* Minimalist Settings Right-Pane Grouped Hairline Containers (Apple / Google Style) */
+.settings-group {
+    background: #FFFFFF;
+    border: 1px solid rgba(226, 232, 240, 0.9);
+    border-radius: 12px;
+    overflow: hidden;
+}
+.settings-group > .settings-row + .settings-row {
+    border-top: 1px solid rgba(226, 232, 240, 0.7);
+}
+.settings-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.25rem;
+    padding: 0.75rem 1rem;
+}
+
+/* Accessible Custom Toggle Switch (Clean Apple-style 34x18px pill) */
 .rbac-switch {
     position: relative;
     display: inline-flex;
     align-items: center;
-    width: 36px;
-    height: 20px;
+    width: 34px;
+    height: 18px;
     flex-shrink: 0;
     border-radius: 9999px;
     background-color: #CBD5E1;
-    transition: background-color 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: background-color 0.16s cubic-bezier(0.23, 1, 0.32, 1), transform 0.12s ease-out;
     cursor: pointer;
     border: 1px solid transparent;
     padding: 0;
 }
+.rbac-switch:active:not(:disabled) {
+    transform: scale(0.95);
+}
 .rbac-switch[aria-checked="true"] {
     background-color: #00338D;
 }
-.rbac-switch[aria-checked="mixed"] {
-    background-color: #0091DA;
-}
 .rbac-switch:disabled,
 .rbac-switch.is-locked {
-    opacity: 0.45;
+    opacity: 0.4;
     cursor: not-allowed;
     background-color: #E2E8F0;
 }
@@ -1704,31 +1722,30 @@ body.modal-resizing * {
     height: 14px;
     border-radius: 9999px;
     background-color: #FFFFFF;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
-    transform: translateX(2px);
-    transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.22);
+    transform: translateX(1px);
+    transition: transform 0.18s cubic-bezier(0.23, 1, 0.32, 1);
 }
 .rbac-switch[aria-checked="true"] .rbac-switch-thumb {
-    transform: translateX(18px);
-}
-.rbac-switch[aria-checked="mixed"] .rbac-switch-thumb {
-    transform: translateX(10px);
+    transform: translateX(17px);
 }
 
-/* Hierarchical Tree Connector Lines */
+/* Minimal Hairline Tree Structure (No nested cards) */
 .rbac-tree-children {
-    border-left: 1.5px solid #E2E8F0;
-    margin-left: 0.95rem;
-    padding-left: 0.85rem;
+    border-left: 1px solid #E2E8F0;
+    margin-left: 1.05rem;
+    padding-left: 0.75rem;
 }
 
-.rbac-node-card {
-    transition: border-color 0.16s ease, background-color 0.16s ease;
+.rbac-tree-row {
+    transition: background-color 0.14s ease-out;
+}
+.rbac-tree-row:hover {
+    background-color: #F8FAFC;
 }
 
 .rbac-node-locked {
-    opacity: 0.55;
-    background-color: #F8FAFC;
+    opacity: 0.52;
 }
 
 /* Stepper RBAC Lock State */
