@@ -29,6 +29,7 @@ from fs_conso.agent.graph import build_consolidation_graph
 from fs_conso.agent.nodes import _log_event, elimination_node
 from fs_conso.agent.state import ConsolidationState, AgentNodeTrace
 from fs_conso.config import config
+from fs_conso.core.coa_ingestor import DualEngineCOAIngestor
 from fs_conso.core.coa_parser import COAParser
 from fs_conso.core.company_manager import company_manager
 import pandas as pd
@@ -1421,12 +1422,320 @@ def _read_and_parse_coa_upload(file_bytes: bytes, raw_filename: str):
         raise HTTPException(status_code=413, detail=f"COA file exceeds maximum {MAX_FILE_SIZE // (1024*1024)}MB limit.")
     safe_name = re.sub(r"[^a-zA-Z0-9_.-]", "_", (raw_filename or "coa.xlsx").replace("\\", "/").split("/")[-1])
     try:
-        coa = COAParser.parse_file(file_bytes, safe_name)
+        coa, telemetry = DualEngineCOAIngestor.ingest(file_bytes, safe_name)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=422, detail=f"Failed to parse Chart of Accounts: {sanitize_error_message(str(exc))}")
-    return coa, safe_name
+    return coa, safe_name, telemetry
+
+
+def _build_coa_preview_response(
+    coa: Any,
+    filename: str,
+    telemetry: Optional[Dict[str, Any]],
+    preview_id: Optional[str] = None,
+    extraction_method: Optional[str] = None,
+) -> Dict[str, Any]:
+    formats = FinancialStatementBuilder.build_coa_statement_formats(coa)
+    is_two_sheet_file = bool(
+        (telemetry and not telemetry.get("rerouted_to_agent", False) and telemetry.get("provenance") != "GEMINI_AI")
+    )
+    if telemetry is None:
+        inferred_prov = extraction_method or "DETERMINISTIC"
+        inferred_label = "AI Agent" if inferred_prov == "GEMINI_AI" else "Deterministic Match"
+        tel = {
+            "provenance": inferred_prov,
+            "provenance_label": inferred_label,
+            "rerouted_to_agent": inferred_prov == "GEMINI_AI",
+            "is_standard_two_sheet": bool(filename.lower().endswith((".xlsx", ".xls")) and inferred_prov != "GEMINI_AI"),
+            "gate_reasons": [],
+            "execution_time_ms": 0.0,
+            "token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            "cost_usd_formatted": "$0.00",
+            "cost_inr_formatted": "₹0.00",
+            "stages": [],
+        }
+    else:
+        tel = dict(telemetry)
+        tel.setdefault("is_standard_two_sheet", is_two_sheet_file)
+    return {
+        "success": True,
+        "preview_id": preview_id,
+        "filename": filename,
+        "provenance": tel.get("provenance", "DETERMINISTIC"),
+        "provenance_label": tel.get("provenance_label", "Deterministic Match"),
+        "is_standard_two_sheet": bool(tel.get("is_standard_two_sheet", is_two_sheet_file)),
+        "gate_reasons": tel.get("gate_reasons") or [],
+        "account_counts": {
+            "total": len(coa.items) if coa else 0,
+            "level_0": len(coa.get_level_0_items()) if coa else 0,
+            "bs_accounts": tel.get("bs_account_count", sum(1 for it in (coa.items.values() if coa else []) if it.fs_statement != "PL")),
+            "pl_accounts": tel.get("pl_account_count", sum(1 for it in (coa.items.values() if coa else []) if it.fs_statement == "PL")),
+        },
+        "balance_sheet_format": formats["balance_sheet"],
+        "profit_and_loss_format": formats["profit_and_loss"],
+        "warnings": formats.get("warnings", []),
+    }
+
+
+@app.post("/api/companies/coa/preview")
+async def preview_uploaded_coa(
+    coa_file: UploadFile = File(...),
+    company_id: Optional[str] = Form(None),
+):
+    """Runs Stage 1 Deterministic Gate -> optional Stage 2 AI Agent and returns full live BS & P&L format preview."""
+    ctx = get_current_auth_ctx_var()
+    user_scope = ctx.user_id if ctx else "global"
+    if company_id and ctx is not None:
+        assert_company_access(ctx, company_id)
+    coa_bytes = await coa_file.read()
+    coa, safe_name, telemetry = _read_and_parse_coa_upload(coa_bytes, coa_file.filename or "coa.xlsx")
+    preview_id = DualEngineCOAIngestor.store_preview(
+        coa=coa,
+        filename=safe_name,
+        provenance=telemetry["provenance"],
+        telemetry=telemetry,
+        user_scope=user_scope,
+    )
+    if company_id and telemetry.get("rerouted_to_agent"):
+        prof = company_manager.get_company(company_id)
+        if prof:
+            ent_count = (
+                len(prof.entity_hierarchy.entities)
+                if prof.entity_hierarchy and getattr(prof.entity_hierarchy, "entities", None)
+                else max(1, 1 + int(prof.number_of_subsidiaries or 0))
+            )
+            summary_min = {
+                "company_id": prof.company_id,
+                "company_code": prof.company_code or prof.company_id.upper(),
+                "company_name": prof.company_name,
+                "reporting_currency": prof.reporting_currency,
+                "entity_count": ent_count,
+                "coa_filename": safe_name,
+                "coa_account_count": len(coa.items) if coa else 0,
+            }
+            _record_company_profile_audit_event(
+                action="COA_AI_PREVIEW",
+                summary=summary_min,
+                ctx=ctx,
+                coa_telemetry=telemetry,
+                changes=[f"Evaluated replacement COA '{safe_name}' via AI Agent ({len(coa.items)} accounts) — pending save"],
+                coa_changed=False,
+                preview_id=preview_id,
+            )
+    return _build_coa_preview_response(coa, safe_name, telemetry, preview_id=preview_id)
+
+
+@app.get("/api/companies/{company_id}/coa/preview")
+async def get_company_coa_preview(company_id: str):
+    """Returns the live Balance Sheet & Profit and Loss format preview + saved COA telemetry for an existing Company Profile."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, company_id)
+    prof = company_manager.get_company(company_id)
+    if not prof:
+        raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
+    if not prof.group_coa:
+        return {
+            "success": True,
+            "preview_id": None,
+            "filename": prof.coa_filename or "",
+            "provenance": prof.coa_extraction_method or "DETERMINISTIC",
+            "provenance_label": "AI Agent" if prof.coa_extraction_method == "GEMINI_AI" else "Deterministic Match",
+            "is_standard_two_sheet": False,
+            "gate_reasons": [],
+            "account_counts": {"total": 0, "level_0": 0, "bs_accounts": 0, "pl_accounts": 0},
+            "balance_sheet_format": {"rows": [], "l1_count": 0, "l2_count": 0, "l3_count": 0, "l0_count": 0},
+            "profit_and_loss_format": {"rows": [], "l1_count": 0, "l2_count": 0, "l3_count": 0, "l0_count": 0},
+            "warnings": [],
+        }
+    return _build_coa_preview_response(
+        prof.group_coa,
+        prof.coa_filename or "Base Chart of Accounts",
+        prof.coa_telemetry,
+        extraction_method=prof.coa_extraction_method,
+    )
+
+
+def _compute_coa_diff(old_coa: Any, new_coa: Any, old_filename: str, new_filename: str) -> Dict[str, Any]:
+    """Computes structured before/after Chart of Accounts differences for audit trail persistence."""
+    old_items = getattr(old_coa, "items", None) or {}
+    new_items = getattr(new_coa, "items", None) or {}
+    old_codes = set(old_items.keys())
+    new_codes = set(new_items.keys())
+
+    added_codes = sorted(new_codes - old_codes)
+    removed_codes = sorted(old_codes - new_codes)
+    modified_entries: List[str] = []
+    for code in sorted(old_codes & new_codes):
+        o = old_items[code]
+        n = new_items[code]
+        if (
+            (o.account_name or "") != (n.account_name or "")
+            or str(o.account_type) != str(n.account_type)
+            or (o.fs_statement or "") != (n.fs_statement or "")
+            or (o.level_1 or "") != (n.level_1 or "")
+        ):
+            modified_entries.append(f"{code}: {o.account_name} -> {n.account_name}")
+
+    return {
+        "previous_filename": old_filename or "None",
+        "new_filename": new_filename or "Base COA",
+        "previous_count": len(old_items),
+        "new_count": len(new_items),
+        "added_count": len(added_codes),
+        "removed_count": len(removed_codes),
+        "modified_count": len(modified_entries),
+        "added_samples": [f"{c} - {new_items[c].account_name}" for c in added_codes[:12]],
+        "removed_samples": [f"{c} - {old_items[c].account_name}" for c in removed_codes[:12]],
+        "modified_samples": modified_entries[:12],
+    }
+
+
+def _extract_profile_subsidiaries_map(prof: Any) -> Dict[str, str]:
+    eh = getattr(prof, "entity_hierarchy", None)
+    if not eh or not getattr(eh, "entities", None):
+        return {}
+    p_code = getattr(eh, "parent_code", "Company_P")
+    out: Dict[str, str] = {}
+    for code, ent in eh.entities.items():
+        if code == p_code:
+            continue
+        pct = round(float(getattr(ent, "holding_percentage", 1.0)) * 100.0, 2)
+        out[code] = f"{getattr(ent, 'entity_name', code)} ({getattr(ent, 'input_currency', 'INR')}, {pct}%)"
+    return out
+
+
+def _record_company_profile_audit_event(
+    *,
+    action: str,
+    summary: Dict[str, Any],
+    ctx: Any,
+    coa_telemetry: Optional[Dict[str, Any]] = None,
+    changes: Optional[List[str]] = None,
+    coa_changed: bool = False,
+    coa_diff: Optional[Dict[str, Any]] = None,
+    preview_id: Optional[str] = None,
+    replace_preview_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Records a separate Company Profile creation/editing & COA AI usage event into the Audit ledger."""
+    actor_user = getattr(ctx, "username", None) or "system"
+    actor_name = getattr(ctx, "display_name", None) or actor_user
+    tel = coa_telemetry or {}
+    tok = tel.get("token_usage") or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    has_coa_tel = bool(coa_telemetry)
+    provenance = tel.get("provenance") if has_coa_tel else "METADATA_ONLY"
+    provenance_label = tel.get("provenance_label") if has_coa_tel else "Profile Metadata"
+    stages = tel.get("stages") or [
+        {
+            "node_id": "company_profile_manager",
+            "agent_role": "CompanyProfileGovernance",
+            "engine": "Deterministic Code",
+            "status": "PASSED",
+            "execution_time_ms": 0.0,
+            "token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            "cost_usd": 0.0,
+            "cost_inr": 0.0,
+            "cost_usd_formatted": "$0.00",
+            "cost_inr_formatted": "₹0.00",
+            "details": "; ".join(changes or [f"{action} saved deterministically."]),
+        }
+    ]
+    if action == "COMPANY_CREATED":
+        action_label = "Company Profile Created"
+    elif action == "COA_AI_PREVIEW":
+        action_label = "COA AI Preview Analyzed"
+    else:
+        action_label = "Company & COA Updated" if coa_changed else "Company Profile Updated"
+    event = {
+        "action": action,
+        "action_label": action_label,
+        "coa_changed": bool(coa_changed),
+        "coa_diff": coa_diff,
+        "preview_id": preview_id,
+        "company_id": summary.get("company_id"),
+        "company_code": summary.get("company_code"),
+        "company_name": summary.get("company_name"),
+        "reporting_currency": summary.get("reporting_currency", "INR"),
+        "entity_count": summary.get("entity_count", 1),
+        "coa_filename": summary.get("coa_filename"),
+        "coa_account_count": summary.get("coa_account_count", 0),
+        "bs_account_count": tel.get("bs_account_count", 0),
+        "pl_account_count": tel.get("pl_account_count", 0),
+        "actor_username": actor_user,
+        "actor_display_name": actor_name,
+        "provenance": provenance,
+        "provenance_label": provenance_label,
+        "rerouted_to_agent": bool(tel.get("rerouted_to_agent", False)),
+        "gate_reasons": tel.get("gate_reasons") or [],
+        "model": tel.get("model") or "Deterministic Rule Engine",
+        "execution_time_ms": float(tel.get("execution_time_ms", 0.0) or 0.0),
+        "token_usage": {
+            "prompt_tokens": int(tok.get("prompt_tokens", 0) or 0),
+            "completion_tokens": int(tok.get("completion_tokens", 0) or 0),
+            "total_tokens": int(tok.get("total_tokens", 0) or 0),
+        },
+        "cost_usd": float(tel.get("cost_usd", 0.0) or 0.0),
+        "cost_inr": float(tel.get("cost_inr", 0.0) or 0.0),
+        "cost_usd_formatted": tel.get("cost_usd_formatted", "$0.00"),
+        "cost_inr_formatted": tel.get("cost_inr_formatted", "₹0.00"),
+        "stages": stages,
+        "changes": changes or [],
+        "status": "COMPLETED",
+    }
+    return company_manager.record_profile_audit_event(
+        summary["company_id"],
+        event,
+        replace_preview_id=replace_preview_id,
+    )
+
+
+def _redact_company_audit_event_if_restricted(ev: Dict[str, Any], ctx: Any) -> Dict[str, Any]:
+    """Redacts LLM model/token/cost metadata when viewer lacks telemetry privilege."""
+    out = dict(ev)
+    if _can_view_telemetry(ctx):
+        return out
+    out["model"] = "Protected"
+    out["token_usage"] = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    out["cost_usd"] = 0.0
+    out["cost_inr"] = 0.0
+    out["cost_usd_formatted"] = "Restricted"
+    out["cost_inr_formatted"] = "Restricted"
+    out["stages"] = []
+    out["telemetry_redacted"] = True
+    return out
+
+
+@app.get("/api/audit/company-events")
+async def list_company_profile_audit_events(company_id: Optional[str] = None):
+    """Lists Company Profile creation/editing & COA AI usage audit events across accessible companies."""
+    ctx = get_current_auth_ctx_var()
+    if company_id and ctx is not None:
+        assert_company_access(ctx, company_id)
+    events = company_manager.list_profile_audit_events(company_id=company_id)
+    if ctx is not None and not (ctx.is_master_controller and not ctx.is_preview_active):
+        allowed = set(ctx.allowed_company_ids or [])
+        events = [e for e in events if e.get("company_id") in allowed]
+    return {
+        "success": True,
+        "events": [_redact_company_audit_event_if_restricted(e, ctx) for e in events],
+        "telemetry_visible": _can_view_telemetry(ctx),
+    }
+
+
+@app.get("/api/audit/company-events/{event_id}")
+async def get_company_profile_audit_event_detail(event_id: str, company_id: Optional[str] = None):
+    """Returns full telemetry breakdown for a single Company Profile creation/editing audit event."""
+    ev = company_manager.get_profile_audit_event(event_id, company_id=company_id)
+    if not ev:
+        raise HTTPException(status_code=404, detail=f"Company audit event '{event_id}' not found.")
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, ev.get("company_id"))
+        if not _can_view_telemetry(ctx):
+            raise HTTPException(status_code=403, detail="Telemetry drill-down requires KPMG Master or audit.telemetry permission.")
+    return {"success": True, "event": ev}
 
 async def _apply_profile_logo_changes(
     summary: Dict[str, Any],
@@ -1540,53 +1849,13 @@ async def delete_company_logo_endpoint(company_id: str):
 @app.post("/api/companies/create")
 async def create_company(
     profile_json: str = Form(...),
-    coa_file: UploadFile = File(...),
+    coa_file: Optional[UploadFile] = File(None),
+    coa_preview_id: Optional[str] = Form(None),
     logo_file: Optional[UploadFile] = File(None),
 ):
     """Creates a new company profile with parent metadata, N subsidiaries, mandatory Base COA, and optional logo."""
-    try:
-        payload = CompanyProfilePayload(**json.loads(profile_json))
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid profile payload: {sanitize_error_message(str(exc))}")
-
-    if len(payload.subsidiaries) != payload.number_of_subsidiaries:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Expected {payload.number_of_subsidiaries} subsidiary record(s), received {len(payload.subsidiaries)}."
-        )
-
-    coa_bytes = await coa_file.read()
-    coa, safe_coa_name = _read_and_parse_coa_upload(coa_bytes, coa_file.filename or "coa.xlsx")
-
-    try:
-        summary = company_manager.create_or_update_profile(
-            company_name=payload.company_name,
-            company_code=payload.company_code,
-            reporting_currency=payload.reporting_currency,
-            subsidiaries=[s.model_dump() for s in payload.subsidiaries],
-            coa=coa,
-            coa_filename=safe_coa_name,
-            website_domain=payload.website_domain,
-        )
-        summary = await _apply_profile_logo_changes(summary, payload, logo_file, is_create=True)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-    async with pipeline_lock:
-        session.initialize_company(summary["company_id"], load_samples=False)
-    return {"success": True, "company": summary}
-
-@app.put("/api/companies/{company_id}")
-async def update_company(
-    company_id: str,
-    profile_json: str = Form(...),
-    coa_file: Optional[UploadFile] = File(None),
-    logo_file: Optional[UploadFile] = File(None),
-):
-    """Updates an existing company profile, subsidiaries, logo, and optionally replaces its Base COA."""
     ctx = get_current_auth_ctx_var()
-    if ctx is not None:
-        assert_company_access(ctx, company_id)
+    user_scope = ctx.user_id if ctx else "global"
     try:
         payload = CompanyProfilePayload(**json.loads(profile_json))
     except Exception as exc:
@@ -1600,11 +1869,91 @@ async def update_company(
 
     coa = None
     safe_coa_name = None
-    if coa_file is not None and coa_file.filename:
+    coa_telemetry = None
+    cached = DualEngineCOAIngestor.pop_preview(coa_preview_id, user_scope=user_scope) if coa_preview_id else None
+    if cached:
+        coa = cached["coa"]
+        safe_coa_name = cached["filename"]
+        coa_telemetry = cached["telemetry"]
+    elif coa_file is not None and coa_file.filename:
+        coa_bytes = await coa_file.read()
+        coa, safe_coa_name, coa_telemetry = _read_and_parse_coa_upload(coa_bytes, coa_file.filename or "coa.xlsx")
+    else:
+        raise HTTPException(status_code=400, detail="Default Chart of Accounts file is mandatory for creating a profile.")
+
+    try:
+        summary = company_manager.create_or_update_profile(
+            company_name=payload.company_name,
+            company_code=payload.company_code,
+            reporting_currency=payload.reporting_currency,
+            subsidiaries=[s.model_dump() for s in payload.subsidiaries],
+            coa=coa,
+            coa_filename=safe_coa_name,
+            website_domain=payload.website_domain,
+            coa_extraction_method=(coa_telemetry or {}).get("provenance"),
+            coa_telemetry=coa_telemetry,
+        )
+        summary = await _apply_profile_logo_changes(summary, payload, logo_file, is_create=True)
+        audit_changes = [
+            f"Created company profile '{summary.get('company_name')}' ({summary.get('company_code')}, {summary.get('reporting_currency')})",
+            f"Configured {summary.get('number_of_subsidiaries', 0)} subsidiary entity(ies)",
+            f"Ingested Base COA '{safe_coa_name}' ({summary.get('coa_account_count', 0)} accounts) via {(coa_telemetry or {}).get('provenance_label', 'Deterministic Match')}",
+        ]
+        coa_diff_obj = _compute_coa_diff(None, coa, "", safe_coa_name) if coa is not None else None
+        _record_company_profile_audit_event(
+            action="COMPANY_CREATED",
+            summary=summary,
+            ctx=ctx,
+            coa_telemetry=coa_telemetry,
+            changes=audit_changes,
+            coa_changed=True,
+            coa_diff=coa_diff_obj,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    async with pipeline_lock:
+        session.initialize_company(summary["company_id"], load_samples=False)
+    return {"success": True, "company": summary}
+
+@app.put("/api/companies/{company_id}")
+async def update_company(
+    company_id: str,
+    profile_json: str = Form(...),
+    coa_file: Optional[UploadFile] = File(None),
+    coa_preview_id: Optional[str] = Form(None),
+    logo_file: Optional[UploadFile] = File(None),
+):
+    """Updates an existing company profile, subsidiaries, logo, and optionally replaces its Base COA."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, company_id)
+    user_scope = ctx.user_id if ctx else "global"
+    try:
+        payload = CompanyProfilePayload(**json.loads(profile_json))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid profile payload: {sanitize_error_message(str(exc))}")
+
+    if len(payload.subsidiaries) != payload.number_of_subsidiaries:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Expected {payload.number_of_subsidiaries} subsidiary record(s), received {len(payload.subsidiaries)}."
+        )
+
+    coa = None
+    safe_coa_name = None
+    coa_telemetry = None
+    cached = DualEngineCOAIngestor.pop_preview(coa_preview_id, user_scope=user_scope) if coa_preview_id else None
+    if cached:
+        coa = cached["coa"]
+        safe_coa_name = cached["filename"]
+        coa_telemetry = cached["telemetry"]
+    elif coa_file is not None and coa_file.filename:
         coa_bytes = await coa_file.read()
         if len(coa_bytes) > 0:
-            coa, safe_coa_name = _read_and_parse_coa_upload(coa_bytes, coa_file.filename)
+            coa, safe_coa_name, coa_telemetry = _read_and_parse_coa_upload(coa_bytes, coa_file.filename)
 
+    existing_before = company_manager.get_company(company_id) or company_manager.get_company(payload.company_code)
     try:
         summary = company_manager.create_or_update_profile(
             company_name=payload.company_name,
@@ -1615,8 +1964,52 @@ async def update_company(
             coa_filename=safe_coa_name,
             existing_company_id=company_id,
             website_domain=payload.website_domain,
+            coa_extraction_method=(coa_telemetry or {}).get("provenance") if coa is not None else None,
+            coa_telemetry=coa_telemetry if coa is not None else None,
         )
         summary = await _apply_profile_logo_changes(summary, payload, logo_file, is_create=False)
+        audit_changes: List[str] = []
+        coa_diff_obj: Optional[Dict[str, Any]] = None
+        if existing_before:
+            if (existing_before.company_name or "") != (summary.get("company_name") or ""):
+                audit_changes.append(f"Renamed company '{existing_before.company_name}' -> '{summary.get('company_name')}'")
+            if (existing_before.company_code or "") != (summary.get("company_code") or ""):
+                audit_changes.append(f"Updated company code '{existing_before.company_code}' -> '{summary.get('company_code')}'")
+            if (existing_before.reporting_currency or "") != (summary.get("reporting_currency") or ""):
+                audit_changes.append(f"Updated reporting currency '{existing_before.reporting_currency}' -> '{summary.get('reporting_currency')}'")
+            if existing_before.number_of_subsidiaries != summary.get("number_of_subsidiaries"):
+                audit_changes.append(f"Updated subsidiaries count {existing_before.number_of_subsidiaries} -> {summary.get('number_of_subsidiaries')}")
+            old_sub_names = _extract_profile_subsidiaries_map(existing_before)
+            new_sub_names = {s.get("entity_code", ""): f"{s.get('entity_name', '')} ({s.get('input_currency', '')}, {round(float(s.get('ownership_pct', 0.0)), 2)}%)" for s in (summary.get("subsidiaries") or [])}
+            for sc, desc in new_sub_names.items():
+                if sc not in old_sub_names:
+                    audit_changes.append(f"Added subsidiary {sc}: {desc}")
+                elif old_sub_names[sc] != desc:
+                    audit_changes.append(f"Modified subsidiary {sc}: {old_sub_names[sc]} -> {desc}")
+            for sc in old_sub_names:
+                if sc not in new_sub_names:
+                    audit_changes.append(f"Removed subsidiary {sc}: {old_sub_names[sc]}")
+        if coa is not None:
+            old_coa = existing_before.group_coa if existing_before else None
+            old_fname = (existing_before.coa_filename or "Base COA") if existing_before else ""
+            coa_diff_obj = _compute_coa_diff(old_coa, coa, old_fname, safe_coa_name or "Base COA")
+            audit_changes.append(
+                f"Replaced Base COA '{coa_diff_obj['previous_filename']}' ({coa_diff_obj['previous_count']}) -> '{coa_diff_obj['new_filename']}' ({coa_diff_obj['new_count']}) "
+                f"[+{coa_diff_obj['added_count']} added, -{coa_diff_obj['removed_count']} removed, ~{coa_diff_obj['modified_count']} modified] "
+                f"via {(coa_telemetry or {}).get('provenance_label', 'Deterministic Match')}"
+            )
+        if not audit_changes:
+            audit_changes.append("Updated company profile metadata / subsidiary details (Base COA unchanged)")
+        _record_company_profile_audit_event(
+            action="COMPANY_UPDATED",
+            summary=summary,
+            ctx=ctx,
+            coa_telemetry=coa_telemetry if coa is not None else None,
+            changes=audit_changes,
+            coa_changed=(coa is not None),
+            coa_diff=coa_diff_obj,
+            replace_preview_id=coa_preview_id if cached else None,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

@@ -15,8 +15,8 @@ def test_api_key_blocking_gate(monkeypatch):
     assert res["is_blocked"] is True
     assert "MANDATORY GATE ERROR" in res["error_message"]
 
-def test_end_to_end_langgraph_with_strict_teacher_honors():
-    config.gemini_api_key = "AIzaSyActiveTestKeyForAuditing"
+def test_end_to_end_langgraph_with_strict_teacher_honors(monkeypatch):
+    monkeypatch.setattr(config, "gemini_api_key", "AIzaSyActiveTestKeyForAuditing")
     sample_dir = config.project_root / "inputs" / "sample_data"
     tbs = load_benchmark_raw_tbs(sample_dir)
 
@@ -62,9 +62,9 @@ def test_end_to_end_langgraph_with_strict_teacher_honors():
     assert res["teacher_evaluation"]["passed"] is True
 
 
-def test_langgraph_halts_at_goodwill_when_investments_unconfirmed():
+def test_langgraph_halts_at_goodwill_when_investments_unconfirmed(monkeypatch):
     """Verify run-to-blocker halts at Step 5 when subsidiary investments require auditor confirmation."""
-    config.gemini_api_key = "AIzaSyActiveTestKeyForAuditing"
+    monkeypatch.setattr(config, "gemini_api_key", "AIzaSyActiveTestKeyForAuditing")
     sample_dir = config.project_root / "inputs" / "sample_data"
     tbs = load_benchmark_raw_tbs(sample_dir)
 

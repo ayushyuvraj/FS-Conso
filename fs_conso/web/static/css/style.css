@@ -1757,3 +1757,205 @@ body.modal-resizing * {
     cursor: not-allowed !important;
 }
 
+/* Company Profile Header Ghost Icon & Collapsible COA Format Preview */
+.btn-coa-ghost-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2rem;
+    height: 2rem;
+    border-radius: 0.5rem;
+    color: #475569;
+    background: transparent;
+    border: 1px solid transparent;
+    transition: color 0.16s cubic-bezier(0.16, 1, 0.3, 1),
+                background-color 0.16s cubic-bezier(0.16, 1, 0.3, 1),
+                border-color 0.16s cubic-bezier(0.16, 1, 0.3, 1),
+                transform 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+    cursor: pointer;
+}
+.btn-coa-ghost-icon:hover {
+    color: #00338D;
+    background: rgba(0, 51, 141, 0.06);
+    border-color: rgba(0, 51, 141, 0.14);
+}
+.btn-coa-ghost-icon:active {
+    transform: scale(0.96);
+}
+
+.btn-coa-preview-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    height: 2rem;
+    padding: 0 0.75rem;
+    border-radius: 0.5rem;
+    font-size: 11px;
+    font-weight: 600;
+    color: #001D48;
+    background: #FFFFFF;
+    border: 1px solid #CBD5E1;
+    box-shadow: 0 1px 2px rgba(0, 29, 72, 0.04);
+    transition: color 0.16s cubic-bezier(0.16, 1, 0.3, 1),
+                background-color 0.16s cubic-bezier(0.16, 1, 0.3, 1),
+                border-color 0.16s cubic-bezier(0.16, 1, 0.3, 1),
+                transform 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+    cursor: pointer;
+}
+.btn-coa-preview-toggle:hover:not(:disabled) {
+    color: #00338D;
+    border-color: #00338D;
+    background: #EFF6FF;
+}
+.btn-coa-preview-toggle.is-active {
+    color: #00338D;
+    border-color: #00338D;
+    background: #EFF6FF;
+}
+.btn-coa-preview-toggle:active:not(:disabled) {
+    transform: scale(0.97);
+}
+.btn-coa-preview-toggle:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.coa-preview-chevron {
+    transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.btn-coa-preview-toggle.is-active .coa-preview-chevron {
+    transform: rotate(180deg);
+}
+
+.coa-preview-collapse {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    margin-top: 0;
+    transform: translateY(-4px);
+    pointer-events: none;
+    transition:
+        grid-template-rows 0.32s cubic-bezier(0.16, 1, 0.3, 1),
+        opacity 0.24s cubic-bezier(0.16, 1, 0.3, 1),
+        transform 0.32s cubic-bezier(0.16, 1, 0.3, 1),
+        margin-top 0.32s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.coa-preview-collapse.is-open {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    margin-top: 0.75rem;
+    transform: translateY(0);
+    pointer-events: auto;
+}
+.coa-preview-collapse-inner {
+    overflow: hidden;
+    min-height: 0;
+}
+
+.coa-preview-panel {
+    border: 1px solid #CBD5E1;
+    border-radius: 0.75rem;
+    background: #FFFFFF;
+    overflow: hidden;
+    box-shadow: 0 4px 16px -4px rgba(0, 29, 72, 0.08);
+}
+
+.coa-preview-header {
+    background: linear-gradient(135deg, #F8FAFC 0%, #EFF6FF 100%);
+    border-bottom: 1px solid #E2E8F0;
+    padding: 0.75rem 1rem;
+}
+
+.coa-provenance-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.2rem 0.6rem;
+    border-radius: 9999px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+}
+.coa-provenance-badge.deterministic {
+    background: #ECFDF5;
+    color: #065F46;
+    border: 1px solid #A7F3D0;
+}
+.coa-provenance-badge.ai-agent {
+    background: #EFF6FF;
+    color: #00338D;
+    border: 1px solid #BFDBFE;
+}
+
+.coa-preview-tab {
+    padding: 0.5rem 0.9rem;
+    font-size: 11px;
+    font-weight: 600;
+    color: #475569;
+    border-bottom: 2px solid transparent;
+    transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+    cursor: pointer;
+}
+.coa-preview-tab:hover {
+    color: #001D48;
+    background: #F8FAFC;
+}
+.coa-preview-tab.active {
+    color: #00338D;
+    border-bottom-color: #00338D;
+    background: #FFFFFF;
+}
+
+.coa-preview-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11.5px;
+}
+.coa-preview-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    background: #001D48;
+    color: #FFFFFF;
+    font-size: 10.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 0.5rem 0.75rem;
+}
+.coa-preview-table tbody td {
+    padding: 0.4rem 0.75rem;
+    border-bottom: 1px solid #F1F5F9;
+    vertical-align: middle;
+}
+.coa-preview-row-l3 {
+    background: #F1F5F9;
+    color: #001D48;
+    font-weight: 700;
+}
+.coa-preview-row-l3-total {
+    background: #E2E8F0;
+    color: #001D48;
+    font-weight: 700;
+    border-top: 1px solid #CBD5E1;
+}
+.coa-preview-row-l2 {
+    background: #F8FAFC;
+    color: #1E293B;
+    font-weight: 600;
+}
+.coa-preview-row-l2-total {
+    background: #F8FAFC;
+    color: #334155;
+    font-weight: 600;
+    font-style: italic;
+}
+.coa-preview-row-l1:hover {
+    background: #F0F9FF;
+}
+.coa-mono {
+    font-family: 'JetBrains Mono', monospace;
+    font-variant-numeric: tabular-nums;
+}
+
+

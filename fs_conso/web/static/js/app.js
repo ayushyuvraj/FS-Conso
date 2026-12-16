@@ -285,6 +285,11 @@ async function syncCachedApiKeyIfAvailable() {
 // Company Profile State, Reference Helpers & Shake Validation
 // -------------------------------------------------------------
 let selectedCOAFile = null;
+let selectedCOAPreviewId = null;
+let activeCOAPreviewData = null;
+let activeCOAPreviewTab = "BS";
+let isCOAPreviewExpanded = false;
+let isCOAPreviewLoading = false;
 let editingProfileHasExistingCOA = false;
 let selectedLogoFile = null;
 let selectedLogoPreviewUrl = null;
@@ -781,9 +786,241 @@ function showCOAShakeError(message) {
 function handleCOAFileSelected(input) {
     if (input.files && input.files.length > 0) {
         selectedCOAFile = input.files[0];
+        selectedCOAPreviewId = null;
         updateCOADropZoneLabel();
         resetCOAError();
+        previewSelectedCOAFile(selectedCOAFile);
     }
+}
+
+function syncCOAPreviewToggleButton() {
+    const btn = document.getElementById("btn-toggle-coa-preview");
+    const lbl = document.getElementById("coa-preview-btn-label");
+    const collapse = document.getElementById("coa-format-preview-collapse");
+    const ready = Boolean(
+        isCOAPreviewLoading
+        || (activeCOAPreviewData && ((activeCOAPreviewData.balance_sheet_format?.rows?.length || 0) > 0 || (activeCOAPreviewData.profit_and_loss_format?.rows?.length || 0) > 0))
+    );
+    if (btn) {
+        btn.disabled = !ready;
+        btn.classList.toggle("is-active", isCOAPreviewExpanded && ready);
+        btn.setAttribute("aria-expanded", String(Boolean(isCOAPreviewExpanded && ready)));
+    }
+    if (lbl) {
+        if (isCOAPreviewLoading) {
+            lbl.textContent = "Analyzing...";
+        } else {
+            lbl.textContent = "Preview";
+        }
+    }
+    if (collapse) {
+        collapse.classList.toggle("is-open", Boolean(isCOAPreviewExpanded && ready));
+        collapse.setAttribute("aria-hidden", String(!(isCOAPreviewExpanded && ready)));
+    }
+}
+
+function hideCOAPreviewPanel() {
+    isCOAPreviewExpanded = false;
+    isCOAPreviewLoading = false;
+    const loading = document.getElementById("coa-preview-loading");
+    const body = document.getElementById("coa-preview-body");
+    if (loading) loading.classList.add("hidden");
+    if (body) body.classList.add("hidden");
+    syncCOAPreviewToggleButton();
+}
+
+function toggleCOAPreviewPanel() {
+    const hasData = Boolean(
+        isCOAPreviewLoading
+        || (activeCOAPreviewData && ((activeCOAPreviewData.balance_sheet_format?.rows?.length || 0) > 0 || (activeCOAPreviewData.profit_and_loss_format?.rows?.length || 0) > 0))
+    );
+    if (!hasData) return;
+    isCOAPreviewExpanded = !isCOAPreviewExpanded;
+    if (isCOAPreviewExpanded && activeCOAPreviewData && !isCOAPreviewLoading) {
+        renderCOAPreviewPanel();
+    } else {
+        syncCOAPreviewToggleButton();
+    }
+}
+
+function switchCOAPreviewTab(tabKey) {
+    activeCOAPreviewTab = tabKey === "PL" ? "PL" : "BS";
+    renderCOAPreviewPanel();
+}
+
+function _renderCOAStatementTableHtml(fmt) {
+    const rows = (fmt && fmt.rows) || [];
+    if (!rows.length) {
+        return `<div class="p-6 text-center text-xs text-slate-500">No line items detected for this statement. Check Level 3 / Level 2 / Level 1 structure or upload the recommended 2-sheet template.</div>`;
+    }
+    const bodyHtml = rows.map((r) => {
+        let rowCls = "coa-preview-row-l1";
+        let indentStyle = "padding-left: 1.75rem;";
+        if (r.level === 3 && r.is_total) {
+            rowCls = "coa-preview-row-l3-total";
+            indentStyle = "padding-left: 0.75rem;";
+        } else if (r.level === 3) {
+            rowCls = "coa-preview-row-l3";
+            indentStyle = "padding-left: 0.75rem;";
+        } else if (r.level === 2 && r.is_total) {
+            rowCls = "coa-preview-row-l2-total";
+            indentStyle = "padding-left: 1.25rem;";
+        } else if (r.level === 2) {
+            rowCls = "coa-preview-row-l2";
+            indentStyle = "padding-left: 1.25rem;";
+        }
+        const lvlBadge = r.is_total
+            ? "TOTAL"
+            : `L${escapeHtml(String(r.level || 1))}`;
+        const codeCell = r.coa_code ? `<span class="coa-mono text-slate-600">${escapeHtml(String(r.coa_code))}</span>` : `<span class="text-slate-300">—</span>`;
+        const noteCell = r.note ? `<span class="coa-mono px-1.5 py-0.5 rounded bg-slate-100 text-kpmg-navy text-[10px]">${escapeHtml(String(r.note))}</span>` : `<span class="text-slate-300">—</span>`;
+        const l0Cell = r.level === 1 && !r.is_header
+            ? `<span class="coa-mono text-slate-600">${Number(r.l0_count || 0)}</span>`
+            : `<span class="text-slate-300">—</span>`;
+        return `<tr class="${rowCls}">
+            <td style="${indentStyle}">${escapeHtml(String(r.title || ""))}</td>
+            <td class="text-center">${lvlBadge}</td>
+            <td class="text-center">${codeCell}</td>
+            <td class="text-center">${noteCell}</td>
+            <td class="text-right">${l0Cell}</td>
+        </tr>`;
+    }).join("");
+    return `<table class="coa-preview-table">
+        <thead>
+            <tr>
+                <th class="text-left">Statement Line Item</th>
+                <th class="text-center w-16">Level</th>
+                <th class="text-center w-24">COA Code</th>
+                <th class="text-center w-16">Note</th>
+                <th class="text-right w-20">L0 GLs</th>
+            </tr>
+        </thead>
+        <tbody>${bodyHtml}</tbody>
+    </table>`;
+}
+
+function renderCOAPreviewPanel() {
+    const loading = document.getElementById("coa-preview-loading");
+    const body = document.getElementById("coa-preview-body");
+    if (!body || !activeCOAPreviewData) return;
+
+    if (loading) loading.classList.add("hidden");
+    body.classList.remove("hidden");
+
+    const data = activeCOAPreviewData;
+    const isAI = data.provenance === "GEMINI_AI";
+    const badge = document.getElementById("coa-preview-provenance-badge");
+    if (badge) {
+        badge.className = `coa-provenance-badge ${isAI ? "ai-agent" : "deterministic"}`;
+        badge.textContent = isAI ? "AI Agent" : "Deterministic Match";
+    }
+
+    const gateMsg = document.getElementById("coa-preview-gate-msg");
+    if (gateMsg) {
+        const reasons = (data.gate_reasons || []).join(" ");
+        if (isAI) {
+            gateMsg.textContent = reasons
+                ? `Extracted via AI Agent: ${reasons}`
+                : "Extracted and structured via COA AI Agent.";
+        } else if (data.is_standard_two_sheet) {
+            gateMsg.textContent = "Verified standard 2-sheet Balance Sheet & Profit and Loss layout.";
+        } else {
+            gateMsg.textContent = `Derived from Base Chart of Accounts${data.filename ? " (" + data.filename + ")" : ""}.`;
+        }
+    }
+
+    const bsFmt = data.balance_sheet_format || {};
+    const plFmt = data.profit_and_loss_format || {};
+    const counts = data.account_counts || {};
+    const metricsEl = document.getElementById("coa-preview-metrics");
+    if (metricsEl) {
+        metricsEl.innerHTML = [
+            `<span>BS L1: <strong>${Number(bsFmt.l1_count || 0)}</strong></span>`,
+            `<span>P&amp;L L1: <strong>${Number(plFmt.l1_count || 0)}</strong></span>`,
+            `<span>L0 GLs: <strong>${Number(counts.level_0 || 0)}</strong></span>`,
+        ].join(`<span class="text-slate-300">|</span>`);
+    }
+
+    const warnEl = document.getElementById("coa-preview-warnings");
+    if (warnEl) {
+        const warns = data.warnings || [];
+        if (warns.length) {
+            warnEl.textContent = warns.join(" ");
+            warnEl.classList.remove("hidden");
+        } else {
+            warnEl.classList.add("hidden");
+        }
+    }
+
+    const bsCountEl = document.getElementById("coa-bs-count");
+    const plCountEl = document.getElementById("coa-pl-count");
+    if (bsCountEl) bsCountEl.textContent = String(Number(bsFmt.l1_count || 0));
+    if (plCountEl) plCountEl.textContent = String(Number(plFmt.l1_count || 0));
+
+    [["BS", "coa-tab-bs"], ["PL", "coa-tab-pl"]].forEach(([key, id]) => {
+        const btn = document.getElementById(id);
+        if (btn) btn.classList.toggle("active", activeCOAPreviewTab === key);
+    });
+
+    const contentEl = document.getElementById("coa-preview-content");
+    if (!contentEl) return;
+    if (activeCOAPreviewTab === "PL") {
+        contentEl.innerHTML = _renderCOAStatementTableHtml(plFmt);
+    } else {
+        contentEl.innerHTML = _renderCOAStatementTableHtml(bsFmt);
+    }
+    syncCOAPreviewToggleButton();
+}
+
+async function previewSelectedCOAFile(file) {
+    if (!file) return;
+    isCOAPreviewLoading = true;
+    const loading = document.getElementById("coa-preview-loading");
+    const loadingTxt = document.getElementById("coa-preview-loading-text");
+    const body = document.getElementById("coa-preview-body");
+    if (body) body.classList.add("hidden");
+    if (loading) loading.classList.remove("hidden");
+    if (loadingTxt) loadingTxt.textContent = `Analyzing '${file.name}' (2-Sheet Deterministic Gate -> AI Agent if needed)...`;
+    syncCOAPreviewToggleButton();
+
+    try {
+        const fd = new FormData();
+        fd.append("coa_file", file);
+        const editId = (document.getElementById("profile-edit-company-id")?.value || "").trim();
+        if (editId) fd.append("company_id", editId);
+        const res = await fetch("/api/companies/coa/preview", { method: "POST", body: fd });
+        const data = await res.json().catch(() => ({}));
+        isCOAPreviewLoading = false;
+        if (!res.ok || !data.success) {
+            activeCOAPreviewData = null;
+            hideCOAPreviewPanel();
+            showCOAShakeError(data.detail || `Failed to analyze COA (${res.status}).`);
+            return;
+        }
+        selectedCOAPreviewId = data.preview_id || null;
+        activeCOAPreviewData = data;
+        activeCOAPreviewTab = "BS";
+        renderCOAPreviewPanel();
+    } catch (err) {
+        isCOAPreviewLoading = false;
+        activeCOAPreviewData = null;
+        hideCOAPreviewPanel();
+        showCOAShakeError(err?.message || "Network error analyzing COA format.");
+    }
+}
+
+async function loadExistingCompanyCOAPreview(companyId) {
+    if (!companyId) return;
+    try {
+        const res = await fetch(`/api/companies/${encodeURIComponent(companyId)}/coa/preview`);
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success && ((data.balance_sheet_format?.rows?.length || 0) > 0 || (data.profit_and_loss_format?.rows?.length || 0) > 0)) {
+            selectedCOAPreviewId = null;
+            activeCOAPreviewData = data;
+            activeCOAPreviewTab = "BS";
+            renderCOAPreviewPanel();
+        }
+    } catch (_) { }
 }
 
 function updateCOADropZoneLabel(existingFilename = null, existingCount = 0) {
@@ -826,8 +1063,10 @@ function initCOADropZone() {
         const files = e.dataTransfer?.files;
         if (files && files.length > 0) {
             selectedCOAFile = files[0];
+            selectedCOAPreviewId = null;
             updateCOADropZoneLabel();
             resetCOAError();
+            previewSelectedCOAFile(selectedCOAFile);
         }
     });
 }
@@ -1079,11 +1318,15 @@ function openCreateProfileModal() {
     renderSubsidiaryRows(0);
 
     selectedCOAFile = null;
+    selectedCOAPreviewId = null;
+    activeCOAPreviewData = null;
+    activeCOAPreviewTab = "BS";
     editingProfileHasExistingCOA = false;
     const coaInput = document.getElementById("profile-coa-input");
     if (coaInput) coaInput.value = "";
     updateCOADropZoneLabel();
     resetCOAError();
+    hideCOAPreviewPanel();
     resetProfileLogoState(null, true);
 
     modal.querySelectorAll(".input-invalid, .shake-error").forEach(el => clearFieldError(el));
@@ -1131,11 +1374,18 @@ function openEditProfileModal(companyId) {
     renderSubsidiaryRows(subs.length);
 
     selectedCOAFile = null;
+    selectedCOAPreviewId = null;
+    activeCOAPreviewData = null;
+    activeCOAPreviewTab = "BS";
     editingProfileHasExistingCOA = (comp.coa_account_count || 0) > 0;
     const coaInput = document.getElementById("profile-coa-input");
     if (coaInput) coaInput.value = "";
     updateCOADropZoneLabel(comp.coa_filename || "Base Chart of Accounts", comp.coa_account_count || 0);
     resetCOAError();
+    hideCOAPreviewPanel();
+    if (editingProfileHasExistingCOA) {
+        loadExistingCompanyCOAPreview(comp.company_id);
+    }
 
     const existingLogoUrl = comp.has_logo
         ? `/api/companies/${encodeURIComponent(comp.company_id)}/logo?v=${encodeURIComponent(comp.logo_updated_at || "1")}`
@@ -1227,7 +1477,9 @@ async function submitCompanyProfile(e) {
 
     const formData = new FormData();
     formData.append("profile_json", JSON.stringify(payload));
-    if (selectedCOAFile) {
+    if (selectedCOAPreviewId) {
+        formData.append("coa_preview_id", selectedCOAPreviewId);
+    } else if (selectedCOAFile) {
         formData.append("coa_file", selectedCOAFile);
     }
     if (selectedLogoFile) {
@@ -12232,18 +12484,58 @@ function getTerminalStepTitle() {
 // Audit Consolidation Run Ledger & Resumption Hub
 // -------------------------------------------------------------
 
+let auditCompanyEventsList = [];
+let activeAuditLedgerTab = "RUNS"; // 'RUNS' | 'COMPANY_EVENTS'
+
+function switchAuditLedgerTab(tabKey) {
+    activeAuditLedgerTab = tabKey === "COMPANY_EVENTS" ? "COMPANY_EVENTS" : "RUNS";
+    const runsBtn = document.getElementById("audit-tab-btn-runs");
+    const evBtn = document.getElementById("audit-tab-btn-company-events");
+    const runsBox = document.getElementById("audit-runs-ledger-content");
+    const evBox = document.getElementById("audit-company-events-content");
+    const statusFilter = document.getElementById("audit-filter-status");
+    if (runsBtn) runsBtn.classList.toggle("active", activeAuditLedgerTab === "RUNS");
+    if (evBtn) evBtn.classList.toggle("active", activeAuditLedgerTab === "COMPANY_EVENTS");
+    if (runsBox) runsBox.classList.toggle("hidden", activeAuditLedgerTab !== "RUNS");
+    if (evBox) evBox.classList.toggle("hidden", activeAuditLedgerTab !== "COMPANY_EVENTS");
+    if (statusFilter) statusFilter.classList.toggle("hidden", activeAuditLedgerTab !== "RUNS");
+    if (activeAuditLedgerTab === "COMPANY_EVENTS") {
+        renderCompanyAuditEventsTable();
+    } else {
+        renderAuditRunsTable();
+    }
+}
+
 async function fetchAndRenderAuditRuns() {
     const container = document.getElementById("audit-runs-ledger-content");
+    const evContainer = document.getElementById("audit-company-events-content");
     if (!container) return;
 
     try {
-        const res = await fetch("/api/runs");
-        const data = await res.json();
+        const [resRuns, resEvents] = await Promise.all([
+            fetch("/api/runs"),
+            fetch("/api/audit/company-events").catch(() => null),
+        ]);
+        const data = await resRuns.json();
         auditRunsList = data.runs || [];
+        if (resEvents && resEvents.ok) {
+            const evData = await resEvents.json().catch(() => ({}));
+            auditCompanyEventsList = evData.events || [];
+        } else {
+            auditCompanyEventsList = [];
+        }
+        const runsCntEl = document.getElementById("audit-runs-count");
+        const evCntEl = document.getElementById("audit-company-events-count");
+        if (runsCntEl) runsCntEl.textContent = String(auditRunsList.length);
+        if (evCntEl) evCntEl.textContent = String(auditCompanyEventsList.length);
         populateAuditCompanyFilter();
         renderAuditRunsTable();
+        renderCompanyAuditEventsTable();
     } catch (err) {
         container.innerHTML = `<div class="p-8 text-center text-red-500 text-xs">Failed to load consolidation runs: ${escapeHtml(err.message)}</div>`;
+        if (evContainer) {
+            evContainer.innerHTML = `<div class="p-8 text-center text-red-500 text-xs">Failed to load audit events: ${escapeHtml(err.message)}</div>`;
+        }
     }
 }
 
@@ -12251,7 +12543,10 @@ function populateAuditCompanyFilter() {
     const select = document.getElementById("audit-filter-company");
     if (!select) return;
 
-    const companies = Array.from(new Set(auditRunsList.map(r => r.company_name).filter(Boolean)));
+    const companies = Array.from(new Set([
+        ...auditRunsList.map(r => r.company_name),
+        ...auditCompanyEventsList.map(e => e.company_name),
+    ].filter(Boolean)));
     const curVal = select.value;
     select.innerHTML = '<option value="ALL">All Companies</option>' +
         companies.map(c => `<option value="${escapeHtml(c)}" ${c === curVal ? 'selected' : ''}>${escapeHtml(c)}</option>`).join("");
@@ -12265,7 +12560,11 @@ function handleRunSearch(val) {
         if (auditRunSearchQuery) clearBtn.classList.remove("hidden");
         else clearBtn.classList.add("hidden");
     }
-    renderAuditRunsTable();
+    if (activeAuditLedgerTab === "COMPANY_EVENTS") {
+        renderCompanyAuditEventsTable();
+    } else {
+        renderAuditRunsTable();
+    }
 }
 
 function clearRunSearch() {
@@ -12278,7 +12577,11 @@ function clearRunSearch() {
 function handleRunCompanyFilter(val) {
     auditFilterCompany = val || "ALL";
     auditCurrentPage = 1;
-    renderAuditRunsTable();
+    if (activeAuditLedgerTab === "COMPANY_EVENTS") {
+        renderCompanyAuditEventsTable();
+    } else {
+        renderAuditRunsTable();
+    }
 }
 
 function handleRunStatusFilter(val) {
@@ -12892,6 +13195,266 @@ async function openRunTelemetryDrawer(runId, event) {
         if (container) {
             container.innerHTML = `<div class="p-6 text-center text-rose-600">Network error fetching run telemetry: ${escapeHtml(String(err))}</div>`;
         }
+    }
+}
+
+function renderCompanyAuditEventsTable() {
+    const container = document.getElementById("audit-company-events-content");
+    if (!container) return;
+
+    let filtered = auditCompanyEventsList.slice();
+    if (auditRunSearchQuery) {
+        filtered = filtered.filter(ev =>
+            (ev.company_name || "").toLowerCase().includes(auditRunSearchQuery) ||
+            (ev.company_code || "").toLowerCase().includes(auditRunSearchQuery) ||
+            (ev.action_label || "").toLowerCase().includes(auditRunSearchQuery) ||
+            (ev.coa_filename || "").toLowerCase().includes(auditRunSearchQuery) ||
+            (ev.actor_username || "").toLowerCase().includes(auditRunSearchQuery) ||
+            (ev.provenance_label || "").toLowerCase().includes(auditRunSearchQuery)
+        );
+    }
+    if (auditFilterCompany !== "ALL") {
+        filtered = filtered.filter(ev => (ev.company_name || "").toLowerCase() === auditFilterCompany.toLowerCase());
+    }
+
+    if (filtered.length === 0) {
+        container.innerHTML = `
+            <div class="border border-slate-200 rounded-xl bg-slate-50/50 p-8 text-center space-y-2">
+                <p class="text-xs text-slate-600 font-medium">No Company Profile or COA AI audit events recorded yet.</p>
+                <p class="text-[11px] text-slate-400">Creating or updating a Company Profile records its governance changes and COA AI token/cost telemetry here automatically.</p>
+            </div>
+        `;
+        return;
+    }
+
+    const canTelemetry = (typeof window.hasPerm !== "function") || window.hasPerm("audit.telemetry");
+    let cumTokens = 0;
+    let cumUsd = 0;
+    let cumInr = 0;
+    let coaChangedCount = 0;
+    let anyRedacted = false;
+    filtered.forEach((ev) => {
+        if (ev.telemetry_redacted) anyRedacted = true;
+        if (ev.coa_changed) coaChangedCount += 1;
+        cumTokens += Number((ev.token_usage || {}).total_tokens || 0);
+        cumUsd += Number(ev.cost_usd || 0);
+        cumInr += Number(ev.cost_inr || 0);
+    });
+    const kpiHtml = `
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
+            <div class="bg-white rounded-xl border border-slate-200/80 p-3 shadow-2xs">
+                <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Governance Events</div>
+                <div class="font-mono font-bold text-base text-kpmg-navy mt-0.5">${filtered.length}</div>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200/80 p-3 shadow-2xs">
+                <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">COA Uploads / Changes</div>
+                <div class="font-mono font-bold text-base text-kpmg-navy mt-0.5">${coaChangedCount}</div>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200/80 p-3 shadow-2xs">
+                <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">COA AI Tokens</div>
+                <div class="font-mono font-bold text-base text-kpmg-navy mt-0.5">${anyRedacted ? "Restricted" : cumTokens.toLocaleString()}</div>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200/80 p-3 shadow-2xs">
+                <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Cumulative COA AI Cost</div>
+                <div class="font-mono font-bold text-base text-emerald-700 mt-0.5">${anyRedacted ? "Restricted" : `$${cumUsd.toFixed(4)} <span class="text-xs font-normal text-slate-500">(₹${cumInr.toFixed(2)})</span>`}</div>
+            </div>
+        </div>
+    `;
+
+    const rowsHtml = filtered.map((ev) => {
+        const tok = ev.token_usage || {};
+        const totalTok = Number(tok.total_tokens || 0);
+        const provenanceText = ev.provenance === "METADATA_ONLY"
+            ? "Metadata Update"
+            : (ev.provenance === "GEMINI_AI" ? "AI Agent" : "Deterministic Match");
+        const statusText = `${ev.action_label || "Profile Event"} · ${provenanceText}`;
+        const aiText = ev.telemetry_redacted
+            ? "Restricted"
+            : `${totalTok.toLocaleString()} tok · ${ev.cost_usd_formatted || "$0.00"}`;
+
+        return `
+            <tr class="hover:bg-slate-50/80 transition-colors border-b border-slate-100 cursor-pointer"
+                onclick="openCompanyEventTelemetryDrawer('${escapeHtml(ev.event_id)}', event)"
+                title="Click to inspect Company Profile change log and COA AI usage telemetry">
+                <td class="py-2.5 px-3">
+                    <div class="font-bold text-xs text-kpmg-navy">${escapeHtml(ev.action_label || "Company Profile Event")}</div>
+                    <div class="text-[10px] font-mono text-slate-400 mt-0.5">${escapeHtml(ev.event_id || "")} · by ${escapeHtml(ev.actor_username || "system")}</div>
+                </td>
+                <td class="py-2.5 px-3">
+                    <div class="font-semibold text-xs text-slate-800">${escapeHtml(ev.company_name || "—")}</div>
+                    <div class="flex items-center space-x-1.5 mt-0.5">
+                        <span class="px-1.5 py-0.2 rounded text-[9px] font-mono bg-slate-100 text-slate-600">${escapeHtml(ev.company_code || "—")}</span>
+                        <span class="px-1.5 py-0.2 rounded text-[9px] font-mono bg-blue-50 text-kpmg-blue font-bold">${escapeHtml(ev.reporting_currency || "INR")}</span>
+                    </div>
+                </td>
+                <td class="py-2.5 px-3 font-mono text-xs text-slate-700 font-medium whitespace-nowrap">
+                    ${escapeHtml(ev.timestamp || "—")}
+                </td>
+                <td class="py-2.5 px-3 text-xs text-slate-600">
+                    <span class="font-mono text-slate-800">${escapeHtml(ev.coa_filename || "COA Unchanged")}</span>
+                    <div class="text-[10px] text-slate-400">${Number(ev.coa_account_count || 0)} accounts · ${Number(ev.entity_count || 1)} entities</div>
+                </td>
+                <td class="py-2.5 px-3 font-medium text-xs text-slate-700 whitespace-nowrap">
+                    ${escapeHtml(statusText)}
+                </td>
+                <td class="py-2.5 px-3 font-mono text-xs text-slate-700 whitespace-nowrap">
+                    ${escapeHtml(aiText)}
+                </td>
+                <td class="py-2.5 px-3 text-right">
+                    ${canTelemetry ? `
+                    <button onclick="event.stopPropagation(); openCompanyEventTelemetryDrawer('${escapeHtml(ev.event_id)}', event)"
+                        class="w-7 h-7 rounded text-slate-400 hover:text-kpmg-blue hover:bg-blue-50 transition inline-flex items-center justify-center cursor-pointer btn-tactile"
+                        title="Inspect Profile Audit & COA Telemetry">
+                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+                        </svg>
+                    </button>` : ""}
+                </td>
+            </tr>
+        `;
+    }).join("");
+
+    container.innerHTML = `
+        ${kpiHtml}
+        <div class="bg-white rounded-xl border border-slate-200/80 shadow-xs overflow-x-auto">
+            <table class="w-full text-left border-collapse">
+                <thead>
+                    <tr class="border-b border-slate-200/90 bg-slate-50/70 text-[10.5px] font-bold uppercase tracking-wider text-slate-500">
+                        <th class="py-2.5 px-3">Audit Event</th>
+                        <th class="py-2.5 px-3">Entity &amp; Currency</th>
+                        <th class="py-2.5 px-3">Timestamp</th>
+                        <th class="py-2.5 px-3">Base COA &amp; Perimeter</th>
+                        <th class="py-2.5 px-3">Progress / Status</th>
+                        <th class="py-2.5 px-3">AI Tokens &amp; Cost</th>
+                        <th class="py-2.5 px-3 text-right">Inspect</th>
+                    </tr>
+                </thead>
+                <tbody>${rowsHtml}</tbody>
+            </table>
+        </div>
+    `;
+}
+
+async function openCompanyEventTelemetryDrawer(eventId, event) {
+    if (event && event.stopPropagation) event.stopPropagation();
+    closeStep7Popovers();
+    closeAllDrawers();
+    const drawer = document.getElementById("telemetry-drawer");
+    const backdrop = document.getElementById("drawer-backdrop");
+    const container = document.getElementById("telemetry-drawer-content");
+    const subTitle = document.getElementById("telemetry-run-subtitle");
+    if (backdrop) backdrop.classList.remove("hidden");
+    if (drawer) drawer.classList.remove("translate-x-full");
+    if (container) {
+        container.innerHTML = `<div class="p-10 text-center text-xs text-slate-500">Loading Company Profile &amp; AI telemetry...</div>`;
+    }
+    try {
+        const res = await fetch(`/api/audit/company-events/${encodeURIComponent(eventId)}`);
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+            if (container) container.innerHTML = `<div class="p-6 text-center text-rose-600 text-xs">${escapeHtml(data.detail || "Unable to load audit event.")}</div>`;
+            return;
+        }
+        const ev = data.event;
+        if (subTitle) {
+            subTitle.textContent = `${ev.company_name || ev.company_code} · ${ev.action_label || "Company Profile Audit"}`;
+        }
+        const tok = ev.token_usage || {};
+        const stages = ev.stages || [];
+        const diff = ev.coa_diff || null;
+        const changesHtml = (ev.changes || []).map(c => `<li class="flex items-start space-x-1.5"><span class="text-kpmg-blue font-bold">&bull;</span><span>${escapeHtml(c)}</span></li>`).join("");
+        let coaDiffHtml = "";
+        if (diff) {
+            const addedList = (diff.added_samples || []).map(s => `<li class="font-mono text-[11px] text-emerald-800">+ ${escapeHtml(s)}</li>`).join("");
+            const removedList = (diff.removed_samples || []).map(s => `<li class="font-mono text-[11px] text-rose-700">- ${escapeHtml(s)}</li>`).join("");
+            const modList = (diff.modified_samples || []).map(s => `<li class="font-mono text-[11px] text-amber-800">~ ${escapeHtml(s)}</li>`).join("");
+            coaDiffHtml = `
+                <div class="border border-slate-200 rounded-xl bg-white p-4 space-y-2.5">
+                    <div class="flex items-center justify-between">
+                        <h4 class="font-bold text-xs uppercase tracking-wider text-slate-500">Base COA Change Audit</h4>
+                        <span class="font-mono text-[11px] text-slate-600">${escapeHtml(diff.previous_filename || "None")} (${Number(diff.previous_count || 0)}) &rarr; ${escapeHtml(diff.new_filename || "Base COA")} (${Number(diff.new_count || 0)})</span>
+                    </div>
+                    <div class="flex flex-wrap gap-2 text-[11px] font-mono">
+                        <span class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">+${Number(diff.added_count || 0)} Added</span>
+                        <span class="px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200">-${Number(diff.removed_count || 0)} Removed</span>
+                        <span class="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">~${Number(diff.modified_count || 0)} Modified</span>
+                    </div>
+                    ${(addedList || removedList || modList) ? `<ul class="space-y-0.5 max-h-40 overflow-y-auto bg-slate-50 p-2.5 rounded-lg border border-slate-100">${addedList}${removedList}${modList}</ul>` : ""}
+                </div>
+            `;
+        }
+        const stagesHtml = stages.map((st, idx) => {
+            const stTok = st.token_usage || {};
+            const isOk = st.status === "PASSED" || st.status === "SUCCESS";
+            const statusClass = isOk ? "text-emerald-700 bg-emerald-50 border-emerald-200" : "text-amber-700 bg-amber-50 border-amber-200";
+            return `
+                <div class="border border-slate-200/90 rounded-xl bg-white shadow-2xs overflow-hidden">
+                    <div class="px-4 py-3 bg-slate-50/80 border-b border-slate-200/80 flex items-center justify-between">
+                        <div class="flex items-center space-x-2">
+                            <span class="w-5 h-5 rounded-full bg-kpmg-navy text-white text-[10px] font-bold flex items-center justify-center">${idx + 1}</span>
+                            <div>
+                                <span class="font-bold text-xs text-kpmg-navy">${escapeHtml(st.engine || st.agent_role || st.node_id || "")}</span>
+                                <span class="text-[10px] font-mono text-slate-400 ml-1.5">(${escapeHtml(st.agent_role || "")})</span>
+                            </div>
+                        </div>
+                        <div class="flex items-center space-x-2">
+                            <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${statusClass}">${escapeHtml(st.status || "")}</span>
+                            <span class="text-[10px] font-mono text-slate-500">${Number(st.execution_time_ms || 0).toFixed(1)}ms</span>
+                        </div>
+                    </div>
+                    <div class="p-4 space-y-2.5">
+                        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-50 p-2.5 rounded-lg border border-slate-100">
+                            <div><div class="text-[10px] text-slate-400">Prompt</div><div class="font-mono font-bold text-slate-700 text-xs">${Number(stTok.prompt_tokens || 0).toLocaleString()}</div></div>
+                            <div><div class="text-[10px] text-slate-400">Completion</div><div class="font-mono font-bold text-slate-700 text-xs">${Number(stTok.completion_tokens || 0).toLocaleString()}</div></div>
+                            <div><div class="text-[10px] text-slate-400">Stage Tokens</div><div class="font-mono font-bold text-kpmg-navy text-xs">${Number(stTok.total_tokens || 0).toLocaleString()}</div></div>
+                            <div><div class="text-[10px] text-slate-400">Est. Cost</div><div class="font-mono font-bold text-emerald-700 text-xs">${escapeHtml(st.cost_usd_formatted || "$0.00")} (${escapeHtml(st.cost_inr_formatted || "₹0.00")})</div></div>
+                        </div>
+                        <div class="text-xs text-slate-700">${escapeHtml(st.details || "")}</div>
+                    </div>
+                </div>
+            `;
+        }).join("");
+
+        if (container) {
+            container.innerHTML = `
+                <div class="bg-kpmg-navy rounded-xl p-4 text-white space-y-3 shadow-md border border-kpmg-blue/30">
+                    <div class="flex items-center justify-between border-b border-white/10 pb-2.5">
+                        <div>
+                            <div class="text-[10px] font-bold uppercase tracking-widest text-[#ACEAFF]">Company Governance &amp; COA AI Telemetry</div>
+                            <div class="font-bold text-sm mt-0.5">${escapeHtml(ev.action_label || "Company Profile Audit")} · ${escapeHtml(ev.provenance_label || "Deterministic Match")}</div>
+                            <div class="text-[11px] font-mono text-slate-300 mt-0.5">${escapeHtml(ev.timestamp || "")} · Actor: ${escapeHtml(ev.actor_username || "system")}</div>
+                        </div>
+                        <div class="text-right">
+                            <div class="text-[10px] text-slate-400">Active Engine</div>
+                            <div class="font-mono font-bold text-xs text-[#ACEAFF]">${escapeHtml(ev.model || "Deterministic Rule Engine")}</div>
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-2 gap-3 pt-1">
+                        <div class="bg-white/5 rounded-lg p-3 border border-white/10">
+                            <div class="text-[10px] text-slate-400 font-medium">Total Token Usage</div>
+                            <div class="font-mono font-bold text-base text-white mt-0.5">${Number(tok.total_tokens || 0).toLocaleString()} <span class="text-[10px] font-normal text-slate-400">tokens</span></div>
+                            <div class="text-[10px] font-mono text-slate-400 mt-0.5">Prompt: ${Number(tok.prompt_tokens || 0).toLocaleString()} · Comp: ${Number(tok.completion_tokens || 0).toLocaleString()}</div>
+                        </div>
+                        <div class="bg-white/5 rounded-lg p-3 border border-white/10">
+                            <div class="text-[10px] text-slate-400 font-medium">Tentative Model Cost</div>
+                            <div class="font-mono font-bold text-base text-[#ACEAFF] mt-0.5">${escapeHtml(ev.cost_usd_formatted || "$0.00")} <span class="text-xs font-normal text-emerald-300">(${escapeHtml(ev.cost_inr_formatted || "₹0.00")})</span></div>
+                            <div class="text-[10px] font-mono text-emerald-400 mt-0.5">Latency: ${Number(ev.execution_time_ms || 0).toFixed(1)} ms · BS: ${Number(ev.bs_account_count || 0)} · P&amp;L: ${Number(ev.pl_account_count || 0)}</div>
+                        </div>
+                    </div>
+                </div>
+                <div class="border border-slate-200 rounded-xl bg-white p-4 space-y-2">
+                    <h4 class="font-bold text-xs uppercase tracking-wider text-slate-500">Profile Governance Change Log</h4>
+                    <ul class="text-xs text-slate-700 space-y-1">${changesHtml}</ul>
+                </div>
+                ${coaDiffHtml}
+                <div class="flex items-center justify-between pt-1">
+                    <h4 class="font-bold text-xs uppercase tracking-wider text-slate-500">COA Ingestion &amp; Quality Gate Stages (${stages.length})</h4>
+                </div>
+                <div class="space-y-3">${stagesHtml}</div>
+            `;
+        }
+    } catch (err) {
+        if (container) container.innerHTML = `<div class="p-6 text-center text-rose-600 text-xs">${escapeHtml(String(err))}</div>`;
     }
 }
 

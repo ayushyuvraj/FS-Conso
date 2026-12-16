@@ -127,9 +127,24 @@ def test_company_manager_profile_crud_with_subsidiaries(tmp_path):
 
 
 def test_fastapi_company_profile_endpoints_zero_default(tmp_path, monkeypatch):
+    from fs_conso.core.coa_ingestor import DualEngineCOAIngestor
+
     isolated_mgr = CompanyManager(workspaces_root=tmp_path / "workspaces")
     monkeypatch.setattr(web_app, "company_manager", isolated_mgr)
     web_app.session.initialize_company(None)
+
+    def _mock_agent(cls, sheets, filename, gate_reasons, gemini_client=None):
+        coa = COAParser.parse_file(_make_sample_coa_csv(), filename)
+        telemetry = {
+            "model": "gemini-2.5-flash",
+            "stage2_ms": 12.0,
+            "prompt_tokens": 120,
+            "completion_tokens": 80,
+            "chunks": 1,
+        }
+        return coa, telemetry
+
+    monkeypatch.setattr(DualEngineCOAIngestor, "_run_gemini_agent_on_sheets", classmethod(_mock_agent))
 
     client = TestClient(web_app.app)
 
@@ -171,7 +186,7 @@ def test_fastapi_company_profile_endpoints_zero_default(tmp_path, monkeypatch):
         data={"profile_json": json.dumps(payload)},
         files={"coa_file": ("beacon_coa.csv", _make_sample_coa_csv(), "text/csv")},
     )
-    assert res_create.status_code == 200
+    assert res_create.status_code == 200, res_create.text
     created = res_create.json()["company"]
     assert created["company_code"] == "BEACON"
     assert created["coa_account_count"] == 5

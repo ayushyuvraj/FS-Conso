@@ -19,7 +19,8 @@ class COAItem(BaseModel):
     """An individual line item within the Group Chart of Accounts."""
     account_code: str = Field(..., description="Unique standardized GL code (e.g. 100000, A110101)")
     account_name: str = Field(..., description="Standardized account description")
-    level_3: Optional[str] = None  # Assets, Liabilities, Equity, etc.
+    level_4: Optional[str] = None  # Top statement group (e.g. Balance Sheet, Income Statement)
+    level_3: Optional[str] = None  # Assets, Liabilities, Equity, Income, Expenses
     level_2: Optional[str] = None  # Non-Current Assets, Current Assets
     level_1: Optional[str] = None  # Property, Plant & Equipment
     level_0_account: Optional[str] = None  # Land, Buildings, Cash
@@ -30,13 +31,19 @@ class COAItem(BaseModel):
 
     @property
     def is_level_0(self) -> bool:
-        """Returns True only if this account is a leaf Level 0 account, not a Level 1/2/3 rollup header."""
-        # If this row is explicitly designated as a higher-level rollup, it is not Level 0
-        if bool(self.level_1 or self.level_2 or self.level_3):
+        """Returns True only if this account is a leaf Level 0 account, not a Level 1/2/3/4 rollup header."""
+        # Pure statement divider rows (e.g. Level 4 = 'Balance Sheet' / 'Income Statement') are not Level 0 leaf accounts
+        if bool(self.level_1 or self.level_2 or self.level_3 or self.level_4):
             if self.level_0_account and str(self.level_0_account).strip():
-                higher_names = {str(h).strip().lower() for h in (self.level_1, self.level_2, self.level_3) if h}
+                higher_names = {
+                    str(h).strip().lower()
+                    for h in (self.level_1, self.level_2, self.level_3, self.level_4)
+                    if h
+                }
                 if str(self.level_0_account).strip().lower() not in higher_names:
                     return True
+            return False
+        if (self.account_code or "").strip().upper() in {"BS", "IS", "PL", "P&L"}:
             return False
         return bool(self.level_0_account and str(self.level_0_account).strip()) or bool(self.account_code)
 
@@ -100,13 +107,17 @@ class ChartOfAccounts(BaseModel):
         if c_up.startswith("E") and len(c_up) >= 4 and c_up[1:2].isdigit():
             return AccountClassification.EQUITY, "BS"
 
-        # 2. Hierarchy / L3 text context
+        # 2. Hierarchy / L3 / L4 text context
+        if c_up in ("IS", "PL", "P&L"):
+            return AccountClassification.INCOME, "PL"
         if any(k in lbl for k in ("other comprehensive", "oci")):
             return AccountClassification.EQUITY, "BS"
-        if any(k in lbl for k in ("income", "revenue")):
+        if any(k in lbl for k in ("income", "revenue", "profit for the year", "profit and loss", "profit & loss", "statement of profit")):
             return AccountClassification.INCOME, "PL"
         if any(k in lbl for k in ("expense", "cost", "tax")):
             return AccountClassification.EXPENSE, "PL"
+        if "balance sheet" in lbl:
+            return AccountClassification.ASSET, "BS"
         if "equity" in lbl and "liabilit" not in lbl:
             return AccountClassification.EQUITY, "BS"
         if "liabilit" in lbl:
@@ -131,6 +142,7 @@ class ChartOfAccounts(BaseModel):
         cur_l3: Optional[Dict[str, Any]] = None
         cur_l2: Optional[Dict[str, Any]] = None
         cur_l1: Optional[Dict[str, Any]] = None
+        in_pl_umbrella = False
         has_hierarchy = False
 
         def _ensure_l3(stmt: str, title: str, code: str = "", cls_val: AccountClassification = AccountClassification.ASSET) -> Dict[str, Any]:
@@ -171,36 +183,66 @@ class ChartOfAccounts(BaseModel):
             parent_list.append(entry)
             return entry
 
+        def _is_pl_container_title(title: str) -> bool:
+            t = (title or "").strip().lower()
+            return any(k in t for k in ("profit for the year", "income statement", "profit and loss", "profit & loss", "statement of profit"))
+
         for item in self.items.values():
             is_rollup = not item.is_level_0
-            has_h_cols = bool(item.level_3 or item.level_2 or item.level_1)
+            has_h_cols = bool(item.level_4 or item.level_3 or item.level_2 or item.level_1)
             if has_h_cols:
                 has_hierarchy = True
 
             if is_rollup:
+                if item.level_4:
+                    _, l4_stmt = self._infer_classification_from_labels(item.level_4, item.account_type, item.account_code)
+                    cur_stmt = "PL" if (item.fs_statement or "").upper() == "PL" else l4_stmt
+                    in_pl_umbrella = cur_stmt == "PL"
+                    cur_l3 = None
+                    cur_l2 = None
+                    cur_l1 = None
                 if item.level_3:
                     l3_title = item.level_3.strip()
                     cls_val, inferred_stmt = self._infer_classification_from_labels(l3_title, item.account_type, item.account_code)
+                    explicit_stmt = (item.fs_statement or "").strip().upper()
                     # Keep OCI under BS Equity presentation so Consolidated Assets == Equity + Liabilities
-                    cur_stmt = "BS" if cls_val in (AccountClassification.ASSET, AccountClassification.LIABILITY, AccountClassification.EQUITY) else inferred_stmt
-                    cur_l3 = _ensure_l3(cur_stmt, l3_title, item.account_code, cls_val)
+                    if cls_val in (AccountClassification.ASSET, AccountClassification.LIABILITY, AccountClassification.EQUITY):
+                        cur_stmt = "BS"
+                    elif explicit_stmt == "PL":
+                        cur_stmt = "PL"
+                    else:
+                        cur_stmt = inferred_stmt
+                    if cur_stmt == "PL" and _is_pl_container_title(l3_title):
+                        # Container row like 'Profit for the Year' resets context so child Income/Expenses promote to clean PL L3s
+                        in_pl_umbrella = True
+                        cur_l3 = None
+                    else:
+                        in_pl_umbrella = False
+                        cur_l3 = _ensure_l3(cur_stmt, l3_title, item.account_code, cls_val)
                     cur_l2 = None
                     cur_l1 = None
                 if item.level_2:
                     l2_title = item.level_2.strip()
-                    if cur_l3 is None:
-                        cls_val, inferred_stmt = self._infer_classification_from_labels(l2_title, item.account_type, item.account_code)
-                        cur_stmt = inferred_stmt
-                        cur_l3 = _ensure_l3(cur_stmt, "Balance Sheet" if cur_stmt == "BS" else "Profit & Loss", "", cls_val)
-                    cur_l2 = _ensure_l2(cur_l3, l2_title, item.account_code)
+                    if cur_l3 is None or (in_pl_umbrella and cur_stmt == "PL"):
+                        cls_l2, stmt_l2 = self._infer_classification_from_labels(l2_title, item.account_type, item.account_code)
+                        cur_stmt = "PL" if (item.fs_statement or "").upper() == "PL" else stmt_l2
+                        if cur_stmt == "PL":
+                            # Split Income and Expenses as dedicated top-level L3s in PL when nested under a reset PL container
+                            cur_l3 = _ensure_l3("PL", l2_title, item.account_code, cls_l2)
+                            cur_l2 = None
+                        else:
+                            cur_l3 = _ensure_l3(cur_stmt, "Balance Sheet", "", cls_l2)
+                            cur_l2 = _ensure_l2(cur_l3, l2_title, item.account_code)
+                    else:
+                        cur_l2 = _ensure_l2(cur_l3, l2_title, item.account_code)
                     cur_l1 = None
-                if item.level_1 or (not item.level_3 and not item.level_2 and item.account_name):
+                if item.level_1 or (not item.level_4 and not item.level_3 and not item.level_2 and item.account_name):
                     l1_title = (item.level_1 or item.account_name or "").strip()
-                    if not l1_title:
+                    if not l1_title or l1_title.upper() in ("BS", "IS", "BALANCE SHEET", "INCOME STATEMENT"):
                         continue
                     if cur_l3 is None:
                         cls_val, inferred_stmt = self._infer_classification_from_labels(l1_title, item.account_type, item.account_code)
-                        cur_stmt = inferred_stmt
+                        cur_stmt = "PL" if (item.fs_statement or "").upper() == "PL" else inferred_stmt
                         cur_l3 = _ensure_l3(cur_stmt, "Balance Sheet" if cur_stmt == "BS" else "Profit & Loss", "", cls_val)
                     l3_lbl = cur_l3["title"]
                     l2_lbl = cur_l2["title"] if cur_l2 else ""
@@ -212,6 +254,8 @@ class ChartOfAccounts(BaseModel):
                 l2_lbl = (item.level_2 or "").strip()
                 l1_lbl = item.level_1.strip()
                 cls_val, stmt_h = self._infer_classification_from_labels(f"{l3_lbl} {l2_lbl} {l1_lbl}", item.account_type, item.account_code)
+                if (item.fs_statement or "").strip().upper() == "PL" and cls_val not in (AccountClassification.EQUITY,):
+                    stmt_h = "PL"
                 l3_node = _ensure_l3(stmt_h, l3_lbl, "", cls_val)
                 target_list = _ensure_l2(l3_node, l2_lbl)["l1_items"] if l2_lbl else l3_node["direct_l1"]
                 l1_entry = _ensure_l1(target_list, l1_lbl, item.account_code, cls_val, stmt_h, l3_lbl, l2_lbl)

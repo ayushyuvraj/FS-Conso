@@ -1203,188 +1203,143 @@ class FinancialStatementBuilder:
         if not coa or not coa.items:
             return {
                 "has_coa": False,
-                "balance_sheet": {"rows": [], "l1_count": 0},
-                "profit_and_loss": {"rows": [], "l1_count": 0},
+                "balance_sheet": {"rows": [], "l1_count": 0, "l2_count": 0, "l3_count": 0, "l0_count": 0},
+                "profit_and_loss": {"rows": [], "l1_count": 0, "l2_count": 0, "l3_count": 0, "l0_count": 0},
+                "warnings": [],
             }
 
-        # Build structured ordered tree per statement: {stmt -> [{l3, l2_groups: [{l2, l1_items: [...]}]}]}
-        trees: Dict[str, List[Dict[str, Any]]] = {"BS": [], "PL": []}
-        cur_stmt: str = "BS"
-        cur_l3_node: Optional[Dict[str, Any]] = None
-        cur_l2_node: Optional[Dict[str, Any]] = None
-        seen_l1_keys: Set[Tuple[str, str, str, str]] = set()
+        tree = coa.get_hierarchy_tree()
+        trees: Dict[str, List[Dict[str, Any]]] = {"BS": tree.get("BS", []), "PL": tree.get("PL", [])}
 
-        def _infer_stmt(item: COAItem, label: str, fallback: str) -> str:
-            lbl = (label or "").lower()
-            fs = (item.fs_statement or "").strip().upper()
-            if item.account_type in (AccountClassification.INCOME, AccountClassification.EXPENSE):
-                return "PL"
-            if any(k in lbl for k in ("income", "revenue", "expense", "profit", "comprehensive")):
-                return "PL"
-            if any(k in lbl for k in ("asset", "equity", "liabilit")):
-                return "BS"
-            if fs in ("BS", "PL"):
-                return fs
-            return fallback
-
-        def _ensure_l3(stmt: str, l3_title: str, code: str = "") -> Dict[str, Any]:
-            for node in trees[stmt]:
-                if node["title"].lower() == l3_title.lower():
-                    return node
-            node = {"title": l3_title, "code": code, "l2_groups": [], "direct_l1": []}
-            trees[stmt].append(node)
-            return node
-
-        def _ensure_l2(l3_node: Dict[str, Any], l2_title: str, code: str = "") -> Dict[str, Any]:
-            for g in l3_node["l2_groups"]:
-                if g["title"].lower() == l2_title.lower():
-                    return g
-            g = {"title": l2_title, "code": code, "l1_items": []}
-            l3_node["l2_groups"].append(g)
-            return g
-
-        for item in coa.items.values():
-            is_rollup_row = not item.is_level_0
-            has_hierarchy_cols = bool(item.level_3 or item.level_2 or item.level_1)
-
-            if is_rollup_row:
-                if item.level_3:
-                    cur_stmt = _infer_stmt(item, item.level_3, cur_stmt)
-                    cur_l3_node = _ensure_l3(cur_stmt, item.level_3.strip(), item.account_code)
-                    cur_l2_node = None
-                if item.level_2:
-                    if cur_l3_node is None:
-                        cur_stmt = _infer_stmt(item, item.level_2, cur_stmt)
-                        cur_l3_node = _ensure_l3(cur_stmt, "Balance Sheet" if cur_stmt == "BS" else "Profit & Loss")
-                    cur_l2_node = _ensure_l2(cur_l3_node, item.level_2.strip(), item.account_code)
-                if item.level_1 or (not item.level_3 and not item.level_2 and item.account_name):
-                    l1_title = (item.level_1 or item.account_name or "").strip()
-                    if not l1_title:
-                        continue
-                    if cur_l3_node is None:
-                        cur_stmt = _infer_stmt(item, l1_title, cur_stmt)
-                        cur_l3_node = _ensure_l3(cur_stmt, "Balance Sheet" if cur_stmt == "BS" else "Profit & Loss")
-                    l3_lbl = cur_l3_node["title"]
-                    l2_lbl = cur_l2_node["title"] if cur_l2_node else ""
-                    dedup_key = (cur_stmt, l3_lbl.lower(), l2_lbl.lower(), l1_title.lower())
-                    if dedup_key not in seen_l1_keys:
-                        seen_l1_keys.add(dedup_key)
-                        can_tag, note_num = cls._match_coa_l1_to_canonical(l1_title, item.account_code, l2_lbl, l3_lbl, cur_stmt)
-                        entry = {
-                            "title": l1_title,
-                            "coa_code": item.account_code,
-                            "tag": can_tag,
-                            "coa_tag": f"COA_{item.account_code}",
-                            "note": note_num,
-                            "section_path": [s for s in [l3_lbl, l2_lbl] if s],
-                        }
-                        if cur_l2_node is not None:
-                            cur_l2_node["l1_items"].append(entry)
-                        else:
-                            cur_l3_node["direct_l1"].append(entry)
-            elif has_hierarchy_cols and item.level_1:
-                # Denormalized COA format where L3/L2/L1 columns appear on L0 rows
-                stmt_h = _infer_stmt(item, item.level_3 or item.level_2 or item.level_1, cur_stmt)
-                l3_h = (item.level_3 or ("Balance Sheet" if stmt_h == "BS" else "Profit & Loss")).strip()
-                l2_h = (item.level_2 or "").strip()
-                l1_h = item.level_1.strip()
-                l3_node = _ensure_l3(stmt_h, l3_h)
-                dedup_key = (stmt_h, l3_h.lower(), l2_h.lower(), l1_h.lower())
-                if dedup_key not in seen_l1_keys:
-                    seen_l1_keys.add(dedup_key)
-                    can_tag, note_num = cls._match_coa_l1_to_canonical(l1_h, item.account_code, l2_h, l3_h, stmt_h)
-                    entry = {
-                        "title": l1_h,
-                        "coa_code": item.account_code,
-                        "tag": can_tag,
-                        "coa_tag": f"COA_{item.account_code}",
-                        "note": note_num,
-                        "section_path": [s for s in [l3_h, l2_h] if s],
-                    }
-                    if l2_h:
-                        l2_node = _ensure_l2(l3_node, l2_h)
-                        l2_node["l1_items"].append(entry)
-                    else:
-                        l3_node["direct_l1"].append(entry)
+        # Fallback for flat COAs without explicit hierarchy headers: group L0s cleanly by BS/PL & AccountType
+        if not tree.get("has_hierarchy"):
+            by_stmt: Dict[str, Dict[str, List[COAItem]]] = {"BS": {}, "PL": {}}
+            for item in coa.items.values():
+                if not item.is_level_0:
+                    continue
+                st_key = "PL" if ((item.fs_statement or "").upper() == "PL" or item.account_type in (AccountClassification.INCOME, AccountClassification.EXPENSE)) else "BS"
+                grp = item.account_type.value
+                by_stmt[st_key].setdefault(grp, []).append(item)
+            for st_key in ("BS", "PL"):
+                for grp, items_list in by_stmt[st_key].items():
+                    direct_l1 = []
+                    for it in items_list:
+                        can_tag, note_num = cls._match_coa_l1_to_canonical(it.account_name, it.account_code, "", grp, st_key)
+                        direct_l1.append({
+                            "title": it.account_name,
+                            "coa_code": it.account_code,
+                            "l0_codes": [it.account_code],
+                            "l2": "",
+                            "l3": grp,
+                        })
+                    trees[st_key].append({"title": grp, "code": "", "l2_groups": [], "direct_l1": direct_l1})
 
         def _flatten_statement(stmt: str) -> Dict[str, Any]:
             rows: List[Dict[str, Any]] = []
             l1_count = 0
+            l2_count = 0
+            l3_count = 0
+            l0_seen: Set[str] = set()
+            used_tags: Set[str] = set()
+
             for l3_idx, l3_node in enumerate(trees[stmt], start=1):
+                l3_count += 1
+                l3_title = l3_node["title"]
                 rows.append({
-                    "title": l3_node["title"],
+                    "title": l3_title,
                     "coa_code": l3_node.get("code") or "",
                     "level": 3,
                     "is_header": True,
                     "is_total": False,
                     "note": "",
-                    "tag": f"COA_L3_{l3_idx}",
+                    "tag": f"COA_L3_{stmt}_{l3_idx}",
                     "statement_type": stmt,
+                    "l0_count": 0,
                 })
-                for item in l3_node["direct_l1"]:
+
+                def _append_l1(entry: Dict[str, Any], l2_lbl: str) -> None:
+                    nonlocal l1_count
                     l1_count += 1
+                    can_tag, note_num = cls._match_coa_l1_to_canonical(entry["title"], entry["coa_code"], l2_lbl, l3_title, stmt)
+                    tag_out = can_tag if can_tag not in used_tags else f"COA_{entry['coa_code']}"
+                    used_tags.add(can_tag)
+                    l0s = list(entry.get("l0_codes") or [])
+                    l0_seen.update(l0s)
                     rows.append({
-                        "title": item["title"],
-                        "coa_code": item["coa_code"],
+                        "title": entry["title"],
+                        "coa_code": entry["coa_code"],
                         "level": 1,
                         "is_header": False,
                         "is_total": False,
-                        "note": item["note"],
-                        "tag": item["tag"],
-                        "coa_tag": item["coa_tag"],
+                        "note": note_num,
+                        "tag": tag_out,
+                        "coa_tag": f"COA_{entry['coa_code']}",
                         "statement_type": stmt,
-                        "section_path": item["section_path"],
+                        "section_path": [s for s in [l3_title, l2_lbl] if s],
+                        "l0_count": len(l0s),
                     })
-                for l2_idx, l2_node in enumerate(l3_node["l2_groups"], start=1):
+
+                for item in l3_node.get("direct_l1", []):
+                    _append_l1(item, "")
+
+                for l2_idx, l2_node in enumerate(l3_node.get("l2_groups", []), start=1):
+                    l2_count += 1
+                    l2_title = l2_node["title"]
                     rows.append({
-                        "title": l2_node["title"],
+                        "title": l2_title,
                         "coa_code": l2_node.get("code") or "",
                         "level": 2,
                         "is_header": True,
                         "is_total": False,
                         "note": "",
-                        "tag": f"COA_L2_{l3_idx}_{l2_idx}",
+                        "tag": f"COA_L2_{stmt}_{l3_idx}_{l2_idx}",
                         "statement_type": stmt,
+                        "l0_count": 0,
                     })
-                    for item in l2_node["l1_items"]:
-                        l1_count += 1
+                    for item in l2_node.get("l1_items", []):
+                        _append_l1(item, l2_title)
+                    if l2_node.get("l1_items"):
                         rows.append({
-                            "title": item["title"],
-                            "coa_code": item["coa_code"],
-                            "level": 1,
-                            "is_header": False,
-                            "is_total": False,
-                            "note": item["note"],
-                            "tag": item["tag"],
-                            "coa_tag": item["coa_tag"],
-                            "statement_type": stmt,
-                            "section_path": item["section_path"],
-                        })
-                    if l2_node["l1_items"]:
-                        rows.append({
-                            "title": f"Total {l2_node['title']}",
+                            "title": f"Total {l2_title}",
                             "coa_code": "",
                             "level": 2,
                             "is_header": True,
                             "is_total": True,
                             "note": "",
-                            "tag": f"SUM_L2_{l3_idx}_{l2_idx}",
+                            "tag": f"SUM_L2_{stmt}_{l3_idx}_{l2_idx}",
                             "statement_type": stmt,
+                            "l0_count": 0,
                         })
+
                 rows.append({
-                    "title": f"TOTAL {l3_node['title'].upper()}",
+                    "title": f"TOTAL {l3_title.upper()}",
                     "coa_code": "",
                     "level": 3,
                     "is_header": True,
                     "is_total": True,
                     "note": "",
-                    "tag": f"TOTAL_L3_{l3_idx}",
+                    "tag": f"TOTAL_L3_{stmt}_{l3_idx}",
                     "statement_type": stmt,
+                    "l0_count": 0,
                 })
-            return {"rows": rows, "l1_count": l1_count}
+            return {
+                "rows": rows,
+                "l1_count": l1_count,
+                "l2_count": l2_count,
+                "l3_count": l3_count,
+                "l0_count": len(l0_seen),
+            }
 
+        bs_fmt = _flatten_statement("BS")
+        pl_fmt = _flatten_statement("PL")
+        warnings: List[str] = []
+        if bs_fmt["l1_count"] == 0:
+            warnings.append("No Balance Sheet line items detected in parsed Chart of Accounts.")
+        if pl_fmt["l1_count"] == 0:
+            warnings.append("No Profit & Loss line items detected in parsed Chart of Accounts.")
         return {
             "has_coa": True,
-            "balance_sheet": _flatten_statement("BS"),
-            "profit_and_loss": _flatten_statement("PL"),
+            "balance_sheet": bs_fmt,
+            "profit_and_loss": pl_fmt,
+            "warnings": warnings,
         }

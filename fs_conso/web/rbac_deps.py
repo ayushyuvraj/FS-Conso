@@ -231,6 +231,8 @@ def resolve_route_permissions(method: str, path: str) -> Optional[tuple]:
         return ("companies.view", "pipeline.view", "dashboards.view", "audit.view", "multi_period.view")
     if p == "/api/companies/coa-template":
         return ("companies.create", "companies.edit")
+    if p == "/api/companies/coa/preview":
+        return ("companies.create", "companies.edit")
     if p == "/api/companies/switch":
         return ("companies.view", "pipeline.view", "dashboards.view", "audit.view", "multi_period.view")
     if p == "/api/companies/logo-search":
@@ -246,6 +248,8 @@ def resolve_route_permissions(method: str, path: str) -> Optional[tuple]:
                 return ("companies.delete",)
         if len(parts) >= 5:
             sub = parts[4]
+            if sub == "coa" and len(parts) >= 6 and parts[5] == "preview" and m == "GET":
+                return ("companies.view", "companies.edit")
             if sub == "logo":
                 return ("companies.view", "pipeline.view", "dashboards.view", "audit.view", "multi_period.view") if m == "GET" else ("companies.edit",)
             if sub == "baseline-runs":
@@ -263,6 +267,10 @@ def resolve_route_permissions(method: str, path: str) -> Optional[tuple]:
     # Runs & Audit
     if p == "/api/runs" and m == "GET":
         return ("audit.view", "pipeline.view", "dashboards.view", "multi_period.view")
+    if p == "/api/audit/company-events" and m == "GET":
+        return ("audit.view", "companies.view", "pipeline.view")
+    if p.startswith("/api/audit/company-events/") and m == "GET":
+        return ("audit.telemetry", "audit.view")
     if p in ("/api/runs/create", "/api/runs/denomination", "/api/runs/launcher-mode"):
         return ("pipeline.run_lifecycle",)
     if p == "/api/runs/resume":

@@ -40,6 +40,8 @@ class CompanyProfile(BaseModel):
     logo_updated_at: Optional[str] = Field(None, description="Timestamp when company logo was last updated")
     coa_filename: Optional[str] = Field(None, description="Uploaded base Chart of Accounts filename")
     coa_uploaded_at: Optional[str] = Field(None, description="Timestamp when base COA was uploaded")
+    coa_extraction_method: Optional[str] = Field(None, description="Provenance of base COA ingestion ('DETERMINISTIC' | 'GEMINI_AI')")
+    coa_telemetry: Optional[Dict[str, Any]] = Field(None, description="Stepwise telemetry from Dual-Engine COA ingestion")
     
     # Master data structures
     group_coa: Optional[ChartOfAccounts] = None

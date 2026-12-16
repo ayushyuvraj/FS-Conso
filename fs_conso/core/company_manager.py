@@ -3,6 +3,7 @@
 import json
 import re
 import shutil
+import uuid
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -99,6 +100,8 @@ class CompanyManager:
             "has_cash_flow_template": (cdir / "cash_flow_template.json").exists(),
             "coa_filename": pdata.get("coa_filename"),
             "coa_uploaded_at": pdata.get("coa_uploaded_at"),
+            "coa_extraction_method": pdata.get("coa_extraction_method"),
+            "coa_telemetry": pdata.get("coa_telemetry"),
             "subsidiaries": subsidiaries,
             "created_at": pdata.get("created_at"),
             "updated_at": pdata.get("updated_at"),
@@ -348,6 +351,8 @@ class CompanyManager:
         coa_filename: Optional[str] = None,
         existing_company_id: Optional[str] = None,
         website_domain: Optional[str] = None,
+        coa_extraction_method: Optional[str] = None,
+        coa_telemetry: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Creates a new CompanyProfile or updates an existing one with parent, N subsidiaries, and Base COA."""
         clean_name = company_name.strip()
@@ -489,6 +494,8 @@ class CompanyManager:
             resolved_coa = coa if coa is not None else existing.group_coa
             resolved_coa_fn = coa_filename if coa is not None else existing.coa_filename
             resolved_coa_ts = now_ts if coa is not None else existing.coa_uploaded_at
+            resolved_coa_method = coa_extraction_method if coa is not None else existing.coa_extraction_method
+            resolved_coa_tel = coa_telemetry if coa is not None else existing.coa_telemetry
             profile = CompanyProfile(
                 company_id=target_id,
                 company_code=clean_code,
@@ -502,6 +509,8 @@ class CompanyManager:
                 logo_updated_at=existing.logo_updated_at,
                 coa_filename=resolved_coa_fn,
                 coa_uploaded_at=resolved_coa_ts,
+                coa_extraction_method=resolved_coa_method,
+                coa_telemetry=resolved_coa_tel,
                 group_coa=resolved_coa,
                 entity_hierarchy=hierarchy,
                 fx_tables_by_date=existing.fx_tables_by_date,
@@ -523,6 +532,8 @@ class CompanyManager:
                 website_domain=clean_domain,
                 coa_filename=coa_filename,
                 coa_uploaded_at=now_ts,
+                coa_extraction_method=coa_extraction_method,
+                coa_telemetry=coa_telemetry,
                 group_coa=coa,
                 entity_hierarchy=hierarchy,
                 fx_tables_by_date={},
@@ -875,6 +886,84 @@ class CompanyManager:
         )
         self.save_company(profile)
         return profile
+
+    def _profile_audit_file(self, company_id: str) -> Path:
+        cdir = self._company_dir(company_id)
+        fpath = (cdir / "profile_audit_events.json").resolve()
+        if not fpath.is_relative_to(cdir.resolve()):
+            raise ValueError("Invalid audit path detected.")
+        return fpath
+
+    def record_profile_audit_event(
+        self,
+        company_id: str,
+        event: Dict[str, Any],
+        replace_preview_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Appends (or promotes a matching AI preview entry into) a Company Profile & COA Audit event."""
+        cdir = self._company_dir(company_id)
+        cdir.mkdir(parents=True, exist_ok=True)
+        fpath = self._profile_audit_file(company_id)
+        events: List[Dict[str, Any]] = []
+        if fpath.exists():
+            try:
+                loaded = json.loads(fpath.read_text(encoding="utf-8"))
+                if isinstance(loaded, list):
+                    events = loaded
+            except Exception:
+                events = []
+        if replace_preview_id:
+            events = [
+                ev
+                for ev in events
+                if not (
+                    isinstance(ev, dict)
+                    and ev.get("action") == "COA_AI_PREVIEW"
+                    and ev.get("preview_id") == replace_preview_id
+                )
+            ]
+        entry = {
+            "event_id": event.get("event_id") or f"prof_evt_{uuid.uuid4().hex[:10]}",
+            "timestamp": event.get("timestamp") or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "company_id": company_id,
+            **{k: v for k, v in event.items() if k not in ("event_id", "timestamp", "company_id")},
+        }
+        events.insert(0, entry)
+        fpath.write_text(json.dumps(events[:500], indent=2, ensure_ascii=False), encoding="utf-8")
+        return entry
+
+    def list_profile_audit_events(self, company_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Lists Company Profile audit events across one or all companies, newest first."""
+        out: List[Dict[str, Any]] = []
+        dirs: List[Path] = []
+        if company_id:
+            prof = self.get_company(company_id)
+            target_id = prof.company_id if prof else company_id
+            dirs = [self._company_dir(target_id)]
+        elif self.workspaces_dir.exists():
+            dirs = [d for d in self.workspaces_dir.iterdir() if d.is_dir()]
+
+        for cdir in dirs:
+            fpath = cdir / "profile_audit_events.json"
+            if not fpath.exists():
+                continue
+            try:
+                loaded = json.loads(fpath.read_text(encoding="utf-8"))
+                if isinstance(loaded, list):
+                    for ev in loaded:
+                        if isinstance(ev, dict):
+                            out.append(ev)
+            except Exception:
+                continue
+        out.sort(key=lambda e: str(e.get("timestamp") or ""), reverse=True)
+        return out
+
+    def get_profile_audit_event(self, event_id: str, company_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Finds a specific Company Profile audit event by event_id."""
+        for ev in self.list_profile_audit_events(company_id=company_id):
+            if str(ev.get("event_id") or "") == str(event_id):
+                return ev
+        return None
 
     def ensure_default_demo_company(self) -> CompanyProfile:
         """Initializes or returns the standard 'Company P Healthcare' demo benchmark profile."""
