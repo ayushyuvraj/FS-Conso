@@ -2132,6 +2132,16 @@ def build_perimeter_approval_state(
     # 1. Parent card
     parent_cf = tb_map.get(parent_code.upper())
     parent_matched = parent_cf is not None
+    parent_cols = parent_cf.detected_columns if parent_cf else {
+        "account_code": "Account Code", "account_description": "Description", "debit": "Debit", "credit": "Credit"
+    }
+    parent_scale = parent_cf.scale_multiplier if parent_cf else 1.0
+    parent_curr_warn = FileClassifier.evaluate_currency_denomination_check(
+        entity_currency=parent_curr,
+        reporting_currency=prof.reporting_currency,
+        detected_columns=parent_cols,
+        scale_multiplier=parent_scale,
+    ) if parent_matched else None
     parent_obj = {
         "entity_code": parent_code,
         "entity_name": parent_name,
@@ -2141,20 +2151,26 @@ def build_perimeter_approval_state(
         "matched": parent_matched,
         "filename": parent_cf.filename if parent_cf else "",
         "sheet_name": parent_cf.sheet_name if parent_cf else (files_map.get(parent_cf.filename, ["Sheet1"])[0] if parent_cf and files_map.get(parent_cf.filename) else ""),
-        "detected_columns": parent_cf.detected_columns if parent_cf else {
-            "account_code": "Account Code", "account_description": "Description", "debit": "Debit", "credit": "Credit"
-        },
+        "detected_columns": parent_cols,
         "sample_rows": parent_cf.sample_rows if parent_cf else [],
         "confidence": parent_cf.confidence if parent_cf else 0.0,
         "classification_method": parent_cf.classification_method if parent_cf else "NONE",
+        "ai_validated": bool(getattr(parent_cf, "ai_validated", False)) if parent_cf else False,
         "date_status": parent_cf.date_status if parent_cf else "MATCH",
         "detected_period": parent_cf.detected_period if parent_cf else target_period,
         "needs_review": parent_cf.needs_review if parent_cf else True,
         "reasoning": parent_cf.reasoning if parent_cf else "Trial balance not yet uploaded.",
         "denomination": parent_cf.denomination if parent_cf else "UNITS",
-        "scale_multiplier": parent_cf.scale_multiplier if parent_cf else 1.0,
+        "scale_multiplier": parent_scale,
         "scale_instruction": parent_cf.scale_instruction if parent_cf else "Reported in exact absolute currency (multiplier 1.0)",
         "ic_columns_present": parent_cf.ic_columns_present if parent_cf else False,
+        "summary_row_labels": list(getattr(parent_cf, "summary_row_labels", []) or []) if parent_cf else [],
+        "is_wide_matrix": getattr(parent_cf, "is_wide_matrix", None) if parent_cf else None,
+        "dry_run_status": getattr(parent_cf, "dry_run_status", "SKIPPED") if parent_cf else "SKIPPED",
+        "dry_run_summary": dict(getattr(parent_cf, "dry_run_summary", {}) or {}) if parent_cf else {},
+        "warnings": list(getattr(parent_cf, "warnings", []) or []) if parent_cf else [],
+        "currency_denom_warning": parent_curr_warn,
+        "allow_indian_scale_override": False,
     }
 
     # 2. Subsidiaries cards
@@ -2163,29 +2179,46 @@ def build_perimeter_approval_state(
         sub_cf = tb_map.get(sub.entity_code.upper())
         sub_matched = sub_cf is not None
         holding_pct = round(float(sub.holding_percentage or 1.0) * 100, 2)
+        sub_curr = sub.input_currency or prof.reporting_currency
+        sub_cols = sub_cf.detected_columns if sub_cf else {
+            "account_code": "Account Code", "account_description": "Description", "debit": "Debit", "credit": "Credit"
+        }
+        sub_scale = sub_cf.scale_multiplier if sub_cf else 1.0
+        sub_curr_warn = FileClassifier.evaluate_currency_denomination_check(
+            entity_currency=sub_curr,
+            reporting_currency=prof.reporting_currency,
+            detected_columns=sub_cols,
+            scale_multiplier=sub_scale,
+        ) if sub_matched else None
         subs_list.append({
             "entity_code": sub.entity_code,
             "entity_name": sub.entity_name or sub.entity_code,
             "is_parent": False,
-            "currency": sub.input_currency or prof.reporting_currency,
+            "currency": sub_curr,
             "holding_pct": holding_pct,
             "matched": sub_matched,
             "filename": sub_cf.filename if sub_cf else "",
             "sheet_name": sub_cf.sheet_name if sub_cf else (files_map.get(sub_cf.filename, ["Sheet1"])[0] if sub_cf and files_map.get(sub_cf.filename) else ""),
-            "detected_columns": sub_cf.detected_columns if sub_cf else {
-                "account_code": "Account Code", "account_description": "Description", "debit": "Debit", "credit": "Credit"
-            },
+            "detected_columns": sub_cols,
             "sample_rows": sub_cf.sample_rows if sub_cf else [],
             "confidence": sub_cf.confidence if sub_cf else 0.0,
             "classification_method": sub_cf.classification_method if sub_cf else "NONE",
+            "ai_validated": bool(getattr(sub_cf, "ai_validated", False)) if sub_cf else False,
             "date_status": sub_cf.date_status if sub_cf else "MATCH",
             "detected_period": sub_cf.detected_period if sub_cf else target_period,
             "needs_review": sub_cf.needs_review if sub_cf else True,
             "reasoning": sub_cf.reasoning if sub_cf else f"Trial balance for '{sub.entity_name}' not yet uploaded.",
             "denomination": sub_cf.denomination if sub_cf else "UNITS",
-            "scale_multiplier": sub_cf.scale_multiplier if sub_cf else 1.0,
+            "scale_multiplier": sub_scale,
             "scale_instruction": sub_cf.scale_instruction if sub_cf else "Reported in exact absolute currency (multiplier 1.0)",
             "ic_columns_present": sub_cf.ic_columns_present if sub_cf else False,
+            "summary_row_labels": list(getattr(sub_cf, "summary_row_labels", []) or []) if sub_cf else [],
+            "is_wide_matrix": getattr(sub_cf, "is_wide_matrix", None) if sub_cf else None,
+            "dry_run_status": getattr(sub_cf, "dry_run_status", "SKIPPED") if sub_cf else "SKIPPED",
+            "dry_run_summary": dict(getattr(sub_cf, "dry_run_summary", {}) or {}) if sub_cf else {},
+            "warnings": list(getattr(sub_cf, "warnings", []) or []) if sub_cf else [],
+            "currency_denom_warning": sub_curr_warn,
+            "allow_indian_scale_override": False,
         })
 
     # 3. FX Rates card
@@ -2288,13 +2321,15 @@ async def upload_batch(
         else:
             files_map[safe_n] = ["Sheet1"]
 
-    classified_files = FileClassifier.classify_batch(
+    classified_files = await asyncio.to_thread(
+        FileClassifier.classify_batch,
         files=files_data,
         expected_period=target_period,
         known_entities=hierarchy,
         use_deterministic=use_deterministic,
         use_ai=use_ai,
-        confidence_threshold=config.ai_confidence_threshold
+        confidence_threshold=config.ai_confidence_threshold,
+        reporting_currency=prof.reporting_currency,
     )
 
     approval_state = build_perimeter_approval_state(classified_files, files_map, prof, target_period)
@@ -2389,22 +2424,53 @@ async def single_entity_upload(
                 pass
 
     # Classify file
-    classified_items = FileClassifier.classify_batch(
+    classified_items = await asyncio.to_thread(
+        FileClassifier.classify_batch,
         files=[(safe_n, content)],
         expected_period=target_period,
         known_entities=hierarchy,
         use_deterministic=use_deterministic,
         use_ai=use_ai,
-        confidence_threshold=config.ai_confidence_threshold
+        confidence_threshold=config.ai_confidence_threshold,
+        reporting_currency=prof.reporting_currency,
     )
 
-    # If entity_code is specified, ensure match
+    # If entity_code is specified, ensure match and re-evaluate currency-aware denomination & dry-run
     if entity_code.upper() != "FX_RATES":
+        legal_ent = hierarchy.get_entity(entity_code)
+        ent_curr = legal_ent.input_currency if legal_ent else prof.reporting_currency
         for cf in classified_items:
             cf.entity_code = entity_code
+            cf.entity_name = legal_ent.entity_name if legal_ent else entity_code
+            cf.currency = ent_curr
             cf.file_type = "CURRENT_TB"
-            cf.needs_review = False
             cf.confidence = max(cf.confidence, 0.95)
+            d_name, d_mult, d_instr = FileClassifier._detect_denomination(
+                cf.sample_rows, cf.sheet_name, cf.filename,
+                detected_columns=cf.detected_columns,
+                entity_currency=ent_curr,
+                reporting_currency=prof.reporting_currency,
+            )
+            cf.denomination = d_name
+            cf.scale_multiplier = d_mult
+            cf.scale_instruction = d_instr
+            dr_st, dr_sum, dr_warn = FileClassifier._run_dry_run_invariants(
+                file_bytes=content,
+                filename=safe_n,
+                sheet_name=cf.sheet_name,
+                entity_code=entity_code,
+                entity_currency=ent_curr,
+                reporting_currency=prof.reporting_currency,
+                expected_period=target_period,
+                detected_columns=cf.detected_columns,
+                scale_multiplier=cf.scale_multiplier,
+                summary_row_labels=cf.summary_row_labels,
+                is_wide_matrix=cf.is_wide_matrix,
+            )
+            cf.dry_run_status = dr_st
+            cf.dry_run_summary = dr_sum
+            cf.warnings = dr_warn
+            cf.needs_review = (dr_st == "FAIL")
     else:
         for cf in classified_items:
             cf.file_type = "FX_RATES"
@@ -2428,6 +2494,9 @@ class EntityConfirmationItem(BaseModel):
     columns: Dict[str, str] = Field(default_factory=dict)
     scale_multiplier: float = 1.0
     denomination: Optional[str] = "UNITS"
+    summary_row_labels: List[str] = Field(default_factory=list)
+    is_wide_matrix: Optional[bool] = None
+    allow_indian_scale_override: bool = False
 
 class FXConfirmationItem(BaseModel):
     filename: Optional[str] = None
@@ -2437,6 +2506,158 @@ class FXConfirmationItem(BaseModel):
 class ConfirmIngestionPayload(BaseModel):
     entities: List[EntityConfirmationItem]
     fx_rates: Optional[FXConfirmationItem] = None
+
+class ReInspectMappingPayload(BaseModel):
+    entity_code: str
+    filename: str
+    sheet_name: Optional[str] = None
+    columns: Optional[Dict[str, str]] = None
+    scale_multiplier: Optional[float] = None
+    allow_indian_scale_override: bool = False
+    summary_row_labels: List[str] = Field(default_factory=list)
+    is_wide_matrix: Optional[bool] = None
+    auto_redetect: bool = False
+
+def _load_uploaded_file_bytes_for_company(prof: Any, fname: str) -> Optional[bytes]:
+    if fname in session.cached_file_bytes:
+        return session.cached_file_bytes[fname]
+    upload_dir = (config.project_root / "inputs" / "uploads").resolve()
+    safe_cid = re.sub(r"[^a-zA-Z0-9_-]", "_", str(prof.company_id))
+    tenant_dir = (upload_dir / safe_cid).resolve()
+    clean_name = re.sub(r"[^a-zA-Z0-9_.-]", "_", Path(str(fname or "")).name)
+    if not clean_name or clean_name in (".", ".."):
+        return None
+    scoped_path = (tenant_dir / clean_name).resolve()
+    if scoped_path.is_relative_to(tenant_dir) and scoped_path.exists():
+        return scoped_path.read_bytes()
+    direct_path = (upload_dir / f"{prof.company_id}_{clean_name}").resolve()
+    if direct_path.is_relative_to(upload_dir) and direct_path.exists():
+        return direct_path.read_bytes()
+    return None
+
+@app.post("/api/pipeline/re-inspect-mapping")
+async def re_inspect_mapping(payload: ReInspectMappingPayload):
+    """Live dry-run re-inspection when the user edits File, Worksheet, Columns, or Scale in the Step 1 modal."""
+    prof = company_manager.get_company(session.active_company_id) if session.active_company_id else None
+    if prof is None:
+        raise HTTPException(status_code=400, detail="No active Company Profile found.")
+    hierarchy = prof.entity_hierarchy or EntityHierarchy(parent_code=prof.company_code or prof.company_id)
+    target_period = (session.state.period if session.state and session.state.period else None) or prof.current_period or config.current_period
+
+    file_bytes = _load_uploaded_file_bytes_for_company(prof, payload.filename)
+    if not file_bytes:
+        raise HTTPException(status_code=404, detail=f"Uploaded file '{payload.filename}' not found.")
+
+    legal_ent = hierarchy.get_entity(payload.entity_code) if payload.entity_code.upper() != "FX_RATES" else None
+    ent_curr = legal_ent.input_currency if legal_ent else prof.reporting_currency
+
+    # Extract snapshot from target sheet
+    top_rows: List[List[str]] = []
+    col_profiles: List[Dict[str, Any]] = []
+    if payload.filename.lower().endswith((".xlsx", ".xls")):
+        try:
+            import openpyxl
+            wb = openpyxl.load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
+            s_name = payload.sheet_name if (payload.sheet_name and payload.sheet_name in wb.sheetnames) else wb.sheetnames[0]
+            snap = FileClassifier._inspect_sheet_snapshot(wb, s_name)
+            top_rows = snap["top_rows"]
+            col_profiles = snap["column_profiles"]
+            wb.close()
+        except Exception:
+            preview = FileClassifier._inspect_file_preview(file_bytes, payload.filename)
+            top_rows = preview["sample_rows"]
+            col_profiles = preview.get("column_profiles", [])
+    else:
+        preview = FileClassifier._inspect_file_preview(file_bytes, payload.filename)
+        top_rows = preview["sample_rows"]
+        col_profiles = preview.get("column_profiles", [])
+
+    is_fx = payload.entity_code.upper() == "FX_RATES"
+    det_cols = dict(payload.columns or {})
+    if payload.auto_redetect or not det_cols:
+        det_cols = FileClassifier._detect_columns_from_sample(
+            top_rows,
+            is_fx=is_fx,
+            expected_period=target_period,
+            entity_currency=ent_curr,
+            column_profiles=col_profiles,
+        )
+
+    flat_text = f"{payload.filename} {payload.sheet_name or ''} " + " ".join(" ".join(str(c) for c in r) for r in top_rows).lower()
+    date_status, detected_period = FileClassifier._evaluate_date_discrepancy(flat_text, target_period)
+
+    if is_fx:
+        return {
+            "success": True,
+            "sample_rows": top_rows[:5],
+            "detected_columns": det_cols,
+            "date_status": date_status,
+            "detected_period": detected_period,
+            "dry_run_status": "PASS",
+            "dry_run_summary": {},
+            "warnings": [],
+            "currency_denom_warning": None,
+        }
+
+    # Re-evaluate scale from selected columns if auto_redetect or scale_multiplier omitted
+    d_name, d_mult, d_instr = FileClassifier._detect_denomination(
+        top_rows,
+        payload.sheet_name,
+        payload.filename,
+        detected_columns=det_cols,
+        entity_currency=ent_curr,
+        reporting_currency=prof.reporting_currency,
+    )
+    eff_scale = float(payload.scale_multiplier) if (payload.scale_multiplier is not None and not payload.auto_redetect) else d_mult
+    if payload.auto_redetect or payload.scale_multiplier is None:
+        eff_instr = d_instr
+        eff_denom = d_name
+    else:
+        eff_denom, _, eff_instr = FileClassifier._scale_metadata_from_denomination("UNITS", eff_scale)
+        for cand_d, cand_m in (("TEN_CRORES", 1e8), ("CRORES", 1e7), ("LAKHS", 1e5), ("MILLIONS", 1e6), ("THOUSANDS", 1e3), ("HUNDREDS", 100.0)):
+            if abs(eff_scale - cand_m) < 0.1:
+                eff_denom, _, eff_instr = FileClassifier._scale_metadata_from_denomination(cand_d, eff_scale)
+                break
+
+    curr_warn = FileClassifier.evaluate_currency_denomination_check(
+        entity_currency=ent_curr,
+        reporting_currency=prof.reporting_currency,
+        detected_columns=det_cols,
+        scale_multiplier=eff_scale,
+    )
+    if curr_warn and payload.allow_indian_scale_override and "Denomination Mismatch" in curr_warn:
+        curr_warn = None
+
+    dr_status, dr_summary, dr_warnings = FileClassifier._run_dry_run_invariants(
+        file_bytes=file_bytes,
+        filename=payload.filename,
+        sheet_name=payload.sheet_name,
+        entity_code=payload.entity_code,
+        entity_currency=ent_curr,
+        reporting_currency=prof.reporting_currency,
+        expected_period=target_period,
+        detected_columns=det_cols,
+        scale_multiplier=eff_scale,
+        summary_row_labels=payload.summary_row_labels,
+        is_wide_matrix=payload.is_wide_matrix,
+    )
+    if payload.allow_indian_scale_override:
+        dr_warnings = [w for w in dr_warnings if "Denomination Mismatch" not in w]
+
+    return {
+        "success": True,
+        "sample_rows": top_rows[:5],
+        "detected_columns": det_cols,
+        "denomination": eff_denom,
+        "scale_multiplier": eff_scale,
+        "scale_instruction": eff_instr,
+        "date_status": date_status,
+        "detected_period": detected_period,
+        "dry_run_status": dr_status,
+        "dry_run_summary": dr_summary,
+        "warnings": dr_warnings,
+        "currency_denom_warning": curr_warn,
+    }
 
 @app.post("/api/pipeline/confirm-ingestion")
 async def confirm_ingestion(payload: ConfirmIngestionPayload):
@@ -2491,6 +2712,21 @@ async def confirm_ingestion(payload: ConfirmIngestionPayload):
             ent_name = legal_ent.entity_name if legal_ent else ent_item.entity_code
             ent_curr = legal_ent.input_currency if legal_ent else prof.reporting_currency
 
+            # Strict Foreign-Currency Column & Denomination Gate
+            curr_denom_issue = FileClassifier.evaluate_currency_denomination_check(
+                entity_currency=ent_curr,
+                reporting_currency=prof.reporting_currency,
+                detected_columns=ent_item.columns,
+                scale_multiplier=ent_item.scale_multiplier,
+            )
+            if curr_denom_issue:
+                is_denom_only = curr_denom_issue.startswith("Denomination Mismatch:")
+                if not (is_denom_only and ent_item.allow_indian_scale_override):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Cannot close Step 1: [{ent_item.entity_code}] {curr_denom_issue}"
+                    )
+
             raw_tb = FlexibleTBParser.parse_file(
                 file_path_or_bytes=file_bytes,
                 filename=ent_item.filename,
@@ -2500,7 +2736,9 @@ async def confirm_ingestion(payload: ConfirmIngestionPayload):
                 entity_name=ent_name,
                 column_overrides=ent_item.columns,
                 sheet_name=ent_item.sheet_name,
-                scale_multiplier=ent_item.scale_multiplier
+                scale_multiplier=ent_item.scale_multiplier,
+                extra_summary_labels=ent_item.summary_row_labels,
+                allow_wide_matrix=ent_item.is_wide_matrix,
             )
 
             # Resolve IC counterparty entity codes deterministically against perimeter

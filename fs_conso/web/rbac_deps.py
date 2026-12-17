@@ -290,6 +290,8 @@ def resolve_route_permissions(method: str, path: str) -> Optional[tuple]:
         return ("pipeline.step_1.view", "pipeline.step_1.review_approve")
     if p in ("/api/pipeline/confirm-ingestion", "/api/confirm-ingestion-mappings"):
         return ("pipeline.step_1.review_approve",)
+    if p == "/api/pipeline/re-inspect-mapping":
+        return ("pipeline.step_1.review_approve", "pipeline.step_1.upload")
     if p == "/api/run-pipeline":
         return ("pipeline.step_1.consolidate",)
     if p in ("/api/pipeline/run-mapping", "/api/pipeline/remap"):

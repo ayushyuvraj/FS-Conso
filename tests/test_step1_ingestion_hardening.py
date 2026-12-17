@@ -50,9 +50,12 @@ def ic_test_company():
         entity_hierarchy=h,
         fx_tables_by_date={"31-Mar-2024": fx},
     )
+    prev_company_id = session.active_company_id
     company_manager.save_company(prof)
     yield prof
     company_manager.delete_company("test_ic_step1")
+    if prev_company_id and company_manager.get_company(prev_company_id):
+        session.initialize_company(prev_company_id, load_samples=False)
 
 
 def _make_xlsx_bytes(sheets: dict[str, list[list]]) -> bytes:
@@ -206,3 +209,258 @@ def test_batch_upload_magic_byte_rejection(ic_test_company):
     )
     assert res.status_code == 400
     assert "signature mismatch" in res.json()["detail"].lower()
+
+
+def test_generic_local_gl_code_inr_cr_and_tb_check_deterministic():
+    """Verifies Local GL Code beats Account Nature, '(INR Cr)' does not match Credit, and 'TB CHECK' is skipped."""
+    wb_bytes = _make_xlsx_bytes({
+        "P_CO_TB": [
+            ["Local GL Code", "Local GL Description", "Account Nature", "Current / Non-current", "31-Mar-2025 (INR Cr)", "31-Mar-2026 (INR Cr)"],
+            ["GL1001", "Cash in hand", "Asset", "Current", 10.5, 12.0],
+            ["GL1002", "Bank balance", "Asset", "Current", 14.5, 13.0],
+            ["GL3001", "Share Capital", "Equity", "Non-current", -25.0, -25.0],
+            ["TB CHECK", "Sum of signed balances", None, None, 0.0, 0.0],
+        ]
+    })
+    h = EntityHierarchy(parent_code="P_CO", reporting_currency="INR")
+    h.add_entity(LegalEntity(entity_code="P_CO", entity_name="Parent Corp", input_currency="INR", holding_percentage=1.0, is_parent=True))
+
+    cf = FileClassifier.classify_batch(
+        files=[("MultiYear_TB.xlsx", wb_bytes)],
+        expected_period="2025-03-31",
+        known_entities=h,
+        use_deterministic=True,
+        use_ai=False,
+        reporting_currency="INR",
+    )[0]
+    assert cf.detected_columns.get("account_code") == "Local GL Code"
+    assert cf.detected_columns.get("amount") == "31-Mar-2025 (INR Cr)"
+    assert cf.detected_columns.get("credit") == "31-Mar-2025 (INR Cr)"
+    assert cf.denomination == "CRORES"
+    assert cf.scale_multiplier == 10000000.0
+    assert cf.dry_run_status == "PASS"
+    assert cf.dry_run_summary.get("row_count") == 3
+
+
+def test_foreign_currency_sheet_avoids_wide_matrix_and_translated_inr_crores():
+    """Verifies non-INR (USD) multi-column sheet selects USD mn (MILLIONS), skips translated INR Cr, and skips wide-matrix unpivoting."""
+    wb_bytes = _make_xlsx_bytes({
+        "SUB_1_TB": [
+            ["Local GL Code", "Local GL Description", "Account Nature", "Current / Non-current", "31-Mar-2025 (USD mn)", "Rate 2025", "Translated INR Cr 2025", "31-Mar-2026 (USD mn)", "Rate 2026", "Translated INR Cr 2026"],
+            ["US1001", "Cash in hand", "Asset", "Current", 2.5, 85.0, 21.25, 3.0, 86.0, 25.8],
+            ["US1002", "Receivables", "Asset", "Current", 1.5, 85.0, 12.75, 2.0, 86.0, 17.2],
+            ["US3001", "Share Capital", "Equity", "Non-current", -4.0, 85.0, -34.0, -5.0, 86.0, -43.0],
+            ["TB CHECK", "Local currency", None, None, 0.0, None, 0.0, 0.0, None, 0.0],
+        ]
+    })
+    h = EntityHierarchy(parent_code="P_CO", reporting_currency="INR")
+    h.add_entity(LegalEntity(entity_code="P_CO", entity_name="Parent Corp", input_currency="INR", holding_percentage=1.0, is_parent=True))
+    h.add_entity(LegalEntity(entity_code="SUB_1", entity_name="Foreign Sub", input_currency="USD", holding_percentage=1.0, is_parent=False))
+
+    cf = FileClassifier.classify_batch(
+        files=[("MultiYear_TB.xlsx", wb_bytes)],
+        expected_period="2025-03-31",
+        known_entities=h,
+        use_deterministic=True,
+        use_ai=False,
+        reporting_currency="INR",
+    )[0]
+    assert cf.entity_code == "SUB_1"
+    assert cf.detected_columns.get("account_code") == "Local GL Code"
+    assert cf.detected_columns.get("amount") == "31-Mar-2025 (USD mn)"
+    assert cf.denomination == "MILLIONS"
+    assert cf.scale_multiplier == 1000000.0
+    assert cf.dry_run_status == "PASS"
+    assert cf.dry_run_summary.get("row_count") == 3
+
+    # Explicit parse with column_overrides (both debit and credit pointing to USD mn) must NOT trigger wide-matrix unpivoting
+    tb = FlexibleTBParser.parse_file(
+        file_path_or_bytes=wb_bytes,
+        filename="MultiYear_TB.xlsx",
+        entity_code="SUB_1",
+        period="2025-03-31",
+        currency="USD",
+        sheet_name="SUB_1_TB",
+        column_overrides={
+            "account_code": "Local GL Code",
+            "debit": "31-Mar-2025 (USD mn)",
+            "credit": "31-Mar-2025 (USD mn)",
+        },
+        scale_multiplier=1000000.0,
+    )
+    assert len(tb.rows) == 3
+    assert tb.total_debit == 4000000.0
+    assert tb.total_credit == 4000000.0
+
+
+def test_always_validate_and_independent_ai_modes_with_self_correction(monkeypatch):
+    """Verifies Mode 2 (Det+AI always validates), Mode 3 (AI-only), and 1-pass dry-run self-correction."""
+    from fs_conso.config import config
+
+    wb_bytes = _make_xlsx_bytes({
+        "SUB_1_TB": [
+            ["Local GL Code", "Local GL Description", "Account Nature", "31-Mar-2025 (USD mn)", "Translated INR Cr 2025", "31-Mar-2026 (USD mn)"],
+            ["US1001", "Cash", "Asset", 2.0, 17.0, 2.5],
+            ["US1002", "Bank", "Asset", 1.0, 8.5, 1.5],
+            ["US3001", "Equity", "Equity", -3.0, -25.5, -4.0],
+            ["CUSTOM FOOTER", "Reconcile", None, 0.0, 0.0, 0.0],
+        ]
+    })
+    h = EntityHierarchy(parent_code="P_CO", reporting_currency="INR")
+    h.add_entity(LegalEntity(entity_code="P_CO", entity_name="Parent Corp", input_currency="INR", holding_percentage=1.0, is_parent=True))
+    h.add_entity(LegalEntity(entity_code="SUB_1", entity_name="Foreign Sub", input_currency="USD", holding_percentage=1.0, is_parent=False))
+
+    monkeypatch.setattr(type(config), "validate_api_key_strict", lambda self: True)
+    calls = []
+
+    def fake_gemini(cls, preview, roster, expected_period, threshold=0.85, reporting_currency="INR", mode_label="INDEPENDENT_AI", deterministic_proposal=None, self_correction_feedback=None):
+        calls.append({"mode": mode_label, "det": deterministic_proposal, "fb": self_correction_feedback})
+        from fs_conso.core.file_classifier import ClassifiedFile
+        # Simulate pass 1 picking Account Nature on SELF_CORRECTION test, then pass 2 recovering
+        if mode_label == "INDEPENDENT_AI":
+            return ClassifiedFile(
+                filename=preview["filename"],
+                sheet_name=preview["sheet_name"],
+                file_type="CURRENT_TB",
+                entity_code="SUB_1",
+                entity_name="Foreign Sub",
+                currency="USD",
+                confidence=0.95,
+                detected_columns={
+                    "account_code": "Account Nature",  # intentionally wrong to trigger self-correction!
+                    "account_description": "Local GL Description",
+                    "amount": "31-Mar-2025 (USD mn)",
+                    "hallucinated_col": "Does Not Exist",
+                },
+                denomination="MILLIONS",
+                scale_multiplier=1000000.0,
+                is_wide_matrix=False,
+                summary_row_labels=["CUSTOM FOOTER"],
+            )
+        return ClassifiedFile(
+            filename=preview["filename"],
+            sheet_name=preview["sheet_name"],
+            file_type="CURRENT_TB",
+            entity_code="SUB_1",
+            entity_name="Foreign Sub",
+            currency="USD",
+            confidence=0.98,
+            detected_columns={
+                "account_code": "Local GL Code",
+                "account_description": "Local GL Description",
+                "amount": "31-Mar-2025 (USD mn)",
+            },
+            denomination="MILLIONS",
+            scale_multiplier=1000000.0,
+            is_wide_matrix=False,
+            summary_row_labels=["CUSTOM FOOTER"],
+        )
+
+    monkeypatch.setattr(FileClassifier, "_classify_with_gemini", classmethod(fake_gemini))
+
+    # Mode 2: Check deterministic=ON + AI agents=ON -> AI MUST always validate even though entity matched deterministically
+    res_m2 = FileClassifier.classify_batch(
+        files=[("Sub.xlsx", wb_bytes)],
+        expected_period="2025-03-31",
+        known_entities=h,
+        use_deterministic=True,
+        use_ai=True,
+        reporting_currency="INR",
+    )
+    assert len(calls) == 1
+    assert calls[0]["mode"] == "VALIDATE_DETERMINISTIC"
+    assert calls[0]["det"] is not None
+    assert res_m2[0].classification_method == "DETERMINISTIC+AI_VALIDATED"
+    assert res_m2[0].dry_run_status == "PASS"
+    assert res_m2[0].dry_run_summary.get("row_count") == 3
+
+    # Mode 3: Check deterministic=OFF + AI agents=ON -> AI runs independently + self-corrects when dry-run fails
+    calls.clear()
+    res_m3 = FileClassifier.classify_batch(
+        files=[("Sub.xlsx", wb_bytes)],
+        expected_period="2025-03-31",
+        known_entities=h,
+        use_deterministic=False,
+        use_ai=True,
+        reporting_currency="INR",
+    )
+    assert [c["mode"] for c in calls] == ["INDEPENDENT_AI", "SELF_CORRECTION_RETRY"]
+    assert calls[1]["fb"] is not None
+    assert res_m3[0].classification_method == "GEMINI_AI"
+    assert res_m3[0].detected_columns.get("account_code") == "Local GL Code"
+    assert "hallucinated_col" not in res_m3[0].detected_columns
+    assert res_m3[0].dry_run_status == "PASS"
+    assert res_m3[0].dry_run_summary.get("row_count") == 3
+
+
+def test_foreign_currency_gate_and_re_inspect_endpoint(ic_test_company):
+    """Verifies /api/pipeline/re-inspect-mapping and Foreign-Currency Denomination/Column Gate in confirm-ingestion."""
+    client = TestClient(app)
+    client.post("/api/companies/switch", json={"company_id": "test_ic_step1"})
+
+    wb_bytes = _make_xlsx_bytes({
+        "P_CO": [
+            ["Local GL Code", "Local GL Description", "31-Mar-2024 (INR Cr)"],
+            ["1001", "Cash", 1.0],
+            ["3001", "Equity", -1.0],
+        ],
+        "SUB_1": [
+            ["Local GL Code", "Local GL Description", "31-Mar-2024 (USD mn)", "Translated INR Cr 2024"],
+            ["2001", "USD Cash", 2.0, 16.0],
+            ["4001", "USD Equity", -2.0, -16.0],
+        ],
+    })
+    up = client.post(
+        "/api/upload-batch",
+        files=[("files", ("multi.xlsx", wb_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))],
+        data={"period": "31-Mar-2024", "use_deterministic": "true", "use_ai": "false"},
+    )
+    assert up.status_code == 200
+    state = up.json()["approval_state"]
+    assert state["parent"]["scale_multiplier"] == 10000000.0
+    assert state["subsidiaries"][0]["scale_multiplier"] == 1000000.0
+
+    # 1. Re-inspect endpoint flags Translated INR Cr column mapped to USD subsidiary
+    reinspect = client.post("/api/pipeline/re-inspect-mapping", json={
+        "entity_code": "SUB_1",
+        "filename": "multi.xlsx",
+        "sheet_name": "SUB_1",
+        "columns": {
+            "account_code": "Local GL Code",
+            "debit": "Translated INR Cr 2024",
+            "credit": "Translated INR Cr 2024",
+        },
+        "scale_multiplier": 10000000.0,
+    })
+    assert reinspect.status_code == 200
+    assert reinspect.json()["currency_denom_warning"] is not None
+
+    # 2. confirm-ingestion blocks mapping Translated INR Cr onto USD subsidiary
+    bad_col_res = client.post("/api/pipeline/confirm-ingestion", json={
+        "entities": [
+            {"entity_code": "P_CO", "filename": "multi.xlsx", "sheet_name": "P_CO", "columns": {"account_code": "Local GL Code", "debit": "31-Mar-2024 (INR Cr)", "credit": "31-Mar-2024 (INR Cr)"}, "scale_multiplier": 10000000.0},
+            {"entity_code": "SUB_1", "filename": "multi.xlsx", "sheet_name": "SUB_1", "columns": {"account_code": "Local GL Code", "debit": "Translated INR Cr 2024", "credit": "Translated INR Cr 2024"}, "scale_multiplier": 1000000.0},
+        ]
+    })
+    assert bad_col_res.status_code == 400
+    assert "currency mismatch" in bad_col_res.json()["detail"].lower()
+
+    # 3. confirm-ingestion blocks Crores scale on USD subsidiary unless override is set
+    bad_scale_res = client.post("/api/pipeline/confirm-ingestion", json={
+        "entities": [
+            {"entity_code": "P_CO", "filename": "multi.xlsx", "sheet_name": "P_CO", "columns": {"account_code": "Local GL Code", "debit": "31-Mar-2024 (INR Cr)", "credit": "31-Mar-2024 (INR Cr)"}, "scale_multiplier": 10000000.0},
+            {"entity_code": "SUB_1", "filename": "multi.xlsx", "sheet_name": "SUB_1", "columns": {"account_code": "Local GL Code", "debit": "31-Mar-2024 (USD mn)", "credit": "31-Mar-2024 (USD mn)"}, "scale_multiplier": 10000000.0},
+        ]
+    })
+    assert bad_scale_res.status_code == 400
+    assert "denomination mismatch" in bad_scale_res.json()["detail"].lower()
+
+    # 4. Valid USD mn + Millions succeeds cleanly
+    ok_res = client.post("/api/pipeline/confirm-ingestion", json={
+        "entities": [
+            {"entity_code": "P_CO", "filename": "multi.xlsx", "sheet_name": "P_CO", "columns": {"account_code": "Local GL Code", "debit": "31-Mar-2024 (INR Cr)", "credit": "31-Mar-2024 (INR Cr)"}, "scale_multiplier": 10000000.0},
+            {"entity_code": "SUB_1", "filename": "multi.xlsx", "sheet_name": "SUB_1", "columns": {"account_code": "Local GL Code", "debit": "31-Mar-2024 (USD mn)", "credit": "31-Mar-2024 (USD mn)"}, "scale_multiplier": 1000000.0},
+        ]
+    })
+    assert ok_res.status_code == 200, ok_res.json()
+    assert 1 in ok_res.json()["completed_steps"]

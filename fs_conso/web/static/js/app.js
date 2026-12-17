@@ -3618,8 +3618,8 @@ async function handleRowFileUpload(event, entityCode) {
     const targetPeriod = (step1ApprovalState && step1ApprovalState.target_period) || '';
     if (targetPeriod) formData.append('period', targetPeriod);
 
-    const chkDet = document.getElementById('chk-deterministic-engine');
-    const chkAI = document.getElementById('chk-ai-agent-engine');
+    const chkDet = document.getElementById('modal-chk-deterministic');
+    const chkAI = document.getElementById('modal-chk-ai-agents');
     formData.append('use_deterministic', chkDet ? String(chkDet.checked) : 'true');
     formData.append('use_ai', chkAI ? String(chkAI.checked) : 'true');
 
@@ -3702,10 +3702,25 @@ function showApprovalTooltip(event, entityCode, statusType) {
 
         const cols = target.detected_columns || {};
         bullets.push(`<li class="text-slate-300">• Mapped: Code: ${escapeHtml(cols.account_code || 'None')}, Debit: ${escapeHtml(cols.debit || cols.amount || 'None')}, Credit: ${escapeHtml(cols.credit || cols.amount || 'None')}</li>`);
+        if (target.dry_run_summary && typeof target.dry_run_summary.row_count === 'number') {
+            const dr = target.dry_run_summary;
+            const diffStr = typeof dr.net_diff === 'number' ? dr.net_diff.toFixed(2) : '0.00';
+            const clsDry = target.dry_run_status === 'FAIL' ? 'text-rose-400 font-semibold' : 'text-emerald-400';
+            bullets.push(`<li class="${clsDry}">• Dry-Run: ${dr.row_count} rows • Diff: ${diffStr}</li>`);
+        }
+        if (target.currency_denom_warning) {
+            bullets.push(`<li class="text-amber-300 font-semibold">• ${escapeHtml(target.currency_denom_warning)}</li>`);
+        }
+        (target.warnings || []).slice(0, 2).forEach(w => {
+            if (w && w !== target.currency_denom_warning) {
+                bullets.push(`<li class="text-rose-300">• ${escapeHtml(w)}</li>`);
+            }
+        });
         if (target.filename && !target.ic_columns_present && !(cols.ic_flag || cols.ic_counterparty)) {
             bullets.push(`<li class="text-amber-300">• IC Columns: Not detected — all rows defaulted to 'N' (non-blocking)</li>`);
         }
-        bullets.push(`<li class="text-slate-400">• Method: ${confPct}% Confidence (${escapeHtml(target.method || 'Deterministic')})</li>`);
+        const methodLabel = target.classification_method || target.method || 'DETERMINISTIC';
+        bullets.push(`<li class="text-slate-400">• Method: ${confPct}% Confidence (${escapeHtml(methodLabel)})</li>`);
     }
 
     const isFlagged = statusType === 'flagged';
@@ -3997,8 +4012,16 @@ function renderPerimeterApprovalModalContent(state) {
     const mappedEntities = (parent && parent.filename ? 1 : 0) + subs.filter(s => s.filename).length;
     const isFxMapped = !!fx.filename;
 
-    const isParentFlagged = !parent || !parent.filename || parent.date_status === 'MISMATCH' || !(parent.detected_columns && parent.detected_columns.account_code);
-    const flaggedSubsCount = subs.filter(s => !s.filename || s.date_status === 'MISMATCH' || !(s.detected_columns && s.detected_columns.account_code)).length;
+    const isEntityFlagged = (ent) => {
+        if (!ent || !ent.filename || ent.date_status === 'MISMATCH') return true;
+        const c = ent.detected_columns || {};
+        if (!c.account_code || (!c.debit && !c.amount) || (!c.credit && !c.amount)) return true;
+        if (ent.dry_run_status === 'FAIL') return true;
+        if (ent.currency_denom_warning && !ent.allow_indian_scale_override) return true;
+        return false;
+    };
+    const isParentFlagged = isEntityFlagged(parent);
+    const flaggedSubsCount = subs.filter(isEntityFlagged).length;
     const flaggedCount = (isParentFlagged ? 1 : 0) + flaggedSubsCount + (!isFxMapped ? 1 : 0);
     const readyCount = Math.max(0, totalEntities + 1 - flaggedCount);
 
@@ -4083,10 +4106,7 @@ function renderPerimeterApprovalModalContent(state) {
         const code = parent.entity_code;
         const hasDateMismatch = parent.date_status === 'MISMATCH';
         const cols = parent.detected_columns || {};
-        const hasMissingCode = !cols.account_code;
-        const hasMissingDebit = !cols.debit && !cols.amount;
-        const hasMissingCredit = !cols.credit && !cols.amount;
-        const isFlagged = !isMapped || hasDateMismatch || hasMissingCode || hasMissingDebit || hasMissingCredit;
+        const isFlagged = isEntityFlagged(parent);
         const rowStatus = isFlagged ? 'flagged' : 'ready';
 
         const statusIcon = isFlagged
@@ -4117,29 +4137,29 @@ function renderPerimeterApprovalModalContent(state) {
                     </div>
                 </td>
                 <td class="py-1.5 px-2 align-middle">
-                    <select id="select-parent-file" onchange="updateEntityFileMapping('${escapeHtml(code)}', this.value); onApprovalSelectChange(this);"
+                    <select id="select-parent-file" onchange="updateEntityFileMapping('${escapeHtml(code)}', this.value);"
                         class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
                         ${genFileOptions(parent.filename)}
                     </select>
                 </td>
                 <td class="py-1.5 px-2 align-middle">
-                    <select id="select-parent-sheet" onchange="updateEntitySheetMapping('${escapeHtml(code)}', this.value); onApprovalSelectChange(this);"
+                    <select id="select-parent-sheet" onchange="updateEntitySheetMapping('${escapeHtml(code)}', this.value);"
                         class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
                         ${genSheetOptions(parent.filename, parent.sheet_name)}
                     </select>
                 </td>
                 <td class="py-1.5 px-2 align-middle">
-                    <select id="col-parent-code" onchange="onApprovalSelectChange(this)" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
+                    <select id="col-parent-code" onchange="onApprovalColumnOrScaleChange('${escapeHtml(code)}', 'column', this)" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
                         ${genColOptions(sampleRows, cols.account_code, 'Account Code')}
                     </select>
                 </td>
                 <td class="py-1.5 px-2 align-middle">
-                    <select id="col-parent-debit" onchange="onApprovalSelectChange(this)" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
+                    <select id="col-parent-debit" onchange="onApprovalColumnOrScaleChange('${escapeHtml(code)}', 'column', this)" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
                         ${genColOptions(sampleRows, debitPrefill, 'Debit')}
                     </select>
                 </td>
                 <td class="py-1.5 px-2 align-middle">
-                    <select id="col-parent-credit" onchange="onApprovalSelectChange(this)" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
+                    <select id="col-parent-credit" onchange="onApprovalColumnOrScaleChange('${escapeHtml(code)}', 'column', this)" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
                         ${genColOptions(sampleRows, creditPrefill, 'Credit')}
                     </select>
                 </td>
@@ -4154,7 +4174,7 @@ function renderPerimeterApprovalModalContent(state) {
                     </select>
                 </td>
                 <td class="py-1.5 px-2 align-middle">
-                    <select id="scale-parent" onchange="updateEntityScaleInstruction('${escapeHtml(code)}', this.value); onApprovalSelectChange(this);"
+                    <select id="scale-parent" onchange="updateEntityScaleInstruction('${escapeHtml(code)}', this.value); onApprovalColumnOrScaleChange('${escapeHtml(code)}', 'scale', this);"
                         class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
                         ${genScaleOptions(parent.scale_multiplier)}
                     </select>
@@ -4192,6 +4212,11 @@ function renderPerimeterApprovalModalContent(state) {
                             <span><strong>Period Discrepancy:</strong> File contains data for <strong>${escapeHtml(parent.detected_period || '')}</strong>, but active consolidation run cutoff is <strong>${escapeHtml(state.target_period || '31-03-2024')}</strong>. This data belongs to a different reporting period.</span>
                         </div>
                     ` : ''}
+                    ${parent.dry_run_status === 'FAIL' && parent.dry_run_summary && parent.dry_run_summary.errors && parent.dry_run_summary.errors.length > 0 ? `
+                        <div class="mb-2 p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-900 text-xs">
+                            <strong>Dry-Run Validation Alert:</strong> ${escapeHtml(parent.dry_run_summary.errors.join(' | '))}
+                        </div>
+                    ` : ''}
                     <div class="text-[11px] text-indigo-900 font-medium mb-1.5 flex items-center space-x-1.5">
                         <svg class="w-3.5 h-3.5 text-indigo-600 shrink-0" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clip-rule="evenodd"></path></svg>
                         <span>Scale Normalization: <strong id="scale-instr-${escapeHtml(code)}">${escapeHtml(parent.scale_instruction || 'Reported in exact absolute currency (multiplier 1.0)')}</strong></span>
@@ -4218,10 +4243,7 @@ function renderPerimeterApprovalModalContent(state) {
         const code = sub.entity_code;
         const hasDateMismatch = sub.date_status === 'MISMATCH';
         const cols = sub.detected_columns || {};
-        const hasMissingCode = !cols.account_code;
-        const hasMissingDebit = !cols.debit && !cols.amount;
-        const hasMissingCredit = !cols.credit && !cols.amount;
-        const isFlagged = !isMapped || hasDateMismatch || hasMissingCode || hasMissingDebit || hasMissingCredit;
+        const isFlagged = isEntityFlagged(sub);
         const rowStatus = isFlagged ? 'flagged' : 'ready';
 
         const statusIcon = isFlagged
@@ -4252,29 +4274,29 @@ function renderPerimeterApprovalModalContent(state) {
                     </div>
                 </td>
                 <td class="py-1.5 px-2 align-middle">
-                    <select id="select-${escapeHtml(code)}-file" onchange="updateEntityFileMapping('${escapeHtml(code)}', this.value); onApprovalSelectChange(this);"
+                    <select id="select-${escapeHtml(code)}-file" onchange="updateEntityFileMapping('${escapeHtml(code)}', this.value);"
                         class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
                         ${genFileOptions(sub.filename)}
                     </select>
                 </td>
                 <td class="py-1.5 px-2 align-middle">
-                    <select id="select-${escapeHtml(code)}-sheet" onchange="updateEntitySheetMapping('${escapeHtml(code)}', this.value); onApprovalSelectChange(this);"
+                    <select id="select-${escapeHtml(code)}-sheet" onchange="updateEntitySheetMapping('${escapeHtml(code)}', this.value);"
                         class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
                         ${genSheetOptions(sub.filename, sub.sheet_name)}
                     </select>
                 </td>
                 <td class="py-1.5 px-2 align-middle">
-                    <select id="col-${escapeHtml(code)}-code" onchange="onApprovalSelectChange(this)" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
+                    <select id="col-${escapeHtml(code)}-code" onchange="onApprovalColumnOrScaleChange('${escapeHtml(code)}', 'column', this)" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
                         ${genColOptions(sampleRows, cols.account_code, 'Account Code')}
                     </select>
                 </td>
                 <td class="py-1.5 px-2 align-middle">
-                    <select id="col-${escapeHtml(code)}-debit" onchange="onApprovalSelectChange(this)" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
+                    <select id="col-${escapeHtml(code)}-debit" onchange="onApprovalColumnOrScaleChange('${escapeHtml(code)}', 'column', this)" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
                         ${genColOptions(sampleRows, debitPrefill, 'Debit')}
                     </select>
                 </td>
                 <td class="py-1.5 px-2 align-middle">
-                    <select id="col-${escapeHtml(code)}-credit" onchange="onApprovalSelectChange(this)" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
+                    <select id="col-${escapeHtml(code)}-credit" onchange="onApprovalColumnOrScaleChange('${escapeHtml(code)}', 'column', this)" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
                         ${genColOptions(sampleRows, creditPrefill, 'Credit')}
                     </select>
                 </td>
@@ -4289,7 +4311,7 @@ function renderPerimeterApprovalModalContent(state) {
                     </select>
                 </td>
                 <td class="py-1.5 px-2 align-middle">
-                    <select id="scale-${escapeHtml(code)}" onchange="updateEntityScaleInstruction('${escapeHtml(code)}', this.value); onApprovalSelectChange(this);"
+                    <select id="scale-${escapeHtml(code)}" onchange="updateEntityScaleInstruction('${escapeHtml(code)}', this.value); onApprovalColumnOrScaleChange('${escapeHtml(code)}', 'scale', this);"
                         class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
                         ${genScaleOptions(sub.scale_multiplier)}
                     </select>
@@ -4325,6 +4347,22 @@ function renderPerimeterApprovalModalContent(state) {
                         <div class="mb-2 p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-900 text-xs flex items-center space-x-2">
                             <svg class="w-4 h-4 text-rose-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
                             <span><strong>Period Discrepancy:</strong> File contains data for <strong>${escapeHtml(sub.detected_period || '')}</strong>, but active consolidation run cutoff is <strong>${escapeHtml(state.target_period || '31-03-2024')}</strong>. This data belongs to a different reporting period.</span>
+                        </div>
+                    ` : ''}
+                    ${sub.currency_denom_warning ? `
+                        <div class="mb-2 p-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-950 text-xs flex flex-wrap items-center justify-between gap-2">
+                            <span><strong>Currency / Scale Check:</strong> ${escapeHtml(sub.currency_denom_warning)}</span>
+                            ${String(sub.currency_denom_warning).indexOf('Denomination Mismatch:') === 0 ? `
+                                <label class="inline-flex items-center space-x-1.5 text-[11px] font-semibold cursor-pointer">
+                                    <input type="checkbox" ${sub.allow_indian_scale_override ? 'checked' : ''} onchange="toggleIndianScaleOverride('${escapeHtml(code)}', this.checked)" class="w-3.5 h-3.5 rounded accent-amber-600" />
+                                    <span>Confirm Indian scale override</span>
+                                </label>
+                            ` : ''}
+                        </div>
+                    ` : ''}
+                    ${sub.dry_run_status === 'FAIL' && sub.dry_run_summary && sub.dry_run_summary.errors && sub.dry_run_summary.errors.length > 0 ? `
+                        <div class="mb-2 p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-900 text-xs">
+                            <strong>Dry-Run Validation Alert:</strong> ${escapeHtml(sub.dry_run_summary.errors.join(' | '))}
                         </div>
                     ` : ''}
                     <div class="text-[11px] text-indigo-900 font-medium mb-1.5 flex items-center space-x-1.5">
@@ -4586,6 +4624,115 @@ function updateEntityScaleInstruction(entityCode, scaleValue) {
     }
 }
 
+function _getApprovalTargetObj(entityCode) {
+    if (!step1ApprovalState) return null;
+    if (entityCode === 'FX_RATES') return step1ApprovalState.fx_rates || null;
+    if (step1ApprovalState.parent && (step1ApprovalState.parent.entity_code === entityCode || entityCode === 'parent')) {
+        return step1ApprovalState.parent;
+    }
+    return (step1ApprovalState.subsidiaries || []).find(s => s.entity_code === entityCode) || null;
+}
+
+function _readEntityModalSelections(entityCode) {
+    const target = _getApprovalTargetObj(entityCode);
+    if (!target) return {};
+    const pfx = (step1ApprovalState && step1ApprovalState.parent && (step1ApprovalState.parent.entity_code === entityCode || entityCode === 'parent'))
+        ? 'parent'
+        : entityCode;
+    const codeSel = document.getElementById(`col-${pfx}-code`);
+    const debitSel = document.getElementById(`col-${pfx}-debit`);
+    const creditSel = document.getElementById(`col-${pfx}-credit`);
+    const icFlagSel = document.getElementById(`col-${pfx}-icflag`);
+    const icCpSel = document.getElementById(`col-${pfx}-iccp`);
+    const scaleSel = document.getElementById(`scale-${pfx}`);
+
+    const cols = Object.assign({}, target.detected_columns || {});
+    if (codeSel) cols.account_code = codeSel.value || '';
+    if (debitSel) cols.debit = debitSel.value || '';
+    if (creditSel) cols.credit = creditSel.value || '';
+    if (cols.debit && (!cols.credit || cols.debit === cols.credit)) {
+        cols.amount = cols.debit;
+        cols.net_amount = cols.debit;
+    } else if (cols.debit && cols.credit && cols.debit !== cols.credit) {
+        delete cols.amount;
+        delete cols.net_amount;
+    }
+    if (icFlagSel) cols.ic_flag = icFlagSel.value || '';
+    if (icCpSel) cols.ic_counterparty = icCpSel.value || '';
+
+    const scaleMult = scaleSel ? (parseFloat(scaleSel.value) || 1.0) : (target.scale_multiplier || 1.0);
+    return { cols, scaleMult, target };
+}
+
+async function reInspectEntityMapping(entityCode, autoRedetect = false, preserveScale = true) {
+    const target = _getApprovalTargetObj(entityCode);
+    if (!target || !target.filename) {
+        renderPerimeterApprovalModalContent(step1ApprovalState);
+        return;
+    }
+    let colsPayload = null;
+    let scalePayload = null;
+    if (!autoRedetect && entityCode !== 'FX_RATES') {
+        const sel = _readEntityModalSelections(entityCode);
+        colsPayload = sel.cols;
+        scalePayload = preserveScale ? sel.scaleMult : null;
+    }
+    try {
+        const res = await fetch('/api/pipeline/re-inspect-mapping', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                entity_code: target.entity_code || entityCode,
+                filename: target.filename,
+                sheet_name: target.sheet_name || null,
+                columns: colsPayload,
+                scale_multiplier: scalePayload,
+                allow_indian_scale_override: Boolean(target.allow_indian_scale_override),
+                summary_row_labels: target.summary_row_labels || [],
+                is_wide_matrix: target.is_wide_matrix != null ? target.is_wide_matrix : null,
+                auto_redetect: autoRedetect,
+            })
+        });
+        if (res.ok) {
+            const data = await res.json();
+            if (data.sample_rows) target.sample_rows = data.sample_rows;
+            if (data.detected_columns) target.detected_columns = data.detected_columns;
+            if (data.scale_multiplier != null) target.scale_multiplier = data.scale_multiplier;
+            if (data.scale_instruction) target.scale_instruction = data.scale_instruction;
+            if (data.denomination) target.denomination = data.denomination;
+            if (data.date_status) target.date_status = data.date_status;
+            if (data.detected_period !== undefined) target.detected_period = data.detected_period;
+            if (data.dry_run_status) target.dry_run_status = data.dry_run_status;
+            if (data.dry_run_summary) target.dry_run_summary = data.dry_run_summary;
+            if (data.warnings) target.warnings = data.warnings;
+            target.currency_denom_warning = data.currency_denom_warning || null;
+        }
+    } catch (e) {
+        // Non-blocking fallback
+    }
+    renderPerimeterApprovalModalContent(step1ApprovalState);
+}
+
+function toggleIndianScaleOverride(entityCode, checked) {
+    const target = _getApprovalTargetObj(entityCode);
+    if (!target) return;
+    target.allow_indian_scale_override = Boolean(checked);
+    reInspectEntityMapping(entityCode, false, true);
+}
+
+function onApprovalColumnOrScaleChange(entityCode, source, el) {
+    onApprovalSelectChange(el);
+    if (entityCode === 'FX_RATES') return;
+    const sel = _readEntityModalSelections(entityCode);
+    if (sel.target) {
+        sel.target.detected_columns = sel.cols;
+        sel.target.scale_multiplier = sel.scaleMult;
+    }
+    // If the user changed Debit/Credit, allow scale auto-detection from the newly chosen header; if scale changed, keep scale.
+    const preserveScale = (source === 'scale');
+    reInspectEntityMapping(entityCode, false, preserveScale);
+}
+
 function updateEntityFileMapping(entityCode, filename) {
     if (!step1ApprovalState) return;
     const fileMap = step1ApprovalState.files_map || step1ApprovalState.available_files_and_sheets || {};
@@ -4606,7 +4753,7 @@ function updateEntityFileMapping(entityCode, filename) {
             sub.sheet_name = firstSheet;
         }
     }
-    renderPerimeterApprovalModalContent(step1ApprovalState);
+    reInspectEntityMapping(entityCode, true, false);
 }
 
 function updateEntitySheetMapping(entityCode, sheetName) {
@@ -4619,7 +4766,7 @@ function updateEntitySheetMapping(entityCode, sheetName) {
         const sub = (step1ApprovalState.subsidiaries || []).find(s => s.entity_code === entityCode);
         if (sub) sub.sheet_name = sheetName;
     }
-    renderPerimeterApprovalModalContent(step1ApprovalState);
+    reInspectEntityMapping(entityCode, true, false);
 }
 
 function toggleSamplePreview(id) {
@@ -4683,11 +4830,15 @@ async function confirmPerimeterApprovalModal() {
         const pScaleSel = document.getElementById('scale-parent');
         const cols = Object.assign({}, step1ApprovalState.parent.detected_columns || {});
         if (pCodeSel && pCodeSel.value) cols.account_code = pCodeSel.value;
-        if (pDebitSel && pDebitSel.value) {
-            cols.debit = pDebitSel.value;
-            if (!pCreditSel || !pCreditSel.value) cols.amount = pDebitSel.value;
-        }
+        if (pDebitSel && pDebitSel.value) cols.debit = pDebitSel.value;
         if (pCreditSel && pCreditSel.value) cols.credit = pCreditSel.value;
+        if (cols.debit && (!cols.credit || cols.debit === cols.credit)) {
+            cols.amount = cols.debit;
+            cols.net_amount = cols.debit;
+        } else if (cols.debit && cols.credit && cols.debit !== cols.credit) {
+            delete cols.amount;
+            delete cols.net_amount;
+        }
         if (pIcFlagSel) cols.ic_flag = pIcFlagSel.value || '';
         if (pIcCpSel) cols.ic_counterparty = pIcCpSel.value || '';
 
@@ -4698,7 +4849,10 @@ async function confirmPerimeterApprovalModal() {
             filename: step1ApprovalState.parent.filename,
             sheet_name: step1ApprovalState.parent.sheet_name,
             columns: cols,
-            scale_multiplier: scaleMult
+            scale_multiplier: scaleMult,
+            summary_row_labels: step1ApprovalState.parent.summary_row_labels || [],
+            is_wide_matrix: step1ApprovalState.parent.is_wide_matrix != null ? step1ApprovalState.parent.is_wide_matrix : null,
+            allow_indian_scale_override: Boolean(step1ApprovalState.parent.allow_indian_scale_override)
         });
     }
 
@@ -4713,11 +4867,15 @@ async function confirmPerimeterApprovalModal() {
                 const sScaleSel = document.getElementById(`scale-${s.entity_code}`);
                 const cols = Object.assign({}, s.detected_columns || {});
                 if (sCodeSel && sCodeSel.value) cols.account_code = sCodeSel.value;
-                if (sDebitSel && sDebitSel.value) {
-                    cols.debit = sDebitSel.value;
-                    if (!sCreditSel || !sCreditSel.value) cols.amount = sDebitSel.value;
-                }
+                if (sDebitSel && sDebitSel.value) cols.debit = sDebitSel.value;
                 if (sCreditSel && sCreditSel.value) cols.credit = sCreditSel.value;
+                if (cols.debit && (!cols.credit || cols.debit === cols.credit)) {
+                    cols.amount = cols.debit;
+                    cols.net_amount = cols.debit;
+                } else if (cols.debit && cols.credit && cols.debit !== cols.credit) {
+                    delete cols.amount;
+                    delete cols.net_amount;
+                }
                 if (sIcFlagSel) cols.ic_flag = sIcFlagSel.value || '';
                 if (sIcCpSel) cols.ic_counterparty = sIcCpSel.value || '';
 
@@ -4728,7 +4886,10 @@ async function confirmPerimeterApprovalModal() {
                     filename: s.filename,
                     sheet_name: s.sheet_name,
                     columns: cols,
-                    scale_multiplier: scaleMult
+                    scale_multiplier: scaleMult,
+                    summary_row_labels: s.summary_row_labels || [],
+                    is_wide_matrix: s.is_wide_matrix != null ? s.is_wide_matrix : null,
+                    allow_indian_scale_override: Boolean(s.allow_indian_scale_override)
                 });
             }
         });
@@ -4847,6 +5008,10 @@ async function submitSingleUpload(e) {
 
     const targetPeriod = (step1ApprovalState && step1ApprovalState.target_period) || (appStatus && appStatus.current_period) || '';
     if (targetPeriod) formData.append('period', targetPeriod);
+    const chkDet = document.getElementById('modal-chk-deterministic');
+    const chkAI = document.getElementById('modal-chk-ai-agents');
+    formData.append('use_deterministic', chkDet ? String(chkDet.checked) : 'true');
+    formData.append('use_ai', chkAI ? String(chkAI.checked) : 'true');
 
     try {
         const res = await fetch('/api/pipeline/single-entity-upload', {

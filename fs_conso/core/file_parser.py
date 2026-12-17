@@ -29,12 +29,14 @@ class FlexibleTBParser:
     """Parses Excel or CSV files into RawTrialBalance with enterprise fault-tolerance."""
 
     # Fuzzy column aliases across enterprise ERP dialects (SAP, Oracle, Tally, NetSuite, QuickBooks)
+    # Specific code headers precede bare "account" so "Account Nature" never shadows "Local GL Code".
     ACCOUNT_CODE_ALIASES = [
-        "account code", "account_code", "accountcode", "account", "gl code", "gl_code",
-        "glcode", "gl", "acc code", "acc_code", "code", "acc_no", "acc no", "account_no",
-        "account no", "account no.", "account number", "gl account", "gl number",
-        "nominal code", "ledger code", "account #", "acct #", "acct no", "acct code",
-        "account id", "gl acct", "nominal a/c", "general ledger code"
+        "account code", "account_code", "accountcode", "local gl code", "local_gl_code",
+        "local account code", "gl code", "gl_code", "glcode", "acc code", "acc_code",
+        "acc_no", "acc no", "account_no", "account no", "account no.", "account number",
+        "gl account", "gl number", "nominal code", "ledger code", "account #", "acct #",
+        "acct no", "acct code", "account id", "gl acct", "nominal a/c", "general ledger code",
+        "gl", "code", "account"
     ]
     DESCRIPTION_ALIASES = [
         "account description", "account_description", "accountdescription",
@@ -96,7 +98,8 @@ class FlexibleTBParser:
 
     SUMMARY_ROW_KEYWORDS = [
         "total", "grand total", "total debit", "total credit", "subtotal", "sub-total",
-        "balance check", "difference", "net total", "end of report", "tally total", "report total"
+        "balance check", "tb check", "tb_check", "trial balance check", "sum of signed balances",
+        "difference", "net total", "end of report", "tally total", "report total"
     ]
 
     NIL_BALANCE_INDICATORS = {
@@ -200,14 +203,48 @@ class FlexibleTBParser:
         return False
 
     @classmethod
+    def _is_non_code_account_column(cls, col_name: str) -> bool:
+        """Prevents categorical/descriptive headers like 'Account Nature' or 'Account Name' from matching account_code."""
+        c_lower = str(col_name or "").strip().lower()
+        return bool(re.search(
+            r"\b(?:nature|type|category|classification|class|group|name|description|desc|title|status|hierarchy|level|subtype|sub-type)\b",
+            c_lower
+        ))
+
+    @classmethod
+    def _is_denomination_cr_column(cls, col_name: str) -> bool:
+        """Detects 'Cr' used as Indian Crores (e.g. '(INR Cr)', 'Translated INR Cr') rather than Credit."""
+        c_lower = str(col_name or "").strip().lower()
+        if re.search(r"\bcredit\b", c_lower):
+            return False
+        if re.search(r"\bcrores?\b", c_lower):
+            return True
+        if re.search(r"\b(?:inr|rs\.?|in)\s*cr\.?\b|₹\s*cr\.?\b", c_lower):
+            return True
+        if re.search(r"\btranslated\b.*\bcr\.?\b", c_lower):
+            return True
+        return False
+
+    @classmethod
     def _find_column(cls, columns: List[str], aliases: List[str], exclude_indicators: bool = False) -> Optional[str]:
         col_lower = {str(c).strip().lower(): c for c in columns}
+        is_code_search = aliases is cls.ACCOUNT_CODE_ALIASES
+        is_credit_search = aliases is cls.CREDIT_ALIASES
+
+        def _should_skip(col_orig: str, alias_val: str) -> bool:
+            if exclude_indicators and cls._is_indicator_column(col_orig):
+                return True
+            if is_code_search and cls._is_non_code_account_column(col_orig):
+                return True
+            if is_credit_search and alias_val.lower() in ("cr", "cr.") and cls._is_denomination_cr_column(col_orig):
+                return True
+            return False
 
         # 1. Exact match
         for alias in aliases:
             if alias in col_lower:
                 matched_col = col_lower[alias]
-                if exclude_indicators and cls._is_indicator_column(matched_col):
+                if _should_skip(matched_col, alias):
                     continue
                 return matched_col
 
@@ -217,7 +254,7 @@ class FlexibleTBParser:
             alias_norm = re.sub(r"[\s_\.\-#]+", " ", alias.lower())
             if alias_norm in norm_map:
                 matched_col = norm_map[alias_norm]
-                if exclude_indicators and cls._is_indicator_column(matched_col):
+                if _should_skip(matched_col, alias):
                     continue
                 return matched_col
 
@@ -225,7 +262,7 @@ class FlexibleTBParser:
         for alias in aliases:
             pattern = re.compile(rf"\b{re.escape(alias)}\b", re.IGNORECASE)
             for c_str, original in col_lower.items():
-                if exclude_indicators and cls._is_indicator_column(original):
+                if _should_skip(original, alias):
                     continue
                 if pattern.search(c_str):
                     return original
@@ -261,22 +298,41 @@ class FlexibleTBParser:
 
         col_lower = {str(c).strip().lower(): c for c in columns}
 
+        is_credit_search = aliases is cls.CREDIT_ALIASES
+
         # 1. Exact alias AND target currency token match
         for alias in aliases:
             for token in curr_tokens:
                 for c_str, original in col_lower.items():
                     if exclude_indicators and cls._is_indicator_column(original):
                         continue
-                    if alias in c_str and (token in c_str or re.search(rf"\b{re.escape(token)}\b", c_str)):
+                    if is_credit_search and alias.lower() in ("cr", "cr.") and cls._is_denomination_cr_column(original):
+                        continue
+                    c_norm = re.sub(r"[_\-]+", " ", c_str)
+                    if re.search(rf"\b{re.escape(alias)}\b", c_norm) and (
+                        (token in ("$", "₹", "€", "£") and token in c_norm)
+                        or re.search(rf"\b{re.escape(token)}\b", c_norm)
+                    ):
                         return original
 
-        # 2. Look for column matching alias that does NOT contain other competing currencies
+        # 2. Look for column matching alias that does NOT contain other competing currencies or "translated"
         all_competing = {"inr", "usd", "eur", "gbp", "sgd", "aed", "cad", "aud", "jpy", "cny", "$", "₹", "€", "£"} - set(curr_tokens)
         candidate = cls._find_column(columns, aliases, exclude_indicators=exclude_indicators)
         if candidate:
-            cand_lower = str(candidate).lower()
-            if not any(re.search(rf"\b{re.escape(comp)}\b", cand_lower) or comp in cand_lower for comp in all_competing):
-                return candidate
+            cand_norm = re.sub(r"[_\-]+", " ", str(candidate).lower())
+            has_competing = "translated" in cand_norm or any(
+                (comp in ("$", "₹", "€", "£") and comp in cand_norm)
+                or bool(re.search(rf"\b{re.escape(comp)}\b", cand_norm))
+                for comp in all_competing
+            )
+            has_target = any(
+                (tok in ("$", "₹", "€", "£") and tok in cand_norm)
+                or bool(re.search(rf"\b{re.escape(tok)}\b", cand_norm))
+                for tok in curr_tokens
+            )
+            if has_competing and not has_target:
+                return None
+            return candidate
 
         return candidate
 
@@ -291,10 +347,111 @@ class FlexibleTBParser:
         return "N"
 
     @classmethod
-    def _is_summary_row(cls, code: str, desc: str) -> bool:
+    def pick_period_amount_column(
+        cls,
+        columns: List[str],
+        excluded_cols: set,
+        expected_period: Optional[str] = None,
+        target_currency: Optional[str] = None,
+        numeric_check_fn: Optional[Any] = None
+    ) -> Optional[str]:
+        """Selects the best period/amount column using period alignment, currency alignment, and numeric presence."""
+        candidates = [
+            c for c in columns
+            if c not in excluded_cols
+            and str(c).strip().lower() not in ("currency", "curr", "account nature", "current / non-current")
+        ]
+        if not candidates:
+            return None
+
+        exp_year_m = re.search(r"20\d{2}", expected_period) if expected_period else None
+        exp_year = int(exp_year_m.group(0)) if exp_year_m else None
+
+        curr_clean = str(target_currency or "").strip().lower()
+        curr_tokens: List[str] = []
+        if curr_clean:
+            curr_tokens = [curr_clean]
+            if curr_clean == "inr":
+                curr_tokens.extend(["rs", "rs.", "₹", "rupees", "rupee"])
+            elif curr_clean == "usd":
+                curr_tokens.extend(["$", "us$", "dollar", "dollars"])
+            elif curr_clean == "eur":
+                curr_tokens.extend(["€", "euro", "euros"])
+            elif curr_clean == "gbp":
+                curr_tokens.extend(["£", "pound", "pounds"])
+            elif curr_clean == "sgd":
+                curr_tokens.extend(["s$", "sgd$"])
+            elif curr_clean == "aed":
+                curr_tokens.extend(["dhs", "dirham", "dirhams"])
+        all_currencies = {"inr", "usd", "eur", "gbp", "sgd", "aed", "cad", "aud", "jpy", "cny", "$", "₹", "€", "£", "rs"}
+        competing_tokens = all_currencies - set(curr_tokens) if curr_tokens else set()
+
+        best_cand = None
+        best_score = -999
+        for c in candidates:
+            score = 0
+            c_lower = str(c).lower()
+            c_norm = re.sub(r"[_\-]+", " ", c_lower)
+
+            if re.search(r"\b(?:fx\s*)?rate\b|\bexchange\s*rate\b", c_norm):
+                score -= 50
+
+            if curr_tokens:
+                has_target_curr = any(
+                    (tok in ("$", "₹", "€", "£") and tok in c_norm)
+                    or bool(re.search(rf"\b{re.escape(tok)}\b", c_norm))
+                    for tok in curr_tokens
+                )
+                has_competing_curr = any(
+                    (comp in ("$", "₹", "€", "£") and comp in c_norm)
+                    or bool(re.search(rf"\b{re.escape(comp)}\b", c_norm))
+                    for comp in competing_tokens
+                )
+                if has_target_curr:
+                    score += 25
+                if "translated" in c_norm or (has_competing_curr and not has_target_curr):
+                    score -= 40
+
+            fy_m = re.search(r"(?:fy|fiscal|financial\s*year)?\s*(20\d{2})[-/](\d{2,4})", c_lower)
+            if fy_m:
+                s_yr, e_yr = fy_m.groups()
+                c_closing_yr = int(s_yr[:2] + e_yr) if len(e_yr) == 2 else int(e_yr)
+                if exp_year and c_closing_yr == exp_year:
+                    score += 30
+                else:
+                    score -= 30
+            elif exp_year:
+                yr_matches = re.findall(r"(?<!\d)(20\d{2})(?!\d)", c_lower)
+                if str(exp_year) in yr_matches or (not yr_matches and str(exp_year)[2:] in c_lower):
+                    score += 20
+                elif yr_matches:
+                    score -= 25
+            elif re.search(r"(?:fy|fiscal|yr|year|cy|py)?\s*(?:20\d\d|\d\d)", c_lower):
+                score += 5
+
+            if any(w in c_lower for w in ["lakh", "crore", "cr", "million", "mn", "thousand", "bal", "amt", "amount"]):
+                score += 5
+
+            if numeric_check_fn and numeric_check_fn(c):
+                score += 10
+
+            if score > best_score:
+                best_score = score
+                best_cand = c
+
+        if best_cand and best_score >= 10:
+            return best_cand
+        return None
+
+    @classmethod
+    def _is_summary_row(cls, code: str, desc: str, extra_summary_labels: Optional[List[str]] = None) -> bool:
         code_clean = str(code).lower().strip()
-        if code_clean in ("check", "chk", "diff", "difference", "total", "tally"):
+        if code_clean in ("check", "chk", "tb check", "tb_check", "trial balance check", "diff", "difference", "total", "tally"):
             return True
+        if extra_summary_labels:
+            extra_clean = {str(lbl).strip().lower() for lbl in extra_summary_labels if lbl and str(lbl).strip()}
+            if code_clean in extra_clean or str(desc).lower().strip() in extra_clean:
+                return True
         combined = f"{code} {desc}".lower().strip()
         if any(kw in combined for kw in cls.SUMMARY_ROW_KEYWORDS):
             return True
@@ -550,7 +707,9 @@ Schema:
         duplicate_policy: str = "keep",
         entity_name: Optional[str] = None,
         column_overrides: Optional[Dict[str, str]] = None,
-        scale_multiplier: float = 1.0
+        scale_multiplier: float = 1.0,
+        extra_summary_labels: Optional[List[str]] = None,
+        allow_wide_matrix: Optional[bool] = None,
     ) -> RawTrialBalance:
         df = df.dropna(how="all").copy()
         if df.empty:
@@ -605,6 +764,27 @@ Schema:
                         f"Could not identify an 'Account Code' column. Columns inspected: {', '.join([str(c) for c in cols[:8]])}."
                     )
 
+        # Data-profile sanity check: if auto-detected code_col has very low uniqueness (categorical attribute),
+        # escalate to Gemini layout inspection when another column looks like a unique code column.
+        has_explicit_code_override = bool(column_overrides and (column_overrides.get("account_code") or column_overrides.get("code_col")))
+        if code_col and not has_explicit_code_override and len(df) >= 5:
+            non_empty_codes = df[code_col].dropna().astype(str).str.strip()
+            non_empty_codes = non_empty_codes[non_empty_codes != ""]
+            if len(non_empty_codes) >= 5 and (non_empty_codes.nunique() / len(non_empty_codes)) < 0.5:
+                ai_layout = cls._parse_complex_layout_with_gemini(
+                    df,
+                    entity_code=entity_code,
+                    entity_name=entity_name,
+                    entity_currency=currency
+                )
+                if ai_layout and ai_layout.get("code_col") and ai_layout.get("code_col") in cols:
+                    code_col = ai_layout.get("code_col")
+                    desc_col = ai_layout.get("desc_col") or desc_col
+                    debit_col = ai_layout.get("debit_col")
+                    credit_col = ai_layout.get("credit_col")
+                    amount_col = ai_layout.get("amount_col")
+                    dr_cr_col = ai_layout.get("dr_cr_col")
+
         desc_col = desc_col if 'desc_col' in locals() and desc_col else cls._find_column(cols, cls.DESCRIPTION_ALIASES)
         debit_col = debit_col if 'debit_col' in locals() and debit_col else cls._find_currency_specific_column(cols, cls.DEBIT_ALIASES, target_currency=currency, exclude_indicators=True)
         credit_col = credit_col if 'credit_col' in locals() and credit_col else cls._find_currency_specific_column(cols, cls.CREDIT_ALIASES, target_currency=currency, exclude_indicators=True)
@@ -619,37 +799,19 @@ Schema:
 
         # Smart period / annual column detection if neither debit nor credit nor amount was found
         if not (debit_col and credit_col) and not amount_col:
-            candidates = [c for c in cols if c not in (code_col, desc_col, dr_cr_col) and c.lower() not in ("currency", "curr")]
-            exp_year_m = re.search(r"20\d{2}", period) if period else None
-            exp_year = int(exp_year_m.group(0)) if exp_year_m else None
-            best_cand = None
-            best_score = -1
-            for c in candidates:
-                score = 0
-                c_lower = c.lower()
-                # Check fiscal year pattern e.g. FY 2024-25 (closing year is 2025)
-                fy_m = re.search(r"(?:fy|fiscal|financial\s*year)?\s*(20\d{2})[-/](\d{2,4})", c_lower)
-                if fy_m:
-                    s_yr, e_yr = fy_m.groups()
-                    c_closing_yr = int(s_yr[:2] + e_yr) if len(e_yr) == 2 else int(e_yr)
-                    if exp_year and c_closing_yr == exp_year:
-                        score += 40
-                    else:
-                        score -= 30  # Penalize columns belonging to different fiscal years
-                elif exp_year and (str(exp_year) in c_lower or str(exp_year)[2:] in c_lower):
-                    score += 20
-                elif re.search(r"(?:fy|fiscal|yr|year|cy|py)?\s*(?:20\d\d|\d\d)", c_lower):
-                    score += 5
-                if any(w in c_lower for w in ["lakh", "crore", "million", "thousand", "bal", "amt", "amount"]):
-                    score += 5
-                # Check numeric presence
-                if pd.to_numeric(df[c].dropna().astype(str).str.replace(r"[,()₹$€£\s]", "", regex=True), errors="coerce").notna().any():
-                    score += 10
-                if score > best_score:
-                    best_score = score
-                    best_cand = c
-            if best_cand and best_score >= 10:
-                amount_col = best_cand
+            excluded = {c for c in (code_col, desc_col, dr_cr_col, ic_flag_col, ic_cp_col) if c}
+            picked = cls.pick_period_amount_column(
+                columns=cols,
+                excluded_cols=excluded,
+                expected_period=period,
+                target_currency=currency,
+                numeric_check_fn=lambda col: pd.to_numeric(
+                    df[col].dropna().astype(str).str.replace(r"[,()₹$€£\s]", "", regex=True),
+                    errors="coerce"
+                ).notna().any()
+            )
+            if picked:
+                amount_col = picked
 
         # Apply manual column overrides if provided
         if column_overrides:
@@ -684,8 +846,21 @@ Schema:
             credit_col = None
 
         # Check for wide dimensional layout (e.g. 75 cost center/subsidiary columns)
+        # Never unpivot when an explicit single balance/amount column was selected or auto-detected.
+        explicit_single_col = bool(
+            column_overrides and (
+                column_overrides.get("amount")
+                or column_overrides.get("amount_col")
+                or column_overrides.get("net_amount")
+                or column_overrides.get("debit")
+                or column_overrides.get("credit")
+            )
+        )
         numeric_cols = [c for c in cols if c not in (code_col, desc_col, dr_cr_col, ic_flag_col, ic_cp_col)]
-        is_wide_matrix = len(numeric_cols) > 5 and not (debit_col and credit_col)
+        if allow_wide_matrix is False or explicit_single_col or amount_col:
+            is_wide_matrix = False
+        else:
+            is_wide_matrix = len(numeric_cols) > 5 and not (debit_col and credit_col)
 
         if is_wide_matrix:
             return cls._unpivot_wide_matrix(df, code_col, desc_col, numeric_cols, entity_code, period, currency, duplicate_policy, scale_multiplier=scale_multiplier)
@@ -700,7 +875,7 @@ Schema:
 
             desc = str(row_data[desc_col]).strip() if desc_col and pd.notna(row_data[desc_col]) else code
 
-            if cls._is_summary_row(code, desc):
+            if cls._is_summary_row(code, desc, extra_summary_labels=extra_summary_labels):
                 continue
 
             ic_flag_val = cls._normalize_ic_flag(row_data[ic_flag_col]) if ic_flag_col else "N"
@@ -828,7 +1003,9 @@ Schema:
         entity_name: Optional[str] = None,
         column_overrides: Optional[Dict[str, str]] = None,
         sheet_name: Optional[str] = None,
-        scale_multiplier: float = 1.0
+        scale_multiplier: float = 1.0,
+        extra_summary_labels: Optional[List[str]] = None,
+        allow_wide_matrix: Optional[bool] = None,
     ) -> RawTrialBalance:
         fn_lower = filename.lower()
         if fn_lower.endswith(".csv"):
@@ -883,7 +1060,9 @@ Schema:
             duplicate_policy=duplicate_policy,
             entity_name=entity_name,
             column_overrides=column_overrides,
-            scale_multiplier=scale_multiplier
+            scale_multiplier=scale_multiplier,
+            extra_summary_labels=extra_summary_labels,
+            allow_wide_matrix=allow_wide_matrix,
         )
         res.source_filename = filename
         return res
