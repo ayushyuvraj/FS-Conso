@@ -2221,15 +2221,95 @@ def build_perimeter_approval_state(
             "allow_indian_scale_override": False,
         })
 
-    # 3. FX Rates card
+    # 3. FX Rates card (per-foreign-subsidiary applied rate matrix)
     existing_fx = prof.get_fx_table_for_period(target_period)
-    fx_matched = fx_item is not None or (existing_fx is not None and len(existing_fx.entries) > 0)
-    fx_rates_preview = []
+    rep_curr_u = (prof.reporting_currency or "INR").strip().upper()
+    merged_fx_map: Dict[Tuple[str, str], Dict[str, Any]] = {}
     if existing_fx:
-        fx_rates_preview = [
-            {"from_currency": e.from_currency, "to_currency": e.to_currency, "closing_rate": e.closing_rate, "average_rate": e.average_rate, "historical_rate": e.historical_rate, "swap_rate": e.swap_rate}
-            for e in existing_fx.entries
-        ]
+        for e in existing_fx.entries:
+            merged_fx_map[(e.from_currency.upper(), e.to_currency.upper())] = {
+                "from_currency": e.from_currency.upper(),
+                "to_currency": e.to_currency.upper(),
+                "as_on_date": e.as_on_date,
+                "closing_rate": e.closing_rate,
+                "average_rate": e.average_rate,
+                "historical_rate": e.historical_rate,
+                "swap_rate": e.swap_rate,
+                "source": "COMPANY_PROFILE",
+            }
+    if fx_item and getattr(fx_item, "fx_entries", None):
+        for e in fx_item.fx_entries:
+            fc = str(e.get("from_currency") or "").strip().upper()
+            tc = str(e.get("to_currency") or rep_curr_u).strip().upper()
+            if fc:
+                merged_fx_map[(fc, tc)] = {
+                    "from_currency": fc,
+                    "to_currency": tc,
+                    "as_on_date": e.get("as_on_date") or target_period,
+                    "closing_rate": e.get("closing_rate"),
+                    "average_rate": e.get("average_rate"),
+                    "historical_rate": e.get("historical_rate"),
+                    "swap_rate": e.get("swap_rate"),
+                    "source": "UPLOADED_FILE",
+                }
+    elif fx_item and not getattr(fx_item, "fx_entries", None) and getattr(fx_item, "raw_data", None):
+        try:
+            parsed_fx = FlexibleTBParser.parse_fx_rates(
+                file_path_or_bytes=fx_item.raw_data,
+                filename=fx_item.filename,
+                sheet_name=fx_item.sheet_name,
+                reporting_currency=rep_curr_u,
+                as_on_date=target_period,
+                column_overrides=fx_item.detected_columns or None,
+            )
+            for e in parsed_fx.entries:
+                merged_fx_map[(e.from_currency.upper(), e.to_currency.upper())] = {
+                    "from_currency": e.from_currency.upper(),
+                    "to_currency": e.to_currency.upper(),
+                    "as_on_date": e.as_on_date,
+                    "closing_rate": e.closing_rate,
+                    "average_rate": e.average_rate,
+                    "historical_rate": e.historical_rate,
+                    "swap_rate": e.swap_rate,
+                    "source": "UPLOADED_FILE",
+                }
+        except Exception:
+            pass
+
+    foreign_subsidiaries: List[Dict[str, Any]] = []
+    for sub in subsidiary_entities:
+        sub_curr = (sub.input_currency or rep_curr_u).strip().upper()
+        if sub_curr == rep_curr_u:
+            continue
+        entry = merged_fx_map.get((sub_curr, rep_curr_u))
+        c_r = entry.get("closing_rate") if entry else None
+        a_r = entry.get("average_rate") if entry else None
+        h_r = entry.get("historical_rate") if entry else None
+        s_r = entry.get("swap_rate") if entry else None
+        is_val = bool(
+            c_r is not None and a_r is not None and h_r is not None
+            and float(c_r) > 0 and float(a_r) > 0 and float(h_r) > 0
+        )
+        foreign_subsidiaries.append({
+            "entity_code": sub.entity_code,
+            "entity_name": sub.entity_name or sub.entity_code,
+            "holding_pct": round(float(sub.holding_percentage or 1.0) * 100, 2),
+            "base_currency": rep_curr_u,
+            "subsidiary_currency": sub_curr,
+            "closing_rate": c_r,
+            "average_rate": a_r,
+            "historical_rate": h_r,
+            "swap_rate": s_r,
+            "source": entry.get("source") if entry else "MISSING",
+            "is_valid": is_val,
+        })
+
+    fx_rates_preview = list(merged_fx_map.values())
+    if foreign_subsidiaries:
+        fx_matched = all(r["is_valid"] for r in foreign_subsidiaries)
+    else:
+        fx_matched = True
+
     fx_obj = {
         "matched": fx_matched,
         "is_existing": existing_fx is not None and fx_item is None,
@@ -2240,12 +2320,13 @@ def build_perimeter_approval_state(
         },
         "sample_rows": fx_item.sample_rows if fx_item else [],
         "rates_preview": fx_rates_preview,
-        "confidence": fx_item.confidence if fx_item else (1.0 if existing_fx else 0.0),
-        "classification_method": fx_item.classification_method if fx_item else ("EXISTING" if existing_fx else "NONE"),
+        "foreign_subsidiaries": foreign_subsidiaries,
+        "confidence": fx_item.confidence if fx_item else (1.0 if fx_matched else 0.0),
+        "classification_method": fx_item.classification_method if fx_item else ("EXISTING" if (existing_fx and fx_matched) else ("NONE" if foreign_subsidiaries else "IDENTITY")),
         "date_status": fx_item.date_status if fx_item else "MATCH",
         "detected_period": fx_item.detected_period if fx_item else target_period,
-        "needs_review": fx_item.needs_review if fx_item else not fx_matched,
-        "reasoning": fx_item.reasoning if fx_item else ("Active FX table loaded from profile." if existing_fx else "Exchange rates required for target period.")
+        "needs_review": not fx_matched,
+        "reasoning": fx_item.reasoning if fx_item else ("Active FX table loaded from profile." if (existing_fx and fx_matched) else ("All entities share base currency." if not foreign_subsidiaries else "Exchange rates required for foreign subsidiaries."))
     }
 
     all_matched = parent_matched and all(s["matched"] for s in subs_list) and fx_matched
@@ -2502,6 +2583,7 @@ class FXConfirmationItem(BaseModel):
     filename: Optional[str] = None
     sheet_name: Optional[str] = None
     columns: Dict[str, str] = Field(default_factory=dict)
+    manual_rates: List[Dict[str, Any]] = Field(default_factory=list)
 
 class ConfirmIngestionPayload(BaseModel):
     entities: List[EntityConfirmationItem]
@@ -2587,13 +2669,70 @@ async def re_inspect_mapping(payload: ReInspectMappingPayload):
     date_status, detected_period = FileClassifier._evaluate_date_discrepancy(flat_text, target_period)
 
     if is_fx:
+        rep_curr_u = (prof.reporting_currency or "INR").strip().upper()
+        req_currs = sorted({
+            str(e.input_currency or rep_curr_u).strip().upper()
+            for e in hierarchy.entities.values()
+            if str(e.input_currency or rep_curr_u).strip().upper() != rep_curr_u
+        })
+        fx_table, fx_method = FlexibleTBParser.parse_fx_rates_with_ai(
+            file_path_or_bytes=file_bytes,
+            filename=payload.filename,
+            sheet_name=payload.sheet_name,
+            reporting_currency=rep_curr_u,
+            as_on_date=target_period,
+            column_overrides=None if payload.auto_redetect else (det_cols or None),
+            use_ai=True,
+            required_currencies=req_currs,
+        )
+        fx_map = {
+            (e.from_currency.upper(), e.to_currency.upper()): {
+                "from_currency": e.from_currency.upper(),
+                "to_currency": e.to_currency.upper(),
+                "as_on_date": e.as_on_date,
+                "closing_rate": e.closing_rate,
+                "average_rate": e.average_rate,
+                "historical_rate": e.historical_rate,
+                "swap_rate": e.swap_rate,
+                "source": "UPLOADED_FILE",
+            }
+            for e in fx_table.entries
+        }
+        foreign_subs = []
+        for sub in hierarchy.entities.values():
+            if sub.entity_code == hierarchy.parent_code:
+                continue
+            sub_curr = (sub.input_currency or rep_curr_u).strip().upper()
+            if sub_curr == rep_curr_u:
+                continue
+            ent = fx_map.get((sub_curr, rep_curr_u))
+            c_r = ent.get("closing_rate") if ent else None
+            a_r = ent.get("average_rate") if ent else None
+            h_r = ent.get("historical_rate") if ent else None
+            s_r = ent.get("swap_rate") if ent else None
+            foreign_subs.append({
+                "entity_code": sub.entity_code,
+                "entity_name": sub.entity_name or sub.entity_code,
+                "holding_pct": round(float(sub.holding_percentage or 1.0) * 100, 2),
+                "base_currency": rep_curr_u,
+                "subsidiary_currency": sub_curr,
+                "closing_rate": c_r,
+                "average_rate": a_r,
+                "historical_rate": h_r,
+                "swap_rate": s_r,
+                "source": ent.get("source") if ent else "MISSING",
+                "is_valid": bool(c_r and a_r and h_r and float(c_r) > 0 and float(a_r) > 0 and float(h_r) > 0),
+            })
         return {
             "success": True,
-            "sample_rows": top_rows[:5],
+            "sample_rows": top_rows[:8],
             "detected_columns": det_cols,
+            "rates_preview": list(fx_map.values()),
+            "foreign_subsidiaries": foreign_subs,
+            "classification_method": fx_method,
             "date_status": date_status,
             "detected_period": detected_period,
-            "dry_run_status": "PASS",
+            "dry_run_status": "PASS" if (not foreign_subs or all(r["is_valid"] for r in foreign_subs)) else "FAIL",
             "dry_run_summary": {},
             "warnings": [],
             "currency_denom_warning": None,
@@ -2760,18 +2899,50 @@ async def confirm_ingestion(payload: ConfirmIngestionPayload):
                 session.state.raw_tbs.append(raw_tb)
             ingested_tbs.append(ent_item.entity_code)
 
-        # Parse FX Rates if provided
-        if payload.fx_rates and payload.fx_rates.filename:
-            fx_bytes = get_file_bytes(payload.fx_rates.filename)
-            if fx_bytes:
-                fx_table = FlexibleTBParser.parse_fx_rates(
-                    file_path_or_bytes=fx_bytes,
-                    filename=payload.fx_rates.filename,
-                    sheet_name=payload.fx_rates.sheet_name,
-                    reporting_currency=prof.reporting_currency,
-                    as_on_date=target_period,
-                    column_overrides=payload.fx_rates.columns
-                )
+        # Parse FX Rates from uploaded file and/or apply inline manual overrides
+        if payload.fx_rates:
+            fx_table = prof.get_fx_table_for_period(target_period) or FXRateTable()
+            if payload.fx_rates.filename:
+                fx_bytes = get_file_bytes(payload.fx_rates.filename)
+                if fx_bytes:
+                    rep_curr_u = (prof.reporting_currency or "INR").strip().upper()
+                    req_currs = sorted({
+                        str(e.input_currency or rep_curr_u).strip().upper()
+                        for e in hierarchy.entities.values()
+                        if str(e.input_currency or rep_curr_u).strip().upper() != rep_curr_u
+                    })
+                    fx_table, _ = FlexibleTBParser.parse_fx_rates_with_ai(
+                        file_path_or_bytes=fx_bytes,
+                        filename=payload.fx_rates.filename,
+                        sheet_name=payload.fx_rates.sheet_name,
+                        reporting_currency=rep_curr_u,
+                        as_on_date=target_period,
+                        column_overrides=payload.fx_rates.columns or None,
+                        use_ai=True,
+                        required_currencies=req_currs,
+                    )
+            if payload.fx_rates.manual_rates:
+                for mr in payload.fx_rates.manual_rates:
+                    fc = str(mr.get("from_currency") or mr.get("subsidiary_currency") or "").strip().upper()
+                    tc = str(mr.get("to_currency") or mr.get("base_currency") or prof.reporting_currency or "INR").strip().upper()
+                    try:
+                        c_r = float(mr.get("closing_rate"))
+                        a_r = float(mr.get("average_rate"))
+                        h_r = float(mr.get("historical_rate"))
+                        s_r = float(mr["swap_rate"]) if mr.get("swap_rate") not in (None, "") else None
+                        if fc and c_r > 0 and a_r > 0 and h_r > 0:
+                            fx_table.add_rate(FXRateEntry(
+                                from_currency=fc,
+                                to_currency=tc,
+                                as_on_date=target_period,
+                                closing_rate=c_r,
+                                average_rate=a_r,
+                                historical_rate=h_r,
+                                swap_rate=s_r,
+                            ))
+                    except (TypeError, ValueError):
+                        pass
+            if fx_table.entries:
                 prof.set_fx_table_for_period(target_period, fx_table)
                 company_manager.save_company(prof)
 

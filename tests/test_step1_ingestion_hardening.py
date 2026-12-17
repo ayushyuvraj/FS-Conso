@@ -464,3 +464,103 @@ def test_foreign_currency_gate_and_re_inspect_endpoint(ic_test_company):
     })
     assert ok_res.status_code == 200, ok_res.json()
     assert 1 in ok_res.json()["completed_steps"]
+
+
+def test_multi_period_pair_labeled_and_pivoted_fx_parsing():
+    """Verifies parse_fx_rates handles pair-labeled multi-period sheets and pivoted FX matrices."""
+    # 1. Pair-labeled multi-period sheet (blank col 0 header, Historical/acquisition, Average, Closing + caption footer)
+    fx_multi_bytes = _make_xlsx_bytes({
+        "FX Rates": [
+            [None, "Historical / acquisition", "Average", "Closing"],
+            ["FY 2024-25 USD/INR", 82.0, 83.2, 85.6],
+            ["FY 2025-26 USD/INR", 83.5, 85.4, 87.2],
+            [None, "Share capital equity", "Income and expense", "Assets and liabilities"],
+        ]
+    })
+    fx_2025 = FlexibleTBParser.parse_fx_rates(fx_multi_bytes, "rates.xlsx", sheet_name="FX Rates", reporting_currency="INR", as_on_date="2025-03-31")
+    r_25 = fx_2025.get_rate("USD", "INR")
+    assert r_25 is not None
+    assert r_25.historical_rate == 82.0
+    assert r_25.average_rate == 83.2
+    assert r_25.closing_rate == 85.6
+
+    fx_2026 = FlexibleTBParser.parse_fx_rates(fx_multi_bytes, "rates.xlsx", sheet_name="FX Rates", reporting_currency="INR", as_on_date="2026-03-31")
+    r_26 = fx_2026.get_rate("USD", "INR")
+    assert r_26 is not None
+    assert r_26.historical_rate == 83.5
+    assert r_26.average_rate == 85.4
+    assert r_26.closing_rate == 87.2
+
+    # 2. Pivoted matrix (rate types down rows, currency pairs across columns)
+    fx_pivoted_bytes = _make_xlsx_bytes({
+        "Pivoted_FX": [
+            ["Rate Type", "USD/INR (2025)", "USD/INR (2026)", "EUR/INR (2026)"],
+            ["Closing", 85.6, 87.2, 95.1],
+            ["Average", 83.2, 85.4, 93.4],
+            ["Historical", 82.0, 83.5, 91.0],
+        ]
+    })
+    fx_piv = FlexibleTBParser.parse_fx_rates(fx_pivoted_bytes, "piv.xlsx", sheet_name="Pivoted_FX", reporting_currency="INR", as_on_date="2026-03-31")
+    u_26 = fx_piv.get_rate("USD", "INR")
+    e_26 = fx_piv.get_rate("EUR", "INR")
+    assert u_26 is not None and u_26.closing_rate == 87.2 and u_26.average_rate == 85.4 and u_26.historical_rate == 83.5
+    assert e_26 is not None and e_26.closing_rate == 95.1 and e_26.average_rate == 93.4 and e_26.historical_rate == 91.0
+
+
+def test_foreign_subsidiary_fx_matrix_and_manual_rate_persistence(ic_test_company):
+    """Verifies build_perimeter_approval_state exposes foreign_subsidiaries and confirm-ingestion persists inline manual_rates."""
+    client = TestClient(app)
+    client.post("/api/companies/switch", json={"company_id": "test_ic_step1"})
+
+    wb_bytes = _make_xlsx_bytes({
+        "P_CO": [
+            ["Local GL Code", "Local GL Description", "31-Mar-2024 (INR Cr)"],
+            ["1001", "Cash", 1.0],
+            ["3001", "Equity", -1.0],
+        ],
+        "SUB_1": [
+            ["Local GL Code", "Local GL Description", "31-Mar-2024 (USD mn)"],
+            ["2001", "USD Cash", 2.0],
+            ["4001", "USD Equity", -2.0],
+        ],
+        "FX Rates": [
+            [None, "Historical / acquisition", "Average", "Closing"],
+            ["FY 2023-24 USD/INR", 80.5, 82.1, 83.4],
+            ["FY 2024-25 USD/INR", 82.0, 83.2, 85.6],
+        ],
+    })
+    up = client.post(
+        "/api/upload-batch",
+        files=[("files", ("multi_fx.xlsx", wb_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))],
+        data={"period": "31-Mar-2024", "use_deterministic": "true", "use_ai": "false"},
+    )
+    assert up.status_code == 200
+    fx_state = up.json()["approval_state"]["fx_rates"]
+    f_subs = fx_state["foreign_subsidiaries"]
+    assert len(f_subs) == 1
+    assert f_subs[0]["entity_code"] == "SUB_1"
+    assert f_subs[0]["base_currency"] == "INR"
+    assert f_subs[0]["subsidiary_currency"] == "USD"
+    assert f_subs[0]["closing_rate"] == 83.4
+    assert f_subs[0]["average_rate"] == 82.1
+    assert f_subs[0]["historical_rate"] == 80.5
+
+    # Override Closing Rate inline via manual_rates on confirm-ingestion
+    conf = client.post("/api/pipeline/confirm-ingestion", json={
+        "entities": [
+            {"entity_code": "P_CO", "filename": "multi_fx.xlsx", "sheet_name": "P_CO", "columns": {"account_code": "Local GL Code", "debit": "31-Mar-2024 (INR Cr)", "credit": "31-Mar-2024 (INR Cr)"}, "scale_multiplier": 10000000.0},
+            {"entity_code": "SUB_1", "filename": "multi_fx.xlsx", "sheet_name": "SUB_1", "columns": {"account_code": "Local GL Code", "debit": "31-Mar-2024 (USD mn)", "credit": "31-Mar-2024 (USD mn)"}, "scale_multiplier": 1000000.0},
+        ],
+        "fx_rates": {
+            "filename": "multi_fx.xlsx",
+            "sheet_name": "FX Rates",
+            "manual_rates": [
+                {"from_currency": "USD", "to_currency": "INR", "closing_rate": 84.0, "average_rate": 82.5, "historical_rate": 80.5}
+            ]
+        }
+    })
+    assert conf.status_code == 200, conf.json()
+    saved_fx = company_manager.get_company("test_ic_step1").get_fx_table_for_period("31-Mar-2024").get_rate("USD", "INR")
+    assert saved_fx.closing_rate == 84.0
+    assert saved_fx.average_rate == 82.5
+    assert saved_fx.historical_rate == 80.5

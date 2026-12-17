@@ -75,26 +75,34 @@ class FlexibleTBParser:
     ]
 
     FX_AS_ON_DATE_ALIASES = [
-        "as on date", "as_on_date", "as of date", "as_of_date", "date", "period", "effective date", "effective_date"
+        "as on date", "as_on_date", "as of date", "as_of_date", "date", "period", "effective date", "effective_date", "fiscal year", "fy"
     ]
     FX_FROM_CURRENCY_ALIASES = [
-        "from currency", "from_currency", "from", "from_curr", "source currency", "source_currency", "currency", "curr"
+        "from currency", "from_currency", "from", "from_curr", "source currency", "source_currency",
+        "currency", "curr", "currency pair", "fx pair", "pair"
     ]
     FX_TO_CURRENCY_ALIASES = [
         "to currency", "to_currency", "to", "to_curr", "target currency", "target_currency", "reporting currency", "base currency"
     ]
     FX_CLOSING_RATE_ALIASES = [
-        "closing", "closing rate", "closing_rate", "spot", "spot rate", "spot_rate", "bs rate", "ending rate"
+        "closing", "closing rate", "closing_rate", "spot", "spot rate", "spot_rate", "bs rate", "ending rate", "closing / spot"
     ]
     FX_AVERAGE_RATE_ALIASES = [
-        "average", "average rate", "average_rate", "avg", "avg rate", "avg_rate", "pl rate", "p&l rate"
+        "average", "average rate", "average_rate", "avg", "avg rate", "avg_rate", "pl rate", "p&l rate", "p&l / average"
     ]
     FX_HISTORICAL_RATE_ALIASES = [
-        "historical", "historical rate", "historical_rate", "hist", "hist rate", "equity rate"
+        "historical", "historical rate", "historical_rate", "hist", "hist rate", "equity rate",
+        "historical / acquisition", "historical/acquisition", "acquisition rate", "acquisition", "opening / historical"
     ]
     FX_SWAP_RATE_ALIASES = [
         "swap", "swap rate", "swap_rate", "swap rates", "forward", "forward rate", "forward_rate"
     ]
+
+    KNOWN_ISO_CURRENCIES = {
+        "INR", "USD", "EUR", "GBP", "SGD", "AED", "JPY", "CNY", "AUD", "CAD", "CHF", "HKD",
+        "MYR", "THB", "SAR", "QAR", "KWD", "BHD", "OMR", "ZAR", "NZD", "SEK", "NOK", "DKK",
+        "KRW", "TWD", "IDR", "PHP", "VND", "BRL", "MXN"
+    }
 
     SUMMARY_ROW_KEYWORDS = [
         "total", "grand total", "total debit", "total credit", "subtotal", "sub-total",
@@ -1068,6 +1076,59 @@ Schema:
         return res
 
     @classmethod
+    def _extract_fx_pair(cls, text: Any, default_to_curr: str = "INR") -> Optional[Tuple[str, str]]:
+        """Extracts (from_currency, to_currency) from labels like 'USD', 'USD/INR', or 'FY 2025-26 USD/INR'."""
+        if text is None or (isinstance(text, float) and pd.isna(text)):
+            return None
+        s = str(text).strip().upper()
+        if not s or s in ("FROM", "SOURCE", "TOTAL", "CURRENCY", "NAN", "NONE"):
+            return None
+
+        rep = (default_to_curr or "INR").strip().upper()
+        # 1. Pair pattern e.g. USD/INR, USD-INR, USD -> INR
+        for m in re.finditer(r"\b([A-Z]{3})\s*(?:/|-|->|→|TO)\s*([A-Z]{3})\b", s):
+            c1, c2 = m.group(1), m.group(2)
+            if c1 in cls.KNOWN_ISO_CURRENCIES and c2 in cls.KNOWN_ISO_CURRENCIES and c1 != c2:
+                return c1, c2
+
+        # 2. Standalone currency token (e.g. 'USD', 'USD (2025)')
+        tokens = re.findall(r"\b([A-Z]{3})\b", s)
+        found = [t for t in tokens if t in cls.KNOWN_ISO_CURRENCIES]
+        non_rep = [t for t in found if t != rep]
+        if non_rep:
+            return non_rep[0], rep
+        if len(found) == 1 and found[0] == rep:
+            return rep, rep
+        return None
+
+    @staticmethod
+    def _fx_period_score(text: str, as_on_date: str) -> int:
+        """Scores how well an FX row/column label aligns with target as_on_date (positive=match, negative=mismatch)."""
+        if not as_on_date or not text:
+            return 0
+        exp_m = re.search(r"20\d{2}", str(as_on_date))
+        if not exp_m:
+            return 0
+        exp_year = int(exp_m.group(0))
+        low = str(text).lower()
+
+        # Check explicit ISO / calendar dates first (e.g. 2026-03-31 or 31-Mar-2026) so 2026-03 is not read as FY 2026-03
+        iso_m = re.search(r"\b(20\d{2})[-/](\d{1,2})[-/](\d{1,2})\b", low)
+        if iso_m:
+            return 10 if int(iso_m.group(1)) == exp_year else -10
+
+        fy_m = re.search(r"(?:fy|fiscal|financial\s*year)?\s*(20\d{2})[-/](\d{2,4})(?![-/]\d)", low)
+        if fy_m:
+            s_yr, e_yr = fy_m.groups()
+            c_yr = int(s_yr[:2] + e_yr) if len(e_yr) == 2 else int(e_yr)
+            return 10 if c_yr == exp_year else -10
+
+        yrs = [int(y) for y in re.findall(r"(?<!\d)(20\d{2})(?!\d)", low)]
+        if yrs:
+            return 10 if exp_year in yrs else -10
+        return 0
+
+    @classmethod
     def parse_fx_rates(
         cls,
         file_path_or_bytes: Union[Path, str, bytes],
@@ -1077,7 +1138,7 @@ Schema:
         as_on_date: str = "31-Mar-2024",
         column_overrides: Optional[Dict[str, str]] = None
     ) -> FXRateTable:
-        """Parses an Excel or CSV file into an FXRateTable with support for 5-6 standardized columns."""
+        """Parses standard, pair-labeled multi-period, or pivoted FX schedules into an FXRateTable."""
         fn_lower = filename.lower()
         if fn_lower.endswith(".csv"):
             if isinstance(file_path_or_bytes, bytes):
@@ -1101,17 +1162,21 @@ Schema:
 
         cols = [str(c).strip() for c in df.columns]
 
-        # Preamble detection if header is not on row 0
+        # Preamble detection if rate/currency header is offset below row 0
         from_col = cls._find_column(cols, cls.FX_FROM_CURRENCY_ALIASES)
         closing_col = cls._find_column(cols, cls.FX_CLOSING_RATE_ALIASES)
+        avg_col = cls._find_column(cols, cls.FX_AVERAGE_RATE_ALIASES)
+        hist_col = cls._find_column(cols, cls.FX_HISTORICAL_RATE_ALIASES)
 
-        if not (from_col and closing_col):
+        if not (closing_col or avg_col or hist_col):
             for r_idx in range(min(15, len(df))):
                 row_vals = [str(x).strip() for x in df.iloc[r_idx].values if pd.notna(x)]
-                f_c = cls._find_column(row_vals, cls.FX_FROM_CURRENCY_ALIASES)
                 c_c = cls._find_column(row_vals, cls.FX_CLOSING_RATE_ALIASES)
-                if f_c and c_c:
-                    df.columns = [str(x).strip() for x in df.iloc[r_idx].values]
+                a_c = cls._find_column(row_vals, cls.FX_AVERAGE_RATE_ALIASES)
+                h_c = cls._find_column(row_vals, cls.FX_HISTORICAL_RATE_ALIASES)
+                if c_c and (a_c or h_c or cls._find_column(row_vals, cls.FX_FROM_CURRENCY_ALIASES)):
+                    raw_hdrs = [str(x).strip() if pd.notna(x) else f"Unnamed: {i}" for i, x in enumerate(df.iloc[r_idx].values)]
+                    df.columns = raw_hdrs
                     df = df.iloc[r_idx + 1:].copy()
                     cols = [str(c).strip() for c in df.columns]
                     break
@@ -1124,7 +1189,6 @@ Schema:
         hist_col = cls._find_column(cols, cls.FX_HISTORICAL_RATE_ALIASES)
         swap_col = cls._find_column(cols, cls.FX_SWAP_RATE_ALIASES)
 
-        # Overrides if provided
         if column_overrides:
             if column_overrides.get("date"): date_col = column_overrides["date"]
             if column_overrides.get("from_currency"): from_col = column_overrides["from_currency"]
@@ -1134,29 +1198,221 @@ Schema:
             if column_overrides.get("historical_rate"): hist_col = column_overrides["historical_rate"]
             if column_overrides.get("swap_rate"): swap_col = column_overrides["swap_rate"]
 
-        fx_table = FXRateTable()
-        for _, row_data in df.iterrows():
-            from_val = str(row_data[from_col]).strip().upper() if from_col and pd.notna(row_data[from_col]) else ""
-            if not from_val or from_val in ("FROM", "SOURCE", "TOTAL", "CURRENCY"):
-                continue
+        # Layout B fallback: rate headers exist (e.g. Closing/Average/Historical), but first label column had blank/Unnamed header
+        if (closing_col or avg_col or hist_col) and not from_col:
+            used_rate_cols = {c for c in (date_col, to_col, closing_col, avg_col, hist_col, swap_col) if c}
+            for cand_c in cols:
+                if cand_c in used_rate_cols:
+                    continue
+                if df[cand_c].dropna().apply(lambda v: cls._extract_fx_pair(v, reporting_currency) is not None).any():
+                    from_col = cand_c
+                    break
 
-            to_val = str(row_data[to_col]).strip().upper() if to_col and pd.notna(row_data[to_col]) else reporting_currency.upper()
-            row_date = str(row_data[date_col]).strip() if date_col and pd.notna(row_data[date_col]) else as_on_date
+        best_entries: Dict[Tuple[str, str], Tuple[int, FXRateEntry]] = {}
 
-            closing_val = cls.clean_number(row_data[closing_col]) if closing_col and pd.notna(row_data[closing_col]) else 1.0
-            avg_val = cls.clean_number(row_data[avg_col]) if avg_col and pd.notna(row_data[avg_col]) else (closing_val or 1.0)
-            hist_val = cls.clean_number(row_data[hist_col]) if hist_col and pd.notna(row_data[hist_col]) else (closing_val or 1.0)
-            swap_val = cls.clean_number(row_data[swap_col]) if swap_col and pd.notna(row_data[swap_col]) else None
+        # Layout A / B: Row-per-pair (standard or pair-labeled multi-period)
+        if from_col and (closing_col or avg_col or hist_col):
+            for _, row_data in df.iterrows():
+                raw_from = row_data[from_col] if from_col in row_data.index else None
+                raw_to = row_data[to_col] if (to_col and to_col in row_data.index and pd.notna(row_data[to_col])) else None
+                pair = cls._extract_fx_pair(raw_from, str(raw_to or reporting_currency).strip().upper() or reporting_currency)
+                if not pair:
+                    continue
+                from_val, to_val = pair
+                if raw_to:
+                    to_pair = cls._extract_fx_pair(raw_to, reporting_currency)
+                    if to_pair:
+                        to_val = to_pair[0]
 
-            if from_val and closing_val is not None:
-                fx_table.add_rate(FXRateEntry(
+                closing_raw = cls.clean_number(row_data[closing_col]) if (closing_col and closing_col in row_data.index) else None
+                avg_raw = cls.clean_number(row_data[avg_col]) if (avg_col and avg_col in row_data.index) else None
+                hist_raw = cls.clean_number(row_data[hist_col]) if (hist_col and hist_col in row_data.index) else None
+                swap_raw = cls.clean_number(row_data[swap_col]) if (swap_col and swap_col in row_data.index) else None
+
+                # Require at least one valid positive rate (skips explanatory/caption footer rows)
+                numeric_rates = [v for v in (closing_raw, avg_raw, hist_raw) if v is not None and v > 0]
+                if not numeric_rates:
+                    continue
+
+                closing_val = closing_raw if (closing_raw is not None and closing_raw > 0) else numeric_rates[0]
+                avg_val = avg_raw if (avg_raw is not None and avg_raw > 0) else closing_val
+                hist_val = hist_raw if (hist_raw is not None and hist_raw > 0) else closing_val
+                raw_date_cell = str(row_data[date_col]).strip() if (date_col and date_col in row_data.index and pd.notna(row_data[date_col])) else ""
+                row_date = raw_date_cell or str(as_on_date)
+                p_score = cls._fx_period_score(f"{raw_date_cell} {raw_from}", as_on_date)
+
+                entry = FXRateEntry(
                     from_currency=from_val,
                     to_currency=to_val,
-                    as_on_date=row_date,
+                    as_on_date=row_date if date_col else as_on_date,
                     closing_rate=float(closing_val),
-                    average_rate=float(avg_val or closing_val),
-                    historical_rate=float(hist_val or closing_val),
-                    swap_rate=float(swap_val) if swap_val is not None else None
-                ))
+                    average_rate=float(avg_val),
+                    historical_rate=float(hist_val),
+                    swap_rate=float(swap_raw) if swap_raw is not None else None,
+                )
+                key = (from_val.upper(), to_val.upper())
+                if key not in best_entries or p_score > best_entries[key][0]:
+                    best_entries[key] = (p_score, entry)
 
+        # Layout C: Pivoted Matrix (rate types as row labels, currency pairs/periods as column headers)
+        if not best_entries and cols:
+            label_col = cols[0]
+            rate_rows: Dict[str, Any] = {}
+            for _, row_data in df.iterrows():
+                lbl = str(row_data[label_col]).strip() if pd.notna(row_data[label_col]) else ""
+                if not lbl:
+                    continue
+                if cls._find_column([lbl], cls.FX_CLOSING_RATE_ALIASES):
+                    rate_rows["closing"] = row_data
+                elif cls._find_column([lbl], cls.FX_AVERAGE_RATE_ALIASES):
+                    rate_rows["average"] = row_data
+                elif cls._find_column([lbl], cls.FX_HISTORICAL_RATE_ALIASES):
+                    rate_rows["historical"] = row_data
+                elif cls._find_column([lbl], cls.FX_SWAP_RATE_ALIASES):
+                    rate_rows["swap"] = row_data
+
+            if rate_rows and any(k in rate_rows for k in ("closing", "average", "historical")):
+                for col_h in cols[1:]:
+                    pair = cls._extract_fx_pair(col_h, reporting_currency)
+                    if not pair:
+                        continue
+                    f_c, t_c = pair
+                    c_v = cls.clean_number(rate_rows["closing"][col_h]) if "closing" in rate_rows else None
+                    a_v = cls.clean_number(rate_rows["average"][col_h]) if "average" in rate_rows else None
+                    h_v = cls.clean_number(rate_rows["historical"][col_h]) if "historical" in rate_rows else None
+                    s_v = cls.clean_number(rate_rows["swap"][col_h]) if "swap" in rate_rows else None
+                    nums = [v for v in (c_v, a_v, h_v) if v is not None and v > 0]
+                    if not nums:
+                        continue
+                    p_score = cls._fx_period_score(col_h, as_on_date)
+                    entry = FXRateEntry(
+                        from_currency=f_c,
+                        to_currency=t_c,
+                        as_on_date=as_on_date,
+                        closing_rate=float(c_v if (c_v is not None and c_v > 0) else nums[0]),
+                        average_rate=float(a_v if (a_v is not None and a_v > 0) else nums[0]),
+                        historical_rate=float(h_v if (h_v is not None and h_v > 0) else nums[0]),
+                        swap_rate=float(s_v) if s_v is not None else None,
+                    )
+                    key = (f_c.upper(), t_c.upper())
+                    if key not in best_entries or p_score > best_entries[key][0]:
+                        best_entries[key] = (p_score, entry)
+
+        fx_table = FXRateTable()
+        for _, entry in best_entries.values():
+            fx_table.add_rate(entry)
         return fx_table
+
+    @classmethod
+    def parse_fx_rates_with_ai(
+        cls,
+        file_path_or_bytes: Union[Path, str, bytes],
+        filename: str,
+        sheet_name: Optional[str] = None,
+        reporting_currency: str = "INR",
+        as_on_date: str = "31-Mar-2024",
+        column_overrides: Optional[Dict[str, str]] = None,
+        use_ai: bool = True,
+        required_currencies: Optional[List[str]] = None,
+    ) -> Tuple[FXRateTable, str]:
+        """Parses FX rates deterministically and invokes Gemini FX AI fallback if pivoted/incomplete."""
+        fx_table = cls.parse_fx_rates(
+            file_path_or_bytes=file_path_or_bytes,
+            filename=filename,
+            sheet_name=sheet_name,
+            reporting_currency=reporting_currency,
+            as_on_date=as_on_date,
+            column_overrides=column_overrides,
+        )
+        rep = (reporting_currency or "INR").strip().upper()
+        missing = [
+            c.strip().upper() for c in (required_currencies or [])
+            if c and c.strip().upper() != rep and fx_table.get_rate(c.strip().upper(), rep) is None
+        ]
+        if (len(fx_table.entries) > 0 and not missing) or not use_ai or not config.validate_api_key_strict():
+            return fx_table, "DETERMINISTIC"
+
+        # AI fallback for arbitrary pivoted or messy FX layouts
+        try:
+            import json
+            import google.genai as genai
+            from google.genai import types
+
+            fn_lower = filename.lower()
+            if fn_lower.endswith(".csv"):
+                df_raw = pd.read_csv(io.BytesIO(file_path_or_bytes) if isinstance(file_path_or_bytes, bytes) else file_path_or_bytes, header=None, nrows=25)
+            else:
+                rk: Dict[str, Any] = {"header": None, "nrows": 25}
+                if sheet_name:
+                    rk["sheet_name"] = sheet_name
+                df_raw = pd.read_excel(io.BytesIO(file_path_or_bytes) if isinstance(file_path_or_bytes, bytes) else file_path_or_bytes, **rk)
+            raw_rows = [
+                [str(c).strip() if pd.notna(c) else "" for c in r.values][:15]
+                for _, r in df_raw.iterrows()
+                if any(pd.notna(c) for c in r.values)
+            ]
+            if not raw_rows:
+                return fx_table, "DETERMINISTIC"
+
+            client = genai.Client(api_key=config.gemini_api_key)
+            prompt = f"""
+You are a Financial Consolidation Foreign Exchange Extraction Agent.
+Extract the exchange rates applicable for the Target Consolidation Date from this potentially pivoted or multi-period Excel/CSV table.
+
+File Name: {filename}
+Sheet Name: {sheet_name or 'Default'}
+Target Consolidation Date: {as_on_date}
+Base / Reporting Currency: {rep}
+Required Foreign Currencies: {json.dumps(missing or [c for c in (required_currencies or []) if c != rep])}
+
+Raw Table Rows:
+{json.dumps(raw_rows[:25])}
+
+Rules:
+- Match the row/column corresponding to Target Consolidation Date ({as_on_date}) if multiple fiscal years or dates appear.
+- Express rates as: 1 unit of `from_currency` = rate units of `to_currency` ({rep}).
+- Extract positive numbers (> 0) for `closing_rate`, `average_rate`, `historical_rate` (and optional `swap_rate` or null).
+
+Return STRICT JSON:
+{{
+  "entries": [
+    {{
+      "from_currency": "USD",
+      "to_currency": "{rep}",
+      "closing_rate": 87.2,
+      "average_rate": 85.4,
+      "historical_rate": 83.5,
+      "swap_rate": null
+    }}
+  ]
+}}
+"""
+            res = client.models.generate_content(
+                model=config.gemini_model,
+                contents=prompt,
+                config=types.GenerateContentConfig(temperature=0.1, response_mime_type="application/json"),
+            )
+            data = json.loads((res.text or "").strip())
+            added = 0
+            for item in (data.get("entries") or []):
+                fc = str(item.get("from_currency") or "").strip().upper()
+                tc = str(item.get("to_currency") or rep).strip().upper()
+                c_r = cls.clean_number(item.get("closing_rate"))
+                a_r = cls.clean_number(item.get("average_rate"))
+                h_r = cls.clean_number(item.get("historical_rate"))
+                s_r = cls.clean_number(item.get("swap_rate"))
+                nums = [v for v in (c_r, a_r, h_r) if v is not None and v > 0]
+                if fc and nums and fx_table.get_rate(fc, tc) is None:
+                    fx_table.add_rate(FXRateEntry(
+                        from_currency=fc,
+                        to_currency=tc,
+                        as_on_date=str(as_on_date),
+                        closing_rate=float(c_r if (c_r and c_r > 0) else nums[0]),
+                        average_rate=float(a_r if (a_r and a_r > 0) else nums[0]),
+                        historical_rate=float(h_r if (h_r and h_r > 0) else nums[0]),
+                        swap_rate=float(s_r) if s_r is not None else None,
+                    ))
+                    added += 1
+            return fx_table, ("GEMINI_AI" if added > 0 and len(fx_table.entries) == added else ("DETERMINISTIC+AI_VALIDATED" if added > 0 else "DETERMINISTIC"))
+        except Exception:
+            return fx_table, "DETERMINISTIC"

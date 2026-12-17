@@ -6,6 +6,18 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-17 11:15] Per-Foreign-Subsidiary FX Rate Table, Eye Preview Drawer & Multi-Layout / Pivoted FX Parser
+- **Branch**: `feature/ambient-copilot` (strictly additive to Step 1 Foreign Exchange ingestion & review modal)
+- **Changes**:
+  - **Multi-Layout & Pivoted FX Parser (`fs_conso/core/file_parser.py`)**: Expanded `FX_HISTORICAL_RATE_ALIASES` (`historical / acquisition`, `acquisition rate`, etc.) and `FX_FROM_CURRENCY_ALIASES`; added `_extract_fx_pair` and ISO-date-aware `_fx_period_score`; upgraded `parse_fx_rates` to handle standard flat tables, pair-labeled multi-period rows (even with unnamed col 0 like `FY 2024-25 USD/INR` / `FY 2025-26 USD/INR`, skipping caption footers and matching the active run cutoff), and pivoted rate-type-by-currency matrices; added `parse_fx_rates_with_ai` Gemini fallback for arbitrary pivoted schedules.
+  - **FX Preview & Inline Rate Persistence (`fs_conso/core/file_classifier.py`, `fs_conso/web/app.py`)**: Hydrated `cf.fx_entries` for `FX_RATES` sheets; added `foreign_subsidiaries` rate matrix (`entity_code`, `base_currency`, `subsidiary_currency`, `closing_rate`, `average_rate`, `historical_rate`, `source`, `is_valid`) in `build_perimeter_approval_state` and `re_inspect_mapping`; extended `FXConfirmationItem` & `confirm_ingestion` with `manual_rates` so inline edits persist directly to the period's `FXRateTable`.
+  - **Foreign Exchange Subsidiary Table & Eye Preview Drawer (`fs_conso/web/static/js/app.js`)**: Redesigned `#pane-approval-fx` to display `Status | Base Currency | Subsidiary & Currency | Closing Rate | Average Rate | Historical Rate | Actions` (one row per foreign-currency subsidiary with inline-editable rates synced across shared currency pairs, preserving Confidence %, Eye Preview, and Upload buttons); moved Source File, Worksheet, Closing/Average/Historical/Swap column selectors, and raw FX preview rows inside `#drawer-FX_RATES`; updated `isFxMapped`, `validateApprovalFields`, `showApprovalTooltip` (`FX_ROW_*`), and `confirmPerimeterApprovalModal`.
+  - **Tests (`tests/test_step1_ingestion_hardening.py`)**: Added tests for multi-period pair-labeled FX sheets (`2025-03-31` vs `2026-03-31`), pivoted FX matrices, `foreign_subsidiaries` payload hydration, and inline `manual_rates` persistence.
+- **Verification**:
+  - `node -c fs_conso/web/static/js/app.js`: Passed (`0` errors).
+  - `pytest tests/test_step1_ingestion_hardening.py tests/test_robust_ingestion.py tests/test_step1_dual_engine_ingestion.py tests/test_agentic_ingestion.py tests/test_ingestion_gate.py tests/test_parser_and_security.py`: **44 passed, 1 skipped** (`0` failed).
+  - Live Chrome E2E (`http://127.0.0.1:8000` on `MHEL` draft run `E2E_Step1_Verify_MHEL`): Verified `#pane-approval-fx` rendered `INR | MHEIPL (USD) | 87.2 | 85.4 | 83.5 | 99% + Eye + Upload`; verified `#drawer-FX_RATES` expanded with File/Sheet/Column selectors and raw rows; verified inline edit (`0` -> `✕` / `!` / `FX Rates Missing`, back to `87.2` -> `✓` / `FX Rates Verified`); verified `1440px` and `768px` viewports with `0` JS console errors and `0` unexpected 4xx/5xx responses. Fixed `showApprovalTooltip` `FX_ROW_*` target lookup discovered during hover check (post-fix browser re-upload was declined in prompt, verified via `node -c`).
+
 ### [2026-12-17 10:55] Self-Verifying Agentic Step 1 Ingestion, Dry-Run Invariants & Currency-Aware Denomination Enforcement
 - **Branch**: `feature/ambient-copilot` (strictly generic parser, classifier, Step 1 modal, and validation updates; zero company-specific logic)
 - **Changes**:

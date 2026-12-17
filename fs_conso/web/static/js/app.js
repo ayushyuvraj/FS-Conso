@@ -3655,7 +3655,7 @@ function showApprovalTooltip(event, entityCode, statusType) {
     let isParent = false;
     let isFx = false;
 
-    if (entityCode === 'FX_RATES') {
+    if (entityCode === 'FX_RATES' || String(entityCode).indexOf('FX_ROW_') === 0) {
         target = step1ApprovalState.fx_rates || {};
         name = 'Foreign Exchange Rates';
         isFx = true;
@@ -3674,16 +3674,30 @@ function showApprovalTooltip(event, entityCode, statusType) {
     const targetPeriod = step1ApprovalState.target_period || '31-03-2024';
     const confPct = Math.round((target.confidence || 1.0) * 100);
 
-    if (isFx) {
-        if (target.filename) {
-            bullets.push(`<li class="text-emerald-400">• FX Status: Exchange rate table detected & mapped</li>`);
-            bullets.push(`<li class="text-slate-300">• File: <span class="font-mono text-slate-200">${escapeHtml(target.filename)}</span></li>`);
-            bullets.push(`<li class="text-slate-300">• Sheet: <span class="font-mono text-slate-200">${escapeHtml(target.sheet_name || 'Default')}</span></li>`);
+    if (isFx || String(entityCode).indexOf('FX_ROW_') === 0) {
+        const subCode = String(entityCode).indexOf('FX_ROW_') === 0 ? String(entityCode).slice(7) : null;
+        const fxObj = step1ApprovalState.fx_rates || {};
+        const fRows = fxObj.foreign_subsidiaries || [];
+        const fRow = subCode ? fRows.find(r => r.entity_code === subCode) : (fRows[0] || null);
+        name = fRow ? `${fRow.entity_name} (${fRow.subsidiary_currency} → ${fRow.base_currency})` : 'Foreign Exchange Rates';
+        if (fRow) {
+            const validRow = (parseFloat(fRow.closing_rate) > 0) && (parseFloat(fRow.average_rate) > 0) && (parseFloat(fRow.historical_rate) > 0);
+            if (validRow) {
+                bullets.push(`<li class="text-emerald-400">• Applied Rates: Cls ${escapeHtml(String(fRow.closing_rate))} | Avg ${escapeHtml(String(fRow.average_rate))} | Hist ${escapeHtml(String(fRow.historical_rate))}</li>`);
+            } else {
+                bullets.push(`<li class="text-rose-400 font-semibold">• FX Status: Missing or invalid positive rate(s) for ${escapeHtml(fRow.subsidiary_currency)} → ${escapeHtml(fRow.base_currency)}</li>`);
+            }
+            const srcLabel = fRow.source === 'UPLOADED_FILE' ? 'Uploaded Workbook' : (fRow.source === 'COMPANY_PROFILE' ? 'Company Profile' : (fRow.source === 'MANUAL' ? 'Inline Manual Entry' : 'Missing'));
+            bullets.push(`<li class="text-indigo-300">• Rate Source: ${escapeHtml(srcLabel)} (Period: ${escapeHtml(targetPeriod)})</li>`);
         } else {
-            bullets.push(`<li class="text-rose-400 font-semibold">• FX Status: Mandatory FX rates file missing</li>`);
+            bullets.push(`<li class="text-emerald-400">• FX Status: All entities report in base currency (${escapeHtml(step1ApprovalState.reporting_currency || 'INR')})</li>`);
         }
-        bullets.push(`<li class="text-indigo-300">• Currency Pairs: Mandatory for Step 3 Translation & CTA</li>`);
-        bullets.push(`<li class="text-slate-400">• Classification: ${confPct}% Confidence</li>`);
+        if (fxObj.filename) {
+            bullets.push(`<li class="text-slate-300">• Source File: <span class="font-mono text-slate-200">${escapeHtml(fxObj.filename)}</span> (${escapeHtml(fxObj.sheet_name || 'Default')})</li>`);
+        }
+        const fxConf = Math.round(((fxObj.confidence != null ? fxObj.confidence : 1.0)) * 100);
+        const fxMethod = fxObj.classification_method || 'DETERMINISTIC';
+        bullets.push(`<li class="text-slate-400">• Method: ${fxConf}% Confidence (${escapeHtml(fxMethod)})</li>`);
     } else {
         if (target.date_status === 'MISMATCH') {
             bullets.push(`<li class="text-rose-400 font-semibold">• Date Discrepancy: File has ${escapeHtml(target.detected_period || '')} vs Cutoff ${escapeHtml(targetPeriod)}</li>`);
@@ -3804,13 +3818,27 @@ function validateApprovalFields(applyShake = false) {
         checkSelect(`col-${code}-credit`, true);
     });
 
-    // 3. FX Selects: File, Sheet, Closing Rate, Average Rate
-    if (step1ApprovalState.fx_rates) {
-        checkSelect('select-FX_RATES-file', true);
-        checkSelect('select-FX_RATES-sheet', true);
-        checkSelect('col-fx-closing', true);
-        checkSelect('col-fx-average', true);
-    }
+    // 3. FX Inline Rates: validate positive Closing, Average, Historical rates for each foreign subsidiary
+    const fxState = step1ApprovalState.fx_rates || {};
+    const foreignSubs = fxState.foreign_subsidiaries || [];
+    foreignSubs.forEach(r => {
+        ['closing', 'average', 'historical'].forEach(fld => {
+            const inp = document.getElementById(`fx-rate-${r.entity_code}-${fld}`);
+            if (!inp) return;
+            const num = parseFloat(inp.value);
+            const bad = isNaN(num) || num <= 0;
+            if (bad) {
+                inp.classList.add('required-unfilled');
+                if (applyShake) {
+                    inp.classList.add('animate-field-shake');
+                    setTimeout(() => inp.classList.remove('animate-field-shake'), 450);
+                }
+                unfilledCount++;
+            } else {
+                inp.classList.remove('required-unfilled');
+            }
+        });
+    });
 
     // Check date mismatches
     const hasDateMismatch = (step1ApprovalState.parent && step1ApprovalState.parent.date_status === 'MISMATCH') ||
@@ -4007,10 +4035,39 @@ function renderPerimeterApprovalModalContent(state) {
     const subs = state.subsidiaries || [];
     const fx = state.fx_rates || {};
     const unassigned = state.unassigned_sheets || state.unassigned_items || [];
+    const repCurrUpper = String(state.reporting_currency || 'INR').trim().toUpperCase();
 
+    // Ensure foreign_subsidiaries exists even on legacy states
+    if (!Array.isArray(fx.foreign_subsidiaries)) {
+        const previewList = fx.rates_preview || [];
+        fx.foreign_subsidiaries = subs
+            .filter(s => String(s.currency || repCurrUpper).trim().toUpperCase() !== repCurrUpper)
+            .map(s => {
+                const sc = String(s.currency || repCurrUpper).trim().toUpperCase();
+                const match = previewList.find(p => String(p.from_currency || '').toUpperCase() === sc && String(p.to_currency || repCurrUpper).toUpperCase() === repCurrUpper);
+                const cR = match ? match.closing_rate : null;
+                const aR = match ? match.average_rate : null;
+                const hR = match ? match.historical_rate : null;
+                return {
+                    entity_code: s.entity_code,
+                    entity_name: s.entity_name || s.entity_code,
+                    holding_pct: s.holding_pct,
+                    base_currency: repCurrUpper,
+                    subsidiary_currency: sc,
+                    closing_rate: cR,
+                    average_rate: aR,
+                    historical_rate: hR,
+                    swap_rate: match ? match.swap_rate : null,
+                    source: match ? (fx.is_existing ? 'COMPANY_PROFILE' : 'UPLOADED_FILE') : 'MISSING',
+                    is_valid: Boolean(cR > 0 && aR > 0 && hR > 0),
+                };
+            });
+    }
+    const foreignSubs = fx.foreign_subsidiaries || [];
+    const isFxRowValid = (r) => Boolean(parseFloat(r.closing_rate) > 0 && parseFloat(r.average_rate) > 0 && parseFloat(r.historical_rate) > 0);
     const totalEntities = (parent ? 1 : 0) + subs.length;
     const mappedEntities = (parent && parent.filename ? 1 : 0) + subs.filter(s => s.filename).length;
-    const isFxMapped = !!fx.filename;
+    const isFxMapped = foreignSubs.length === 0 ? true : foreignSubs.every(isFxRowValid);
 
     const isEntityFlagged = (ent) => {
         if (!ent || !ent.filename || ent.date_status === 'MISMATCH') return true;
@@ -4395,117 +4452,194 @@ function renderPerimeterApprovalModalContent(state) {
             </div>
 
             <!-- ========================================================================= -->
-            <!-- VIEW 2: FOREIGN EXCHANGE RATES TABLE                                      -->
+            <!-- VIEW 2: FOREIGN EXCHANGE RATES TABLE (PER-SUBSIDIARY APPLIED RATES)       -->
             <!-- ========================================================================= -->
             <div id="pane-approval-fx" class="approval-view-pane ${activeApprovalTab === 'FX' ? '' : 'view-hidden'} border border-slate-200 rounded-xl overflow-x-auto bg-white shadow-xs max-h-[58vh]">
                 <table class="w-full text-left text-xs border-collapse">
                     <thead class="sticky top-0 z-20 bg-indigo-50/70 border-b border-indigo-200 font-semibold text-indigo-950 shadow-2xs">
                         <tr>
                             <th class="py-2 px-2 text-center w-11">Status</th>
-                            <th class="py-2 px-2.5 min-w-[170px]">Schedule & Pair</th>
-                            <th class="py-2 px-2 min-w-[160px]">Assigned File</th>
-                            <th class="py-2 px-2 min-w-[130px]">Worksheet</th>
-                            <th class="py-2 px-2 min-w-[120px]">Closing Rate</th>
-                            <th class="py-2 px-2 min-w-[120px]">Average Rate</th>
-                            <th class="py-2 px-2 min-w-[120px]">Swap Rate</th>
-                            <th class="py-2 px-2 text-center min-w-[110px]">Actions</th>
+                            <th class="py-2 px-2.5 min-w-[115px]">Base Currency</th>
+                            <th class="py-2 px-2.5 min-w-[205px]">Subsidiary & Currency</th>
+                            <th class="py-2 px-2 min-w-[105px]">Closing Rate</th>
+                            <th class="py-2 px-2 min-w-[105px]">Average Rate</th>
+                            <th class="py-2 px-2 min-w-[105px]">Historical Rate</th>
+                            <th class="py-2 px-2 text-center min-w-[115px]">Actions</th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-slate-100 font-mono text-[11px]">
     `;
 
-    // Render FX Row
     const fxSampleRows = fx.sample_rows || [];
-    const fxConfPct = Math.round((fx.confidence || 1.0) * 100);
-    const fxRowStatus = isFxMapped ? 'ready' : 'flagged';
+    const fxConfPct = Math.round(((fx.confidence != null ? fx.confidence : (isFxMapped ? 1.0 : 0.0))) * 100);
+    const fxActionsCell = `
+        <td class="py-2 px-2 text-center align-middle">
+            <div class="flex items-center justify-center space-x-1.5">
+                <span class="text-[10px] font-mono text-slate-600 font-bold">${fxConfPct}%</span>
+                <button type="button" onclick="toggleSamplePreview('drawer-FX_RATES')"
+                    class="w-6 h-6 rounded hover:bg-indigo-100 text-indigo-700 inline-flex items-center justify-center transition cursor-pointer"
+                    title="Inspect FX Source Sheet, Columns & Raw Preview">
+                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                    </svg>
+                </button>
+                <button type="button" onclick="triggerRowFileUpload('FX_RATES')"
+                    class="w-6 h-6 rounded hover:bg-indigo-100 text-indigo-700 inline-flex items-center justify-center transition cursor-pointer"
+                    title="Upload / Replace Foreign Exchange Rates schedule">
+                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
+                    </svg>
+                </button>
+                <input type="file" id="row-file-input-FX_RATES" class="hidden" accept=".xlsx,.xls,.csv" onchange="handleRowFileUpload(event, 'FX_RATES')" />
+            </div>
+        </td>
+    `;
 
-    const fxStatusIcon = isFxMapped
-        ? `<div onmouseenter="showApprovalTooltip(event, 'FX_RATES', 'ready')" onmouseleave="hideApprovalTooltip()" class="status-indicator-badge w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] bg-emerald-100 text-emerald-700 border border-emerald-300">✓</div>`
-        : `<div onmouseenter="showApprovalTooltip(event, 'FX_RATES', 'flagged')" onmouseleave="hideApprovalTooltip()" class="status-indicator-badge w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] bg-rose-100 text-rose-700 border border-rose-300">✕</div>`;
+    if (foreignSubs.length > 0) {
+        foreignSubs.forEach((fRow, idx) => {
+            const validRow = isFxRowValid(fRow);
+            const codeEsc = escapeHtml(fRow.entity_code);
+            const subCurrEsc = escapeHtml(fRow.subsidiary_currency);
+            const baseCurrEsc = escapeHtml(fRow.base_currency || repCurrUpper);
+            const srcBadge = fRow.source === 'UPLOADED_FILE'
+                ? '<span class="px-1.5 py-0.2 rounded text-[9px] bg-emerald-100 text-emerald-800 font-semibold">FILE</span>'
+                : (fRow.source === 'COMPANY_PROFILE'
+                    ? '<span class="px-1.5 py-0.2 rounded text-[9px] bg-indigo-100 text-indigo-800 font-semibold">PROFILE</span>'
+                    : (fRow.source === 'MANUAL'
+                        ? '<span class="px-1.5 py-0.2 rounded text-[9px] bg-amber-100 text-amber-800 font-semibold">MANUAL</span>'
+                        : '<span class="px-1.5 py-0.2 rounded text-[9px] bg-rose-100 text-rose-800 font-semibold">MISSING</span>'));
+
+            const statusBadge = validRow
+                ? `<div id="fx-status-badge-${codeEsc}" onmouseenter="showApprovalTooltip(event, 'FX_ROW_${codeEsc}', 'ready')" onmouseleave="hideApprovalTooltip()" class="status-indicator-badge w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] bg-emerald-100 text-emerald-700 border border-emerald-300">✓</div>`
+                : `<div id="fx-status-badge-${codeEsc}" onmouseenter="showApprovalTooltip(event, 'FX_ROW_${codeEsc}', 'flagged')" onmouseleave="hideApprovalTooltip()" class="status-indicator-badge w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] bg-rose-100 text-rose-700 border border-rose-300">✕</div>`;
+
+            html += `
+                <tr class="hover:bg-indigo-50/40 transition">
+                    <td class="py-2 px-2 text-center align-middle">
+                        <div class="inline-flex items-center justify-center">${statusBadge}</div>
+                    </td>
+                    <td class="py-2 px-2.5 align-middle">
+                        <div class="flex items-center space-x-1.5">
+                            <span class="px-2 py-0.5 rounded bg-kpmg-navy text-white font-mono text-[11px] font-bold">${baseCurrEsc}</span>
+                            <span class="text-[10px] text-slate-400 font-sans">Parent Base</span>
+                        </div>
+                    </td>
+                    <td class="py-2 px-2.5 align-middle font-sans">
+                        <div class="flex items-center space-x-2">
+                            <span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-900 font-mono text-[11px] font-bold border border-indigo-200">${subCurrEsc}</span>
+                            <div class="min-w-0">
+                                <div class="font-bold text-slate-800 text-xs truncate">${escapeHtml(fRow.entity_name || fRow.entity_code)}</div>
+                                <div class="flex items-center space-x-1.5 text-[10px] text-slate-500 font-mono">
+                                    <span>(${codeEsc})</span>
+                                    <span>•</span>
+                                    ${srcBadge}
+                                </div>
+                            </div>
+                        </div>
+                    </td>
+                    <td class="py-2 px-2 align-middle">
+                        <input id="fx-rate-${codeEsc}-closing" type="number" step="any" min="0.0001"
+                            value="${fRow.closing_rate != null ? escapeHtml(String(fRow.closing_rate)) : ''}"
+                            placeholder="Closing"
+                            oninput="onFxRateInputChange('${codeEsc}', '${subCurrEsc}', 'closing_rate', this.value)"
+                            class="w-full h-7 px-2 text-[11px] font-mono text-right rounded border border-slate-200 bg-white text-slate-800 focus:ring-1 focus:ring-kpmg-blue transition tabular-nums" />
+                    </td>
+                    <td class="py-2 px-2 align-middle">
+                        <input id="fx-rate-${codeEsc}-average" type="number" step="any" min="0.0001"
+                            value="${fRow.average_rate != null ? escapeHtml(String(fRow.average_rate)) : ''}"
+                            placeholder="Average"
+                            oninput="onFxRateInputChange('${codeEsc}', '${subCurrEsc}', 'average_rate', this.value)"
+                            class="w-full h-7 px-2 text-[11px] font-mono text-right rounded border border-slate-200 bg-white text-slate-800 focus:ring-1 focus:ring-kpmg-blue transition tabular-nums" />
+                    </td>
+                    <td class="py-2 px-2 align-middle">
+                        <input id="fx-rate-${codeEsc}-historical" type="number" step="any" min="0.0001"
+                            value="${fRow.historical_rate != null ? escapeHtml(String(fRow.historical_rate)) : ''}"
+                            placeholder="Historical"
+                            oninput="onFxRateInputChange('${codeEsc}', '${subCurrEsc}', 'historical_rate', this.value)"
+                            class="w-full h-7 px-2 text-[11px] font-mono text-right rounded border border-slate-200 bg-white text-slate-800 focus:ring-1 focus:ring-kpmg-blue transition tabular-nums" />
+                    </td>
+                    ${idx === 0 ? fxActionsCell : `
+                    <td class="py-2 px-2 text-center align-middle text-[10px] text-slate-400 font-sans">
+                        <span>Shared FX Schedule</span>
+                    </td>`}
+                </tr>
+            `;
+        });
+    } else {
+        const fxStatusIcon = `<div onmouseenter="showApprovalTooltip(event, 'FX_RATES', 'ready')" onmouseleave="hideApprovalTooltip()" class="status-indicator-badge w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] bg-emerald-100 text-emerald-700 border border-emerald-300">✓</div>`;
+        html += `
+            <tr class="hover:bg-indigo-50/40 transition">
+                <td class="py-2.5 px-2 text-center align-middle"><div class="inline-flex items-center justify-center">${fxStatusIcon}</div></td>
+                <td class="py-2.5 px-2.5 align-middle"><span class="px-2 py-0.5 rounded bg-kpmg-navy text-white font-mono text-[11px] font-bold">${escapeHtml(repCurrUpper)}</span></td>
+                <td colspan="4" class="py-2.5 px-2.5 align-middle font-sans text-xs text-slate-600">
+                    All subsidiaries in perimeter report in parent base currency (<strong>${escapeHtml(repCurrUpper)}</strong>). No FX conversion required.
+                </td>
+                ${fxActionsCell}
+            </tr>
+        `;
+    }
 
     html += `
-        <tr class="hover:bg-indigo-50/40 transition">
-            <td class="py-2 px-2 text-center align-middle">
-                <div class="inline-flex items-center justify-center">
-                    ${fxStatusIcon}
-                </div>
-            </td>
-            <td class="py-2 px-2.5 align-middle">
-                <div class="flex items-center space-x-2">
-                    <div class="w-6 h-6 rounded bg-indigo-700 text-white flex items-center justify-center font-bold text-[10px]">FX</div>
-                    <div>
-                        <div class="flex items-center space-x-1.5">
-                            <span class="font-bold text-indigo-950 text-xs">Foreign Exchange Schedule</span>
-                            <span class="px-1.5 py-0.2 rounded text-[9px] bg-indigo-100 text-indigo-800 font-semibold border border-indigo-200">MANDATORY</span>
-                        </div>
-                        <div class="text-[10px] text-slate-500 font-mono">Currency Translation & Equity Reserve</div>
-                    </div>
-                </div>
-            </td>
-            <td class="py-2 px-2 align-middle">
-                <select id="select-FX_RATES-file" onchange="updateEntityFileMapping('FX_RATES', this.value); onApprovalSelectChange(this);"
-                    class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
-                    ${genFileOptions(fx.filename)}
-                </select>
-            </td>
-            <td class="py-2 px-2 align-middle">
-                <select id="select-FX_RATES-sheet" onchange="updateEntitySheetMapping('FX_RATES', this.value); onApprovalSelectChange(this);"
-                    class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
-                    ${genSheetOptions(fx.filename, fx.sheet_name)}
-                </select>
-            </td>
-            <td class="py-2 px-2 align-middle">
-                <select id="col-fx-closing" onchange="onApprovalSelectChange(this)" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
-                    ${genColOptions(fxSampleRows, (fx.detected_columns || {}).closing_rate, 'Closing Rate')}
-                </select>
-            </td>
-            <td class="py-2 px-2 align-middle">
-                <select id="col-fx-average" onchange="onApprovalSelectChange(this)" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
-                    ${genColOptions(fxSampleRows, (fx.detected_columns || {}).average_rate, 'Average Rate')}
-                </select>
-            </td>
-            <td class="py-2 px-2 align-middle">
-                <select id="col-fx-swap" onchange="onApprovalSelectChange(this)" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
-                    ${genColOptions(fxSampleRows, (fx.detected_columns || {}).swap_rate, 'Swap Rate (Optional)')}
-                </select>
-            </td>
-            <!-- Sequence: Confidence % -> View (eye) -> Upload (ghost) -->
-            <td class="py-2 px-2 text-center align-middle">
-                <div class="flex items-center justify-center space-x-1.5">
-                    <span class="text-[10px] font-mono text-slate-600 font-bold">${fxConfPct}%</span>
-                    <button type="button" onclick="toggleSamplePreview('drawer-FX_RATES')"
-                        class="w-6 h-6 rounded hover:bg-indigo-100 text-indigo-700 inline-flex items-center justify-center transition cursor-pointer"
-                        title="Toggle FX Rates Table Preview">
-                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-                        </svg>
-                    </button>
-                    <button type="button" onclick="triggerRowFileUpload('FX_RATES')"
-                        class="w-6 h-6 rounded hover:bg-indigo-100 text-indigo-700 inline-flex items-center justify-center transition cursor-pointer"
-                        title="Upload / Replace Foreign Exchange Rates schedule">
-                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
-                        </svg>
-                    </button>
-                    <input type="file" id="row-file-input-FX_RATES" class="hidden" accept=".xlsx,.xls,.csv" onchange="handleRowFileUpload(event, 'FX_RATES')" />
-                </div>
-            </td>
-        </tr>
-
-        <!-- FX Drawer Row -->
+        <!-- FX Eye Preview Drawer (Source File, Worksheet, Column Mappings & Raw Preview) -->
         <tr id="drawer-FX_RATES" class="hidden bg-indigo-50/30 border-b border-indigo-100">
-            <td colspan="8" class="p-3 font-sans">
-                <div class="text-[10px] uppercase font-bold text-indigo-950 mb-1.5 tracking-wider">Top Extracted FX Rates Rows:</div>
-                ${fxSampleRows.length > 0 ? `
-                    <div class="overflow-x-auto text-[10px] font-mono border border-indigo-200 rounded bg-white max-h-36">
-                        <table class="w-full text-left">
-                            <tbody>
-                                ${fxSampleRows.slice(0, 8).map((r, i) => `<tr class="${i === 0 ? 'font-bold bg-indigo-100/60' : 'border-b border-indigo-100/40'}">${r.map(c => `<td class="p-1">${escapeHtml(String(c))}</td>`).join('')}</tr>`).join('')}
-                            </tbody>
-                        </table>
+            <td colspan="7" class="p-3 font-sans space-y-2.5">
+                <div class="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-2 bg-white p-2.5 rounded-lg border border-indigo-200/80">
+                    <div>
+                        <label class="block text-[10px] font-semibold text-slate-500 mb-0.5">Source File</label>
+                        <select id="select-FX_RATES-file" onchange="updateEntityFileMapping('FX_RATES', this.value);"
+                            class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
+                            ${genFileOptions(fx.filename)}
+                        </select>
                     </div>
-                ` : '<div class="text-[11px] text-slate-400">No raw FX rows extracted yet.</div>'}
+                    <div>
+                        <label class="block text-[10px] font-semibold text-slate-500 mb-0.5">Worksheet</label>
+                        <select id="select-FX_RATES-sheet" onchange="updateEntitySheetMapping('FX_RATES', this.value);"
+                            class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
+                            ${genSheetOptions(fx.filename, fx.sheet_name)}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-[10px] font-semibold text-slate-500 mb-0.5">Closing Column</label>
+                        <select id="col-fx-closing" onchange="onFxColumnMappingChange()"
+                            class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
+                            ${genColOptions(fxSampleRows, (fx.detected_columns || {}).closing_rate, 'Closing Rate')}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-[10px] font-semibold text-slate-500 mb-0.5">Average Column</label>
+                        <select id="col-fx-average" onchange="onFxColumnMappingChange()"
+                            class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
+                            ${genColOptions(fxSampleRows, (fx.detected_columns || {}).average_rate, 'Average Rate')}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-[10px] font-semibold text-slate-500 mb-0.5">Historical Column</label>
+                        <select id="col-fx-historical" onchange="onFxColumnMappingChange()"
+                            class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
+                            ${genColOptions(fxSampleRows, (fx.detected_columns || {}).historical_rate, 'Historical Rate')}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-[10px] font-semibold text-slate-500 mb-0.5">Swap Column</label>
+                        <select id="col-fx-swap" onchange="onFxColumnMappingChange()"
+                            class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
+                            ${genColOptions(fxSampleRows, (fx.detected_columns || {}).swap_rate, 'Swap Rate (Optional)')}
+                        </select>
+                    </div>
+                </div>
+                <div>
+                    <div class="text-[10px] uppercase font-bold text-indigo-950 mb-1 tracking-wider">Top Extracted FX Rates Rows:</div>
+                    ${fxSampleRows.length > 0 ? `
+                        <div class="overflow-x-auto text-[10px] font-mono border border-indigo-200 rounded bg-white max-h-36">
+                            <table class="w-full text-left">
+                                <tbody>
+                                    ${fxSampleRows.slice(0, 8).map((r, i) => `<tr class="${i === 0 ? 'font-bold bg-indigo-100/60' : 'border-b border-indigo-100/40'}">${r.map(c => `<td class="p-1">${escapeHtml(String(c))}</td>`).join('')}</tr>`).join('')}
+                                </tbody>
+                            </table>
+                        </div>
+                    ` : '<div class="text-[11px] text-slate-400">No raw FX sheet rows extracted — using Company Profile / inline rates.</div>'}
+                </div>
             </td>
         </tr>
     `;
@@ -4676,13 +4810,24 @@ async function reInspectEntityMapping(entityCode, autoRedetect = false, preserve
         const sel = _readEntityModalSelections(entityCode);
         colsPayload = sel.cols;
         scalePayload = preserveScale ? sel.scaleMult : null;
+    } else if (!autoRedetect && entityCode === 'FX_RATES') {
+        const fxCols = Object.assign({}, target.detected_columns || {});
+        const fxC = document.getElementById('col-fx-closing');
+        const fxA = document.getElementById('col-fx-average');
+        const fxH = document.getElementById('col-fx-historical');
+        const fxS = document.getElementById('col-fx-swap');
+        if (fxC) fxCols.closing_rate = fxC.value || '';
+        if (fxA) fxCols.average_rate = fxA.value || '';
+        if (fxH) fxCols.historical_rate = fxH.value || '';
+        if (fxS) fxCols.swap_rate = fxS.value || '';
+        colsPayload = fxCols;
     }
     try {
         const res = await fetch('/api/pipeline/re-inspect-mapping', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                entity_code: target.entity_code || entityCode,
+                entity_code: entityCode === 'FX_RATES' ? 'FX_RATES' : (target.entity_code || entityCode),
                 filename: target.filename,
                 sheet_name: target.sheet_name || null,
                 columns: colsPayload,
@@ -4697,6 +4842,9 @@ async function reInspectEntityMapping(entityCode, autoRedetect = false, preserve
             const data = await res.json();
             if (data.sample_rows) target.sample_rows = data.sample_rows;
             if (data.detected_columns) target.detected_columns = data.detected_columns;
+            if (data.rates_preview) target.rates_preview = data.rates_preview;
+            if (data.foreign_subsidiaries) target.foreign_subsidiaries = data.foreign_subsidiaries;
+            if (data.classification_method) target.classification_method = data.classification_method;
             if (data.scale_multiplier != null) target.scale_multiplier = data.scale_multiplier;
             if (data.scale_instruction) target.scale_instruction = data.scale_instruction;
             if (data.denomination) target.denomination = data.denomination;
@@ -4711,6 +4859,66 @@ async function reInspectEntityMapping(entityCode, autoRedetect = false, preserve
         // Non-blocking fallback
     }
     renderPerimeterApprovalModalContent(step1ApprovalState);
+}
+
+function onFxColumnMappingChange() {
+    reInspectEntityMapping('FX_RATES', false, true);
+}
+
+function onFxRateInputChange(entityCode, subCurrency, fieldName, rawVal) {
+    if (!step1ApprovalState || !step1ApprovalState.fx_rates) return;
+    const fSubs = step1ApprovalState.fx_rates.foreign_subsidiaries || [];
+    const parsed = rawVal === '' ? null : parseFloat(rawVal);
+    const valClean = (parsed !== null && !isNaN(parsed)) ? parsed : null;
+
+    // Update target row and sync sibling rows sharing the same subsidiary currency
+    fSubs.forEach(r => {
+        if (r.entity_code === entityCode || r.subsidiary_currency === subCurrency) {
+            r[fieldName] = valClean;
+            r.source = 'MANUAL';
+            r.is_valid = Boolean(r.closing_rate > 0 && r.average_rate > 0 && r.historical_rate > 0);
+
+            if (r.entity_code !== entityCode) {
+                const shortFld = fieldName.replace('_rate', '');
+                const sibInp = document.getElementById(`fx-rate-${r.entity_code}-${shortFld}`);
+                if (sibInp && sibInp.value !== rawVal) {
+                    sibInp.value = rawVal;
+                }
+            }
+            const badge = document.getElementById(`fx-status-badge-${r.entity_code}`);
+            if (badge) {
+                if (r.is_valid) {
+                    badge.className = 'status-indicator-badge w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] bg-emerald-100 text-emerald-700 border border-emerald-300';
+                    badge.textContent = '✓';
+                    badge.setAttribute('onmouseenter', `showApprovalTooltip(event, 'FX_ROW_${r.entity_code}', 'ready')`);
+                } else {
+                    badge.className = 'status-indicator-badge w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] bg-rose-100 text-rose-700 border border-rose-300';
+                    badge.textContent = '✕';
+                    badge.setAttribute('onmouseenter', `showApprovalTooltip(event, 'FX_ROW_${r.entity_code}', 'flagged')`);
+                }
+            }
+        }
+    });
+
+    const allFxValid = fSubs.length === 0 || fSubs.every(r => r.is_valid);
+    const fxTabBtn = document.getElementById('tab-approval-view-fx');
+    if (fxTabBtn) {
+        const pill = fxTabBtn.querySelector('span:last-child');
+        if (pill) {
+            pill.className = `px-1.5 py-0.2 rounded-full text-[10px] font-mono ${allFxValid ? 'bg-emerald-500 text-white' : 'bg-rose-500 text-white'}`;
+            pill.textContent = allFxValid ? '✓' : '!';
+        }
+    }
+    const footerStatus = document.getElementById('perimeter-approval-footer-status');
+    if (footerStatus) {
+        const parent = step1ApprovalState.parent;
+        const subs = step1ApprovalState.subsidiaries || [];
+        const totalEntities = (parent ? 1 : 0) + subs.length;
+        const mappedEntities = (parent && parent.filename ? 1 : 0) + subs.filter(s => s.filename).length;
+        const fxStatusText = allFxValid ? 'FX Rates Verified' : 'FX Rates Missing';
+        footerStatus.innerHTML = `<span class="font-semibold text-slate-700">${mappedEntities}/${totalEntities} Entities Mapped</span> • <span class="${allFxValid ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-semibold'}">${fxStatusText}</span>`;
+    }
+    validateApprovalFields(false);
 }
 
 function toggleIndianScaleOverride(entityCode, checked) {
@@ -4895,20 +5103,43 @@ async function confirmPerimeterApprovalModal() {
         });
     }
 
-    if (step1ApprovalState.fx_rates && step1ApprovalState.fx_rates.filename) {
+    if (step1ApprovalState.fx_rates) {
+        const fxObj = step1ApprovalState.fx_rates;
         const fxClosingSel = document.getElementById('col-fx-closing');
         const fxAvgSel = document.getElementById('col-fx-average');
+        const fxHistSel = document.getElementById('col-fx-historical');
         const fxSwapSel = document.getElementById('col-fx-swap');
-        const cols = Object.assign({}, step1ApprovalState.fx_rates.detected_columns || {});
+        const cols = Object.assign({}, fxObj.detected_columns || {});
         if (fxClosingSel && fxClosingSel.value) cols.closing_rate = fxClosingSel.value;
         if (fxAvgSel && fxAvgSel.value) cols.average_rate = fxAvgSel.value;
+        if (fxHistSel && fxHistSel.value) cols.historical_rate = fxHistSel.value;
         if (fxSwapSel && fxSwapSel.value) cols.swap_rate = fxSwapSel.value;
 
-        payload.fx_rates = {
-            filename: step1ApprovalState.fx_rates.filename,
-            sheet_name: step1ApprovalState.fx_rates.sheet_name,
-            columns: cols
-        };
+        const manualRates = (fxObj.foreign_subsidiaries || []).map(r => {
+            const cEl = document.getElementById(`fx-rate-${r.entity_code}-closing`);
+            const aEl = document.getElementById(`fx-rate-${r.entity_code}-average`);
+            const hEl = document.getElementById(`fx-rate-${r.entity_code}-historical`);
+            const cVal = cEl ? parseFloat(cEl.value) : r.closing_rate;
+            const aVal = aEl ? parseFloat(aEl.value) : r.average_rate;
+            const hVal = hEl ? parseFloat(hEl.value) : r.historical_rate;
+            return {
+                from_currency: r.subsidiary_currency,
+                to_currency: r.base_currency || step1ApprovalState.reporting_currency || 'INR',
+                closing_rate: cVal,
+                average_rate: aVal,
+                historical_rate: hVal,
+                swap_rate: r.swap_rate != null ? r.swap_rate : null
+            };
+        }).filter(mr => mr.from_currency && mr.closing_rate > 0 && mr.average_rate > 0 && mr.historical_rate > 0);
+
+        if (fxObj.filename || manualRates.length > 0) {
+            payload.fx_rates = {
+                filename: fxObj.filename || null,
+                sheet_name: fxObj.sheet_name || null,
+                columns: cols,
+                manual_rates: manualRates
+            };
+        }
     }
 
     try {

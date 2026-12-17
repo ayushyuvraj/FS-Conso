@@ -64,6 +64,7 @@ class ClassifiedFile(BaseModel):
     dry_run_summary: Dict[str, Any] = Field(default_factory=dict)
     ai_validated: bool = False
     token_usage: Dict[str, int] = Field(default_factory=dict)
+    fx_entries: List[Dict[str, Any]] = Field(default_factory=list)
     raw_data: Optional[bytes] = Field(default=None, repr=False)
 
 
@@ -772,6 +773,57 @@ class FileClassifier:
         return "UNITS", mult_fallback or 1.0, "Reported in exact absolute currency (multiplier 1.0)"
 
     @classmethod
+    def _populate_fx_entries(
+        cls,
+        cf: ClassifiedFile,
+        file_bytes: Optional[bytes],
+        filename: str,
+        sheet_name: Optional[str],
+        expected_period: Optional[str],
+        reporting_currency: str,
+        roster: List[Dict[str, Any]],
+        use_ai: bool = True,
+    ) -> None:
+        """Extracts period-matched FXRateEntry records for FX_RATES sheets (with AI fallback for pivoted sheets)."""
+        if cf.file_type != "FX_RATES" or not file_bytes:
+            return
+        req_currs = sorted({
+            str(e.get("currency") or "").strip().upper()
+            for e in (roster or [])
+            if e.get("currency") and str(e.get("currency")).strip().upper() != (reporting_currency or "INR").strip().upper()
+        })
+        try:
+            fx_table, fx_method = FlexibleTBParser.parse_fx_rates_with_ai(
+                file_path_or_bytes=file_bytes,
+                filename=filename,
+                sheet_name=sheet_name,
+                reporting_currency=reporting_currency or "INR",
+                as_on_date=expected_period or "31-Mar-2024",
+                column_overrides=cf.detected_columns or None,
+                use_ai=use_ai,
+                required_currencies=req_currs,
+            )
+            cf.fx_entries = [
+                {
+                    "from_currency": e.from_currency,
+                    "to_currency": e.to_currency,
+                    "as_on_date": e.as_on_date,
+                    "closing_rate": e.closing_rate,
+                    "average_rate": e.average_rate,
+                    "historical_rate": e.historical_rate,
+                    "swap_rate": e.swap_rate,
+                }
+                for e in fx_table.entries
+            ]
+            if fx_method == "GEMINI_AI" and cf.classification_method == "DETERMINISTIC":
+                cf.classification_method = "DETERMINISTIC+AI_VALIDATED"
+                cf.ai_validated = True
+            if cf.fx_entries and cf.date_status in ("MULTI_PERIOD", "MATCH"):
+                cf.needs_review = False
+        except Exception:
+            pass
+
+    @classmethod
     def classify_sheet_or_file(
         cls,
         file_bytes: bytes,
@@ -1250,10 +1302,18 @@ class FileClassifier:
                         if dr_status == "FAIL":
                             ai_cf.needs_review = True
 
+                    if ai_cf.file_type == "FX_RATES":
+                        cls._populate_fx_entries(
+                            ai_cf, file_bytes, filename, sheet_name, expected_period, rep_curr, roster, use_ai=use_ai
+                        )
                     return ai_cf
 
         # If deterministic produced a confident proposal (and AI is OFF or unavailable), finalize with dry-run check
         if det_proposal_cf is not None:
+            if det_proposal_cf.file_type == "FX_RATES":
+                cls._populate_fx_entries(
+                    det_proposal_cf, file_bytes, filename, sheet_name, expected_period, rep_curr, roster, use_ai=False
+                )
             if det_proposal_cf.file_type in ("CURRENT_TB", "PRIOR_TB") and det_proposal_cf.entity_code:
                 dr_status, dr_summary, dr_warnings = cls._run_dry_run_invariants(
                     file_bytes=file_bytes,
