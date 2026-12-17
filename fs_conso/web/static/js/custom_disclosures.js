@@ -14,6 +14,10 @@ const customDisclosureState = {
     isLocked: false,
     isPreview: false,
     notes: [],
+    sequenceItems: [],
+    hasCompanyTemplate: false,
+    sequenceFilter: "",
+    activeEntryId: null,
     catalog: {},
     activeNoteId: null,
     dropdownOpen: false,
@@ -58,6 +62,23 @@ const customDisclosureState = {
 
 function _discUid(prefix = "id") {
     return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function _discGetActiveEntry() {
+    const seq = customDisclosureState.sequenceItems || [];
+    if (seq.length > 0) {
+        let found = seq.find(it => it.entry_id === customDisclosureState.activeEntryId);
+        if (!found && customDisclosureState.activeNoteId) {
+            found = seq.find(it => it.entry_id === `disc:${customDisclosureState.activeNoteId}`);
+        }
+        if (!found) found = seq[0];
+        customDisclosureState.activeEntryId = found.entry_id;
+        if (found.item_kind === "DISCLOSURE" && found.note_id) {
+            customDisclosureState.activeNoteId = found.note_id;
+        }
+        return found;
+    }
+    return null;
 }
 
 function _discGetActiveNote() {
@@ -221,12 +242,28 @@ async function refreshCustomDisclosures(forceSelectNoteId = null) {
         if (data && data.success) {
             customDisclosureState.companyId = data.company_id || null;
             customDisclosureState.notes = Array.isArray(data.notes) ? data.notes : [];
+            customDisclosureState.sequenceItems = Array.isArray(data.sequence_items) ? data.sequence_items : [];
+            customDisclosureState.hasCompanyTemplate = Boolean(data.has_company_template);
             customDisclosureState.catalog = data.catalog || {};
             customDisclosureState.isLocked = Boolean(data.is_locked) || (typeof window.hasPerm === "function" && !window.hasPerm("pipeline.step_7.edit_statements"));
             customDisclosureState.isPreview = Boolean(data.is_preview);
-            if (forceSelectNoteId && customDisclosureState.notes.some(n => n.note_id === forceSelectNoteId)) {
-                customDisclosureState.activeNoteId = forceSelectNoteId;
-            } else if (
+
+            const seq = customDisclosureState.sequenceItems;
+            if (forceSelectNoteId) {
+                const hit = seq.find(it => it.entry_id === forceSelectNoteId || it.entry_id === `disc:${forceSelectNoteId}` || it.note_id === forceSelectNoteId);
+                if (hit) {
+                    customDisclosureState.activeEntryId = hit.entry_id;
+                    if (hit.item_kind === "DISCLOSURE" && hit.note_id) customDisclosureState.activeNoteId = hit.note_id;
+                }
+            }
+            if (!customDisclosureState.activeEntryId || !seq.some(it => it.entry_id === customDisclosureState.activeEntryId)) {
+                const fallback = seq[0] || null;
+                customDisclosureState.activeEntryId = fallback ? fallback.entry_id : null;
+                if (fallback && fallback.item_kind === "DISCLOSURE" && fallback.note_id) {
+                    customDisclosureState.activeNoteId = fallback.note_id;
+                }
+            }
+            if (
                 !customDisclosureState.activeNoteId ||
                 !customDisclosureState.notes.some(n => n.note_id === customDisclosureState.activeNoteId)
             ) {
@@ -251,7 +288,10 @@ function _syncActiveNoteFromDom() {
     const note = _discGetActiveNote();
     if (!note) return null;
     const numInput = document.getElementById("disc-note-number-input");
-    if (numInput) note.note_number = numInput.value.trim();
+    if (numInput) {
+        note.note_number = numInput.value.trim();
+        if (note._lastSavedNumber === undefined) note._lastSavedNumber = note.note_number;
+    }
 
     const hdrEl = document.getElementById("disc-header-editor");
     if (hdrEl) {
@@ -314,10 +354,22 @@ async function saveActiveCustomDisclosure(opts = { reRender: true }) {
             }),
         });
         const data = await res.json();
+        if (!res.ok) {
+            const msg = data?.detail || "Could not save disclosure note.";
+            _showSequenceInlineBanner(msg, "error");
+            if (typeof showToast === "function") showToast("Validation Error", msg, "error");
+            const numInput = document.getElementById("disc-note-number-input");
+            const prev = (customDisclosureState.sequenceItems || []).find(it => it.note_id === note.note_id);
+            if (numInput && prev) numInput.value = prev.note_number || "";
+            return;
+        }
         if (data && data.success) {
             customDisclosureState.notes = Array.isArray(data.notes) ? data.notes : customDisclosureState.notes;
+            customDisclosureState.sequenceItems = Array.isArray(data.sequence_items) ? data.sequence_items : customDisclosureState.sequenceItems;
             customDisclosureState.catalog = data.catalog || customDisclosureState.catalog;
+            if (typeof syncStatementsFromUnifiedApi === "function") syncStatementsFromUnifiedApi(data);
             _renderDisclosuresDropdownMenu();
+            _refreshSequenceRailDom();
             _updateDisclosuresTabLabel();
             if (opts.reRender) {
                 const container = document.getElementById("step7-disclosures-container");
@@ -371,7 +423,7 @@ function _updateDisclosuresTabLabel() {
     if (!btn) return;
     const lblSpan = btn.querySelector("#disc-tab-btn-label");
     if (!lblSpan) return;
-    const cnt = customDisclosureState.notes.length;
+    const cnt = (customDisclosureState.sequenceItems || []).length || customDisclosureState.notes.length;
     lblSpan.textContent = cnt > 0 ? `Disclosures (${cnt})` : "Disclosures";
 }
 
@@ -401,49 +453,134 @@ async function toggleDisclosuresDropdown(e) {
     menu.classList.remove("hidden");
 }
 
+function _nextAvailableTopSeqNumber() {
+    const seq = customDisclosureState.sequenceItems || [];
+    let maxTop = 0;
+    seq.forEach(it => {
+        const first = parseInt(String(it.note_number || "").split(".")[0], 10);
+        if (!Number.isNaN(first) && first > maxTop) maxTop = first;
+    });
+    return String(maxTop + 1);
+}
+
+function _renderUnifiedSequenceListHtml(itemsOverride = null, { compact = false } = {}) {
+    const allItems = customDisclosureState.sequenceItems || [];
+    const filterQ = (customDisclosureState.sequenceFilter || "").trim().toLowerCase();
+    const items = itemsOverride || (filterQ
+        ? allItems.filter(it =>
+            String(it.note_number || "").toLowerCase().includes(filterQ) ||
+            String(it.title || "").toLowerCase().includes(filterQ) ||
+            String(it.line_item_tag || "").toLowerCase().includes(filterQ) ||
+            String(it.statement_type || "").toLowerCase().includes(filterQ)
+        )
+        : allItems);
+    const activeEid = customDisclosureState.activeEntryId;
+    const locked = customDisclosureState.isLocked;
+
+    if (!items.length) {
+        return `<div class="px-4 py-5 text-center text-[11px] text-slate-400">${filterQ ? "No matching notes or disclosures." : "No disclosures or statement notes yet."}</div>`;
+    }
+
+    return items.map((it, idx) => {
+        const eid = escapeHtml(it.entry_id);
+        const isActive = currentStatementTab === "DISCLOSURES" && it.entry_id === activeEid;
+        const numRaw = String(it.note_number || (idx + 1));
+        const depth = Math.max(0, Math.min(3, numRaw.split(".").length - 1));
+        const indentStyle = depth > 0 ? `padding-left: ${10 + depth * 12}px;` : "";
+        const titleTxt = escapeHtml(it.title || "Untitled");
+        const isStmt = it.item_kind === "STATEMENT_NOTE";
+        const kindBadge = isStmt
+            ? `<span class="px-1 py-0.5 rounded text-[9px] font-bold uppercase tracking-tight shrink-0 ${it.statement_type === 'PL' ? 'bg-teal-50 text-teal-700 border border-teal-200/80' : 'bg-blue-50 text-kpmg-blue border border-blue-200/80'}">${escapeHtml(it.statement_type || 'FS')}</span>`
+            : `<span class="px-1 py-0.5 rounded text-[9px] font-semibold uppercase tracking-tight shrink-0 bg-slate-100 text-slate-600 border border-slate-200">Text</span>`;
+        const statusDot = isStmt
+            ? `<span class="w-1.5 h-1.5 rounded-full shrink-0 ${it.status === 'FILLED' ? 'bg-emerald-500' : (it.has_template ? 'bg-sky-500' : 'bg-slate-300')}" title="${it.status === 'FILLED' ? 'Values Filled' : (it.has_template ? 'Schedule Template Attached' : 'No Schedule Yet')}"></span>`
+            : "";
+
+        const globalIdx = allItems.findIndex(x => x.entry_id === it.entry_id);
+        const canUp = !locked && globalIdx > 0;
+        const canDown = !locked && globalIdx >= 0 && globalIdx < allItems.length - 1;
+
+        const rowActions = locked ? "" : `
+            <div class="flex items-center space-x-0.5 ${compact ? 'opacity-0 group-hover:opacity-100' : 'opacity-70 group-hover:opacity-100'} transition shrink-0" onclick="event.stopPropagation()">
+                ${canUp ? `<button type="button" onclick="moveUnifiedSequenceEntry('${eid}', -1)" class="w-5 h-5 rounded hover:bg-slate-200 text-slate-600 text-[10px] flex items-center justify-center cursor-pointer" title="Move Up (renumbers automatically)">&uarr;</button>` : `<span class="w-5"></span>`}
+                ${canDown ? `<button type="button" onclick="moveUnifiedSequenceEntry('${eid}', 1)" class="w-5 h-5 rounded hover:bg-slate-200 text-slate-600 text-[10px] flex items-center justify-center cursor-pointer" title="Move Down (renumbers automatically)">&darr;</button>` : `<span class="w-5"></span>`}
+                ${!isStmt ? `<button type="button" onclick="deleteCustomDisclosureNote('${escapeHtml(it.note_id)}')" class="w-5 h-5 rounded hover:bg-rose-100 text-slate-400 hover:text-rose-600 text-xs flex items-center justify-center cursor-pointer" title="Delete Disclosure">&times;</button>` : ""}
+            </div>
+        `;
+
+        const numControl = locked
+            ? `<span class="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold shrink-0 ${isActive ? 'bg-kpmg-blue text-white' : 'bg-slate-100 text-kpmg-navy border border-slate-200'}">${escapeHtml(numRaw)}</span>`
+            : `<input type="text" value="${escapeHtml(numRaw)}" data-seq-num-input="${eid}" data-prev-num="${escapeHtml(numRaw)}"
+                onclick="event.stopPropagation(); this.select();"
+                onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}else if(event.key==='Escape'){this.value=this.dataset.prevNum;this.blur();}"
+                onchange="handleUnifiedSeqNumInputChange(this, '${eid}')"
+                title="Click to edit hierarchical number (e.g. 1, 1.1, 2)"
+                class="w-11 px-1 py-0.5 rounded font-mono text-[10px] font-bold text-center shrink-0 transition focus:outline-none focus:ring-2 focus:ring-kpmg-electric ${isActive ? 'bg-kpmg-blue text-white border border-kpmg-blue' : 'bg-slate-100 text-kpmg-navy border border-slate-200 hover:border-kpmg-blue'}" />`;
+
+        return `
+            <div onclick="selectUnifiedSequenceEntry('${eid}')" data-seq-entry-id="${eid}" style="${indentStyle}"
+                class="group px-2.5 py-2 flex items-center justify-between gap-1.5 cursor-pointer transition ${isActive ? 'bg-blue-50/90 text-kpmg-navy border-l-2 border-l-kpmg-blue' : 'hover:bg-slate-50 text-slate-700'}">
+                <div class="flex items-center space-x-1.5 min-w-0">
+                    ${numControl}
+                    ${statusDot}
+                    <span class="text-xs font-medium truncate" title="${titleTxt}">${titleTxt}</span>
+                </div>
+                <div class="flex items-center space-x-1 shrink-0">
+                    ${kindBadge}
+                    ${rowActions}
+                </div>
+            </div>
+        `;
+    }).join("");
+}
+
+function _refreshSequenceRailDom() {
+    const railList = document.getElementById("disc-sequence-rail-list");
+    if (railList) railList.innerHTML = _renderUnifiedSequenceListHtml(null, { compact: false });
+}
+
+function _showSequenceInlineBanner(msg, kind = "error") {
+    const el = document.getElementById("disc-sequence-error-banner");
+    if (!el) return;
+    el.textContent = msg;
+    el.className = kind === "success"
+        ? "px-2.5 py-1.5 rounded-md bg-teal-50 border border-teal-200 text-teal-800 text-[11px] font-medium leading-snug"
+        : "px-2.5 py-1.5 rounded-md bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-medium leading-snug";
+    el.classList.remove("hidden");
+    clearTimeout(customDisclosureState._bannerTimer);
+    customDisclosureState._bannerTimer = setTimeout(() => {
+        const b = document.getElementById("disc-sequence-error-banner");
+        if (b) b.classList.add("hidden");
+    }, 5000);
+}
+
+async function handleUnifiedSeqNumInputChange(inputEl, entryId) {
+    if (!inputEl) return;
+    const prev = inputEl.dataset.prevNum || "";
+    const next = String(inputEl.value || "").trim();
+    if (!next || next === prev) {
+        inputEl.value = prev;
+        return;
+    }
+    const ok = await renumberUnifiedSequenceEntry(entryId, next);
+    if (!ok) {
+        inputEl.value = prev;
+    }
+}
+
 function _renderDisclosuresDropdownMenu() {
     const menu = document.getElementById("step7-disclosures-dropdown");
     if (!menu) return;
-    const notes = customDisclosureState.notes || [];
-    const activeId = customDisclosureState.activeNoteId;
     const locked = customDisclosureState.isLocked;
-
     const createBtnHtml = locked
-        ? `<div class="px-3.5 py-2 text-[11px] text-slate-400 italic border-b border-slate-100">Run locked — unlock as revision to add notes</div>`
+        ? `<div class="px-3.5 py-2 text-[11px] text-slate-400 italic border-b border-slate-100">Run locked — viewing frozen Disclosures &amp; Notes</div>`
         : `<button type="button" onclick="createNewCustomDisclosureNote(event)"
                 class="w-full px-3.5 py-2.5 text-left flex items-center space-x-2.5 text-xs font-bold text-kpmg-blue hover:bg-blue-50/80 transition border-b border-slate-100 cursor-pointer rounded-t-xl">
                 <span class="w-5 h-5 rounded-md bg-kpmg-blue text-white flex items-center justify-center text-sm leading-none shadow-2xs">+</span>
-                <span>Create new note</span>
+                <span>Create new text disclosure</span>
            </button>`;
 
-    let listHtml = "";
-    if (!notes.length) {
-        listHtml = `<div class="px-4 py-5 text-center text-[11px] text-slate-400">No disclosure notes yet for this company.<br/>Click <strong>+ Create new note</strong> above to begin.</div>`;
-    } else {
-        listHtml = `<div class="max-h-72 overflow-y-auto divide-y divide-slate-100/80 py-1">` + notes.map((n, idx) => {
-            const isActive = currentStatementTab === "DISCLOSURES" && n.note_id === activeId;
-            const numTxt = n.note_number ? `Note ${escapeHtml(n.note_number)}` : `Note ${idx + 1}`;
-            const titleTxt = escapeHtml(n.title_plain || "Untitled Disclosure Note");
-            const rowActions = locked ? "" : `
-                <div class="flex items-center space-x-0.5 opacity-0 group-hover:opacity-100 transition shrink-0" onclick="event.stopPropagation()">
-                    ${idx > 0 ? `<button type="button" onclick="moveCustomDisclosureNote('${escapeHtml(n.note_id)}', -1)" class="w-5 h-5 rounded hover:bg-slate-200 text-slate-500 text-[10px] flex items-center justify-center cursor-pointer" title="Move Up">&uarr;</button>` : ""}
-                    ${idx < notes.length - 1 ? `<button type="button" onclick="moveCustomDisclosureNote('${escapeHtml(n.note_id)}', 1)" class="w-5 h-5 rounded hover:bg-slate-200 text-slate-500 text-[10px] flex items-center justify-center cursor-pointer" title="Move Down">&darr;</button>` : ""}
-                    <button type="button" onclick="deleteCustomDisclosureNote('${escapeHtml(n.note_id)}')" class="w-5 h-5 rounded hover:bg-rose-100 text-slate-400 hover:text-rose-600 text-xs flex items-center justify-center cursor-pointer" title="Delete Note">&times;</button>
-                </div>
-            `;
-            return `
-                <div onclick="selectCustomDisclosureNote('${escapeHtml(n.note_id)}')"
-                    class="group px-3.5 py-2 flex items-center justify-between gap-2 cursor-pointer transition ${isActive ? 'bg-blue-50/90 text-kpmg-navy' : 'hover:bg-slate-50 text-slate-700'}">
-                    <div class="flex items-center space-x-2 min-w-0">
-                        <span class="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold shrink-0 ${isActive ? 'bg-kpmg-blue text-white' : 'bg-slate-100 text-kpmg-navy border border-slate-200'}">${numTxt}</span>
-                        <span class="text-xs font-medium truncate">${titleTxt}</span>
-                    </div>
-                    ${rowActions}
-                </div>
-            `;
-        }).join("") + `</div>`;
-    }
-
+    const listHtml = `<div class="max-h-80 overflow-y-auto divide-y divide-slate-100/80 py-1">${_renderUnifiedSequenceListHtml(null, { compact: true })}</div>`;
     menu.innerHTML = `${createBtnHtml}${listHtml}`;
 }
 
@@ -452,11 +589,11 @@ async function createNewCustomDisclosureNote(e) {
     closeDisclosuresDropdown();
     if (customDisclosureState.isLocked) return;
 
-    const nextNum = String((customDisclosureState.notes || []).length + 1);
+    const nextNum = _nextAvailableTopSeqNumber();
     const payload = {
         note_id: _discUid("disc"),
         note_number: nextNum,
-        order_index: (customDisclosureState.notes || []).length,
+        order_index: (customDisclosureState.sequenceItems || []).length,
         header_segments: [{ type: "text", text: "" }],
         blocks: [{
             block_id: _discUid("blk"),
@@ -472,10 +609,18 @@ async function createNewCustomDisclosureNote(e) {
             body: JSON.stringify(payload),
         });
         const data = await res.json();
+        if (!res.ok) {
+            if (typeof showToast === "function") showToast("Cannot Create Disclosure", data?.detail || "Invalid number", "error");
+            return;
+        }
         if (data && data.success) {
             customDisclosureState.notes = data.notes || [];
+            customDisclosureState.sequenceItems = data.sequence_items || [];
             customDisclosureState.catalog = data.catalog || customDisclosureState.catalog;
-            customDisclosureState.activeNoteId = data.saved_note?.note_id || payload.note_id;
+            const nid = data.saved_note?.note_id || payload.note_id;
+            customDisclosureState.activeNoteId = nid;
+            customDisclosureState.activeEntryId = `disc:${nid}`;
+            if (typeof syncStatementsFromUnifiedApi === "function") syncStatementsFromUnifiedApi(data);
             _updateDisclosuresTabLabel();
             if (currentStatementTab !== "DISCLOSURES") {
                 switchStatementTab("DISCLOSURES");
@@ -493,15 +638,25 @@ async function createNewCustomDisclosureNote(e) {
     }
 }
 
-function selectCustomDisclosureNote(noteId) {
+function selectUnifiedSequenceEntry(entryId) {
     closeDisclosuresDropdown();
-    customDisclosureState.activeNoteId = noteId;
+    const seq = customDisclosureState.sequenceItems || [];
+    const entry = seq.find(it => it.entry_id === entryId || it.note_id === entryId);
+    if (!entry) return;
+    customDisclosureState.activeEntryId = entry.entry_id;
+    if (entry.item_kind === "DISCLOSURE" && entry.note_id) {
+        customDisclosureState.activeNoteId = entry.note_id;
+    }
     if (currentStatementTab !== "DISCLOSURES") {
         switchStatementTab("DISCLOSURES");
     } else {
         const container = document.getElementById("step7-disclosures-container");
         if (container) _renderCustomDisclosureWorkspace(container);
     }
+}
+
+function selectCustomDisclosureNote(noteId) {
+    selectUnifiedSequenceEntry(`disc:${noteId}`);
 }
 
 async function deleteCustomDisclosureNote(noteId) {
@@ -512,8 +667,12 @@ async function deleteCustomDisclosureNote(noteId) {
         const data = await res.json();
         if (data && data.success) {
             customDisclosureState.notes = data.notes || [];
-            if (customDisclosureState.activeNoteId === noteId) {
-                customDisclosureState.activeNoteId = customDisclosureState.notes.length ? customDisclosureState.notes[0].note_id : null;
+            customDisclosureState.sequenceItems = data.sequence_items || [];
+            if (typeof syncStatementsFromUnifiedApi === "function") syncStatementsFromUnifiedApi(data);
+            if (customDisclosureState.activeNoteId === noteId || customDisclosureState.activeEntryId === `disc:${noteId}`) {
+                const first = (customDisclosureState.sequenceItems || [])[0] || null;
+                customDisclosureState.activeEntryId = first ? first.entry_id : null;
+                customDisclosureState.activeNoteId = first && first.item_kind === "DISCLOSURE" ? first.note_id : null;
             }
             _renderDisclosuresDropdownMenu();
             _updateDisclosuresTabLabel();
@@ -527,29 +686,122 @@ async function deleteCustomDisclosureNote(noteId) {
     }
 }
 
-async function moveCustomDisclosureNote(noteId, delta) {
+async function moveUnifiedSequenceEntry(entryId, delta) {
     if (customDisclosureState.isLocked) return;
-    const notes = [...(customDisclosureState.notes || [])];
-    const idx = notes.findIndex(n => n.note_id === noteId);
-    const target = idx + delta;
-    if (idx < 0 || target < 0 || target >= notes.length) return;
-    const [item] = notes.splice(idx, 1);
-    notes.splice(target, 0, item);
-    const orderedIds = notes.map(n => n.note_id);
     try {
-        const res = await fetch("/api/step7/custom-disclosures/reorder", {
+        const res = await fetch("/api/step7/unified-sequence/reorder", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ ordered_note_ids: orderedIds }),
+            body: JSON.stringify({ entry_id: entryId, direction: delta }),
         });
         const data = await res.json();
+        if (!res.ok) {
+            if (typeof showToast === "function") showToast("Cannot Reorder", data?.detail || "Reorder failed.", "error");
+            return;
+        }
         if (data && data.success) {
-            customDisclosureState.notes = data.notes || [];
+            customDisclosureState.notes = data.notes || customDisclosureState.notes;
+            customDisclosureState.sequenceItems = data.sequence_items || customDisclosureState.sequenceItems;
+            customDisclosureState.catalog = data.catalog || customDisclosureState.catalog;
+            if (typeof syncStatementsFromUnifiedApi === "function") syncStatementsFromUnifiedApi(data);
             _renderDisclosuresDropdownMenu();
+            _refreshSequenceRailDom();
+            _updateDisclosuresTabLabel();
+            const active = _discGetActiveEntry();
+            if (active && active.item_kind === "STATEMENT_NOTE") {
+                const badge = document.getElementById("note-ws-badge");
+                if (badge) badge.textContent = String(active.note_number || "");
+                const headerNum = document.getElementById("disc-stmt-note-num-input");
+                if (headerNum) {
+                    headerNum.value = active.note_number || "";
+                    headerNum.dataset.prevNum = active.note_number || "";
+                }
+            } else {
+                const container = document.getElementById("step7-disclosures-container");
+                if (container && currentStatementTab === "DISCLOSURES") {
+                    _renderCustomDisclosureWorkspace(container);
+                }
+            }
         }
     } catch (err) {
-        console.error("Failed to reorder notes:", err);
+        console.error("Failed to reorder unified sequence:", err);
     }
+}
+
+async function renumberUnifiedSequenceEntry(entryId, newNumber) {
+    if (customDisclosureState.isLocked) return false;
+    try {
+        const res = await fetch("/api/step7/unified-sequence/renumber", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ entry_id: entryId, note_number: String(newNumber || "").trim() }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            const msg = data?.detail || "Number already assigned.";
+            _showSequenceInlineBanner(msg, "error");
+            if (typeof showToast === "function") showToast("Duplicate or Invalid Number", msg, "error");
+            return false;
+        }
+        if (data && data.success) {
+            customDisclosureState.notes = data.notes || customDisclosureState.notes;
+            customDisclosureState.sequenceItems = data.sequence_items || customDisclosureState.sequenceItems;
+            customDisclosureState.catalog = data.catalog || customDisclosureState.catalog;
+            customDisclosureState.activeEntryId = entryId;
+            if (typeof syncStatementsFromUnifiedApi === "function") syncStatementsFromUnifiedApi(data);
+            _renderDisclosuresDropdownMenu();
+            _refreshSequenceRailDom();
+            _updateDisclosuresTabLabel();
+            const active = _discGetActiveEntry();
+            if (active && active.item_kind === "STATEMENT_NOTE") {
+                const badge = document.getElementById("note-ws-badge");
+                if (badge) badge.textContent = String(active.note_number || "");
+                const headerNum = document.getElementById("disc-stmt-note-num-input");
+                if (headerNum) {
+                    headerNum.value = active.note_number || "";
+                    headerNum.dataset.prevNum = active.note_number || "";
+                }
+            } else {
+                const container = document.getElementById("step7-disclosures-container");
+                if (container && currentStatementTab === "DISCLOSURES") {
+                    _renderCustomDisclosureWorkspace(container);
+                }
+            }
+        if (res.ok && data && data.success) {
+            _showSequenceInlineBanner(`Renumbered to ${newNumber} and synced Balance Sheet & P&L`, "success");
+        }
+        return true;
+        }
+        return false;
+    } catch (err) {
+        console.error("Failed to renumber entry:", err);
+        return false;
+    }
+}
+
+async function saveUnifiedSequenceAsTemplate() {
+    if (customDisclosureState.isLocked) return;
+    try {
+        const res = await fetch("/api/step7/unified-sequence/save-template", { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) {
+            if (typeof showToast === "function") showToast("Template Save Failed", data?.detail || "Could not save template.", "error");
+            return;
+        }
+        customDisclosureState.hasCompanyTemplate = true;
+        const btn = document.getElementById("btn-save-sequence-template");
+        if (btn) {
+            btn.textContent = "Sequence Template Saved ✓";
+            btn.classList.add("bg-teal-50", "text-teal-800", "border-teal-300");
+        }
+        if (typeof showToast === "function") showToast("Company Template Saved", data.message || "Future runs will auto-apply this sequence.", "success");
+    } catch (err) {
+        console.error("Failed to save sequence template:", err);
+    }
+}
+
+async function moveCustomDisclosureNote(noteId, delta) {
+    return moveUnifiedSequenceEntry(`disc:${noteId}`, delta);
 }
 
 // ---------------------------------------------------------------------------
@@ -579,10 +831,14 @@ async function renderStep7CustomDisclosures(containerEl) {
 
 function _renderCustomDisclosureWorkspace(containerEl) {
     if (!containerEl) return;
-    const note = _discGetActiveNote();
+    if (typeof restoreNoteWorkspaceToModal === "function") {
+        restoreNoteWorkspaceToModal();
+    }
     const locked = customDisclosureState.isLocked;
+    const seq = customDisclosureState.sequenceItems || [];
+    const activeEntry = _discGetActiveEntry();
 
-    if (!note) {
+    if (!seq.length && !customDisclosureState.notes.length) {
         containerEl.innerHTML = `
             <div class="bg-white rounded-xl border border-kpmg-border p-12 text-center shadow-2xs">
                 <div class="w-12 h-12 rounded-2xl bg-blue-50 border border-blue-100 text-kpmg-blue mx-auto mb-3 flex items-center justify-center">
@@ -590,15 +846,15 @@ function _renderCustomDisclosureWorkspace(containerEl) {
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                     </svg>
                 </div>
-                <h4 class="font-bold text-sm text-kpmg-navy mb-1">No Custom Disclosure Notes Yet</h4>
+                <h4 class="font-bold text-sm text-kpmg-navy mb-1">No Disclosures or Statement Notes Yet</h4>
                 <p class="text-xs text-slate-500 max-w-md mx-auto mb-4">
-                    Create dynamic company-specific Notes to Financial Statements. Type <kbd class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-[10px]">/</kbd> anywhere in a Note Header, Paragraph, or Table cell to link Dates, Base Currency, Balance Sheet / P&amp;L line items, or multi-item sums.
+                    Create dynamic company-specific Disclosures. Type <kbd class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-[10px]">/</kbd> anywhere in a Header, Paragraph, or Table cell to link Dates, Base Currency, or Statement values.
                 </p>
                 ${locked ? "" : `
                     <div class="flex items-center justify-center space-x-2">
                         <button type="button" onclick="createNewCustomDisclosureNote(event)"
                             class="h-8 px-4 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold transition shadow-xs cursor-pointer btn-tactile">
-                            + Create new note
+                            + Create text disclosure
                         </button>
                         <button type="button" onclick="openCustomDisclosureCopyModal()"
                             class="h-8 px-4 rounded-lg bg-white hover:bg-slate-50 text-kpmg-navy border border-slate-300 text-xs font-semibold transition cursor-pointer btn-tactile">
@@ -608,6 +864,82 @@ function _renderCustomDisclosureWorkspace(containerEl) {
                 `}
             </div>
         `;
+        return;
+    }
+
+    const railHtml = `
+        <aside id="disc-sequence-rail" class="w-full lg:w-[320px] xl:w-[340px] shrink-0 bg-white rounded-xl border border-kpmg-border shadow-2xs flex flex-col overflow-hidden">
+            <div class="px-3.5 py-2.5 bg-slate-50/90 border-b border-slate-200/80 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-[11px] font-bold uppercase tracking-wider text-kpmg-navy">Disclosures &amp; Notes (${seq.length})</span>
+                    ${locked
+                        ? `<span class="text-[10px] font-mono text-slate-400">Locked</span>`
+                        : `<button type="button" onclick="createNewCustomDisclosureNote(event)" class="h-6 px-2 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[10px] font-semibold cursor-pointer btn-tactile">+ Text</button>`}
+                </div>
+                <input id="disc-sequence-filter-input" type="text" value="${escapeHtml(customDisclosureState.sequenceFilter || "")}"
+                    oninput="customDisclosureState.sequenceFilter = this.value; _refreshSequenceRailDom();"
+                    placeholder="Filter by #, title, BS / P&L..."
+                    class="w-full h-7 px-2.5 rounded-md border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-kpmg-electric" />
+                ${locked ? "" : `
+                    <button type="button" id="btn-save-sequence-template" onclick="saveUnifiedSequenceAsTemplate()"
+                        class="w-full h-7 px-2.5 rounded-md border text-[11px] font-semibold transition cursor-pointer flex items-center justify-center space-x-1.5 ${customDisclosureState.hasCompanyTemplate ? 'bg-teal-50/70 border-teal-200 text-teal-800 hover:bg-teal-100/70' : 'bg-white border-slate-200 text-kpmg-navy hover:bg-slate-50'}"
+                        title="Save this unified ordering and numbering (e.g. 1, 1.1, 2) as default template for future runs without altering prior runs">
+                        <span>${customDisclosureState.hasCompanyTemplate ? 'Update Company Sequence Template' : 'Save Sequence as Template'}</span>
+                    </button>
+                `}
+                <div id="disc-sequence-error-banner" class="hidden"></div>
+            </div>
+            <div id="disc-sequence-rail-list" class="max-h-[420px] lg:max-h-[calc(100vh-290px)] overflow-y-auto divide-y divide-slate-100/80">
+                ${_renderUnifiedSequenceListHtml(null, { compact: false })}
+            </div>
+        </aside>
+    `;
+
+    // Statement Note selected inline inside Disclosures
+    if (activeEntry && activeEntry.item_kind === "STATEMENT_NOTE") {
+        const stLabel = activeEntry.statement_type === "PL" ? "Statement of Profit and Loss" : "Consolidated Balance Sheet";
+        const stTab = activeEntry.statement_type === "PL" ? "PL" : "BS";
+        containerEl.innerHTML = `
+            <div class="flex flex-col lg:flex-row gap-4 items-start">
+                ${railHtml}
+                <div class="flex-1 min-w-0 w-full space-y-2.5">
+                    <div class="bg-white rounded-xl border border-kpmg-border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
+                        <div class="flex items-center space-x-2.5 min-w-0">
+                            <div class="inline-flex items-center space-x-1 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1">
+                                <span class="text-[11px] font-bold text-slate-400">#</span>
+                                <input id="disc-stmt-note-num-input" type="text" value="${escapeHtml(activeEntry.note_number || "")}"
+                                    data-prev-num="${escapeHtml(activeEntry.note_number || "")}"
+                                    ${locked ? "disabled" : ""}
+                                    onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}else if(event.key==='Escape'){this.value=this.dataset.prevNum;this.blur();}"
+                                    onchange="handleUnifiedSeqNumInputChange(this, '${escapeHtml(activeEntry.entry_id)}')"
+                                    class="w-12 text-xs font-mono font-bold text-kpmg-navy bg-transparent focus:outline-none text-center" />
+                            </div>
+                            <span class="text-xs font-bold text-kpmg-navy truncate">${escapeHtml(activeEntry.title || activeEntry.line_item_tag)}</span>
+                            <span class="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-kpmg-blue font-mono text-[10px] font-semibold">${escapeHtml(stLabel)}</span>
+                        </div>
+                        <button type="button" onclick="switchStatementTab('${stTab}')"
+                            class="h-7 px-2.5 rounded-md bg-white hover:bg-slate-50 border border-slate-200 text-[11px] font-semibold text-kpmg-navy cursor-pointer transition">
+                            View on ${activeEntry.statement_type === "PL" ? "P&amp;L" : "Balance Sheet"} &rarr;
+                        </button>
+                    </div>
+                    <div id="step7-disc-inline-note-slot" class="w-full min-h-[680px]"></div>
+                </div>
+            </div>
+        `;
+        if (typeof openNoteWorkspace === "function") {
+            openNoteWorkspace(
+                activeEntry.line_item_tag,
+                activeEntry.note_number,
+                activeEntry.title,
+                { targetContainerId: "step7-disc-inline-note-slot" }
+            );
+        }
+        return;
+    }
+
+    const note = _discGetActiveNote();
+    if (!note) {
+        containerEl.innerHTML = `<div class="flex flex-col lg:flex-row gap-4 items-start">${railHtml}<div class="flex-1 bg-white rounded-xl border border-kpmg-border p-10 text-center text-xs text-slate-400">Select an item on the left to view or edit.</div></div>`;
         return;
     }
 
@@ -628,22 +960,26 @@ function _renderCustomDisclosureWorkspace(containerEl) {
         : "";
 
     containerEl.innerHTML = `
-        <div class="bg-white rounded-xl border border-kpmg-border shadow-2xs overflow-visible">
-            <!-- Note Document Top Bar -->
-            <div class="px-6 py-3 bg-slate-50/80 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2 rounded-t-xl">
-                <div class="flex items-center space-x-2.5 flex-wrap gap-y-1">
-                    <div class="inline-flex items-center space-x-1 bg-white border border-slate-200 rounded-lg px-2 py-1 shadow-2xs">
-                        <span class="text-[11px] font-bold text-slate-400 uppercase">Note</span>
-                        <input id="disc-note-number-input" type="text" value="${escapeHtml(note.note_number || "")}"
-                            ${locked ? "disabled" : ""}
-                            oninput="scheduleCustomDisclosureSave()"
-                            placeholder="#"
-                            class="w-10 text-xs font-mono font-bold text-kpmg-navy bg-transparent focus:outline-none text-center" />
+        <div class="flex flex-col lg:flex-row gap-4 items-start">
+            ${railHtml}
+            <div class="flex-1 min-w-0 w-full bg-white rounded-xl border border-kpmg-border shadow-2xs overflow-visible">
+                <!-- Note Document Top Bar -->
+                <div class="px-6 py-3 bg-slate-50/80 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2 rounded-t-xl">
+                    <div class="flex items-center space-x-2.5 flex-wrap gap-y-1">
+                        <div class="inline-flex items-center space-x-1 bg-white border border-slate-200 rounded-lg px-2 py-1 shadow-2xs">
+                            <span class="text-[11px] font-bold text-slate-400">#</span>
+                            <input id="disc-note-number-input" type="text" value="${escapeHtml(note.note_number || "")}"
+                                data-prev-num="${escapeHtml(note.note_number || "")}"
+                                ${locked ? "disabled" : ""}
+                                onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}else if(event.key==='Escape'){this.value=this.dataset.prevNum;this.blur();}"
+                                onchange="handleUnifiedSeqNumInputChange(this, 'disc:${escapeHtml(note.note_id)}')"
+                                placeholder="#"
+                                class="w-12 text-xs font-mono font-bold text-kpmg-navy bg-transparent focus:outline-none text-center" />
+                        </div>
+                        ${previewBadge}
+                        ${baselineBadge}
+                        ${copiedBadge}
                     </div>
-                    ${previewBadge}
-                    ${baselineBadge}
-                    ${copiedBadge}
-                </div>
                 <div class="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
                     <button type="button" onclick="openDisclosureReasoningModal()"
                         class="h-7 px-2.5 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 font-semibold transition cursor-pointer flex items-center space-x-1"
@@ -686,7 +1022,7 @@ function _renderCustomDisclosureWorkspace(containerEl) {
                     </div>
                     <div id="disc-header-editor"
                         contenteditable="${locked ? "false" : "true"}"
-                        data-placeholder="Enter Note Header (type / to insert Date, Currency, or Statement value)..."
+                        data-placeholder="Enter Disclosure Header (type / to insert Date, Currency, or Statement value)..."
                         class="disc-editable-area text-xl font-bold text-kpmg-navy leading-snug focus:outline-none min-h-[34px] py-1 rounded-md"
                     >${headerHtml}</div>
                 </div>
@@ -725,6 +1061,7 @@ function _renderCustomDisclosureWorkspace(containerEl) {
                     `}
                 </div>
             </div>
+        </div>
         </div>
     `;
 

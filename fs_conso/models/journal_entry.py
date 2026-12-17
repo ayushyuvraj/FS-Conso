@@ -86,6 +86,8 @@ class ConsolidationVersionSnapshot(BaseModel):
     equity_changes_statement: Dict[str, Any] = Field(default_factory=dict)
     note_disclosures: Dict[str, Any] = Field(default_factory=dict)
     custom_disclosures: List[Dict[str, Any]] = Field(default_factory=list)
+    unified_note_sequence: List[Dict[str, Any]] = Field(default_factory=list)
+    unified_sequence_initialized: bool = False
     entry_count: int = 0
     transactional_count: int = 0
     presentational_count: int = 0

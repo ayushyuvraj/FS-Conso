@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 import uuid
 
 from fs_conso.core.company_manager import CompanyManager, company_manager as default_company_manager
+from fs_conso.core.unified_disclosure_registry import parse_note_number_tuple
 from fs_conso.models.custom_disclosure import (
     CustomDisclosureNote,
     DisclosureBlock,
@@ -92,14 +93,7 @@ class CustomDisclosureManager:
     @staticmethod
     def _sort_notes(notes: List[CustomDisclosureNote]) -> List[CustomDisclosureNote]:
         def _key(n: CustomDisclosureNote):
-            num_val = 999999
-            m = re.match(r"^\s*(\d+)", str(n.note_number or ""))
-            if m:
-                try:
-                    num_val = int(m.group(1))
-                except ValueError:
-                    pass
-            return (int(n.order_index or 0), num_val, (n.note_number or "").lower(), (n.title_plain or "").lower())
+            return (int(n.order_index or 0), parse_note_number_tuple(n.note_number), (n.note_number or "").lower(), (n.title_plain or "").lower())
         return sorted(notes, key=_key)
 
     def _write_notes_list(self, company_id: str, notes: List[CustomDisclosureNote]) -> List[CustomDisclosureNote]:

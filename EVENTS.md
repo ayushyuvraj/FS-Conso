@@ -6,6 +6,23 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-17 12:45] Unified Step 7 Disclosures & Statement Notes Sequencing, Hierarchical Sub-Numbering & Template Inheritance
+- **Branch**: `feature/ambient-copilot` (strictly scoped to Step 7 Disclosures/Notes unification, sequencing, inline Note editing, BS/P&L/Excel sync, historical lock preservation, and Company Template persistence)
+- **Changes**:
+  - **Unified Registry & State (`fs_conso/core/unified_disclosure_registry.py`, `fs_conso/agent/state.py`, `fs_conso/models/journal_entry.py`)**: Added `UnifiedSequenceEntry`, `UnifiedDisclosureRegistry` (`parse_note_number_tuple`, `normalize_note_number`, `validate_unique_number`, `move_entry` with subtree prefix cascading, `renumber_entry`, `bootstrap_sequence`, and `unified_disclosure_template.json` persistence), plus `unified_note_sequence` and `unified_sequence_initialized` fields on `ConsolidationState` and `ConsolidationVersionSnapshot`.
+  - **Statement & Disclosure Managers (`fs_conso/core/statement_builder.py`, `fs_conso/core/disclosure_manager.py`, `fs_conso/core/custom_disclosure_manager.py`)**: Added distinct `CWIP` tag matching (`Capital work in progress` separated from fallback `17`, gated by `legacy_note_mode` for historical audit-locked runs), `build_coa_note_catalog`, `note_number_overrides` propagation on BS/P&L/COA-format builders, and hierarchical sorting (`1 < 1.1 < 2`).
+  - **Backend APIs & Live Sync (`fs_conso/web/app.py`)**: Wired `_is_legacy_locked_run`, `_get_or_init_unified_sequence`, `_get_note_number_overrides`, dynamic `COA_*` Note Workspace resolution preserving canonical nomenclature, duplicate blocking across custom & statement notes, and endpoints `POST /api/step7/unified-sequence/reorder`, `POST /api/step7/unified-sequence/renumber`, and `POST /api/step7/unified-sequence/save-template`, plus template inheritance on `POST /api/runs/create`.
+  - **Excel Export Sync (`fs_conso/excel/report_writer.py`)**: Propagated `note_number_overrides` and `unified_note_sequence` to `Balance_Sheet`, `Profit_and_Loss`, `Note_*`, and `Disc_*` worksheets.
+  - **Unified Disclosures UI & Inline Note Docking (`fs_conso/web/static/js/custom_disclosures.js`, `fs_conso/web/static/js/app.js`, `fs_conso/web/templates/index.html`)**: Unified scrollable sequence rail & dropdown displaying bare indices (`1`, `1.1`, `2`), inline number inputs, Up/Down move controls, `#disc-sequence-error-banner` duplicate alerts, `Save Sequence as Template` control, `#note-ws-card` docking (`openNoteWorkspace(..., { targetContainerId })` & `restoreNoteWorkspaceToModal()`), immediate client sync via `statementsData`, and `?v=20261217e`/`?v=20261217d` asset cache busting.
+  - **Tests (`tests/test_unified_disclosure_sequencing.py`)**: Added unit, Excel export, template inheritance, legacy lock isolation, and FastAPI endpoint integration tests.
+- **Verification**:
+  - `node -c fs_conso/web/static/js/app.js` & `node -c fs_conso/web/static/js/custom_disclosures.js`: Passed (`0` errors).
+  - `pytest tests/test_unified_disclosure_sequencing.py tests/test_step7_custom_disclosures.py tests/test_step7_note_disclosures.py tests/test_step7_and_matrix_enhancements.py tests/test_statement_formats_and_preview.py tests/test_excel_sync_and_hydration.py`: **27 passed** (`0` failed).
+  - Live Chrome E2E (`http://127.0.0.1:8000` on `mhel`):
+    - Draft run `E2E_Step1_Verify_MHEL`: Verified unified `Disclosures (78)` scrollable rail & dropdown displaying narrative disclosures + BS/P&L notes (`PPE=3`, `CWIP=4`, `ROU=5`, ..., `47 Revenue from operations`) with bare indices (no `"Note "` prefix), inline Note Workspace docking for `PPE`, inline `#disc-sequence-error-banner` rejecting duplicate `"1"` with HTTP `400`, hierarchical renumber `"3" -> "1.1"` updating **Consolidated Balance Sheet** instantaneously without page reload and persisting across `location.reload()`, Move Up/Down swapping cleanly, and restoration to `PPE=3`.
+    - Historical audit-locked 2025 run `Manipal_31032025`: Verified untouched (`Audit Sealed`, `PPE=1`, `CWIP=17`, `ROU=2`).
+    - Responsive `1440px` & `768px` viewports checked (`0` horizontal overflow, `0` JS console errors, `0` unexpected HTTP 5xx responses).
+
 ### [2026-12-17 11:15] Per-Foreign-Subsidiary FX Rate Table, Eye Preview Drawer & Multi-Layout / Pivoted FX Parser
 - **Branch**: `feature/ambient-copilot` (strictly additive to Step 1 Foreign Exchange ingestion & review modal)
 - **Changes**:

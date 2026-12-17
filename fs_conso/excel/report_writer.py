@@ -108,6 +108,8 @@ class ExcelReportWriter:
         journal_entries: Optional[List[Any]] = None,
         audit_version_label: Optional[str] = None,
         audit_versions: Optional[List[Any]] = None,
+        note_number_overrides: Optional[Dict[str, str]] = None,
+        unified_note_sequence: Optional[List[Dict[str, Any]]] = None,
         prior_baseline_ctx: Optional[Dict[str, Any]] = None,
     ) -> Path:
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -120,6 +122,8 @@ class ExcelReportWriter:
         self._ctb_net_letter = "E"
         self._prior_baseline_ctx = prior_baseline_ctx or {}
         self._prior_ref_rows: Dict[str, int] = {}
+        self._note_number_overrides = note_number_overrides or None
+        self._unified_note_sequence = unified_note_sequence or None
 
         # Prepare Note Disclosure sheet tab titles (custom + COA-backed auto notes)
         auto_notes = self._build_auto_coa_note_specs(
@@ -1403,8 +1407,12 @@ class ExcelReportWriter:
         }
         from fs_conso.core.statement_builder import FinancialStatementBuilder
 
-        bs = FinancialStatementBuilder.build_balance_sheet(consolidated_tb, coa=self.coa, entity_hierarchy=self.hierarchy)
-        pl = FinancialStatementBuilder.build_profit_and_loss(consolidated_tb, coa=self.coa, entity_hierarchy=self.hierarchy)
+        bs = FinancialStatementBuilder.build_balance_sheet(
+            consolidated_tb, coa=self.coa, entity_hierarchy=self.hierarchy, note_number_overrides=getattr(self, "_note_number_overrides", None)
+        )
+        pl = FinancialStatementBuilder.build_profit_and_loss(
+            consolidated_tb, coa=self.coa, entity_hierarchy=self.hierarchy, note_number_overrides=getattr(self, "_note_number_overrides", None)
+        )
         nonzero_codes = {
             (r.account_code or "").strip()
             for r in (consolidated_tb.rows or [])
@@ -1525,7 +1533,7 @@ class ExcelReportWriter:
             from fs_conso.core.statement_builder import FinancialStatementBuilder
 
             bs_data = FinancialStatementBuilder.build_balance_sheet(
-                consolidated_tb, coa=self.coa, entity_hierarchy=self.hierarchy
+                consolidated_tb, coa=self.coa, entity_hierarchy=self.hierarchy, note_number_overrides=getattr(self, "_note_number_overrides", None)
             )
             bs_rows = bs_data.get("rows") or []
 
@@ -1736,7 +1744,8 @@ class ExcelReportWriter:
             if is_header_or_tot:
                 ws.cell(row=curr_row, column=1).fill = self.fill_subtle
 
-            note_num = self.BS_NOTE_NUMBERS.get(tag or "", "")
+            note_ov = getattr(self, "_note_number_overrides", None) or {}
+            note_num = note_ov.get(tag or "", self.BS_NOTE_NUMBERS.get(tag or "", ""))
             if note_num:
                 note_cell = ws.cell(row=curr_row, column=2, value=int(note_num) if note_num.isdigit() else note_num)
                 note_cell.alignment = Alignment(horizontal="center", vertical="center")
@@ -1908,7 +1917,7 @@ class ExcelReportWriter:
             from fs_conso.core.statement_builder import FinancialStatementBuilder
 
             pl_data = FinancialStatementBuilder.build_profit_and_loss(
-                consolidated_tb, coa=self.coa, entity_hierarchy=self.hierarchy
+                consolidated_tb, coa=self.coa, entity_hierarchy=self.hierarchy, note_number_overrides=getattr(self, "_note_number_overrides", None)
             )
             pl_rows_meta = pl_data.get("rows") or []
 
@@ -2118,7 +2127,9 @@ class ExcelReportWriter:
                 ws.cell(row=curr_row, column=1).fill = self.fill_subtle
 
             if tag and tag in self.PL_NOTE_ALIASES:
-                note_num, canonical_tag = self.PL_NOTE_ALIASES[tag]
+                default_num, canonical_tag = self.PL_NOTE_ALIASES[tag]
+                note_ov = getattr(self, "_note_number_overrides", None) or {}
+                note_num = note_ov.get(canonical_tag, note_ov.get(tag, default_num))
                 note_cell = ws.cell(row=curr_row, column=2, value=int(note_num) if note_num.isdigit() else note_num)
                 note_cell.alignment = Alignment(horizontal="center", vertical="center")
                 target_sheet = note_map.get(canonical_tag) or note_map.get(tag)
@@ -3188,7 +3199,12 @@ class ExcelReportWriter:
         note_sheet_map: Dict[str, str],
     ) -> None:
         """Writes each attached IND AS Note disclosure as its own formatted worksheet tab."""
-        for disc in note_disclosures:
+        from fs_conso.core.unified_disclosure_registry import parse_note_number_tuple
+        ordered = sorted(
+            note_disclosures,
+            key=lambda d: (parse_note_number_tuple(d.get("note_number")), str(d.get("line_item_title") or "").lower()),
+        )
+        for disc in ordered:
             tag = str(disc.get("line_item_tag") or "").strip()
             sheet_title = note_sheet_map.get(tag)
             if not sheet_title:
@@ -3856,7 +3872,10 @@ class ExcelReportWriter:
 
             note_num = str(disc.get("note_number") or "").strip()
             plain_title = str(disc.get("title_plain") or "Disclosure Note").strip()
-            banner_title = f"NOTE {note_num}: {plain_title}" if note_num else f"DISCLOSURE: {plain_title}"
+            if getattr(self, "_unified_note_sequence", None):
+                banner_title = f"{note_num}. {plain_title}" if note_num else plain_title
+            else:
+                banner_title = f"NOTE {note_num}: {plain_title}" if note_num else f"DISCLOSURE: {plain_title}"
 
             apply_company_header_banner(
                 ws,

@@ -37,6 +37,7 @@ class FinancialStatementBuilder:
     # Canonical Step 7 Note Hierarchy Metadata (BS Notes 1..22, P&L Notes 23..30)
     NOTE_HIERARCHY_SECTIONS: List[Dict[str, Any]] = [
         {"statement_type": "BS", "note_number": "1", "line_item_tag": "PPE", "line_item_title": "Property, plant and equipment", "section_path": ["Balance Sheet", "Assets", "Non-Current Assets"]},
+        {"statement_type": "BS", "note_number": "1A", "line_item_tag": "CWIP", "line_item_title": "Capital work-in-progress", "section_path": ["Balance Sheet", "Assets", "Non-Current Assets"]},
         {"statement_type": "BS", "note_number": "2", "line_item_tag": "ROU", "line_item_title": "Right-of-use assets", "section_path": ["Balance Sheet", "Assets", "Non-Current Assets"]},
         {"statement_type": "BS", "note_number": "3", "line_item_tag": "INTANGIBLE", "line_item_title": "Intangible assets & Goodwill", "section_path": ["Balance Sheet", "Assets", "Non-Current Assets"]},
         {"statement_type": "BS", "note_number": "4", "line_item_tag": "INVESTMENTS", "line_item_title": "Financial assets - Investments", "section_path": ["Balance Sheet", "Assets", "Non-Current Assets"]},
@@ -77,6 +78,48 @@ class FinancialStatementBuilder:
     def get_note_catalog_map(cls) -> Dict[str, Dict[str, Any]]:
         """Returns a lookup map keyed by line_item_tag."""
         return {item["line_item_tag"]: dict(item) for item in cls.NOTE_HIERARCHY_SECTIONS}
+
+    @staticmethod
+    def _resolve_note_number(
+        tag_out: str,
+        coa_code: str,
+        default_note: str,
+        note_number_overrides: Optional[Dict[str, str]],
+    ) -> str:
+        """Resolves note number from explicit sequence overrides when provided, else default_note."""
+        if not note_number_overrides:
+            return default_note
+        for key in (tag_out, f"COA_{coa_code}" if coa_code else "", coa_code):
+            if key and key in note_number_overrides:
+                return str(note_number_overrides[key] or "")
+        return default_note
+
+    @classmethod
+    def build_coa_note_catalog(cls, coa: Optional[ChartOfAccounts]) -> List[Dict[str, Any]]:
+        """Returns every distinct BS & P&L Level-1 line item in the Company COA (falling back to NOTE_HIERARCHY_SECTIONS if flat)."""
+        if not coa or not coa.get_hierarchy_tree().get("has_hierarchy"):
+            return cls.get_note_catalog()
+        formats = cls.build_coa_statement_formats(coa)
+        catalog: List[Dict[str, Any]] = []
+        seen_tags: Set[str] = set()
+        for stmt_key, fmt_key in (("BS", "balance_sheet"), ("PL", "profit_and_loss")):
+            rows = (formats.get(fmt_key) or {}).get("rows") or []
+            for r in rows:
+                if r.get("is_header") or r.get("is_total") or r.get("is_pat_link"):
+                    continue
+                tag = str(r.get("tag") or "").strip()
+                if not tag or tag in seen_tags:
+                    continue
+                seen_tags.add(tag)
+                catalog.append({
+                    "statement_type": stmt_key,
+                    "note_number": str(r.get("note") or ""),
+                    "line_item_tag": tag,
+                    "coa_code": str(r.get("coa_code") or ""),
+                    "line_item_title": r.get("title") or tag,
+                    "section_path": list(r.get("section_path") or ([stmt_key])),
+                })
+        return catalog or cls.get_note_catalog()
 
     @classmethod
     def _sum_matching_accounts(
@@ -287,6 +330,8 @@ class FinancialStatementBuilder:
         cls,
         conso_tb: ConsolidatedTrialBalance,
         coa: ChartOfAccounts,
+        note_number_overrides: Optional[Dict[str, str]] = None,
+        legacy_note_mode: bool = False,
     ) -> Dict[str, Any]:
         """Builds a 100% COA-driven IND AS Consolidated Balance Sheet where Total Assets == Total Equity + Liabilities."""
         entities = conso_tb.entity_codes
@@ -368,9 +413,12 @@ class FinancialStatementBuilder:
         pat_injected = False
 
         def _make_l1_row(l1: Dict[str, Any], l3_title: str, l2_title: str, l3_cls: str) -> Tuple[Dict[str, Any], Dict[str, float]]:
-            can_tag, note_num = cls._match_coa_l1_to_canonical(l1["title"], l1["coa_code"], l2_title, l3_title, "BS")
+            can_tag, default_note = cls._match_coa_l1_to_canonical(
+                l1["title"], l1["coa_code"], l2_title, l3_title, "BS", legacy_note_mode=legacy_note_mode
+            )
             tag_out = can_tag if can_tag not in used_canonical_tags else f"COA_{l1['coa_code']}"
             used_canonical_tags.add(can_tag)
+            note_num = cls._resolve_note_number(tag_out, str(l1.get("coa_code") or ""), default_note, note_number_overrides)
             negate = l3_cls in ("Liability", "Equity")
             codes = list(l1["l0_codes"])
             vals = cls._sum_exact_codes(conso_tb, set(codes), negate=negate)
@@ -550,10 +598,14 @@ class FinancialStatementBuilder:
         conso_tb: ConsolidatedTrialBalance,
         coa: Optional[ChartOfAccounts] = None,
         entity_hierarchy: Optional[EntityHierarchy] = None,
+        note_number_overrides: Optional[Dict[str, str]] = None,
+        legacy_note_mode: bool = False,
     ) -> Dict[str, Any]:
         """Generates IND AS Consolidated Balance Sheet structure (COA-driven when COA hierarchy exists)."""
         if coa is not None and coa.get_hierarchy_tree().get("has_hierarchy"):
-            return cls._build_coa_driven_balance_sheet(conso_tb, coa)
+            return cls._build_coa_driven_balance_sheet(
+                conso_tb, coa, note_number_overrides=note_number_overrides, legacy_note_mode=legacy_note_mode
+            )
         entities = conso_tb.entity_codes
         elim_cols = [f"{ec} Elim" for ec in entities]
         has_pa = cls._has_post_audit_columns(conso_tb)
@@ -614,11 +666,12 @@ class FinancialStatementBuilder:
         note_map = cls.get_note_catalog_map()
         for title, is_header, is_total, prefixes, note, formula_tpl, tag in raw_sections:
             note_meta = note_map.get(tag)
+            resolved_note = cls._resolve_note_number(tag, "", note, note_number_overrides)
             row_dict = {
                 "title": title,
                 "is_header": is_header,
                 "is_total": is_total,
-                "note": note,
+                "note": "" if is_header else resolved_note,
                 "formula": formula_tpl,
                 "tag": tag,
                 "statement_type": "BS",
@@ -799,6 +852,7 @@ class FinancialStatementBuilder:
         conso_tb: ConsolidatedTrialBalance,
         coa: ChartOfAccounts,
         entity_hierarchy: Optional[EntityHierarchy] = None,
+        note_number_overrides: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         """Builds a 100% COA-driven IND AS Consolidated Statement of Profit & Loss."""
         entities = conso_tb.entity_codes
@@ -862,9 +916,10 @@ class FinancialStatementBuilder:
         tax_accum = cls._empty_accum(entities)
 
         def _make_pl_l1_row(l1: Dict[str, Any], l3_title: str, l2_title: str, is_income: bool) -> Tuple[Dict[str, Any], Dict[str, float]]:
-            can_tag, note_num = cls._match_coa_l1_to_canonical(l1["title"], l1["coa_code"], l2_title, l3_title, "PL")
+            can_tag, default_note = cls._match_coa_l1_to_canonical(l1["title"], l1["coa_code"], l2_title, l3_title, "PL")
             tag_out = can_tag if can_tag not in used_canonical_tags else f"COA_{l1['coa_code']}"
             used_canonical_tags.add(can_tag)
+            note_num = cls._resolve_note_number(tag_out, str(l1.get("coa_code") or ""), default_note, note_number_overrides)
             codes = list(l1["l0_codes"])
             vals = cls._sum_exact_codes(conso_tb, set(codes), negate=is_income)
             row_dict = {
@@ -1035,10 +1090,13 @@ class FinancialStatementBuilder:
         conso_tb: ConsolidatedTrialBalance,
         coa: Optional[ChartOfAccounts] = None,
         entity_hierarchy: Optional[EntityHierarchy] = None,
+        note_number_overrides: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         """Generates IND AS Consolidated Statement of Profit and Loss structure."""
         if coa is not None and coa.get_hierarchy_tree().get("has_hierarchy"):
-            return cls._build_coa_driven_profit_and_loss(conso_tb, coa, entity_hierarchy=entity_hierarchy)
+            return cls._build_coa_driven_profit_and_loss(
+                conso_tb, coa, entity_hierarchy=entity_hierarchy, note_number_overrides=note_number_overrides
+            )
         entities = conso_tb.entity_codes
         elim_cols = [f"{ec} Elim" for ec in entities]
         has_pa = cls._has_post_audit_columns(conso_tb)
@@ -1076,11 +1134,12 @@ class FinancialStatementBuilder:
         note_map = cls.get_note_catalog_map()
         for title, is_header, is_total, prefixes, note, formula_tpl, tag in raw_sections:
             note_meta = note_map.get(tag)
+            resolved_note = cls._resolve_note_number(tag, "", note, note_number_overrides)
             row_dict = {
                 "title": title,
                 "is_header": is_header,
                 "is_total": is_total,
-                "note": note,
+                "note": "" if is_header else resolved_note,
                 "formula": formula_tpl,
                 "tag": tag,
                 "statement_type": "PL",
@@ -1131,6 +1190,7 @@ class FinancialStatementBuilder:
         l2: Optional[str],
         l3: Optional[str],
         stmt: str,
+        legacy_note_mode: bool = False,
     ) -> Tuple[str, str]:
         """Maps a Company COA Level-1 line to canonical Step 7 (tag, note_number) when applicable."""
         t = (title or "").strip().lower()
@@ -1140,6 +1200,8 @@ class FinancialStatementBuilder:
 
         if stmt == "BS":
             is_current = "current" in l2_l and "non-current" not in l2_l and "non current" not in l2_l
+            if not legacy_note_mode and ("capital work" in t or "cwip" in t or "work-in-progress" in t or "work in progress" in t):
+                return ("CWIP", "1A")
             if "property" in t and "equipment" in t:
                 return ("PPE", "1")
             if "right-of-use" in t or "right of use" in t or t == "rou":
@@ -1198,7 +1260,11 @@ class FinancialStatementBuilder:
         return ("OTH_EXP", "29")
 
     @classmethod
-    def build_coa_statement_formats(cls, coa: Optional[ChartOfAccounts]) -> Dict[str, Any]:
+    def build_coa_statement_formats(
+        cls,
+        coa: Optional[ChartOfAccounts],
+        note_number_overrides: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
         """Extracts Balance Sheet and P&L formats directly from a Company COA (L3 -> L2 -> L1), excluding L0 TB accounts."""
         if not coa or not coa.items:
             return {
@@ -1260,9 +1326,10 @@ class FinancialStatementBuilder:
                 def _append_l1(entry: Dict[str, Any], l2_lbl: str) -> None:
                     nonlocal l1_count
                     l1_count += 1
-                    can_tag, note_num = cls._match_coa_l1_to_canonical(entry["title"], entry["coa_code"], l2_lbl, l3_title, stmt)
+                    can_tag, default_note = cls._match_coa_l1_to_canonical(entry["title"], entry["coa_code"], l2_lbl, l3_title, stmt)
                     tag_out = can_tag if can_tag not in used_tags else f"COA_{entry['coa_code']}"
                     used_tags.add(can_tag)
+                    note_num = cls._resolve_note_number(tag_out, str(entry.get("coa_code") or ""), default_note, note_number_overrides)
                     l0s = list(entry.get("l0_codes") or [])
                     l0_seen.update(l0s)
                     rows.append({

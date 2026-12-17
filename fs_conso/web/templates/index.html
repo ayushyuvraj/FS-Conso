@@ -1122,7 +1122,7 @@
     <!-- 6d. Step 7 IND AS Note Disclosure Workspace & Inbuilt Excel Editor Modal -->
     <div id="modal-note-workspace"
         class="hidden fixed inset-0 z-[70] bg-slate-900/65 backdrop-blur-md flex items-center justify-center p-3 sm:p-5">
-        <div class="note-workspace-card relative bg-white rounded-2xl border border-slate-200/90 w-full max-w-[1320px] h-[90vh] flex flex-col overflow-hidden">
+        <div id="note-ws-card" class="note-workspace-card relative bg-white rounded-2xl border border-slate-200/90 w-full max-w-[1320px] h-[90vh] flex flex-col overflow-hidden">
             <!-- Luxury Frosted Header -->
             <div class="px-6 py-3.5 glass-kpmg-drawer-header text-white flex items-center justify-between gap-4 flex-shrink-0">
                 <div class="flex items-center space-x-3 min-w-0">
@@ -1159,7 +1159,7 @@
                         <div id="note-ws-diff-badge" class="px-2 py-0.5 rounded-md font-mono font-bold text-[10px]"></div>
                     </div>
 
-                    <button type="button" onclick="closeNoteWorkspace()"
+                    <button type="button" id="btn-note-ws-header-close" onclick="closeNoteWorkspace()"
                         class="w-8 h-8 rounded-lg hover:bg-white/15 text-white/80 hover:text-white flex items-center justify-center text-xl font-bold transition cursor-pointer">&times;</button>
                 </div>
             </div>
@@ -1350,7 +1350,7 @@
                     <span id="note-ws-dirty-badge" class="hidden text-[11px] font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">Unsaved changes</span>
                 </div>
                 <div class="flex items-center space-x-2.5">
-                    <button type="button" onclick="closeNoteWorkspace()"
+                    <button type="button" id="btn-note-ws-footer-close" onclick="closeNoteWorkspace()"
                         class="px-4 h-8 rounded-lg bg-white border border-slate-300 text-slate-700 font-medium hover:bg-slate-100 transition cursor-pointer">Close</button>
                     <button type="button" id="btn-save-note-workspace" onclick="saveNoteWorkspace()"
                         class="px-5 h-8 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white font-semibold transition btn-tactile shadow-xs cursor-pointer flex items-center space-x-1.5">
@@ -2716,9 +2716,9 @@
     <script src="/static/js/reference_data.js"></script>
     <script src="/static/js/rbac.js?v=20261215d"></script>
     <script src="/static/js/excel_grid_engine.js?v=20261209"></script>
-    <script src="/static/js/app.js?v=20261217c"></script>
+    <script src="/static/js/app.js?v=20261217e"></script>
     <script src="/static/js/socie.js?v=20261209"></script>
-    <script src="/static/js/custom_disclosures.js?v=20261215f"></script>
+    <script src="/static/js/custom_disclosures.js?v=20261217d"></script>
     <script src="/static/js/multi_period.js?v=20261215"></script>
     <script src="/static/js/dashboards.js?v=20261215"></script>
     <script src="/static/js/copilot.js?v=20261215f"></script>

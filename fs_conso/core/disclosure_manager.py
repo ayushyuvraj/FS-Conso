@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from fs_conso.core.company_manager import CompanyManager, company_manager as default_company_manager
 from fs_conso.core.statement_builder import FinancialStatementBuilder, build_disclosure_nomenclature
+from fs_conso.core.unified_disclosure_registry import parse_note_number_tuple
 from fs_conso.models.disclosure import DisclosureCell, MergedRange, NoteDisclosureTemplate
 
 
@@ -74,12 +75,9 @@ class DisclosureManager:
                 items.append(NoteDisclosureTemplate(**data))
             except Exception:
                 continue
-        # Sort numerically by note_number if possible
+        # Sort hierarchically by note_number (1, 1.1, 2...) if possible
         def _sort_key(tpl: NoteDisclosureTemplate):
-            try:
-                return (0, int(tpl.note_number), tpl.line_item_title.lower())
-            except Exception:
-                return (1, 9999, tpl.line_item_title.lower())
+            return (parse_note_number_tuple(tpl.note_number), tpl.line_item_title.lower())
         return sorted(items, key=_sort_key)
 
     def get_disclosure(self, company_id: str, line_item_tag: str) -> Optional[NoteDisclosureTemplate]:

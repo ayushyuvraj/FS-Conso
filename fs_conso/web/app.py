@@ -78,6 +78,13 @@ from fs_conso.models.equity_changes import (
 from fs_conso.models.statement_checks import StatementCheckRule
 from fs_conso.core.custom_disclosure_manager import custom_disclosure_manager
 from fs_conso.core.custom_disclosure_engine import build_slash_token_catalog, resolve_custom_disclosures
+from fs_conso.core.unified_disclosure_registry import (
+    UnifiedDisclosureRegistry,
+    UnifiedSequenceEntry,
+    normalize_note_number,
+    parse_note_number_tuple,
+    unified_disclosure_registry,
+)
 from fs_conso.models.custom_disclosure import CustomDisclosureNote
 from fs_conso.core.journal_entry_engine import JournalEntryEngine
 from fs_conso.core.step_registry import step_registry
@@ -112,19 +119,35 @@ app = FastAPI(
     redoc_url=None
 )
 
-# 1. CORS Hardening
+# 1. CORS Hardening (local dev + optional cloud origins)
 ALLOWED_ORIGINS = [
     "http://127.0.0.1:8000",
     "http://localhost:8000",
 ]
+for _env_origins in (os.getenv("ALLOWED_ORIGINS", ""), os.getenv("PUBLIC_ORIGIN", "")):
+    for _item in _env_origins.split(","):
+        _o = _item.strip().rstrip("/")
+        if _o and _o not in ALLOWED_ORIGINS:
+            ALLOWED_ORIGINS.append(_o)
+
+_CORS_ORIGIN_REGEX = os.getenv("CORS_ORIGIN_REGEX", "").strip() or (
+    r"^https://[a-z0-9.-]+\.run\.app$" if os.getenv("K_SERVICE") else None
+)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
+    allow_origin_regex=_CORS_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization"],
+    allow_headers=["Content-Type", "Authorization", "X-CSRF-Token"],
 )
+
+
+@app.get("/healthz")
+async def healthz():
+    """Unauthenticated liveness check for Cloud Run / load balancers."""
+    return {"status": "ok"}
 
 # 2. Defense-in-Depth Security Headers + Fail-Closed RBAC Middleware
 @app.middleware("http")
@@ -747,6 +770,8 @@ def _sync_step7_to_active_draft(state: Optional[ConsolidationState]) -> None:
         return
     snap.note_disclosures = copy.deepcopy(getattr(state, "note_disclosures", None) or {})
     snap.custom_disclosures = copy.deepcopy(getattr(state, "custom_disclosures", None) or [])
+    snap.unified_note_sequence = copy.deepcopy(getattr(state, "unified_note_sequence", None) or [])
+    snap.unified_sequence_initialized = bool(getattr(state, "unified_sequence_initialized", False))
     snap.cash_flow_statement = copy.deepcopy(getattr(state, "cash_flow_statement", None))
     snap.equity_changes_statement = copy.deepcopy(getattr(state, "equity_changes_statement", None))
 
@@ -945,6 +970,7 @@ async def create_new_run(req: CreateRunRequest):
         session.state.period = req.run_date
         session.state.denomination = norm_denom
         session.state.denomination_factor = get_denomination_factor(norm_denom)
+        _get_or_init_unified_sequence(session.state, prof.company_id, persist=False)
         run_manager.save_run_state(prof.company_id, rec["run_id"], session.state)
     return {"success": True, "run": rec}
 
@@ -4413,14 +4439,120 @@ async def get_agent_traces():
         "total_latency_ms": round(sum(t.execution_time_ms for t in session.state.agent_traces), 2)
     }
 
+def _is_legacy_locked_run(state: Optional[ConsolidationState]) -> bool:
+    """True when a run is finalized/audit-locked and was created before unified sequencing (must stay 100% intact)."""
+    if not state:
+        return False
+    is_locked = bool(getattr(state, "is_finalized", False) or getattr(state, "is_audit_locked", False) or _is_active_audit_version_frozen(state))
+    has_seq = bool(getattr(state, "unified_sequence_initialized", False) or getattr(state, "unified_note_sequence", None))
+    return is_locked and not has_seq
+
+
+def _get_or_init_unified_sequence(
+    state: Optional[ConsolidationState],
+    company_id: Optional[str],
+    persist: bool = True,
+) -> Optional[List[UnifiedSequenceEntry]]:
+    """Returns the unified Disclosures + Notes sequence for active/draft runs, leaving locked legacy runs untouched."""
+    if not company_id:
+        return None
+    if state and _is_legacy_locked_run(state):
+        return None
+
+    coa = _resolve_company_coa(company_id)
+    coa_catalog = FinancialStatementBuilder.build_coa_note_catalog(coa)
+    templates_map = {t.line_item_tag: t for t in disclosure_manager.list_company_disclosures(company_id)}
+    custom_notes = custom_disclosure_manager.list_notes(company_id)
+
+    is_locked = bool(
+        state and (getattr(state, "is_finalized", False) or getattr(state, "is_audit_locked", False) or _is_active_audit_version_frozen(state))
+    )
+    if state and is_locked and getattr(state, "unified_note_sequence", None):
+        return [UnifiedSequenceEntry(**e) for e in state.unified_note_sequence]
+
+    already_init = bool(state and getattr(state, "unified_sequence_initialized", False))
+    existing_raw = list(getattr(state, "unified_note_sequence", None) or []) if already_init else None
+    saved_tpl = None if already_init else unified_disclosure_registry.load_company_template(company_id)
+
+    seq = UnifiedDisclosureRegistry.bootstrap_sequence(
+        custom_notes=custom_notes,
+        note_catalog=coa_catalog,
+        existing_templates_map=templates_map,
+        saved_company_template=saved_tpl,
+        existing_run_sequence=existing_raw,
+    )
+
+    if state and not is_locked:
+        serialized = [e.model_dump(mode="json") for e in seq]
+        changed = (not already_init) or (serialized != (getattr(state, "unified_note_sequence", None) or []))
+        state.unified_note_sequence = serialized
+        state.unified_sequence_initialized = True
+        # Keep existing run_disc note_numbers aligned with unified sequence
+        note_override_map = {
+            e.line_item_tag: e.note_number
+            for e in seq
+            if e.item_kind == "STATEMENT_NOTE" and e.line_item_tag
+        }
+        for tag, rdisc in (state.note_disclosures or {}).items():
+            if isinstance(rdisc, dict) and tag in note_override_map:
+                rdisc["note_number"] = note_override_map[tag]
+        if changed and persist:
+            _sync_step7_to_active_draft(state)
+            if session.active_run_id and state.company_id == session.active_company_id:
+                run_manager.save_run_state(company_id, session.active_run_id, state)
+
+    return seq
+
+
+def _get_note_number_overrides(state: Optional[ConsolidationState], company_id: Optional[str]) -> Optional[Dict[str, str]]:
+    """Builds `{line_item_tag: note_number}` from unified sequence (returns None for legacy locked runs)."""
+    seq = _get_or_init_unified_sequence(state, company_id, persist=True)
+    if seq is None:
+        return None
+    overrides: Dict[str, str] = {}
+    for e in seq:
+        if e.item_kind == "STATEMENT_NOTE" and e.line_item_tag:
+            overrides[e.line_item_tag] = e.note_number
+            if e.coa_code:
+                overrides.setdefault(f"COA_{e.coa_code}", e.note_number)
+    return overrides
+
+
+def _resolve_note_meta_for_company(
+    company_id: str,
+    tag: str,
+    state: Optional[ConsolidationState] = None,
+) -> Optional[Dict[str, Any]]:
+    """Resolves Note metadata preserving canonical nomenclature, with fallback to dynamic Company COA L1 tags."""
+    canonical = FinancialStatementBuilder.get_note_catalog_map().get(tag)
+    if canonical:
+        meta = dict(canonical)
+    else:
+        coa = _resolve_company_coa(company_id) if company_id else None
+        coa_catalog = FinancialStatementBuilder.build_coa_note_catalog(coa)
+        meta = next((dict(m) for m in coa_catalog if m.get("line_item_tag") == tag), None)
+    if not meta:
+        return None
+    overrides = _get_note_number_overrides(state, company_id)
+    if overrides and tag in overrides:
+        meta["note_number"] = overrides[tag]
+    return meta
+
+
 def _build_statements_for_state(state: Optional[ConsolidationState]):
     """Builds COA-driven Balance Sheet and P&L for a ConsolidationState."""
     if not state or not state.consolidated_tb:
         return None, None
     coa = _resolve_company_coa(state.company_id) if getattr(state, "company_id", None) else None
     hierarchy = load_entity_hierarchy_for_company(state.company_id) if getattr(state, "company_id", None) else None
-    bs = FinancialStatementBuilder.build_balance_sheet(state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy)
-    pl = FinancialStatementBuilder.build_profit_and_loss(state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy)
+    overrides = _get_note_number_overrides(state, state.company_id) if getattr(state, "company_id", None) else None
+    legacy_mode = _is_legacy_locked_run(state)
+    bs = FinancialStatementBuilder.build_balance_sheet(
+        state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy, note_number_overrides=overrides, legacy_note_mode=legacy_mode
+    )
+    pl = FinancialStatementBuilder.build_profit_and_loss(
+        state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy, note_number_overrides=overrides
+    )
     return bs, pl
 
 
@@ -4449,7 +4581,8 @@ async def get_financial_statements():
         }
 
     coa = _resolve_company_coa(comp_id)
-    coa_formats = FinancialStatementBuilder.build_coa_statement_formats(coa)
+    overrides = _get_note_number_overrides(session.state, comp_id)
+    coa_formats = FinancialStatementBuilder.build_coa_statement_formats(coa, note_number_overrides=overrides)
     return {
         "success": True,
         "is_format_preview": True,
@@ -4591,6 +4724,9 @@ async def export_excel():
                 custom_disclosures_payload = _resolve_custom_disclosures_for_export(session.state)
                 cf_payload = _resolve_cash_flow_for_export(session.state)
                 socie_payload = _resolve_equity_changes_for_export(session.state)
+                export_note_overrides = _get_note_number_overrides(session.state, session.state.company_id)
+                export_seq_objs = _get_or_init_unified_sequence(session.state, session.state.company_id, persist=False) or []
+                export_unified_seq = [e.model_dump(mode="json") for e in export_seq_objs]
                 export_jes = []
                 export_ver_label = None
                 export_versions = []
@@ -4618,6 +4754,8 @@ async def export_excel():
                     journal_entries=export_jes,
                     audit_version_label=export_ver_label,
                     audit_versions=export_versions,
+                    note_number_overrides=export_note_overrides,
+                    unified_note_sequence=export_unified_seq,
                     prior_baseline_ctx=resolve_active_step7_baseline(
                         session.state, session.state.company_id, exclude_run_id=session.active_run_id
                     ),
@@ -4697,15 +4835,22 @@ def _compute_note_total(rows: List[List[DisclosureCell]], total_cell_ref: Option
 def _collect_merged_disclosures(state: Optional[ConsolidationState]) -> List[Dict[str, Any]]:
     if not state:
         return []
+    overrides = _get_note_number_overrides(state, state.company_id) if getattr(state, "company_id", None) else None
     merged: List[Dict[str, Any]] = []
     seen = set()
     for tag, run_disc in (state.note_disclosures or {}).items():
         if isinstance(run_disc, dict) and run_disc.get("rows"):
-            merged.append(run_disc)
+            item = dict(run_disc)
+            if overrides and tag in overrides:
+                item["note_number"] = overrides[tag]
+            merged.append(item)
             seen.add(tag)
     for tpl in disclosure_manager.list_company_disclosures(state.company_id):
         if tpl.line_item_tag not in seen and tpl.rows:
-            merged.append(tpl.model_dump(mode="json"))
+            item = tpl.model_dump(mode="json")
+            if overrides and tpl.line_item_tag in overrides:
+                item["note_number"] = overrides[tpl.line_item_tag]
+            merged.append(item)
     return merged
 
 
@@ -4715,8 +4860,7 @@ def _build_note_response_payload(
     state: Optional[ConsolidationState],
     stmt_values: Optional[Dict[str, float]] = None,
 ) -> Dict[str, Any]:
-    catalog_map = FinancialStatementBuilder.get_note_catalog_map()
-    meta = catalog_map.get(tag)
+    meta = _resolve_note_meta_for_company(company_id, tag, state)
     if not meta:
         raise HTTPException(status_code=404, detail=f"Unknown Step 7 Note tag '{tag}'.")
 
@@ -4901,10 +5045,12 @@ def _parse_grid_payload(rows_raw: List[List[Dict[str, Any]]], merges_raw: List[D
 
 @app.get("/api/step7/notes")
 async def list_step7_notes():
-    """Returns status summary for all 30 Step 7 Balance Sheet & P&L Note slots."""
+    """Returns status summary for all Step 7 Balance Sheet & P&L Note slots (COA-driven + unified numbers)."""
     company_id = session.active_company_id or (session.state.company_id if session.state else "company-p")
     stmt_vals = _extract_statement_values_by_tag(session.state)
-    catalog = FinancialStatementBuilder.get_note_catalog()
+    coa = _resolve_company_coa(company_id)
+    catalog = FinancialStatementBuilder.build_coa_note_catalog(coa)
+    overrides = _get_note_number_overrides(session.state, company_id)
     templates_map = {t.line_item_tag: t for t in disclosure_manager.list_company_disclosures(company_id)}
     run_notes = (session.state.note_disclosures if session.state else {}) or {}
 
@@ -4914,6 +5060,7 @@ async def list_step7_notes():
     items = []
     for meta in catalog:
         tag = meta["line_item_tag"]
+        note_num = overrides.get(tag, meta["note_number"]) if overrides else meta["note_number"]
         tpl = templates_map.get(tag)
         run_d = run_notes.get(tag)
         status = "UNCONFIGURED"
@@ -4932,9 +5079,10 @@ async def list_step7_notes():
 
         items.append({
             "line_item_tag": tag,
-            "note_number": meta["note_number"],
+            "note_number": note_num,
             "line_item_title": meta["line_item_title"],
             "statement_type": meta["statement_type"],
+            "coa_code": meta.get("coa_code") or "",
             "section_path": meta["section_path"],
             "nomenclature": build_disclosure_nomenclature(company_code, meta["section_path"], meta["line_item_title"]),
             "status": status,
@@ -4985,7 +5133,8 @@ async def ingest_step7_note(
     ingest_action: str = Form("replace"),
 ):
     """Ingests 1..N Excel, CSV, PDF, or Image/Photo files (replace or append/stitch) into a Note disclosure schedule."""
-    meta = FinancialStatementBuilder.get_note_catalog_map().get(line_item_tag)
+    company_id = session.active_company_id or (session.state.company_id if session.state else "company-p")
+    meta = _resolve_note_meta_for_company(company_id, line_item_tag, session.state)
     if not meta:
         raise HTTPException(status_code=404, detail=f"Unknown Step 7 Note tag '{line_item_tag}'.")
 
@@ -4995,8 +5144,6 @@ async def ingest_step7_note(
         raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock a revision version to ingest run numbers.")
     if mode != "format_only":
         _assert_audit_version_editable()
-
-    company_id = session.active_company_id or (session.state.company_id if session.state else "company-p")
     prof = company_manager.get_company(company_id)
     if not prof:
         raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
@@ -5107,7 +5254,8 @@ async def ingest_step7_note(
 @app.post("/api/step7/notes/{line_item_tag}/save")
 async def save_step7_note(line_item_tag: str, req: SaveNoteDisclosureRequest):
     """Saves inbuilt Excel edits to the active Run and optionally updates the Company Profile format template."""
-    meta = FinancialStatementBuilder.get_note_catalog_map().get(line_item_tag)
+    company_id = session.active_company_id or (session.state.company_id if session.state else "company-p")
+    meta = _resolve_note_meta_for_company(company_id, line_item_tag, session.state)
     if not meta:
         raise HTTPException(status_code=404, detail=f"Unknown Step 7 Note tag '{line_item_tag}'.")
     if session.state and session.state.is_audit_locked:
@@ -5115,8 +5263,6 @@ async def save_step7_note(line_item_tag: str, req: SaveNoteDisclosureRequest):
     if session.state and session.state.is_finalized:
         raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock a revision version to edit Note values.")
     _assert_audit_version_editable()
-
-    company_id = session.active_company_id or (session.state.company_id if session.state else "company-p")
     prof = company_manager.get_company(company_id)
     if not prof:
         raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
@@ -5281,6 +5427,7 @@ async def list_company_disclosures_endpoint(company_id: str):
     if not prof:
         raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
     templates = disclosure_manager.list_company_disclosures(prof.company_id)
+    coa = _resolve_company_coa(prof.company_id)
     return {
         "success": True,
         "company_id": prof.company_id,
@@ -5294,7 +5441,7 @@ async def list_company_disclosures_endpoint(company_id: str):
             }
             for t in templates
         ],
-        "note_catalog": FinancialStatementBuilder.get_note_catalog(),
+        "note_catalog": FinancialStatementBuilder.build_coa_note_catalog(coa),
     }
 
 
@@ -5329,7 +5476,7 @@ async def ingest_company_disclosure_endpoint(
     prof = company_manager.get_company(company_id)
     if not prof:
         raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
-    meta = FinancialStatementBuilder.get_note_catalog_map().get(line_item_tag)
+    meta = _resolve_note_meta_for_company(prof.company_id, line_item_tag, None)
     if not meta:
         raise HTTPException(status_code=404, detail=f"Unknown Step 7 Note tag '{line_item_tag}'.")
 
@@ -5392,7 +5539,7 @@ async def save_company_disclosure_endpoint(company_id: str, line_item_tag: str, 
     prof = company_manager.get_company(company_id)
     if not prof:
         raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
-    meta = FinancialStatementBuilder.get_note_catalog_map().get(line_item_tag)
+    meta = _resolve_note_meta_for_company(prof.company_id, line_item_tag, None)
     if not meta:
         raise HTTPException(status_code=404, detail=f"Unknown Step 7 Note tag '{line_item_tag}'.")
 
@@ -7430,6 +7577,17 @@ class ReorderCustomDisclosuresRequest(BaseModel):
     ordered_note_ids: List[str] = Field(default_factory=list)
 
 
+class UnifiedSequenceReorderRequest(BaseModel):
+    entry_id: Optional[str] = None
+    direction: Optional[Any] = None  # -1 | 1 | "up" | "down"
+    ordered_entry_ids: List[str] = Field(default_factory=list)
+
+
+class UnifiedSequenceRenumberRequest(BaseModel):
+    entry_id: str
+    note_number: str
+
+
 class CopyCustomDisclosureRequest(BaseModel):
     source_company_id: str
     source_note_id: str
@@ -7442,7 +7600,8 @@ def _resolve_custom_disclosure_context(state: Optional[ConsolidationState], comp
         bs_data, pl_data = _build_statements_for_state(state)
     else:
         coa = _resolve_company_coa(company_id)
-        coa_formats = FinancialStatementBuilder.build_coa_statement_formats(coa)
+        overrides = _get_note_number_overrides(state, company_id)
+        coa_formats = FinancialStatementBuilder.build_coa_statement_formats(coa, note_number_overrides=overrides)
         bs_data = coa_formats["balance_sheet"]
         pl_data = coa_formats["profit_and_loss"]
 
@@ -7483,6 +7642,9 @@ def _resolve_custom_disclosures_for_export(state: ConsolidationState) -> List[Di
     if not templates:
         return list(existing_snap) if is_locked else []
 
+    seq = _get_or_init_unified_sequence(state, state.company_id, persist=False)
+    seq_by_nid = {e.note_id: e for e in (seq or []) if e.item_kind == "DISCLOSURE" and e.note_id}
+
     ctx = _resolve_custom_disclosure_context(state, state.company_id)
     resolved = resolve_custom_disclosures(
         notes=templates,
@@ -7498,15 +7660,23 @@ def _resolve_custom_disclosures_for_export(state: ConsolidationState) -> List[Di
         is_preview=ctx["is_preview"],
         prior_ctx=ctx["prior_ctx"],
     )
+    if seq_by_nid:
+        for n in resolved:
+            if n.note_id in seq_by_nid:
+                n.note_number = seq_by_nid[n.note_id].note_number
+                n.order_index = seq_by_nid[n.note_id].order_index
+        resolved.sort(key=lambda n: (parse_note_number_tuple(n.note_number), n.order_index))
     return [n.model_dump(mode="json") for n in resolved]
 
 
 def _build_custom_disclosures_payload(state: Optional[ConsolidationState], company_id: str) -> Dict[str, Any]:
-    ctx = _resolve_custom_disclosure_context(state, company_id)
     is_finalized = bool(state and getattr(state, "is_finalized", False))
     is_audit_locked = bool(state and getattr(state, "is_audit_locked", False))
     is_version_frozen = _is_active_audit_version_frozen(state)
     is_locked = is_finalized or is_audit_locked or is_version_frozen
+
+    seq = _get_or_init_unified_sequence(state, company_id, persist=not is_locked)
+    ctx = _resolve_custom_disclosure_context(state, company_id)
 
     if is_locked and state and getattr(state, "custom_disclosures", None):
         notes_out = [CustomDisclosureNote(**n) for n in (state.custom_disclosures or [])]
@@ -7526,20 +7696,72 @@ def _build_custom_disclosures_payload(state: Optional[ConsolidationState], compa
             is_preview=ctx["is_preview"],
             prior_ctx=ctx["prior_ctx"],
         )
+        if seq is not None:
+            seq_by_nid = {e.note_id: e for e in seq if e.item_kind == "DISCLOSURE" and e.note_id}
+            for n in notes_out:
+                if n.note_id in seq_by_nid:
+                    n.note_number = seq_by_nid[n.note_id].note_number
+                    n.order_index = seq_by_nid[n.note_id].order_index
+            notes_out.sort(key=lambda n: (parse_note_number_tuple(n.note_number), n.order_index))
         if state and not is_locked:
             state.custom_disclosures = [n.model_dump(mode="json") for n in notes_out]
 
-    note_catalog_raw = FinancialStatementBuilder.get_note_catalog()
+    coa = _resolve_company_coa(company_id)
+    note_catalog_raw = FinancialStatementBuilder.build_coa_note_catalog(coa)
     templates_map = {t.line_item_tag: t for t in disclosure_manager.list_company_disclosures(company_id)}
+    overrides = {e.line_item_tag: e.note_number for e in (seq or []) if e.item_kind == "STATEMENT_NOTE" and e.line_item_tag}
     note_catalog = []
     for meta in note_catalog_raw:
         tag = meta["line_item_tag"]
         tpl = templates_map.get(tag)
         note_catalog.append({
             **meta,
+            "note_number": overrides.get(tag, meta["note_number"]),
             "total_cell_ref": tpl.total_cell_ref if tpl else "",
             "status": "TEMPLATE_ATTACHED" if tpl else "UNCONFIGURED",
         })
+
+    # For legacy locked runs, synthesize a read-only unified list for display without altering historical numbers
+    if seq is None:
+        legacy_items: List[UnifiedSequenceEntry] = []
+        for idx, n in enumerate(notes_out):
+            legacy_items.append(UnifiedSequenceEntry(
+                entry_id=f"disc:{n.note_id}",
+                item_kind="DISCLOSURE",
+                note_number=str(n.note_number or (idx + 1)),
+                order_index=idx,
+                note_id=n.note_id,
+                title=n.title_plain or "Untitled Disclosure Note",
+                status="CUSTOM",
+                has_template=True,
+            ))
+        bs_rows = (ctx.get("bs_data") or {}).get("rows") or []
+        pl_rows = (ctx.get("pl_data") or {}).get("rows") or []
+        seen_legacy_tags: set = set()
+        for st_type, rlist in (("BS", bs_rows), ("PL", pl_rows)):
+            for r in rlist:
+                if r.get("is_header") or r.get("is_total") or r.get("is_pat_link"):
+                    continue
+                tg = str(r.get("tag") or "").strip()
+                if not tg or tg in seen_legacy_tags:
+                    continue
+                seen_legacy_tags.add(tg)
+                legacy_items.append(UnifiedSequenceEntry(
+                    entry_id=f"note:{tg}",
+                    item_kind="STATEMENT_NOTE",
+                    note_number=str(r.get("note") or ""),
+                    order_index=len(legacy_items),
+                    line_item_tag=tg,
+                    statement_type=st_type,
+                    coa_code=str(r.get("coa_code") or ""),
+                    title=r.get("title") or tg,
+                    section_path=list(r.get("section_path") or []),
+                    status="TEMPLATE_ATTACHED" if tg in templates_map else "UNCONFIGURED",
+                    has_template=tg in templates_map,
+                ))
+        sequence_items_out = [e.model_dump(mode="json") for e in legacy_items]
+    else:
+        sequence_items_out = [e.model_dump(mode="json") for e in seq]
 
     catalog = build_slash_token_catalog(
         company_profile=ctx["company_profile"],
@@ -7555,6 +7777,7 @@ def _build_custom_disclosures_payload(state: Optional[ConsolidationState], compa
         prior_ctx=ctx["prior_ctx"],
     )
 
+    has_company_template = bool(unified_disclosure_registry.load_company_template(company_id))
     return {
         "success": True,
         "company_id": company_id,
@@ -7562,7 +7785,9 @@ def _build_custom_disclosures_payload(state: Optional[ConsolidationState], compa
         "is_finalized": is_finalized,
         "is_audit_locked": is_audit_locked,
         "is_locked": is_locked,
+        "has_company_template": has_company_template,
         "notes": [n.model_dump(mode="json") for n in notes_out],
+        "sequence_items": sequence_items_out,
         "catalog": catalog,
         "prior_baseline": catalog.get("prior_baseline", {}),
     }
@@ -7579,7 +7804,7 @@ async def get_step7_custom_disclosures():
 
 @app.post("/api/step7/custom-disclosures")
 async def save_step7_custom_disclosure(req: SaveCustomDisclosureRequest):
-    """Creates or updates a company-level custom Disclosure Note and refreshes live run resolution."""
+    """Creates or updates a custom Disclosure Note, validating unique numbering across Disclosures & Notes."""
     comp_id = (session.state.company_id if session.state else None) or session.active_company_id
     if not comp_id:
         raise HTTPException(status_code=400, detail="No active company selected.")
@@ -7589,22 +7814,65 @@ async def save_step7_custom_disclosure(req: SaveCustomDisclosureRequest):
         raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock as a new revision to edit disclosures.")
     _assert_audit_version_editable()
 
+    note_id = req.note_id or f"disc_{uuid.uuid4().hex[:10]}"
+    entry_id = f"disc:{note_id}"
+    was_initialized = bool(session.state and getattr(session.state, "unified_sequence_initialized", False))
+    seq = _get_or_init_unified_sequence(session.state, comp_id, persist=False) if was_initialized else None
+    assigned_number = (req.note_number or "").strip()
+
+    if seq is not None:
+        existing_entry = next((e for e in seq if e.entry_id == entry_id), None)
+        if not assigned_number:
+            assigned_number = existing_entry.note_number if existing_entry else UnifiedDisclosureRegistry.next_top_level_number(seq)
+        try:
+            if existing_entry:
+                if normalize_note_number(assigned_number) != normalize_note_number(existing_entry.note_number):
+                    seq = UnifiedDisclosureRegistry.renumber_entry(seq, entry_id, assigned_number, cascade_children=True)
+            else:
+                norm_num = UnifiedDisclosureRegistry.validate_unique_number(seq, entry_id, assigned_number)
+                assigned_number = norm_num
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
     note_payload = CustomDisclosureNote(
-        note_id=req.note_id or f"disc_{uuid.uuid4().hex[:10]}",
+        note_id=note_id,
         company_id=comp_id,
-        note_number=req.note_number,
+        note_number=assigned_number,
         order_index=req.order_index,
         header_segments=req.header_segments,
         blocks=req.blocks,
     )
     saved = custom_disclosure_manager.save_note(comp_id, note_payload)
 
+    if session.state and not was_initialized:
+        # Bootstrap sequence now that the newly created custom note exists, assigning zero collisions
+        seq = _get_or_init_unified_sequence(session.state, comp_id, persist=False)
+
+    if seq is not None and session.state:
+        existing_entry = next((e for e in seq if e.entry_id == entry_id), None)
+        if existing_entry:
+            existing_entry.title = saved.title_plain
+        else:
+            seq.append(UnifiedSequenceEntry(
+                entry_id=entry_id,
+                item_kind="DISCLOSURE",
+                note_number=assigned_number or "1",
+                note_id=saved.note_id,
+                title=saved.title_plain,
+                status="CUSTOM",
+                has_template=True,
+            ))
+        seq = UnifiedDisclosureRegistry.sort_entries(seq)
+        session.state.unified_note_sequence = [e.model_dump(mode="json") for e in seq]
+        session.state.unified_sequence_initialized = True
+
     payload = _build_custom_disclosures_payload(session.state, comp_id)
     _sync_step7_to_active_draft(session.state)
     if session.state and session.active_run_id:
         run_manager.save_run_state(comp_id, session.active_run_id, session.state)
     resolved_saved = next((n for n in payload["notes"] if n["note_id"] == saved.note_id), saved.model_dump(mode="json"))
-    return {**payload, "saved_note": resolved_saved}
+    bs_data, pl_data = _build_statements_for_state(session.state) if (session.state and session.state.consolidated_tb) else (None, None)
+    return {**payload, "saved_note": resolved_saved, "balance_sheet": bs_data, "profit_and_loss": pl_data}
 
 
 @app.delete("/api/step7/custom-disclosures/{note_id}")
@@ -7622,11 +7890,17 @@ async def delete_step7_custom_disclosure(note_id: str):
     deleted = custom_disclosure_manager.delete_note(comp_id, note_id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Disclosure note '{note_id}' not found.")
+    if session.state and getattr(session.state, "unified_note_sequence", None):
+        target_eid = f"disc:{note_id}"
+        session.state.unified_note_sequence = [
+            e for e in session.state.unified_note_sequence if e.get("entry_id") != target_eid
+        ]
     payload = _build_custom_disclosures_payload(session.state, comp_id)
     _sync_step7_to_active_draft(session.state)
     if session.state and session.active_run_id:
         run_manager.save_run_state(comp_id, session.active_run_id, session.state)
-    return payload
+    bs_data, pl_data = _build_statements_for_state(session.state) if (session.state and session.state.consolidated_tb) else (None, None)
+    return {**payload, "balance_sheet": bs_data, "profit_and_loss": pl_data}
 
 
 @app.post("/api/step7/custom-disclosures/reorder")
@@ -7645,6 +7919,98 @@ async def reorder_step7_custom_disclosures(req: ReorderCustomDisclosuresRequest)
     if session.state and session.active_run_id:
         run_manager.save_run_state(comp_id, session.active_run_id, session.state)
     return payload
+
+
+@app.post("/api/step7/unified-sequence/reorder")
+async def reorder_step7_unified_sequence(req: UnifiedSequenceReorderRequest):
+    """Moves an item up/down or applies an ordered sequence across Disclosures & Notes and syncs BS/P&L live."""
+    comp_id = (session.state.company_id if session.state else None) or session.active_company_id
+    if not comp_id:
+        raise HTTPException(status_code=400, detail="No active company selected.")
+    if session.state and getattr(session.state, "is_audit_locked", False):
+        raise HTTPException(status_code=403, detail="Run is Audit-Locked and permanently sealed.")
+    if session.state and getattr(session.state, "is_finalized", False):
+        raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock as a new revision to resequence notes.")
+    _assert_audit_version_editable()
+
+    seq = _get_or_init_unified_sequence(session.state, comp_id, persist=False)
+    if seq is None:
+        raise HTTPException(status_code=403, detail="Run is locked.")
+
+    try:
+        if req.entry_id and req.direction is not None:
+            dir_val = -1 if str(req.direction).lower() in ("-1", "up") else (1 if str(req.direction).lower() in ("1", "down") else int(req.direction))
+            updated = UnifiedDisclosureRegistry.move_entry(seq, req.entry_id, dir_val)
+        elif req.ordered_entry_ids:
+            updated = UnifiedDisclosureRegistry.reorder_all_top_level(seq, req.ordered_entry_ids)
+        else:
+            raise ValueError("Specify entry_id with direction or ordered_entry_ids.")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if session.state:
+        session.state.unified_note_sequence = [e.model_dump(mode="json") for e in updated]
+        session.state.unified_sequence_initialized = True
+    payload = _build_custom_disclosures_payload(session.state, comp_id)
+    bs_data, pl_data = _build_statements_for_state(session.state) if (session.state and session.state.consolidated_tb) else (None, None)
+    _sync_step7_to_active_draft(session.state)
+    if session.state and session.active_run_id:
+        run_manager.save_run_state(comp_id, session.active_run_id, session.state)
+    return {**payload, "balance_sheet": bs_data, "profit_and_loss": pl_data}
+
+
+@app.post("/api/step7/unified-sequence/renumber")
+async def renumber_step7_unified_entry(req: UnifiedSequenceRenumberRequest):
+    """Assigns a custom hierarchical number (e.g. '1.1', '3') with duplicate rejection and live BS/P&L sync."""
+    comp_id = (session.state.company_id if session.state else None) or session.active_company_id
+    if not comp_id:
+        raise HTTPException(status_code=400, detail="No active company selected.")
+    if session.state and getattr(session.state, "is_audit_locked", False):
+        raise HTTPException(status_code=403, detail="Run is Audit-Locked and permanently sealed.")
+    if session.state and getattr(session.state, "is_finalized", False):
+        raise HTTPException(status_code=403, detail="Run is finalized and locked. Unlock as a new revision to edit note numbers.")
+    _assert_audit_version_editable()
+
+    seq = _get_or_init_unified_sequence(session.state, comp_id, persist=False)
+    if seq is None:
+        raise HTTPException(status_code=403, detail="Run is locked.")
+
+    try:
+        updated = UnifiedDisclosureRegistry.renumber_entry(seq, req.entry_id, req.note_number, cascade_children=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if session.state:
+        session.state.unified_note_sequence = [e.model_dump(mode="json") for e in updated]
+        session.state.unified_sequence_initialized = True
+    payload = _build_custom_disclosures_payload(session.state, comp_id)
+    bs_data, pl_data = _build_statements_for_state(session.state) if (session.state and session.state.consolidated_tb) else (None, None)
+    _sync_step7_to_active_draft(session.state)
+    if session.state and session.active_run_id:
+        run_manager.save_run_state(comp_id, session.active_run_id, session.state)
+    return {**payload, "balance_sheet": bs_data, "profit_and_loss": pl_data}
+
+
+@app.post("/api/step7/unified-sequence/save-template")
+async def save_step7_unified_sequence_template():
+    """Saves the active run's unified sequence & hierarchical numbers as the Company Template for all future runs."""
+    comp_id = (session.state.company_id if session.state else None) or session.active_company_id
+    if not comp_id:
+        raise HTTPException(status_code=400, detail="No active company selected.")
+    seq = _get_or_init_unified_sequence(session.state, comp_id, persist=False)
+    if not seq:
+        raise HTTPException(status_code=400, detail="No unified disclosure sequence available to save.")
+
+    ctx = get_current_auth_ctx_var()
+    actor = (ctx.username if ctx else "") or "admin"
+    saved = unified_disclosure_registry.save_company_template(comp_id, seq, saved_by=actor)
+    return {
+        "success": True,
+        "has_company_template": True,
+        "updated_at": saved.get("updated_at"),
+        "entry_count": len(saved.get("entries") or []),
+        "message": "Unified Note & Disclosure sequence saved as Company Template. New runs going forward will auto-apply this layout while existing/prior runs stay intact.",
+    }
 
 
 @app.get("/api/step7/custom-disclosures/catalog")

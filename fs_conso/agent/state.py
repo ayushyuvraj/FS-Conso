@@ -61,6 +61,8 @@ class ConsolidationState(BaseModel):
     financial_statements: Dict[str, Any] = Field(default_factory=dict)
     note_disclosures: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     custom_disclosures: List[Dict[str, Any]] = Field(default_factory=list)
+    unified_note_sequence: List[Dict[str, Any]] = Field(default_factory=list)
+    unified_sequence_initialized: bool = False
     cash_flow_statement: Dict[str, Any] = Field(default_factory=dict)
     equity_changes_statement: Dict[str, Any] = Field(default_factory=dict)
     non_tb_workbooks: Dict[str, Dict[str, Any]] = Field(default_factory=dict)

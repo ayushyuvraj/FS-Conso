@@ -11551,6 +11551,9 @@ async function renderStep7(el, renderOpts = {}) {
         }
     }
 
+    if (!isDISCLOSURES && typeof restoreNoteWorkspaceToModal === "function") {
+        restoreNoteWorkspaceToModal();
+    }
     if (isCFS) {
         if (ctxSlot && ctxSlot.dataset.ctxMode !== "CFS_TOOLS") {
             ctxSlot.innerHTML = `
@@ -14639,15 +14642,65 @@ function evaluateClientGridFormulas(rows) {
     return rows;
 }
 
+function syncStatementsFromUnifiedApi(data) {
+    if (!data) return;
+    if (typeof statementsData === "object" && statementsData) {
+        if (data.balance_sheet) statementsData.balance_sheet = data.balance_sheet;
+        if (data.profit_and_loss) statementsData.profit_and_loss = data.profit_and_loss;
+    }
+    if (Array.isArray(data.sequence_items) && typeof step7NotesStatusMap === "object" && step7NotesStatusMap) {
+        data.sequence_items.forEach(item => {
+            if (item.item_kind === "STATEMENT_NOTE" && item.line_item_tag && step7NotesStatusMap[item.line_item_tag]) {
+                step7NotesStatusMap[item.line_item_tag].note_number = item.note_number;
+            }
+        });
+    }
+}
+
+function restoreNoteWorkspaceToModal() {
+    const modal = document.getElementById("modal-note-workspace");
+    const card = document.getElementById("note-ws-card");
+    if (modal && card && card.parentElement !== modal) {
+        modal.appendChild(card);
+    }
+    if (card) {
+        card.classList.add("max-w-[1320px]", "h-[90vh]", "rounded-2xl");
+        card.classList.remove("rounded-xl", "h-[680px]");
+    }
+    const hc = document.getElementById("btn-note-ws-header-close");
+    const fc = document.getElementById("btn-note-ws-footer-close");
+    if (hc) hc.classList.remove("hidden");
+    if (fc) fc.classList.remove("hidden");
+    noteWsState.targetContainerId = null;
+}
+
 async function openNoteWorkspace(lineItemTag, noteNumber, lineItemTitle, options = {}) {
     const modal = document.getElementById("modal-note-workspace");
-    if (!modal) return;
+    const card = document.getElementById("note-ws-card");
+    if (!modal || !card) return;
 
     const contextMode = options.contextMode || "RUN";
     const companyId = options.companyId || null;
+    const targetContainerId = options.targetContainerId || null;
+    const targetEl = targetContainerId ? document.getElementById(targetContainerId) : null;
+
+    if (targetEl) {
+        modal.classList.add("hidden");
+        targetEl.innerHTML = "";
+        targetEl.appendChild(card);
+        card.classList.remove("max-w-[1320px]", "h-[90vh]", "rounded-2xl");
+        card.classList.add("rounded-xl", "h-[680px]");
+        const hc = document.getElementById("btn-note-ws-header-close");
+        const fc = document.getElementById("btn-note-ws-footer-close");
+        if (hc) hc.classList.add("hidden");
+        if (fc) fc.classList.add("hidden");
+    } else {
+        restoreNoteWorkspaceToModal();
+    }
 
     noteWsState.contextMode = contextMode;
     noteWsState.companyId = companyId;
+    noteWsState.targetContainerId = targetEl ? targetContainerId : null;
     noteWsState.lineItemTag = lineItemTag;
     noteWsState.noteNumber = noteNumber || "";
     noteWsState.lineItemTitle = lineItemTitle || "";
@@ -14701,7 +14754,9 @@ async function openNoteWorkspace(lineItemTag, noteNumber, lineItemTitle, options
     const fileInput = document.getElementById("note-ingest-file-input");
     if (fileInput) fileInput.value = "";
 
-    modal.classList.remove("hidden");
+    if (!targetEl) {
+        modal.classList.remove("hidden");
+    }
 
     try {
         if (contextMode === "COMPANY_TEMPLATE" && companyId) {
@@ -14765,7 +14820,7 @@ function _hydrateNoteWorkspaceState(data) {
         evaluateClientGridFormulas(noteWsState.rows);
     }
 
-    document.getElementById("note-ws-badge").textContent = noteWsState.noteNumber ? `Note ${noteWsState.noteNumber}` : "Note";
+    document.getElementById("note-ws-badge").textContent = noteWsState.noteNumber ? String(noteWsState.noteNumber) : "—";
     document.getElementById("note-ws-title").textContent = noteWsState.lineItemTitle || noteWsState.lineItemTag;
     document.getElementById("note-ws-nomenclature").textContent = noteWsState.nomenclature || "—";
     document.getElementById("note-ws-company-lbl").textContent = noteWsState.companyCode || "Company Profile";
@@ -14811,6 +14866,7 @@ function _hydrateNoteWorkspaceState(data) {
 }
 
 function closeNoteWorkspace() {
+    restoreNoteWorkspaceToModal();
     const modal = document.getElementById("modal-note-workspace");
     if (modal) modal.classList.add("hidden");
     noteWsState.editingCell = null;
@@ -15599,7 +15655,21 @@ async function saveNoteWorkspace() {
         } else {
             _hydrateNoteWorkspaceState(data);
             await refreshStep7NotesStatusMap();
-            if (activeStep === 7) {
+            if (typeof customDisclosureState !== "undefined" && Array.isArray(customDisclosureState.sequenceItems)) {
+                const hit = customDisclosureState.sequenceItems.find(
+                    it => it.item_kind === "STATEMENT_NOTE" && it.line_item_tag === noteWsState.lineItemTag
+                );
+                if (hit) {
+                    hit.status = data.status || "TEMPLATE_ATTACHED";
+                    hit.has_template = true;
+                }
+                if (typeof _renderUnifiedSequenceListHtml === "function") {
+                    const rail = document.getElementById("disc-sequence-rail-list");
+                    if (rail) rail.innerHTML = _renderUnifiedSequenceListHtml();
+                    if (typeof _renderDisclosuresDropdownMenu === "function") _renderDisclosuresDropdownMenu();
+                }
+            }
+            if (activeStep === 7 && !noteWsState.targetContainerId) {
                 const sc = document.getElementById("step-content");
                 if (sc) renderStep7(sc);
             }
