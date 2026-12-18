@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 import hmac
+import os
 import sys
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Set
 from urllib.parse import urlparse
 
 from fastapi import Depends, HTTPException, Request, status
@@ -19,6 +20,40 @@ from fs_conso.models.rbac import AuthContext
 _ALLOWED_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
 _ALLOWED_LOCAL_NETLOCS = {"127.0.0.1:8000", "localhost:8000", "127.0.0.1", "localhost", "[::1]:8000", "::1", "testserver"}
 _MUTATING_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
+
+
+def _parse_configured_hosts_and_netlocs() -> tuple[Set[str], Set[str]]:
+    """Parses optional ALLOWED_HOSTS and PUBLIC_ORIGIN env vars for cloud deployments."""
+    hosts: Set[str] = set()
+    netlocs: Set[str] = set()
+    for raw_env in (os.getenv("ALLOWED_HOSTS", ""), os.getenv("PUBLIC_ORIGIN", "")):
+        for item in raw_env.split(","):
+            val = item.strip().lower()
+            if not val:
+                continue
+            if "://" in val:
+                parsed = urlparse(val)
+                if parsed.hostname:
+                    hosts.add(parsed.hostname.lower())
+                if parsed.netloc:
+                    netlocs.add(parsed.netloc.lower())
+            else:
+                netlocs.add(val)
+                hosts.add(val.split(":", 1)[0].strip("[]"))
+    return hosts, netlocs
+
+
+def _extract_effective_host(request: Request) -> tuple[str, str]:
+    """Returns (hostname, netloc) from X-Forwarded-Host or Host header."""
+    raw_host = (
+        request.headers.get("x-forwarded-host")
+        or request.headers.get("host")
+        or ""
+    ).split(",", 1)[0].strip().lower()
+    if not raw_host:
+        return "", ""
+    parsed = urlparse(f"http://{raw_host}")
+    return (parsed.hostname or "").lower(), raw_host
 
 # ContextVar holding the active per-auth-session workspace SessionManager during a request
 _active_ws_session_var: ContextVar[Any] = ContextVar("active_ws_session", default=None)
@@ -38,9 +73,19 @@ def verify_same_origin(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Cross-site mutating requests are forbidden.")
 
     req_host_hdr = (request.headers.get("host") or "").strip().lower()
-    allowed_netlocs = set(_ALLOWED_LOCAL_NETLOCS)
+    cfg_hosts, cfg_netlocs = _parse_configured_hosts_and_netlocs()
+    allowed_hosts = set(_ALLOWED_LOCAL_HOSTS) | cfg_hosts
+    allowed_netlocs = set(_ALLOWED_LOCAL_NETLOCS) | cfg_netlocs
     if req_host_hdr:
         allowed_netlocs.add(req_host_hdr)
+
+    trust_proxy_host = bool(os.getenv("K_SERVICE")) or (
+        os.getenv("FS_CONSO_TRUST_PROXY_HOST", "").strip().lower() in ("1", "true", "yes")
+    )
+    eff_host, eff_netloc = _extract_effective_host(request)
+    if trust_proxy_host and eff_host:
+        allowed_hosts.add(eff_host)
+        allowed_netlocs.add(eff_netloc)
 
     has_origin_or_referer = False
     for hdr in ("origin", "referer"):
@@ -56,7 +101,7 @@ def verify_same_origin(request: Request) -> None:
         netloc = (parsed.netloc or "").lower()
         if scheme not in ("http", "https") or not host:
             raise HTTPException(status_code=403, detail="Invalid request origin.")
-        if host not in _ALLOWED_LOCAL_HOSTS:
+        if host not in allowed_hosts:
             raise HTTPException(status_code=403, detail="Origin not permitted.")
         if parsed.port is not None and netloc not in allowed_netlocs:
             raise HTTPException(status_code=403, detail="Cross-port origin is not permitted.")
@@ -190,6 +235,7 @@ def require_master_controller(ctx: AuthContext = Depends(get_auth_context)) -> A
 
 _PUBLIC_PATHS = {
     "/",
+    "/healthz",
     "/favicon.ico",
     "/api/auth/status",
     "/api/auth/setup",

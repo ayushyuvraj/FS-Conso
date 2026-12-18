@@ -6,6 +6,14 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-18 10:32] Milestone Checkpoint & Deployment Readiness Sync
+- **Branch**: `feature/ambient-copilot`
+- **Changes**:
+  - Added Cloud Run containerization & proxy-aware security updates (`Dockerfile`, `.dockerignore`, `.gcloudignore`, `docker_entrypoint.sh`, `requirements.txt`, `fs_conso/web/rbac_deps.py`, `fs_conso/web/rbac_routes.py`, `fs_conso/web/copilot_routes.py`) supporting `ALLOWED_HOSTS`, `PUBLIC_ORIGIN`, `FS_CONSO_TRUST_PROXY_HOST`, `COOKIE_SECURE`, `/healthz`, and persistent volume seeding.
+- **Verification**:
+  - `pytest tests/test_rbac_api_and_enforcement.py tests/test_ambient_copilot.py`: **11 passed** (`0` failed).
+  - Step 7 Unified Disclosures & Notes + Six-Dots Drag/Auto-Scroll work already checkpointed and verified (`256a640`, `6681c85`, **27 passed** Step 7/Excel tests + live Chrome E2E).
+
 ### [2026-12-18 09:15] Step 7 Disclosures & Notes Six-Dots Drag-and-Drop Handle & Container Edge Auto-Scroll
 - **Branch**: `feature/ambient-copilot` (strictly additive UX refinement replacing Step 7 Disclosures Up/Down buttons)
 - **Changes**:

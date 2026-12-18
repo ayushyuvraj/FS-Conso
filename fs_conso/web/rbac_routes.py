@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
@@ -23,12 +24,24 @@ from fs_conso.web.rbac_deps import (
 router = APIRouter(tags=["rbac"])
 
 
-def _set_session_cookie(response: Response, cookie_val: str) -> None:
+def _is_secure_cookie(request: Optional[Request]) -> bool:
+    override = os.getenv("COOKIE_SECURE", "").strip().lower()
+    if override in ("1", "true", "yes"):
+        return True
+    if override in ("0", "false", "no"):
+        return False
+    if request is not None:
+        proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "").split(",", 1)[0].strip().lower()
+        return proto == "https"
+    return False
+
+
+def _set_session_cookie(response: Response, cookie_val: str, request: Optional[Request] = None) -> None:
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=cookie_val,
         httponly=True,
-        secure=False,  # Local HTTP portal; SameSite=Lax + Origin guard active
+        secure=_is_secure_cookie(request),
         samesite="lax",
         path="/",
         max_age=SESSION_TTL_HOURS * 3600,
@@ -201,7 +214,7 @@ async def auth_setup_master(req: SetupMasterRequest, request: Request, response:
         raise HTTPException(status_code=400, detail=str(ve))
 
     _, _, cookie_val = rbac_manager.authenticate_and_create_session(acct.username, req.password)
-    _set_session_cookie(response, cookie_val)
+    _set_session_cookie(response, cookie_val, request=request)
     ctx = rbac_manager.resolve_auth_context(cookie_val)
     if ctx:
         _sync_workspace_scope_for_ctx(ctx)
@@ -221,7 +234,7 @@ async def auth_login(req: LoginRequest, request: Request, response: Response):
     except ValueError as ve:
         raise HTTPException(status_code=401, detail=str(ve))
 
-    _set_session_cookie(response, cookie_val)
+    _set_session_cookie(response, cookie_val, request=request)
     ctx = rbac_manager.resolve_auth_context(cookie_val)
     if ctx:
         _sync_workspace_scope_for_ctx(ctx)
@@ -452,6 +465,7 @@ async def delete_rbac_user(user_id: str, ctx: AuthContext = Depends(require_mast
 @router.post("/api/rbac/preview")
 async def toggle_preview_persona(
     req: PreviewRequest,
+    request: Request,
     response: Response,
     ctx: AuthContext = Depends(get_auth_context),
 ):
@@ -506,7 +520,7 @@ async def toggle_preview_persona(
             details=f"Started live preview as '{persona.name}' in '{prof.company_name}'.",
         )
 
-    _set_session_cookie(response, cookie_val)
+    _set_session_cookie(response, cookie_val, request=request)
     new_ctx = rbac_manager.resolve_auth_context(cookie_val)
     if new_ctx:
         _sync_workspace_scope_for_ctx(new_ctx)

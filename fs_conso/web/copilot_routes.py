@@ -7,7 +7,6 @@ import json
 import threading
 import time
 from typing import Any, Deque, Dict, Optional
-from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -19,6 +18,7 @@ from fs_conso.models.copilot import (
     CopilotContextRequest,
     CopilotSettingsUpdate,
 )
+from fs_conso.web.rbac_deps import verify_same_origin
 
 
 router = APIRouter(prefix="/api/copilot", tags=["copilot"])
@@ -35,8 +35,6 @@ _RATE_LIMITS = {
 }
 _rate_lock = threading.Lock()
 _rate_buckets: Dict[str, Deque[float]] = {}
-
-_ALLOWED_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
 
 
 def _get_session() -> Any:
@@ -78,18 +76,7 @@ def _check_rate_limit(bucket_name: str, request: Request) -> None:
 
 
 def _verify_local_origin(request: Request) -> None:
-    sec_fetch = (request.headers.get("sec-fetch-site") or "").strip().lower()
-    if sec_fetch == "cross-site":
-        raise HTTPException(status_code=403, detail="Cross-site POST requests are forbidden.")
-
-    for hdr in ("origin", "referer"):
-        raw = (request.headers.get(hdr) or "").strip()
-        if not raw:
-            continue
-        parsed = urlparse(raw)
-        host = (parsed.hostname or "").lower()
-        if host and host not in _ALLOWED_LOCAL_HOSTS:
-            raise HTTPException(status_code=403, detail="Origin not permitted for Copilot endpoint.")
+    verify_same_origin(request)
 
 
 async def _parse_json_body(request: Request, max_bytes: int, model_cls: Any) -> Any:
