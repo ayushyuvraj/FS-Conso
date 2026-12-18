@@ -7580,6 +7580,8 @@ class ReorderCustomDisclosuresRequest(BaseModel):
 class UnifiedSequenceReorderRequest(BaseModel):
     entry_id: Optional[str] = None
     direction: Optional[Any] = None  # -1 | 1 | "up" | "down"
+    target_entry_id: Optional[str] = None
+    position: str = "after"  # "before" | "after"
     ordered_entry_ids: List[str] = Field(default_factory=list)
 
 
@@ -7938,13 +7940,17 @@ async def reorder_step7_unified_sequence(req: UnifiedSequenceReorderRequest):
         raise HTTPException(status_code=403, detail="Run is locked.")
 
     try:
-        if req.entry_id and req.direction is not None:
+        if req.entry_id and req.target_entry_id:
+            updated = UnifiedDisclosureRegistry.move_to_target(
+                seq, req.entry_id, req.target_entry_id, position=req.position or "after"
+            )
+        elif req.entry_id and req.direction is not None:
             dir_val = -1 if str(req.direction).lower() in ("-1", "up") else (1 if str(req.direction).lower() in ("1", "down") else int(req.direction))
             updated = UnifiedDisclosureRegistry.move_entry(seq, req.entry_id, dir_val)
         elif req.ordered_entry_ids:
             updated = UnifiedDisclosureRegistry.reorder_all_top_level(seq, req.ordered_entry_ids)
         else:
-            raise ValueError("Specify entry_id with direction or ordered_entry_ids.")
+            raise ValueError("Specify entry_id with target_entry_id, direction, or ordered_entry_ids.")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

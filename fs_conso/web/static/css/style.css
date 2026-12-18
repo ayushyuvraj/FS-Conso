@@ -1376,6 +1376,14 @@ body.modal-resizing * {
 .cfs-drop-after td {
     box-shadow: inset 0 -2px 0 0 var(--kpmg-blue) !important;
 }
+.disc-drop-before {
+    box-shadow: inset 0 2px 0 0 var(--kpmg-blue) !important;
+    background-color: #EFF6FF !important;
+}
+.disc-drop-after {
+    box-shadow: inset 0 -2px 0 0 var(--kpmg-blue) !important;
+    background-color: #EFF6FF !important;
+}
 .cfs-drop-into td {
     background-color: #EFF6FF !important;
     box-shadow: inset 0 0 0 1px var(--kpmg-pacific) !important;

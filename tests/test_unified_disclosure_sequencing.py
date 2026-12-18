@@ -106,6 +106,11 @@ def test_move_entry_cascades_sub_notes_and_rejects_duplicates():
     assert [e.entry_id for e in nested] == ["disc:d2", "note:CWIP", "disc:d1", "note:PPE"]
     assert [e.note_number for e in nested] == ["1", "1.1", "2", "2.1"]
 
+    # Dragging root group "2" (with child "2.1") before root "1" swaps them and cascades child numbers
+    dropped = UnifiedDisclosureRegistry.move_to_target(nested, "disc:d1", "disc:d2", position="before")
+    assert [e.entry_id for e in dropped] == ["disc:d1", "note:PPE", "disc:d2", "note:CWIP"]
+    assert [e.note_number for e in dropped] == ["1", "1.1", "2", "2.1"]
+
 
 def test_bs_pl_and_excel_sync_and_template_persistence(tmp_path):
     coa = _make_sample_coa()
@@ -287,6 +292,17 @@ def test_unified_sequence_api_endpoints_and_legacy_run_isolation(tmp_path):
         d_ren = r_ren.json()
         bs_ppe = next(r for r in d_ren["balance_sheet"]["rows"] if r.get("tag") == "PPE")
         assert bs_ppe["note"] == "1.1"
+
+        # 3b. Direct drag drop (target_entry_id + position) moves CWIP before PPE and renumbers cleanly
+        r_drop = client.post("/api/step7/unified-sequence/reorder", json={"entry_id": "note:CWIP", "target_entry_id": "note:REV_OPS", "position": "after"})
+        assert r_drop.status_code == 200
+        d_drop = r_drop.json()
+        seq_after_drop = d_drop["sequence_items"]
+        rev_idx = next(i for i, x in enumerate(seq_after_drop) if x["entry_id"] == "note:REV_OPS")
+        cwip_idx = next(i for i, x in enumerate(seq_after_drop) if x["entry_id"] == "note:CWIP")
+        assert cwip_idx == rev_idx + 1
+        bs_cwip = next(r for r in d_drop["balance_sheet"]["rows"] if r.get("tag") == "CWIP")
+        assert bs_cwip["note"] == seq_after_drop[cwip_idx]["note_number"]
 
         # 4. Save Sequence as Template
         r_tpl = client.post("/api/step7/unified-sequence/save-template")

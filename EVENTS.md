@@ -6,6 +6,17 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-18 09:15] Step 7 Disclosures & Notes Six-Dots Drag-and-Drop Handle & Container Edge Auto-Scroll
+- **Branch**: `feature/ambient-copilot` (strictly additive UX refinement replacing Step 7 Disclosures Up/Down buttons)
+- **Changes**:
+  - **Direct Target Drop Reordering (`fs_conso/core/unified_disclosure_registry.py`, `fs_conso/web/app.py`)**: Added `UnifiedDisclosureRegistry.move_to_target(...)` supporting dropping any top-level entry or sub-note before/after any target entry (with sibling renumbering and child subtree prefix cascading); extended `UnifiedSequenceReorderRequest` and `POST /api/step7/unified-sequence/reorder` with `target_entry_id` and `position`.
+  - **Six-Dots Drag Handle & Smooth Auto-Scroll (`fs_conso/web/static/js/custom_disclosures.js`, `fs_conso/web/static/css/style.css`, `fs_conso/web/templates/index.html`)**: Replaced Up (`↑`) and Down (`↓`) buttons in both `#disc-sequence-rail-list` and `#step7-disclosures-dropdown` with the Cash Flow `.cfs-drag-handle` six-dots grip placed directly to the left of the sequence number input (`discArmSeqRowDrag`, `discSeqDragStart`, `discSeqRowDragOver`, `discSeqRowDrop`, `discSeqHandleGripKeydown` for `Alt+Up`/`Alt+Down`), added `.disc-drop-before` / `.disc-drop-after` visual drop bars, added `requestAnimationFrame` container edge auto-scrolling (`_discUpdateAutoScroll`) for dragging across long lists (`1` to `36+`), and bumped `style.css?v=20261217f` / `custom_disclosures.js?v=20261217f`.
+  - **Tests (`tests/test_unified_disclosure_sequencing.py`)**: Added `move_to_target` cascading and `POST /api/step7/unified-sequence/reorder` (`target_entry_id` + `position`) integration assertions.
+- **Verification**:
+  - `node -c fs_conso/web/static/js/app.js` & `node -c fs_conso/web/static/js/custom_disclosures.js`: Passed (`0` errors).
+  - `pytest tests/test_unified_disclosure_sequencing.py tests/test_step7_custom_disclosures.py`: **10 passed** (`0` failed).
+  - Live Chrome E2E (`http://127.0.0.1:8000` on `mhel` draft run `E2E_Step1_Verify_MHEL`): Verified `78` `.cfs-drag-handle` left-side six-dots grips and `0` arrow buttons in both the dropdown and `#disc-sequence-rail-list`; dragged `Property, plant and equipment` down near the bottom auto-scroll edge (`+256px` scroll) to `#18`, verified instant BS sync (`18`) without reload, dragged back to the top auto-scroll edge (`450px` upward scroll) and dropped before `Capital work-in-progress` (`PPE=3`, `CWIP=4`, `ROU=5` restored seamlessly on both Disclosures & BS); checked `1440px` and `768px` viewports (`0` horizontal overflow, `0` JS console errors, `0` HTTP 5xx).
+
 ### [2026-12-17 12:45] Unified Step 7 Disclosures & Statement Notes Sequencing, Hierarchical Sub-Numbering & Template Inheritance
 - **Branch**: `feature/ambient-copilot` (strictly scoped to Step 7 Disclosures/Notes unification, sequencing, inline Note editing, BS/P&L/Excel sync, historical lock preservation, and Company Template persistence)
 - **Changes**:

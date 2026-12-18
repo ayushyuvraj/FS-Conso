@@ -463,6 +463,176 @@ function _nextAvailableTopSeqNumber() {
     return String(maxTop + 1);
 }
 
+function _discSvgGripSixDots() {
+    return typeof _cfsSvgGrip === "function"
+        ? _cfsSvgGrip()
+        : `<svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="3.5" r="1.15"/><circle cx="10.5" cy="3.5" r="1.15"/><circle cx="5.5" cy="8" r="1.15"/><circle cx="10.5" cy="8" r="1.15"/><circle cx="5.5" cy="12.5" r="1.15"/><circle cx="10.5" cy="12.5" r="1.15"/></svg>`;
+}
+
+function _discStopAutoScroll() {
+    if (customDisclosureState._autoScrollRaf) {
+        cancelAnimationFrame(customDisclosureState._autoScrollRaf);
+        customDisclosureState._autoScrollRaf = null;
+    }
+    customDisclosureState._autoScrollState = null;
+}
+
+function _discUpdateAutoScroll(evt, rowOrContainerEl) {
+    if (!customDisclosureState.dragPayload) return;
+    const scrollEl = rowOrContainerEl
+        ? (rowOrContainerEl.closest("#disc-sequence-rail-list, #step7-disclosures-dropdown-scroll") || rowOrContainerEl)
+        : null;
+    if (!scrollEl || scrollEl.scrollHeight <= scrollEl.clientHeight) {
+        _discStopAutoScroll();
+        return;
+    }
+    const rect = scrollEl.getBoundingClientRect();
+    const edgePx = Math.min(54, Math.max(28, rect.height * 0.16));
+    let speed = 0;
+    if (evt.clientY < rect.top + edgePx && scrollEl.scrollTop > 0) {
+        const ratio = Math.min(1, Math.max(0, (rect.top + edgePx - evt.clientY) / edgePx));
+        speed = -Math.max(4, Math.round(4 + ratio * 14));
+    } else if (evt.clientY > rect.bottom - edgePx && scrollEl.scrollTop + scrollEl.clientHeight < scrollEl.scrollHeight) {
+        const ratio = Math.min(1, Math.max(0, (evt.clientY - (rect.bottom - edgePx)) / edgePx));
+        speed = Math.max(4, Math.round(4 + ratio * 14));
+    }
+    if (speed === 0) {
+        _discStopAutoScroll();
+        return;
+    }
+    customDisclosureState._autoScrollState = { el: scrollEl, speed };
+    if (!customDisclosureState._autoScrollRaf) {
+        const step = () => {
+            const st = customDisclosureState._autoScrollState;
+            if (!st || !customDisclosureState.dragPayload || !document.body.contains(st.el)) {
+                _discStopAutoScroll();
+                return;
+            }
+            st.el.scrollTop += st.speed;
+            customDisclosureState._autoScrollRaf = requestAnimationFrame(step);
+        };
+        customDisclosureState._autoScrollRaf = requestAnimationFrame(step);
+    }
+}
+
+function discArmSeqRowDrag(evt, entryId) {
+    if (customDisclosureState.isLocked) return;
+    const row = evt.currentTarget ? evt.currentTarget.closest("[data-seq-entry-id]") : null;
+    if (row) row.setAttribute("draggable", "true");
+}
+
+function discSeqHandleGripKeydown(evt, entryId) {
+    if (customDisclosureState.isLocked) return;
+    if (evt.altKey && (evt.key === "ArrowUp" || evt.key === "ArrowDown")) {
+        evt.preventDefault();
+        evt.stopPropagation();
+        moveUnifiedSequenceEntry(entryId, evt.key === "ArrowUp" ? -1 : 1);
+    }
+}
+
+function discSeqDragStart(evt, entryId) {
+    if (customDisclosureState.isLocked) { evt.preventDefault(); return; }
+    customDisclosureState.dragPayload = { entryId };
+    if (evt.dataTransfer) {
+        evt.dataTransfer.effectAllowed = "move";
+        evt.dataTransfer.setData("text/plain", entryId);
+    }
+    const row = evt.currentTarget;
+    if (row) row.classList.add("cfs-row-dragging");
+}
+
+function discSeqDragEnd() {
+    _discStopAutoScroll();
+    document.querySelectorAll("[data-seq-entry-id]").forEach(el => {
+        el.removeAttribute("draggable");
+        el.classList.remove("cfs-row-dragging", "disc-drop-before", "disc-drop-after");
+    });
+    customDisclosureState.dragPayload = null;
+}
+
+function discSeqContainerDragOver(evt) {
+    if (!customDisclosureState.dragPayload) return;
+    evt.preventDefault();
+    _discUpdateAutoScroll(evt, evt.currentTarget);
+}
+
+function discSeqRowDragOver(evt, targetEntryId) {
+    const drag = customDisclosureState.dragPayload;
+    if (!drag) return;
+    evt.preventDefault();
+    _discUpdateAutoScroll(evt, evt.currentTarget);
+    if (drag.entryId === targetEntryId) return;
+    const row = evt.currentTarget;
+    if (!row) return;
+    row.classList.remove("disc-drop-before", "disc-drop-after");
+    const rect = row.getBoundingClientRect();
+    const relY = (evt.clientY - rect.top) / Math.max(1, rect.height);
+    row.classList.add(relY < 0.5 ? "disc-drop-before" : "disc-drop-after");
+}
+
+function discSeqRowDragLeave(evt) {
+    const row = evt.currentTarget;
+    if (row) row.classList.remove("disc-drop-before", "disc-drop-after");
+}
+
+async function discSeqRowDrop(evt, targetEntryId) {
+    evt.preventDefault();
+    evt.stopPropagation();
+    const drag = customDisclosureState.dragPayload;
+    const row = evt.currentTarget;
+    const position = row && row.classList.contains("disc-drop-before") ? "before" : "after";
+    const sourceEntryId = drag ? drag.entryId : (evt.dataTransfer ? evt.dataTransfer.getData("text/plain") : "");
+    discSeqDragEnd();
+    if (!sourceEntryId || sourceEntryId === targetEntryId || customDisclosureState.isLocked) return;
+
+    try {
+        const res = await fetch("/api/step7/unified-sequence/reorder", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                entry_id: sourceEntryId,
+                target_entry_id: targetEntryId,
+                position,
+            }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            _showSequenceInlineBanner(data?.detail || "Could not reorder sequence.", "error");
+            return;
+        }
+        if (data && data.success) {
+            customDisclosureState.notes = data.notes || customDisclosureState.notes;
+            customDisclosureState.sequenceItems = data.sequence_items || customDisclosureState.sequenceItems;
+            customDisclosureState.catalog = data.catalog || customDisclosureState.catalog;
+            if (typeof syncStatementsFromUnifiedApi === "function") syncStatementsFromUnifiedApi(data);
+            _renderDisclosuresDropdownMenu();
+            _refreshSequenceRailDom();
+            _updateDisclosuresTabLabel();
+            const movedItem = (customDisclosureState.sequenceItems || []).find(x => x.entry_id === sourceEntryId);
+            if (movedItem) {
+                _showSequenceInlineBanner(`Moved '${movedItem.title}' to ${movedItem.note_number} and synced BS & P&L`, "success");
+            }
+            const active = _discGetActiveEntry();
+            if (active && active.item_kind === "STATEMENT_NOTE") {
+                const badge = document.getElementById("note-ws-badge");
+                if (badge) badge.textContent = String(active.note_number || "");
+                const headerNum = document.getElementById("disc-stmt-note-num-input");
+                if (headerNum) {
+                    headerNum.value = active.note_number || "";
+                    headerNum.dataset.prevNum = active.note_number || "";
+                }
+            } else {
+                const container = document.getElementById("step7-disclosures-container");
+                if (container && currentStatementTab === "DISCLOSURES") {
+                    _renderCustomDisclosureWorkspace(container);
+                }
+            }
+        }
+    } catch (err) {
+        console.error("Failed to drop unified sequence item:", err);
+    }
+}
+
 function _renderUnifiedSequenceListHtml(itemsOverride = null, { compact = false } = {}) {
     const allItems = customDisclosureState.sequenceItems || [];
     const filterQ = (customDisclosureState.sequenceFilter || "").trim().toLowerCase();
@@ -496,15 +666,21 @@ function _renderUnifiedSequenceListHtml(itemsOverride = null, { compact = false 
             ? `<span class="w-1.5 h-1.5 rounded-full shrink-0 ${it.status === 'FILLED' ? 'bg-emerald-500' : (it.has_template ? 'bg-sky-500' : 'bg-slate-300')}" title="${it.status === 'FILLED' ? 'Values Filled' : (it.has_template ? 'Schedule Template Attached' : 'No Schedule Yet')}"></span>`
             : "";
 
-        const globalIdx = allItems.findIndex(x => x.entry_id === it.entry_id);
-        const canUp = !locked && globalIdx > 0;
-        const canDown = !locked && globalIdx >= 0 && globalIdx < allItems.length - 1;
+        const dragHandleHtml = locked ? "" : `
+            <button type="button"
+                class="cfs-drag-handle shrink-0 -ml-0.5"
+                title="Drag to reorder & scroll anywhere (or Alt+Up / Alt+Down)"
+                aria-label="Reorder ${titleTxt}"
+                onclick="event.stopPropagation()"
+                onpointerdown="discArmSeqRowDrag(event, '${eid}')"
+                onkeydown="discSeqHandleGripKeydown(event, '${eid}')">
+                ${_discSvgGripSixDots()}
+            </button>
+        `;
 
-        const rowActions = locked ? "" : `
+        const rowActions = locked || isStmt ? "" : `
             <div class="flex items-center space-x-0.5 ${compact ? 'opacity-0 group-hover:opacity-100' : 'opacity-70 group-hover:opacity-100'} transition shrink-0" onclick="event.stopPropagation()">
-                ${canUp ? `<button type="button" onclick="moveUnifiedSequenceEntry('${eid}', -1)" class="w-5 h-5 rounded hover:bg-slate-200 text-slate-600 text-[10px] flex items-center justify-center cursor-pointer" title="Move Up (renumbers automatically)">&uarr;</button>` : `<span class="w-5"></span>`}
-                ${canDown ? `<button type="button" onclick="moveUnifiedSequenceEntry('${eid}', 1)" class="w-5 h-5 rounded hover:bg-slate-200 text-slate-600 text-[10px] flex items-center justify-center cursor-pointer" title="Move Down (renumbers automatically)">&darr;</button>` : `<span class="w-5"></span>`}
-                ${!isStmt ? `<button type="button" onclick="deleteCustomDisclosureNote('${escapeHtml(it.note_id)}')" class="w-5 h-5 rounded hover:bg-rose-100 text-slate-400 hover:text-rose-600 text-xs flex items-center justify-center cursor-pointer" title="Delete Disclosure">&times;</button>` : ""}
+                <button type="button" onclick="deleteCustomDisclosureNote('${escapeHtml(it.note_id)}')" class="w-5 h-5 rounded hover:bg-rose-100 text-slate-400 hover:text-rose-600 text-xs flex items-center justify-center cursor-pointer" title="Delete Disclosure">&times;</button>
             </div>
         `;
 
@@ -519,8 +695,14 @@ function _renderUnifiedSequenceListHtml(itemsOverride = null, { compact = false 
 
         return `
             <div onclick="selectUnifiedSequenceEntry('${eid}')" data-seq-entry-id="${eid}" style="${indentStyle}"
+                ondragstart="discSeqDragStart(event, '${eid}')"
+                ondragend="discSeqDragEnd()"
+                ondragover="discSeqRowDragOver(event, '${eid}')"
+                ondragleave="discSeqRowDragLeave(event)"
+                ondrop="discSeqRowDrop(event, '${eid}')"
                 class="group px-2.5 py-2 flex items-center justify-between gap-1.5 cursor-pointer transition ${isActive ? 'bg-blue-50/90 text-kpmg-navy border-l-2 border-l-kpmg-blue' : 'hover:bg-slate-50 text-slate-700'}">
                 <div class="flex items-center space-x-1.5 min-w-0">
+                    ${dragHandleHtml}
                     ${numControl}
                     ${statusDot}
                     <span class="text-xs font-medium truncate" title="${titleTxt}">${titleTxt}</span>
@@ -580,7 +762,7 @@ function _renderDisclosuresDropdownMenu() {
                 <span>Create new text disclosure</span>
            </button>`;
 
-    const listHtml = `<div class="max-h-80 overflow-y-auto divide-y divide-slate-100/80 py-1">${_renderUnifiedSequenceListHtml(null, { compact: true })}</div>`;
+    const listHtml = `<div id="step7-disclosures-dropdown-scroll" ondragover="discSeqContainerDragOver(event)" class="max-h-80 overflow-y-auto divide-y divide-slate-100/80 py-1">${_renderUnifiedSequenceListHtml(null, { compact: true })}</div>`;
     menu.innerHTML = `${createBtnHtml}${listHtml}`;
 }
 
@@ -889,7 +1071,7 @@ function _renderCustomDisclosureWorkspace(containerEl) {
                 `}
                 <div id="disc-sequence-error-banner" class="hidden"></div>
             </div>
-            <div id="disc-sequence-rail-list" class="max-h-[420px] lg:max-h-[calc(100vh-290px)] overflow-y-auto divide-y divide-slate-100/80">
+            <div id="disc-sequence-rail-list" ondragover="discSeqContainerDragOver(event)" class="max-h-[420px] lg:max-h-[calc(100vh-290px)] overflow-y-auto divide-y divide-slate-100/80">
                 ${_renderUnifiedSequenceListHtml(null, { compact: false })}
             </div>
         </aside>

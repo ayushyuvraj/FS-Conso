@@ -262,6 +262,99 @@ class UnifiedDisclosureRegistry:
         return cls.sort_entries(working)
 
     @classmethod
+    def move_to_target(
+        cls,
+        entries: Sequence[UnifiedSequenceEntry],
+        source_entry_id: str,
+        target_entry_id: str,
+        position: str = "after",
+    ) -> List[UnifiedSequenceEntry]:
+        """Moves source_entry_id (and any descendant sub-notes) directly before/after target_entry_id."""
+        if source_entry_id == target_entry_id:
+            return cls.sort_entries(entries)
+        pos_norm = "before" if str(position or "").strip().lower() == "before" else "after"
+
+        working = cls.sort_entries(entries)
+        src = next((e for e in working if e.entry_id == source_entry_id), None)
+        tgt = next((e for e in working if e.entry_id == target_entry_id), None)
+        if not src:
+            raise ValueError(f"Sequence entry '{source_entry_id}' not found.")
+        if not tgt:
+            raise ValueError(f"Target entry '{target_entry_id}' not found.")
+
+        src_num = normalize_note_number(src.note_number)
+        tgt_num = normalize_note_number(tgt.note_number)
+        # Disallow dropping a parent onto one of its own descendants
+        if tgt_num.startswith(f"{src_num}."):
+            return working
+
+        src_prefix = ".".join(src_num.split(".")[:-1])
+        tgt_prefix = ".".join(tgt_num.split(".")[:-1])
+
+        # If a top-level item is dropped onto a child inside another top-level group, snap target to that top-level root
+        if not src_prefix and tgt_prefix:
+            tgt_root_num = tgt_num.split(".")[0]
+            tgt_root = next((e for e in working if normalize_note_number(e.note_number) == tgt_root_num), None)
+            if tgt_root:
+                tgt = tgt_root
+                tgt_num = tgt_root_num
+                tgt_prefix = ""
+            if tgt.entry_id == source_entry_id:
+                return working
+
+        def _siblings_and_subtrees(par_prefix: str) -> List[Tuple[UnifiedSequenceEntry, List[UnifiedSequenceEntry]]]:
+            depth = len(par_prefix.split(".")) + 1 if par_prefix else 1
+            roots = [
+                e for e in working
+                if len(normalize_note_number(e.note_number).split(".")) == depth
+                and (not par_prefix or normalize_note_number(e.note_number).startswith(f"{par_prefix}."))
+            ]
+            out: List[Tuple[UnifiedSequenceEntry, List[UnifiedSequenceEntry]]] = []
+            for r in roots:
+                rn = normalize_note_number(r.note_number)
+                ch = [c for c in working if normalize_note_number(c.note_number).startswith(f"{rn}.")]
+                out.append((r, ch))
+            return out
+
+        def _renumber_siblings(par_prefix: str, groups: List[Tuple[UnifiedSequenceEntry, List[UnifiedSequenceEntry]]]) -> None:
+            for idx, (root_e, ch_list) in enumerate(groups, start=1):
+                old_rn = normalize_note_number(root_e.note_number)
+                new_rn = f"{par_prefix}.{idx}" if par_prefix else str(idx)
+                root_e.note_number = new_rn
+                old_dot = f"{old_rn}."
+                for ch in ch_list:
+                    cn = normalize_note_number(ch.note_number)
+                    if cn.startswith(old_dot):
+                        ch.note_number = f"{new_rn}.{cn[len(old_dot):]}"
+
+        if src_prefix == tgt_prefix:
+            groups = _siblings_and_subtrees(src_prefix)
+            s_idx = next((i for i, (r, _) in enumerate(groups) if r.entry_id == src.entry_id), -1)
+            if s_idx < 0:
+                return working
+            moving_group = groups.pop(s_idx)
+            t_idx = next((i for i, (r, _) in enumerate(groups) if r.entry_id == tgt.entry_id), len(groups) - 1)
+            insert_idx = t_idx if pos_norm == "before" else t_idx + 1
+            groups.insert(insert_idx, moving_group)
+            _renumber_siblings(src_prefix, groups)
+            return cls.sort_entries(working)
+
+        # Cross-parent move (e.g. sub-note moved to top level or another parent's sub-notes)
+        old_groups = _siblings_and_subtrees(src_prefix)
+        s_idx = next((i for i, (r, _) in enumerate(old_groups) if r.entry_id == src.entry_id), -1)
+        if s_idx < 0:
+            return working
+        moving_group = old_groups.pop(s_idx)
+        _renumber_siblings(src_prefix, old_groups)
+
+        new_groups = _siblings_and_subtrees(tgt_prefix)
+        t_idx = next((i for i, (r, _) in enumerate(new_groups) if r.entry_id == tgt.entry_id), len(new_groups) - 1)
+        insert_idx = t_idx if pos_norm == "before" else t_idx + 1
+        new_groups.insert(insert_idx, moving_group)
+        _renumber_siblings(tgt_prefix, new_groups)
+        return cls.sort_entries(working)
+
+    @classmethod
     def reorder_all_top_level(
         cls,
         entries: Sequence[UnifiedSequenceEntry],
