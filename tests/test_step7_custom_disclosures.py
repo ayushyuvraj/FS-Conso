@@ -598,3 +598,66 @@ def test_api_endpoints_auto_hydration_and_audit_lock_freeze(tmp_path: Path, monk
     d2 = resp2.json()
     assert d2["notes"][0]["title_plain"] == "Cash Disclosure 31-Mar-2026"
     assert d2["notes"][0]["blocks"][0]["segments"][1]["resolved_value"] == 999000.0
+
+    # Live Formula Preview endpoint (with BS + PL items + table_cell_map + error cases)
+    prev_ok = client.post(
+        "/api/step7/custom-disclosures/preview-formula",
+        json={
+            "formula_expr": "=V1 / V2",
+            "formula_bindings": {
+                "V1": {"source_type": "BS", "statement_tag": "CASH", "period_scope": "CUR"},
+                "V2": {"source_type": "PL", "statement_tag": "OPERATING_REV", "period_scope": "CUR"},
+            },
+            "value_format": "ratio",
+            "decimals": 2,
+        },
+    )
+    assert prev_ok.status_code == 200
+    pj = prev_ok.json()
+    assert pj["success"] is True
+    assert pj["resolved_value"] == pytest.approx(999000.0 / 1150000.0, rel=1e-4)
+    assert pj["resolved_text"] == "0.87x"
+    assert pj["variable_values"]["V1"] == pytest.approx(999000.0)
+    assert pj["variable_values"]["V2"] == pytest.approx(1150000.0)
+
+    # AI Formula Generator endpoint (offline returns clean ai_status="OFFLINE")
+    from fs_conso.config import config as app_cfg
+    monkeypatch.setattr(app_cfg, "gemini_api_key", "")
+    monkeypatch.setattr(type(app_cfg), "validate_api_key_strict", lambda self: False)
+    gen_off_resp = client.post(
+        "/api/step7/custom-disclosures/generate-formula",
+        json={"instruction": "Cash to Revenue ratio"},
+    )
+    assert gen_off_resp.status_code == 200
+    assert gen_off_resp.json()["success"] is False
+    assert gen_off_resp.json()["ai_status"] == "OFFLINE"
+
+    # Table cell range SUM preview
+    prev_tbl = client.post(
+        "/api/step7/custom-disclosures/preview-formula",
+        json={
+            "formula_expr": "=SUM(B2:B3)",
+            "formula_bindings": {},
+            "table_cell_map": {"B2": 125.0, "B3": 75.0},
+            "value_format": "number",
+            "decimals": 2,
+        },
+    )
+    assert prev_tbl.status_code == 200
+    assert prev_tbl.json()["success"] is True
+    assert prev_tbl.json()["resolved_value"] == pytest.approx(200.0)
+
+    # Unresolved reference returns clean success=False error (never 500)
+    prev_err = client.post(
+        "/api/step7/custom-disclosures/preview-formula",
+        json={"formula_expr": "=V1 + V99", "formula_bindings": {"V1": {"source_type": "BS", "statement_tag": "CASH"}}},
+    )
+    assert prev_err.status_code == 200
+    assert prev_err.json()["success"] is False
+    assert "V99" in (prev_err.json()["error"] or "")
+
+    # RBAC check: non-master user without pipeline.step_7.edit_statements can preview but cannot generate-formula if denied,
+    # and preview-formula is mapped in resolve_route_permissions
+    from fs_conso.web.rbac_deps import resolve_route_permissions
+    assert resolve_route_permissions("POST", "/api/step7/custom-disclosures/preview-formula") == ("pipeline.step_7.view", "pipeline.step_7.edit_statements")
+    assert resolve_route_permissions("POST", "/api/step7/custom-disclosures/generate-formula") == ("pipeline.step_7.edit_statements",)

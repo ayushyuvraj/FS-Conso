@@ -1621,6 +1621,86 @@ body.modal-resizing * {
     background: #DC2626;
 }
 
+.disc-formula-builder-popover {
+    width: min(560px, 95vw) !important;
+}
+
+.disc-eq-hint-pill {
+    position: fixed;
+    z-index: 94;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 10px;
+    border-radius: 9999px;
+    background: rgba(255, 255, 255, 0.96);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(0, 145, 218, 0.35);
+    box-shadow: 0 8px 24px -6px rgba(0, 29, 72, 0.18);
+    font-size: 11px;
+    color: #001D48;
+    animation: rbacSpringUp 0.16s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.disc-var-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 7px 2px 4px;
+    border-radius: 7px;
+    background: #F8FAFC;
+    border: 1px solid #CBD5E1;
+    font-size: 10.5px;
+    color: #0F172A;
+    transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.disc-var-pill-v0 { background: #EFF6FF; border-color: #93C5FD; }
+.disc-var-pill-v1 { background: #F0FDFA; border-color: #5EEAD4; }
+.disc-var-pill-v2 { background: #EEF2FF; border-color: #A5B4FC; }
+.disc-var-pill-v3 { background: #FFFBEB; border-color: #FCD34D; }
+
+.disc-var-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 5px;
+    border-radius: 4px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    color: #FFFFFF;
+    background: #00338D;
+}
+
+.disc-var-pill-v1 .disc-var-badge { background: #0D9488; }
+.disc-var-pill-v2 .disc-var-badge { background: #4338CA; }
+.disc-var-pill-v3 .disc-var-badge { background: #B45309; }
+
+.disc-formula-preview-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    border: 1px solid #E2E8F0;
+    background: #F8FAFC;
+    font-size: 11px;
+}
+
+.disc-formula-preview-bar.is-ok {
+    background: #F0FDFA;
+    border-color: #99F6E4;
+    color: #115E59;
+}
+
+.disc-formula-preview-bar.is-error {
+    background: #FEF2F2;
+    border-color: #FECACA;
+    color: #991B1B;
+}
+
 /* =====================================================================
  * Enterprise RBAC, Claude-Style Profile Popover & Tabbed Settings Modal
  * ===================================================================== */

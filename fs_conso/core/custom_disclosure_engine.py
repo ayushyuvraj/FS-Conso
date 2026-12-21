@@ -332,6 +332,157 @@ def _resolve_scoped_statement_operand(
     )
 
 
+def preview_formula_expression(
+    formula_expr: str,
+    formula_bindings: Optional[Dict[str, Any]],
+    company_profile: Optional[CompanyProfile],
+    period: Optional[str] = None,
+    denomination: str = "units",
+    bs_data: Optional[Dict[str, Any]] = None,
+    pl_data: Optional[Dict[str, Any]] = None,
+    cf_state: Optional[CashFlowStatementState] = None,
+    socie_state: Optional[EquityChangesState] = None,
+    note_grids: Optional[Dict[str, List[List[DisclosureCell]]]] = None,
+    is_preview: bool = False,
+    prior_ctx: Optional[Dict[str, Any]] = None,
+    table_cell_map: Optional[Dict[str, float]] = None,
+    tb_state: Optional[Any] = None,
+    value_format: str = "number",
+    decimals: int = 2,
+    show_currency: bool = False,
+    use_denomination: bool = True,
+) -> Dict[str, Any]:
+    """Evaluates a draft FORMULA_EXPR + variable bindings deterministically for live preview."""
+    norm_denom = normalize_denomination(denomination)
+    run_factor = get_denomination_factor(norm_denom) or 1.0
+    currency = (company_profile.reporting_currency if company_profile else None) or "INR"
+    expr = (formula_expr or "").strip()
+
+    parsed_bindings: Dict[str, DisclosureTokenOperand] = {}
+    for var_name, raw_op in (formula_bindings or {}).items():
+        if isinstance(raw_op, DisclosureTokenOperand):
+            parsed_bindings[str(var_name)] = raw_op
+        elif isinstance(raw_op, dict) and raw_op.get("statement_tag"):
+            try:
+                parsed_bindings[str(var_name)] = DisclosureTokenOperand(**raw_op)
+            except Exception:
+                continue
+
+    var_map: Dict[str, float] = {}
+    var_formatted: Dict[str, str] = {}
+    var_errors: Dict[str, str] = {}
+    for var_name, op in parsed_bindings.items():
+        p_scope = (getattr(op, "period_scope", "CUR") or "CUR").upper()
+        if is_preview and p_scope == "CUR":
+            var_formatted[var_name] = "—"
+            continue
+        op_val, err = _resolve_scoped_statement_operand(
+            source_type=op.source_type,
+            statement_tag=op.statement_tag,
+            entity_code=op.entity_code,
+            cell_ref=op.cell_ref,
+            socie_part=op.socie_part,
+            bs_data=bs_data,
+            pl_data=pl_data,
+            cf_state=cf_state,
+            socie_state=socie_state,
+            note_grids=note_grids,
+            run_factor=run_factor,
+            use_denomination=bool(use_denomination),
+            period_scope=p_scope,
+            prior_ctx=prior_ctx,
+            tb_state=tb_state,
+            source_field=getattr(op, "source_field", None),
+            source_sign=getattr(op, "source_sign", "natural") or "natural",
+        )
+        if err or op_val is None:
+            var_errors[var_name] = err or f"Unavailable: {op.statement_tag}"
+        else:
+            val_f = round(float(op_val), 6)
+            var_map[var_name] = val_f
+            var_formatted[var_name] = _format_disclosure_numeric(
+                val_f,
+                decimals=decimals,
+                value_format="number",
+                show_currency=show_currency,
+                currency=currency,
+            )
+
+    if not expr or expr == "=":
+        return {
+            "success": False,
+            "resolved_text": "",
+            "resolved_value": None,
+            "is_preview": is_preview,
+            "error": "Enter a formula expression starting with = (e.g. =V1 / V2).",
+            "variable_values": var_map,
+            "variable_formatted": var_formatted,
+            "variable_errors": var_errors,
+        }
+
+    # If in preview mode (before Step 6) and any referenced CUR binding exists, report preview cleanly
+    referenced_vars = {m.upper() for m in re.findall(r"\b([A-Za-z][A-Za-z0-9_]*)\b", expr)}
+    if is_preview and any(
+        vk.upper() in referenced_vars and (getattr(op, "period_scope", "CUR") or "CUR").upper() == "CUR"
+        for vk, op in parsed_bindings.items()
+    ):
+        return {
+            "success": True,
+            "resolved_text": f"— ({expr})",
+            "resolved_value": None,
+            "is_preview": True,
+            "error": None,
+            "variable_values": var_map,
+            "variable_formatted": var_formatted,
+            "variable_errors": var_errors,
+        }
+
+    # Check if any referenced variable failed to resolve
+    ref_errors = [f"{vk}: {ve}" for vk, ve in var_errors.items() if vk.upper() in referenced_vars]
+    if ref_errors:
+        return {
+            "success": False,
+            "resolved_text": "",
+            "resolved_value": None,
+            "is_preview": False,
+            "error": "; ".join(ref_errors),
+            "variable_values": var_map,
+            "variable_formatted": var_formatted,
+            "variable_errors": var_errors,
+        }
+
+    val, f_err = evaluate_disclosure_formula_expr(expr, var_map, table_cell_map=table_cell_map)
+    if f_err or val is None:
+        return {
+            "success": False,
+            "resolved_text": "",
+            "resolved_value": None,
+            "is_preview": False,
+            "error": f_err or "Evaluation failed.",
+            "variable_values": var_map,
+            "variable_formatted": var_formatted,
+            "variable_errors": var_errors,
+        }
+
+    formatted = _format_disclosure_numeric(
+        val,
+        decimals=decimals,
+        value_format=value_format or "number",
+        show_currency=bool(show_currency),
+        currency=currency,
+    )
+    return {
+        "success": True,
+        "resolved_text": formatted,
+        "resolved_value": round(float(val), 6),
+        "is_preview": False,
+        "error": None,
+        "variable_values": var_map,
+        "variable_formatted": var_formatted,
+        "variable_errors": var_errors,
+    }
+
+
 def resolve_token_spec(
     token: DisclosureTokenSpec,
     company_profile: Optional[CompanyProfile],
@@ -667,6 +818,7 @@ def build_slash_token_catalog(
     is_preview: bool = False,
     prior_ctx: Optional[Dict[str, Any]] = None,
     tb_state: Optional[Any] = None,
+    note_grids: Optional[Dict[str, List[List[DisclosureCell]]]] = None,
 ) -> Dict[str, Any]:
     """Builds the searchable Notion-style `/` command catalog for the Step 7 Disclosures editor."""
     norm_denom = normalize_denomination(denomination)
@@ -777,18 +929,28 @@ def build_slash_token_catalog(
                             "preview_value": round(float(val), 2) if not is_preview else None,
                         })
 
-    notes_list = [
-        {
+    notes_list = []
+    for n in (note_catalog or []):
+        n_tag = n.get("line_item_tag")
+        if not n_tag:
+            continue
+        t_ref = n.get("total_cell_ref") or ""
+        n_pv = None
+        if note_grids and t_ref and n_tag in note_grids and not is_preview:
+            val_n, err_n = evaluate_workbook_expression(
+                {n_tag: note_grids[n_tag]}, t_ref, default_sheet=n_tag
+            )
+            if err_n is None and val_n is not None:
+                n_pv = round(float(val_n), 2)
+        notes_list.append({
             "source_type": "NOTE",
-            "tag": n.get("line_item_tag"),
+            "tag": n_tag,
             "note_number": n.get("note_number", ""),
-            "title": n.get("line_item_title") or n.get("line_item_tag"),
-            "total_cell_ref": n.get("total_cell_ref") or "",
+            "title": n.get("line_item_title") or n_tag,
+            "total_cell_ref": t_ref,
             "status": n.get("status", "UNCONFIGURED"),
-        }
-        for n in (note_catalog or [])
-        if n.get("line_item_tag")
-    ]
+            "preview_value": n_pv,
+        })
 
     pctx = prior_ctx or {}
     p_run_id = pctx.get("prior_run_id")

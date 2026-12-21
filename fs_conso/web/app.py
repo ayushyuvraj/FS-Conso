@@ -77,7 +77,11 @@ from fs_conso.models.equity_changes import (
 )
 from fs_conso.models.statement_checks import StatementCheckRule
 from fs_conso.core.custom_disclosure_manager import custom_disclosure_manager
-from fs_conso.core.custom_disclosure_engine import build_slash_token_catalog, resolve_custom_disclosures
+from fs_conso.core.custom_disclosure_engine import (
+    build_slash_token_catalog,
+    preview_formula_expression,
+    resolve_custom_disclosures,
+)
 from fs_conso.core.date_parser import (
     evaluate_period_discrepancy,
     reset_date_format_pref,
@@ -8223,6 +8227,7 @@ def _build_custom_disclosures_payload(state: Optional[ConsolidationState], compa
             note_grids=ctx["note_grids"],
             is_preview=ctx["is_preview"],
             prior_ctx=ctx["prior_ctx"],
+            tb_state=ctx.get("tb_state"),
         )
         if seq is not None:
             seq_by_nid = {e.note_id: e for e in seq if e.item_kind == "DISCLOSURE" and e.note_id}
@@ -8304,6 +8309,7 @@ def _build_custom_disclosures_payload(state: Optional[ConsolidationState], compa
         is_preview=ctx["is_preview"],
         prior_ctx=ctx["prior_ctx"],
         tb_state=ctx.get("tb_state"),
+        note_grids=ctx["note_grids"],
     )
 
     has_company_template = bool(unified_disclosure_registry.load_company_template(company_id))
@@ -8643,13 +8649,30 @@ class AnalyzeCustomDisclosureRequest(BaseModel):
     note_id: Optional[str] = None
     note_draft: Optional[Dict[str, Any]] = None
     target_context: Optional[str] = None
+    include_live_tokens: bool = True
+
+
+class PreviewDisclosureFormulaRequest(BaseModel):
+    formula_expr: str = ""
+    formula_bindings: Dict[str, Any] = Field(default_factory=dict)
+    value_format: str = "number"
+    decimals: int = 2
+    show_currency: bool = False
+    use_denomination: bool = True
+    table_cell_map: Optional[Dict[str, float]] = None
+
+
+class GenerateDisclosureFormulaRequest(BaseModel):
+    instruction: str = ""
+    note_id: Optional[str] = None
+    table_cell_map: Optional[Dict[str, float]] = None
 
 
 @app.post("/api/step7/custom-disclosures/analyze")
 async def analyze_step7_custom_disclosure(req: AnalyzeCustomDisclosureRequest):
     """On-demand strictly read-only LLM Reasoning Agent for Step 7 Disclosures."""
     from fs_conso.core.disclosure_reasoning_agent import DisclosureReasoningAgent
-    from fs_conso.models.state import AgentNodeTrace
+    from fs_conso.agent.state import AgentNodeTrace
 
     comp_id = (session.state.company_id if session.state else None) or session.active_company_id
     if not comp_id:
@@ -8702,6 +8725,7 @@ async def analyze_step7_custom_disclosure(req: AnalyzeCustomDisclosureRequest):
         prompt=req.prompt,
         response_format=req.response_format,
         context_packet=packet,
+        include_live_tokens=bool(req.include_live_tokens),
     )
 
     # Record internal AgentNodeTrace & token usage without touching any financial figures
@@ -8740,6 +8764,7 @@ async def analyze_step7_custom_disclosure(req: AnalyzeCustomDisclosureRequest):
         "narrative": result.get("narrative") or "",
         "cited_metrics": result.get("cited_metrics") or [],
         "suggested_blocks": result.get("suggested_blocks") or [],
+        "has_live_tokens": bool(result.get("has_live_tokens", False)),
         "prior_baseline": result.get("prior_baseline") or {},
         "error": result.get("error"),
     }
@@ -8751,6 +8776,141 @@ async def analyze_step7_custom_disclosure(req: AnalyzeCustomDisclosureRequest):
             "execution_time_ms": result.get("execution_time_ms"),
         }
     return resp_out
+
+
+@app.post("/api/step7/custom-disclosures/preview-formula")
+async def preview_step7_custom_disclosure_formula(req: PreviewDisclosureFormulaRequest):
+    """Deterministically evaluates a draft disclosure `=` formula for live preview before insertion."""
+    comp_id = (session.state.company_id if session.state else None) or session.active_company_id
+    if not comp_id:
+        raise HTTPException(status_code=400, detail="No active company selected.")
+    ctx = _resolve_custom_disclosure_context(session.state, comp_id)
+    res = preview_formula_expression(
+        formula_expr=req.formula_expr,
+        formula_bindings=req.formula_bindings,
+        company_profile=ctx["company_profile"],
+        period=ctx["period"],
+        denomination=ctx["denomination"],
+        bs_data=ctx["bs_data"],
+        pl_data=ctx["pl_data"],
+        cf_state=ctx["cf_state"],
+        socie_state=ctx["socie_state"],
+        note_grids=ctx["note_grids"],
+        is_preview=ctx["is_preview"],
+        prior_ctx=ctx["prior_ctx"],
+        table_cell_map=req.table_cell_map,
+        tb_state=ctx.get("tb_state"),
+        value_format=req.value_format or "number",
+        decimals=max(0, min(6, int(req.decimals if req.decimals is not None else 2))),
+        show_currency=bool(req.show_currency),
+        use_denomination=bool(req.use_denomination),
+    )
+    return res
+
+
+@app.post("/api/step7/custom-disclosures/generate-formula")
+async def generate_step7_custom_disclosure_formula(req: GenerateDisclosureFormulaRequest):
+    """Generates a grounded disclosure FORMULA_EXPR from natural language strictly via Gemini + deterministic preview."""
+    from fs_conso.core.disclosure_reasoning_agent import DisclosureReasoningAgent
+    from fs_conso.agent.state import AgentNodeTrace
+
+    comp_id = (session.state.company_id if session.state else None) or session.active_company_id
+    if not comp_id:
+        raise HTTPException(status_code=400, detail="No active company selected.")
+
+    ctx = _resolve_custom_disclosure_context(session.state, comp_id)
+    coa = _resolve_company_coa(comp_id)
+    note_catalog_raw = FinancialStatementBuilder.build_coa_note_catalog(coa)
+    templates_map = {t.line_item_tag: t for t in disclosure_manager.list_company_disclosures(comp_id)}
+    note_catalog = [
+        {
+            **m,
+            "total_cell_ref": (templates_map[m["line_item_tag"]].total_cell_ref if m["line_item_tag"] in templates_map else ""),
+        }
+        for m in note_catalog_raw
+    ]
+    catalog = build_slash_token_catalog(
+        company_profile=ctx["company_profile"],
+        period=ctx["period"],
+        run_name=ctx["run_name"],
+        denomination=ctx["denomination"],
+        bs_data=ctx["bs_data"],
+        pl_data=ctx["pl_data"],
+        cf_state=ctx["cf_state"],
+        socie_state=ctx["socie_state"],
+        note_catalog=note_catalog,
+        is_preview=ctx["is_preview"],
+        prior_ctx=ctx["prior_ctx"],
+        tb_state=ctx.get("tb_state"),
+        note_grids=ctx["note_grids"],
+    )
+
+    ai_res = await DisclosureReasoningAgent.generate_formula(
+        instruction=req.instruction,
+        catalog=catalog,
+        table_cell_map=req.table_cell_map,
+    )
+
+    tok = ai_res.get("token_usage") or {}
+    if session.state and tok.get("total_tokens"):
+        try:
+            session.state.agent_traces.append(
+                AgentNodeTrace(
+                    node_id="disclosure_formula_architect",
+                    agent_role="DisclosureReasoningAgent",
+                    status="SUCCESS" if ai_res.get("in_scope", True) else "WARNING",
+                    execution_time_ms=float(ai_res.get("execution_time_ms") or 0.0),
+                    input_summary={"note_id": req.note_id, "instruction_len": len(req.instruction or "")},
+                    output_summary={"formula_expr": ai_res.get("formula_expr", ""), "bindings_count": len(ai_res.get("formula_bindings") or {})},
+                    decisions_count=len(ai_res.get("formula_bindings") or {}),
+                    token_usage=tok,
+                    details="Read-only Disclosure Formula Architect generation.",
+                )
+            )
+            tu = session.state.token_usage or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+            tu["prompt_tokens"] = int(tu.get("prompt_tokens", 0)) + int(tok.get("prompt_tokens", 0))
+            tu["completion_tokens"] = int(tu.get("completion_tokens", 0)) + int(tok.get("completion_tokens", 0))
+            tu["total_tokens"] = int(tu.get("total_tokens", 0)) + int(tok.get("total_tokens", 0))
+            session.state.token_usage = tu
+            if session.active_run_id:
+                run_manager.save_run_state(comp_id, session.active_run_id, session.state)
+        except Exception:
+            pass
+
+    if not ai_res.get("success"):
+        return ai_res
+
+    preview = preview_formula_expression(
+        formula_expr=ai_res.get("formula_expr", ""),
+        formula_bindings=ai_res.get("formula_bindings") or {},
+        company_profile=ctx["company_profile"],
+        period=ctx["period"],
+        denomination=ctx["denomination"],
+        bs_data=ctx["bs_data"],
+        pl_data=ctx["pl_data"],
+        cf_state=ctx["cf_state"],
+        socie_state=ctx["socie_state"],
+        note_grids=ctx["note_grids"],
+        is_preview=ctx["is_preview"],
+        prior_ctx=ctx["prior_ctx"],
+        table_cell_map=req.table_cell_map,
+        tb_state=ctx.get("tb_state"),
+        value_format=ai_res.get("value_format", "number"),
+        decimals=int(ai_res.get("decimals", 2)),
+        show_currency=bool(ai_res.get("show_currency", False)),
+        use_denomination=True,
+    )
+    can_see_tel = _can_view_telemetry(get_current_auth_ctx_var())
+    out = {
+        **ai_res,
+        "preview": preview,
+    }
+    if not can_see_tel:
+        out.pop("model_name", None)
+        out.pop("token_usage", None)
+        out.pop("cost", None)
+        out.pop("execution_time_ms", None)
+    return out
 
 
 # ============================================================================

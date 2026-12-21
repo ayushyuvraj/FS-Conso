@@ -2144,5 +2144,33 @@ This document tracks all autonomous verification runs, edge-case hardening audit
   - Zero JavaScript syntax errors via `node -c fs_conso/web/static/js/app.js`.
   - Backend integration test confirmed `Confirm ingestion: 200 True (0.73s)`, `GET /api/pipeline-data: 200 (0.23s)`, and `Run pipeline: True (current_step: 7, completed_steps: [1..7])`.
 
+---
+
+### [2026-12-22 00:55] Milestone: Smart Visual & Agentic Disclosure Formula Builder (Step 7)
+- **Branch**: `feature/ambient-copilot`
+- **Root Cause & Technical Insights**:
+  1. **Broken Bidirectional Variable Synchronization**:
+     - Removing a variable pill in `custom_disclosures.js` deleted the entry from `formulaBindings` but left `V1` inside `#disc-formula-expr-input`, causing `"Unresolved reference 'V1'"` errors.
+     - Clearing or deleting variables from `#disc-formula-expr-input` left orphaned entries in `formulaBindings` and failed to reset `formulaNextVarIdx`.
+  2. **State Resets & Focus Hijacking**:
+     - Every variable bind re-rendered `#disc-slash-palette` and reset Period (`CUR`), Statement (`BS`), and Entity (`Conso Net`) dropdowns back to defaults while auto-selecting the first list item.
+     - Typing `=` anywhere in prose or inside embedded Summary Table cells immediately stole focus into the formula modal, leaving a stray `=` if cancelled and blocking inline cell formulas like `=B2+C2`.
+  3. **Missing Live Preview, 8-Source Search & Agentic Formula Drafting**:
+     - Formula composer only exposed `BS`, `PL`, `CFS` (missing `SOCIE`, `NOTE`, `CTB`, `TTB`, `RTB`), lacked live deterministic evaluation before insertion, and lacked natural-language formula generation.
+- **Resolution Applied**:
+  1. **Backend Deterministic Preview & AI Formula Architect**:
+     - Added `preview_formula_expression(...)` in `fs_conso/core/custom_disclosure_engine.py` supporting all 8 sources, `CUR`/`PREV` periods, table cell coordinates/ranges, and formatting previews.
+     - Added `DisclosureReasoningAgent.generate_formula(...)` (strictly Gemini-only with deterministic verification) and optional `live_blocks` structured dynamic tokens in `DisclosureReasoningAgent.analyze(...)` (`fs_conso/core/disclosure_reasoning_agent.py`).
+     - Added `POST /api/step7/custom-disclosures/preview-formula` and `POST /api/step7/custom-disclosures/generate-formula` in `fs_conso/web/app.py`, wired RBAC permissions in `fs_conso/web/rbac_deps.py`, and passed `tb_state` into `_build_custom_disclosures_payload`.
+  2. **Frontend Smart Visual + AI Formula Builder (`fs_conso/web/static/js/custom_disclosures.js`, `style.css`)**:
+     - Implemented bidirectional expression ↔ variable pill synchronization (`_syncFormulaBindingsWithExpr`, `_stripVarFromFormulaExpr`, `_clearFormulaDraft`).
+     - Added persistent Period/Source/Entity state, unified 8-source searchable metric picker, 1-click presets (`YoY Growth %`, `YoY Change`, `Ratio (A/B)`, `% Share`, `Net (A-B)`, `Sum (A+B+...)`), natural-language `Ask AI` bar, and live deterministic result preview.
+     - Replaced focus-stealing `=` popup with a non-intrusive floating pill (`Tab` opens builder and deletes trigger `=`; `Esc` keeps plain text), plus direct inline table cell formula conversion on `Enter`/`blur`.
+     - Unified `/sum` into the Smart Formula Builder while preserving full backward compatibility for existing `SUM_FORMULA` chips.
+- **Verification & Test Coverage**:
+  - `pytest tests/test_step7_custom_disclosures.py tests/test_workstreams_v2_features.py tests/test_unified_disclosure_sequencing.py tests/test_formula_integrity.py -v`: **16/16 PASSED**.
+  - `node --check fs_conso/web/static/js/custom_disclosures.js`: **0 syntax errors**.
+  - Live Chrome E2E verification on `http://127.0.0.1:8000` (Manipal Health Enterprises Limited, Step 7 -> Disclosures): Verified non-intrusive `=` trigger + `Tab` cleanup, bidirectional `V1`/`V2` sync, filter persistence, `Ratio (A/B)` preset + `200 OK` live preview + chip insertion, `Ask AI` online formula generation (`0.21x`), inline table formula (`=10+20 -> 30.00`), desktop (`1440px`) and tablet (`768px`) responsiveness, `0` JS console errors, and `0` unexpected HTTP 4xx/5xx responses.
+
 
 

@@ -446,3 +446,97 @@ def test_ws7_rbac_defaults_telemetry_redaction_and_reasoning_agent(monkeypatch):
     assert res_on["ai_status"] == "ONLINE"
     assert len(res_on["bullets"]) == 2
     assert "gemini-2.5-flash" not in res_on["bullets"][0].lower()
+
+    # 5. Live-linked token blocks in analyze() when LLM emits live_blocks
+    class _FakeLiveTokenModels:
+        def generate_content(self, model=None, contents=None, config=None):
+            return SimpleNamespace(
+                text=json.dumps({
+                    "in_scope": True,
+                    "bullets": ["Revenue grew 20% YoY."],
+                    "narrative": "",
+                    "cited_metrics": ["OPERATING_REV"],
+                    "live_blocks": [
+                        {
+                            "block_type": "bullet",
+                            "segments": [
+                                {"kind": "text", "text": "Revenue stood at "},
+                                {"kind": "stmt_line", "source_type": "PL", "statement_tag": "OPERATING_REV", "period_scope": "CUR", "label": "Revenue", "show_currency": True},
+                                {"kind": "text", "text": " (YoY "},
+                                {
+                                    "kind": "formula_expr",
+                                    "formula_expr": "=(V1 - V2) / V2",
+                                    "value_format": "percent",
+                                    "label": "YoY Growth",
+                                    "formula_bindings": [
+                                        {"var_name": "V1", "source_type": "PL", "statement_tag": "OPERATING_REV", "period_scope": "CUR", "label": "Cur Rev"},
+                                        {"var_name": "V2", "source_type": "PL", "statement_tag": "OPERATING_REV", "period_scope": "PREV", "label": "Prev Rev"},
+                                    ],
+                                },
+                                {"kind": "text", "text": ")."},
+                            ],
+                        }
+                    ],
+                }),
+                usage_metadata=SimpleNamespace(prompt_token_count=220, candidates_token_count=90, total_token_count=310),
+            )
+
+    res_live = asyncio.run(
+        DisclosureReasoningAgent.analyze(
+            "Draft live-linked revenue variance",
+            "bullets_2_3",
+            pkt,
+            gemini_client=SimpleNamespace(models=_FakeLiveTokenModels()),
+            include_live_tokens=True,
+        )
+    )
+    assert res_live["success"] is True
+    assert res_live["has_live_tokens"] is True
+    assert res_live["suggested_blocks"][0]["segments"][1]["type"] == "token"
+    assert res_live["suggested_blocks"][0]["segments"][3]["token"]["kind"] == "FORMULA_EXPR"
+
+    # 6. generate_formula() offline vs online Gemini grounding
+    cat = {
+        "currency": "INR",
+        "denomination_label": "Lakhs",
+        "entities": [{"entity_code": "P"}],
+        "prior_baseline": {"has_baseline": True},
+        "bs_items": [{"tag": "CASH", "title": "Cash", "preview_value": 15.0}],
+        "pl_items": [{"tag": "OPERATING_REV", "title": "Revenue", "preview_value": 120.0}],
+        "prior_pl_items": [{"tag": "OPERATING_REV", "title": "Revenue", "preview_value": 100.0}],
+    }
+    gen_off = asyncio.run(DisclosureReasoningAgent.generate_formula("YoY revenue growth %", cat))
+    assert gen_off["success"] is False
+    assert gen_off["ai_status"] == "OFFLINE"
+
+    class _FakeFormulaModels:
+        def generate_content(self, model=None, contents=None, config=None):
+            return SimpleNamespace(
+                text=json.dumps({
+                    "in_scope": True,
+                    "formula_expr": "(V1 - V2) / V2",
+                    "label": "YoY Revenue Growth",
+                    "value_format": "percent",
+                    "decimals": 2,
+                    "show_currency": False,
+                    "bindings": [
+                        {"var_name": "V1", "source_type": "PL", "statement_tag": "OPERATING_REV", "period_scope": "CUR", "label": "Current Revenue"},
+                        {"var_name": "V2", "source_type": "PL", "statement_tag": "OPERATING_REV", "period_scope": "PREV", "label": "Prior Revenue"},
+                    ],
+                    "explanation": "Computes year-over-year percentage change in revenue.",
+                }),
+                usage_metadata=SimpleNamespace(prompt_token_count=180, candidates_token_count=60, total_token_count=240),
+            )
+
+    gen_on = asyncio.run(
+        DisclosureReasoningAgent.generate_formula(
+            "YoY revenue growth %",
+            cat,
+            gemini_client=SimpleNamespace(models=_FakeFormulaModels()),
+        )
+    )
+    assert gen_on["success"] is True
+    assert gen_on["formula_expr"] == "=(V1 - V2) / V2"
+    assert gen_on["value_format"] == "percent"
+    assert gen_on["formula_bindings"]["V1"]["statement_tag"] == "OPERATING_REV"
+    assert gen_on["formula_bindings"]["V2"]["period_scope"] == "PREV"

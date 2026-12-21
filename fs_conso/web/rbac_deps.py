@@ -396,7 +396,7 @@ def resolve_route_permissions(method: str, path: str) -> Optional[tuple]:
             return ("pipeline.step_7.view", "pipeline.step_7.edit_statements") if m == "GET" else ("pipeline.step_7.edit_statements",)
         if p.startswith("/api/step7/equity-changes"):
             return ("pipeline.step_7.view", "pipeline.step_7.edit_statements") if m == "GET" else ("pipeline.step_7.edit_statements",)
-        if p == "/api/step7/custom-disclosures/analyze":
+        if p in ("/api/step7/custom-disclosures/analyze", "/api/step7/custom-disclosures/preview-formula"):
             return ("pipeline.step_7.view", "pipeline.step_7.edit_statements")
         if p.startswith("/api/step7/custom-disclosures"):
             return ("pipeline.step_7.view", "pipeline.step_7.edit_statements") if m == "GET" else ("pipeline.step_7.edit_statements",)

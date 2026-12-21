@@ -37,8 +37,6 @@ class DisclosureTokenOperand(BaseModel):
     period_scope: Literal["CUR", "PREV"] = "CUR"
     source_field: Optional[str] = None
     source_sign: Literal["natural", "negate", "abs"] = "natural"
-    source_field: Optional[str] = None
-    source_sign: Literal["natural", "negate", "abs"] = "natural"
     label: str = ""
 
 
