@@ -169,9 +169,12 @@ class RunManager:
         entity_count = len(hierarchy.entities) if (hierarchy and hierarchy.entities) else 1
 
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        coa_snap = prof.group_coa.model_copy(deep=True) if (prof.group_coa and prof.group_coa.items) else None
         initial_state = ConsolidationState(
             company_id=prof.company_id,
             period=clean_date,
+            coa_snapshot=coa_snap,
+            rollup_total_placement=getattr(prof, "rollup_total_placement", "bottom") or "bottom",
             raw_tbs=[],
             current_step=1,
             completed_steps=[],

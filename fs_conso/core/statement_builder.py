@@ -96,8 +96,11 @@ class FinancialStatementBuilder:
 
     @classmethod
     def build_coa_note_catalog(cls, coa: Optional[ChartOfAccounts]) -> List[Dict[str, Any]]:
-        """Returns every distinct BS & P&L Level-1 line item in the Company COA (falling back to NOTE_HIERARCHY_SECTIONS if flat)."""
-        if not coa or not coa.get_hierarchy_tree().get("has_hierarchy"):
+        """Returns every distinct BS & P&L statement line item in the Company COA (falling back to NOTE_HIERARCHY_SECTIONS if flat)."""
+        if not coa:
+            return cls.get_note_catalog()
+        tree = coa.get_hierarchy_tree()
+        if not tree.get("has_hierarchy"):
             return cls.get_note_catalog()
         formats = cls.build_coa_statement_formats(coa)
         catalog: List[Dict[str, Any]] = []
@@ -326,14 +329,39 @@ class FinancialStatementBuilder:
         )
 
     @classmethod
+    def _unique_row_tag(
+        cls,
+        can_tag: str,
+        coa_code: str,
+        used_canonical_tags: Set[str],
+        used_tags_out: Set[str],
+        counter_ref: List[int],
+    ) -> str:
+        if can_tag not in used_canonical_tags and can_tag not in used_tags_out:
+            used_canonical_tags.add(can_tag)
+            used_tags_out.add(can_tag)
+            return can_tag
+        used_canonical_tags.add(can_tag)
+        base = f"COA_{coa_code}" if coa_code else f"COA_{can_tag}"
+        cand = base
+        while cand in used_tags_out:
+            counter_ref[0] += 1
+            cand = f"{base}_{counter_ref[0]}"
+        used_tags_out.add(cand)
+        return cand
+
+    @classmethod
     def _build_coa_driven_balance_sheet(
         cls,
         conso_tb: ConsolidatedTrialBalance,
         coa: ChartOfAccounts,
         note_number_overrides: Optional[Dict[str, str]] = None,
         legacy_note_mode: bool = False,
+        rollup_total_placement: str = "bottom",
     ) -> Dict[str, Any]:
-        """Builds a 100% COA-driven IND AS Consolidated Balance Sheet where Total Assets == Total Equity + Liabilities."""
+        """Builds a 100% COA-driven IND AS Consolidated Balance Sheet across arbitrary N hierarchy levels."""
+        import copy
+
         entities = conso_tb.entity_codes
         elim_cols = [f"{ec} Elim" for ec in entities]
         has_pa = cls._has_post_audit_columns(conso_tb)
@@ -343,19 +371,25 @@ class FinancialStatementBuilder:
         )
 
         tree = coa.get_hierarchy_tree()
-        bs_tree = tree["BS"]
-        l0_meta = tree["l0_to_meta"]
+        bs_tree = copy.deepcopy(tree.get("nlevel_BS") or [])
+        l0_meta = tree.get("l0_to_meta", {})
 
-        # Map all Consolidated_TB codes currently assigned to BS L1s
+        def _collect_l0s(nodes: List[Dict[str, Any]], out: Set[str]) -> None:
+            for nd in nodes:
+                out.update(nd.get("direct_l0_codes") or [])
+                _collect_l0s(nd.get("children") or [], out)
+
+        def _collect_leaf_nodes(nodes: List[Dict[str, Any]], out: List[Dict[str, Any]]) -> None:
+            for nd in nodes:
+                if not (nd.get("children") or []):
+                    out.append(nd)
+                else:
+                    _collect_leaf_nodes(nd.get("children") or [], out)
+
         assigned_codes: Set[str] = set()
-        for l3 in bs_tree:
-            for l1 in l3["direct_l1"]:
-                assigned_codes.update(l1["l0_codes"])
-            for l2 in l3["l2_groups"]:
-                for l1 in l2["l1_items"]:
-                    assigned_codes.update(l1["l0_codes"])
+        _collect_l0s(bs_tree, assigned_codes)
 
-        # Slot any unassigned BS/OCI Consolidated_TB accounts (e.g. Capital Reserve E210103, FCTR O620102, or short codes)
+        # Slot any unassigned BS/OCI Consolidated_TB accounts (e.g. Capital Reserve E210103, FCTR O620102)
         unassigned_rows: List[Tuple[str, str, str]] = []
         for row in conso_tb.rows:
             code = (row.account_code or "").strip()
@@ -377,17 +411,22 @@ class FinancialStatementBuilder:
             code_l = code.lower()
             best_target = None
             best_score = -1
-            for l3 in bs_tree:
-                if l3.get("account_type") != cls_key and cls_key.lower() not in l3["title"].lower():
+            for top_nd in bs_tree:
+                top_title_l = top_nd["title"].lower()
+                if top_nd.get("account_type") != cls_key and cls_key.lower() not in top_title_l and not (
+                    cls_key == "Equity" and ("comprehensive" in top_title_l or bool(re.search(r"\boci\b", top_title_l)))
+                ):
                     continue
-                all_l1s = list(l3["direct_l1"]) + [l1 for l2 in l3["l2_groups"] for l1 in l2["l1_items"]]
-                for x in all_l1s:
+                leaf_nodes: List[Dict[str, Any]] = []
+                _collect_leaf_nodes([top_nd], leaf_nodes)
+                for x in leaf_nodes:
                     score = 0
                     xt = x["title"].lower()
-                    xc = str(x.get("coa_code") or "").lower()
-                    if any(lc.lower().startswith(code_l) or code_l.startswith(lc.lower()[:5]) for lc in x["l0_codes"] if len(lc) >= 4):
+                    xc = str(x.get("code") or "").lower()
+                    l0s = x.get("direct_l0_codes") or []
+                    if any(lc.lower().startswith(code_l) or code_l.startswith(lc.lower()[:5]) for lc in l0s if len(lc) >= 4):
                         score += 10
-                    if xc and len(code_l) >= 4 and xc.startswith(code_l[1:5]):
+                    if xc and len(code_l) >= 5 and (xc.startswith(code_l[:4]) or xc.startswith(code_l[1:5])):
                         score += 8
                     if desc_l and (desc_l in xt or xt in desc_l or any(w in xt for w in desc_l.split() if len(w) > 3)):
                         score += 6
@@ -396,8 +435,8 @@ class FinancialStatementBuilder:
                     if score > best_score:
                         best_score = score
                         best_target = x
-            if best_target is not None and code not in best_target["l0_codes"]:
-                best_target["l0_codes"].append(code)
+            if best_target is not None and code not in best_target["direct_l0_codes"]:
+                best_target["direct_l0_codes"].append(code)
 
         for u_code, u_desc, u_cls in unassigned_rows:
             _attach_unassigned_bs(u_code, u_desc, u_cls)
@@ -405,26 +444,52 @@ class FinancialStatementBuilder:
         pat_vals = cls._compute_coa_pat_vals(conso_tb, coa)
         computed_rows: List[Dict[str, Any]] = []
         used_canonical_tags: Set[str] = set()
+        used_tags_out: Set[str] = set()
+        tag_counter = [0]
         l3_totals_by_type: Dict[str, Dict[str, float]] = {
             "Asset": cls._empty_accum(entities),
             "Equity": cls._empty_accum(entities),
             "Liability": cls._empty_accum(entities),
         }
         pat_injected = False
+        is_top_inline = (rollup_total_placement == "top_inline")
 
-        def _make_l1_row(l1: Dict[str, Any], l3_title: str, l2_title: str, l3_cls: str) -> Tuple[Dict[str, Any], Dict[str, float]]:
+        def _classify_bs_node(title: str, cls_str: str, parent_bucket: str, children: List[Dict[str, Any]]) -> str:
+            tl = (title or "").lower().strip()
+            # Detect whole-statement wrapper (e.g. "Statement of Financial Position" containing both Assets & Eq/Liab)
+            if ("statement of financial position" in tl or tl == "balance sheet") and children:
+                return "STATEMENT_ROOT"
+            if ("equity" in tl and "liabilit" in tl):
+                return "EQUITY_AND_LIAB"
+            # When nested inside a concrete Asset/Equity/Liability section, inherit parent nature unless clearly overridden
+            if ("equity" in tl and "liabilit" not in tl) or "comprehensive" in tl or bool(re.search(r"\boci\b", tl)):
+                return "Equity"
+            if "liabilit" in tl:
+                return "Liability"
+            if "asset" in tl:
+                return "Asset"
+            if parent_bucket in ("Asset", "Equity", "Liability"):
+                return parent_bucket
+            if cls_str in ("Equity", "Liability", "Asset"):
+                return cls_str
+            return "Asset"
+
+        def _make_leaf_row(node: Dict[str, Any], top_cls: str, ancestors: List[str]) -> Tuple[Dict[str, Any], Dict[str, float]]:
+            l3_title = ancestors[0] if ancestors else node["title"]
+            l2_title = ancestors[-1] if len(ancestors) >= 2 else (ancestors[0] if len(ancestors) == 1 else "")
+            node_code = str(node.get("code") or "")
             can_tag, default_note = cls._match_coa_l1_to_canonical(
-                l1["title"], l1["coa_code"], l2_title, l3_title, "BS", legacy_note_mode=legacy_note_mode
+                node["title"], node_code, l2_title, l3_title, "BS", legacy_note_mode=legacy_note_mode
             )
-            tag_out = can_tag if can_tag not in used_canonical_tags else f"COA_{l1['coa_code']}"
-            used_canonical_tags.add(can_tag)
-            note_num = cls._resolve_note_number(tag_out, str(l1.get("coa_code") or ""), default_note, note_number_overrides)
-            negate = l3_cls in ("Liability", "Equity")
-            codes = list(l1["l0_codes"])
+            tag_out = cls._unique_row_tag(can_tag, node_code, used_canonical_tags, used_tags_out, tag_counter)
+            note_num = cls._resolve_note_number(tag_out, node_code, default_note, note_number_overrides)
+            negate = top_cls in ("Liability", "Equity")
+            codes = list(node.get("direct_l0_codes") or [])
             vals = cls._sum_exact_codes(conso_tb, set(codes), negate=negate)
             row_dict = {
-                "title": l1["title"],
-                "coa_code": l1["coa_code"],
+                "title": node["title"],
+                "coa_code": node_code,
+                "level": node.get("level", 1),
                 "l0_codes": codes,
                 "negate_presentation": negate,
                 "is_header": False,
@@ -434,148 +499,199 @@ class FinancialStatementBuilder:
                 "tag": tag_out,
                 "canonical_tag": can_tag,
                 "statement_type": "BS",
-                "section_path": [s for s in ["Balance Sheet", l3_title, l2_title] if s],
+                "section_path": ["Balance Sheet"] + list(ancestors),
                 "values": vals,
             }
             return row_dict, vals
 
-        for l3_idx, l3 in enumerate(bs_tree, start=1):
-            l3_title = l3["title"]
-            l3_cls = l3.get("account_type", "Asset")
-            if "equity" in l3_title.lower() or "comprehensive" in l3_title.lower() or "oci" in l3_title.lower():
-                bucket = "Equity"
-            elif "liabilit" in l3_title.lower():
-                bucket = "Liability"
-            else:
-                bucket = "Asset"
-
+        def _inject_pat_row(target_accum: Dict[str, float], section_ancestors: List[str]) -> None:
+            nonlocal pat_injected
+            if pat_injected:
+                return
+            pat_injected = True
             computed_rows.append({
-                "title": l3_title,
-                "is_header": True,
+                "title": "Current Year Profit / (Loss)",
+                "coa_code": "",
+                "l0_codes": [],
+                "is_pat_link": True,
+                "is_header": False,
                 "is_total": False,
                 "note": "",
-                "formula": None,
-                "tag": f"H_L3_{l3_idx}",
+                "formula": "=Profit_and_Loss!PAT",
+                "tag": "CURRENT_YEAR_PAT",
                 "statement_type": "BS",
-                "section_path": ["Balance Sheet", l3_title],
-                "values": {},
+                "section_path": ["Balance Sheet"] + list(section_ancestors),
+                "values": dict(pat_vals),
             })
+            cls._add_accum(target_accum, pat_vals)
+            cls._add_accum(l3_totals_by_type["Equity"], pat_vals)
 
-            l3_accum = cls._empty_accum(entities)
+        def _walk_bs_node(
+            node: Dict[str, Any],
+            ancestors: List[str],
+            parent_bucket: str,
+            path_idx: str,
+            is_root: bool = False,
+        ) -> Dict[str, float]:
+            children = node.get("children") or []
+            direct_l0 = node.get("direct_l0_codes") or []
+            title = node["title"]
+            lvl = int(node.get("level") or 1)
+            cls_hint = str(node.get("account_type") or "")
+            cur_bucket = _classify_bs_node(title, cls_hint, parent_bucket, children)
+            effective_leaf_cls = cur_bucket if cur_bucket in ("Asset", "Equity", "Liability") else (
+                parent_bucket if parent_bucket in ("Asset", "Equity", "Liability") else (
+                    cls_hint if cls_hint in ("Asset", "Equity", "Liability") else "Asset"
+                )
+            )
 
-            for l1 in l3["direct_l1"]:
-                r_dict, vals = _make_l1_row(l1, l3_title, "", l3_cls)
+            if not children:
+                r_dict, vals = _make_leaf_row(node, effective_leaf_cls, ancestors)
                 computed_rows.append(r_dict)
-                cls._add_accum(l3_accum, vals)
+                cls._add_accum(l3_totals_by_type[effective_leaf_cls], vals)
+                acc = cls._empty_accum(entities)
+                cls._add_accum(acc, vals)
+                if effective_leaf_cls == "Equity" and not pat_injected and "retained" in title.lower():
+                    _inject_pat_row(acc, ancestors)
+                return acc
 
-            for l2_idx, l2 in enumerate(l3["l2_groups"], start=1):
-                l2_title = l2["title"]
+            hdr_tag = f"H_L{lvl}_{path_idx}"
+            # Whole-statement wrapper (e.g. "Statement of Financial Position") emits only its structural heading row
+            if cur_bucket == "STATEMENT_ROOT":
                 computed_rows.append({
-                    "title": l2_title,
+                    "title": title,
+                    "coa_code": node.get("code") or "",
+                    "level": lvl,
                     "is_header": True,
                     "is_total": False,
+                    "is_inline_total": False,
+                    "is_statement_title": True,
                     "note": "",
                     "formula": None,
-                    "tag": f"H_L2_{l3_idx}_{l2_idx}",
+                    "tag": hdr_tag,
                     "statement_type": "BS",
-                    "section_path": ["Balance Sheet", l3_title, l2_title],
+                    "section_path": ["Balance Sheet"] + list(ancestors) + [title],
                     "values": {},
                 })
-                l2_accum = cls._empty_accum(entities)
-                for l1 in l2["l1_items"]:
-                    r_dict, vals = _make_l1_row(l1, l3_title, l2_title, l3_cls)
-                    computed_rows.append(r_dict)
-                    cls._add_accum(l2_accum, vals)
-                    # Roll Current-Year PAT directly into Retained Earnings / Equity so BS balances
-                    if bucket == "Equity" and not pat_injected and "retained" in l1["title"].lower():
-                        pat_injected = True
-                        computed_rows.append({
-                            "title": "Current Year Profit / (Loss)",
-                            "coa_code": "",
-                            "l0_codes": [],
-                            "is_pat_link": True,
-                            "is_header": False,
-                            "is_total": False,
-                            "note": "",
-                            "formula": "=Profit_and_Loss!PAT",
-                            "tag": "CURRENT_YEAR_PAT",
-                            "statement_type": "BS",
-                            "section_path": ["Balance Sheet", l3_title, l2_title],
-                            "values": dict(pat_vals),
-                        })
-                        cls._add_accum(l2_accum, pat_vals)
+                node_accum = cls._empty_accum(entities)
+                for c_idx, ch in enumerate(children, start=1):
+                    ch_acc = _walk_bs_node(ch, ancestors + [title], cur_bucket, f"{path_idx}_{c_idx}", is_root=True)
+                    cls._add_accum(node_accum, ch_acc)
+                return node_accum
 
-                l2_tag = "SUM_L2_" + re.sub(r"[^A-Z0-9]+", "_", l2_title.upper()).strip("_")
-                if "non-current assets" in l2_title.lower():
-                    l2_tag = "SUM_NCA"
-                elif "current assets" in l2_title.lower():
-                    l2_tag = "SUM_CA"
-                elif "non-current liabilities" in l2_title.lower():
-                    l2_tag = "SUM_NCL"
-                elif "current liabilities" in l2_title.lower():
-                    l2_tag = "SUM_CL"
+            tl_low = title.lower()
+            is_top_equity_sec = (cur_bucket == "Equity" and parent_bucket != "Equity")
+            is_top_asset_sec = (cur_bucket == "Asset" and parent_bucket != "Asset")
+            is_top_liab_sec = (
+                cur_bucket == "Liability"
+                and parent_bucket != "Liability"
+                and "non-current" not in tl_low
+                and "non current" not in tl_low
+                and "current liabilit" not in tl_low
+            )
+
+            if cur_bucket == "EQUITY_AND_LIAB" and "TOTAL_EQUITY_LIAB" not in used_tags_out:
+                root_tot_tag = "TOTAL_EQUITY_LIAB"
+            elif (is_root or is_top_asset_sec) and cur_bucket == "Asset" and "TOTAL_ASSETS" not in used_tags_out:
+                root_tot_tag = "TOTAL_ASSETS"
+            elif (is_root or is_top_liab_sec) and cur_bucket == "Liability" and "TOTAL_LIAB" not in used_tags_out:
+                root_tot_tag = "TOTAL_LIAB"
+            elif (is_root or is_top_equity_sec) and cur_bucket == "Equity" and "SUM_EQUITY" not in used_tags_out:
+                root_tot_tag = "SUM_EQUITY"
+            elif "non-current assets" in tl_low or "non current assets" in tl_low:
+                root_tot_tag = "SUM_NCA"
+            elif "current assets" in tl_low:
+                root_tot_tag = "SUM_CA"
+            elif "non-current liabilities" in tl_low or "non current liabilities" in tl_low:
+                root_tot_tag = "SUM_NCL"
+            elif "current liabilities" in tl_low:
+                root_tot_tag = "SUM_CL"
+            else:
+                root_tot_tag = f"SUM_L{lvl}_{path_idx}_" + re.sub(r"[^A-Z0-9]+", "_", title.upper()).strip("_")
+
+            # Reserve tag immediately so nested children cannot claim the same canonical total tag
+            used_tags_out.add(root_tot_tag)
+
+            hdr_row: Dict[str, Any] = {
+                "title": title,
+                "coa_code": node.get("code") or "",
+                "level": lvl,
+                "is_header": True,
+                "is_total": False,
+                "is_inline_total": is_top_inline,
+                "note": "",
+                "formula": "=SUM(CHILDREN)" if is_top_inline else None,
+                "tag": root_tot_tag if is_top_inline else hdr_tag,
+                "statement_type": "BS",
+                "section_path": ["Balance Sheet"] + list(ancestors) + [title],
+                "values": {},
+            }
+            computed_rows.append(hdr_row)
+
+            node_accum = cls._empty_accum(entities)
+            if direct_l0:
+                d_row, d_vals = _make_leaf_row(
+                    {
+                        "title": title,
+                        "code": node.get("code") or "",
+                        "level": lvl,
+                        "direct_l0_codes": direct_l0,
+                    },
+                    effective_leaf_cls,
+                    ancestors + [title],
+                )
+                computed_rows.append(d_row)
+                cls._add_accum(l3_totals_by_type[effective_leaf_cls], d_vals)
+                cls._add_accum(node_accum, d_vals)
+
+            for c_idx, ch in enumerate(children, start=1):
+                ch_acc = _walk_bs_node(ch, ancestors + [title], cur_bucket, f"{path_idx}_{c_idx}", is_root=False)
+                cls._add_accum(node_accum, ch_acc)
+
+            if is_top_equity_sec and not pat_injected:
+                _inject_pat_row(node_accum, ancestors + [title])
+
+            rounded_acc = {k: round(v, 2) for k, v in node_accum.items()}
+            if is_top_inline:
+                hdr_row["values"] = rounded_acc
+            else:
+                tot_title = (
+                    "TOTAL EQUITY AND LIABILITIES"
+                    if root_tot_tag == "TOTAL_EQUITY_LIAB"
+                    else (f"TOTAL {title.upper()}" if (is_root or root_tot_tag in ("TOTAL_ASSETS", "SUM_EQUITY", "TOTAL_LIAB")) else f"Total {title}")
+                )
                 computed_rows.append({
-                    "title": f"Total {l2_title}",
+                    "title": tot_title,
+                    "level": lvl,
                     "is_header": True,
                     "is_total": True,
                     "note": "",
-                    "formula": "=SUM(L2_ROWS)",
-                    "tag": l2_tag,
+                    "formula": "=SUM(SECTION_ROWS)",
+                    "tag": root_tot_tag,
                     "statement_type": "BS",
-                    "section_path": ["Balance Sheet", l3_title, l2_title],
-                    "values": {k: round(v, 2) for k, v in l2_accum.items()},
+                    "section_path": ["Balance Sheet"] + list(ancestors) + [title],
+                    "values": rounded_acc,
                 })
-                cls._add_accum(l3_accum, l2_accum)
+            return node_accum
 
-            if bucket == "Equity" and not pat_injected:
-                pat_injected = True
-                computed_rows.append({
-                    "title": "Current Year Profit / (Loss)",
-                    "coa_code": "",
-                    "l0_codes": [],
-                    "is_pat_link": True,
-                    "is_header": False,
-                    "is_total": False,
-                    "note": "",
-                    "formula": "=Profit_and_Loss!PAT",
-                    "tag": "CURRENT_YEAR_PAT",
-                    "statement_type": "BS",
-                    "section_path": ["Balance Sheet", l3_title],
-                    "values": dict(pat_vals),
-                })
-                cls._add_accum(l3_accum, pat_vals)
-
-            cls._add_accum(l3_totals_by_type[bucket], l3_accum)
-            l3_tag = "TOTAL_ASSETS" if bucket == "Asset" else ("TOTAL_LIAB" if bucket == "Liability" else "SUM_EQUITY")
-            # Avoid duplicate SUM_EQUITY if OCI is a separate L3 section
-            if bucket == "Equity" and any(r.get("tag") == "SUM_EQUITY" for r in computed_rows):
-                l3_tag = f"TOTAL_L3_{l3_idx}"
-            computed_rows.append({
-                "title": f"TOTAL {l3_title.upper()}",
-                "is_header": True,
-                "is_total": True,
-                "note": "",
-                "formula": "=SUM(L3_ROWS)",
-                "tag": l3_tag,
-                "statement_type": "BS",
-                "section_path": ["Balance Sheet", l3_title],
-                "values": {k: round(v, 2) for k, v in l3_accum.items()},
-            })
+        for r_idx, root_nd in enumerate(bs_tree, start=1):
+            _walk_bs_node(root_nd, [], "", str(r_idx), is_root=True)
 
         total_eq_liab_vals = cls._empty_accum(entities)
         cls._add_accum(total_eq_liab_vals, l3_totals_by_type["Equity"])
         cls._add_accum(total_eq_liab_vals, l3_totals_by_type["Liability"])
-        computed_rows.append({
-            "title": "TOTAL EQUITY AND LIABILITIES",
-            "is_header": True,
-            "is_total": True,
-            "note": "",
-            "formula": "=TOTAL_EQUITY + TOTAL_LIAB",
-            "tag": "TOTAL_EQUITY_LIAB",
-            "statement_type": "BS",
-            "section_path": ["Balance Sheet"],
-            "values": {k: round(v, 2) for k, v in total_eq_liab_vals.items()},
-        })
+        if "TOTAL_EQUITY_LIAB" not in used_tags_out:
+            computed_rows.append({
+                "title": "TOTAL EQUITY AND LIABILITIES",
+                "is_header": True,
+                "is_total": True,
+                "note": "",
+                "formula": "=TOTAL_EQUITY + TOTAL_LIAB",
+                "tag": "TOTAL_EQUITY_LIAB",
+                "statement_type": "BS",
+                "section_path": ["Balance Sheet"],
+                "values": {k: round(v, 2) for k, v in total_eq_liab_vals.items()},
+            })
 
         total_assets = round(l3_totals_by_type["Asset"]["consolidated_net"], 2)
         total_eq_liab = round(total_eq_liab_vals["consolidated_net"], 2)
@@ -590,6 +706,7 @@ class FinancialStatementBuilder:
             "variance": variance,
             "is_balanced": variance < 0.05,
             "is_coa_driven": True,
+            "rollup_total_placement": rollup_total_placement,
         }
 
     @classmethod
@@ -600,11 +717,17 @@ class FinancialStatementBuilder:
         entity_hierarchy: Optional[EntityHierarchy] = None,
         note_number_overrides: Optional[Dict[str, str]] = None,
         legacy_note_mode: bool = False,
+        rollup_total_placement: str = "bottom",
     ) -> Dict[str, Any]:
-        """Generates IND AS Consolidated Balance Sheet structure (COA-driven when COA hierarchy exists)."""
-        if coa is not None and coa.get_hierarchy_tree().get("has_hierarchy"):
+        """Generates IND AS Consolidated Balance Sheet structure (COA-driven when BS COA hierarchy exists)."""
+        tree = coa.get_hierarchy_tree() if coa is not None else {}
+        if coa is not None and tree.get("has_bs_hierarchy"):
             return cls._build_coa_driven_balance_sheet(
-                conso_tb, coa, note_number_overrides=note_number_overrides, legacy_note_mode=legacy_note_mode
+                conso_tb,
+                coa,
+                note_number_overrides=note_number_overrides,
+                legacy_note_mode=legacy_note_mode,
+                rollup_total_placement=rollup_total_placement,
             )
         entities = conso_tb.entity_codes
         elim_cols = [f"{ec} Elim" for ec in entities]
@@ -853,8 +976,9 @@ class FinancialStatementBuilder:
         coa: ChartOfAccounts,
         entity_hierarchy: Optional[EntityHierarchy] = None,
         note_number_overrides: Optional[Dict[str, str]] = None,
+        rollup_total_placement: str = "bottom",
     ) -> Dict[str, Any]:
-        """Builds a 100% COA-driven IND AS Consolidated Statement of Profit & Loss."""
+        """Builds a 100% COA-driven IND AS Consolidated Statement of Profit & Loss supporting N-level hierarchies."""
         entities = conso_tb.entity_codes
         elim_cols = [f"{ec} Elim" for ec in entities]
         has_pa = cls._has_post_audit_columns(conso_tb)
@@ -864,40 +988,65 @@ class FinancialStatementBuilder:
         )
 
         tree = coa.get_hierarchy_tree()
-        pl_tree = tree["PL"]
+        pl_tree = tree.get("nlevel_PL") or []
+        is_top_inline = (rollup_total_placement == "top_inline")
 
-        # Slot any unassigned PL Consolidated_TB accounts
+        # Slot any unassigned PL Consolidated_TB accounts onto matching leaf nodes
         assigned_codes: Set[str] = set()
-        for l3 in pl_tree:
-            for l1 in l3["direct_l1"]:
-                assigned_codes.update(l1["l0_codes"])
-            for l2 in l3["l2_groups"]:
-                for l1 in l2["l1_items"]:
-                    assigned_codes.update(l1["l0_codes"])
+
+        def _collect_pl_leaves(nodes: List[Dict[str, Any]], out: List[Dict[str, Any]], in_oci: bool = False) -> None:
+            for nd in nodes:
+                tl = (nd.get("title") or "").lower()
+                nd_oci = in_oci or ("comprehensive" in tl) or bool(re.search(r"\boci\b", tl))
+                assigned_codes.update(nd.get("direct_l0_codes") or [])
+                if not nd.get("children") or nd.get("direct_l0_codes"):
+                    out.append({"node": nd, "is_oci": nd_oci})
+                _collect_pl_leaves(nd.get("children") or [], out, nd_oci)
+
+        def _is_income_root(title: str) -> bool:
+            tl = (title or "").lower()
+            return ("income" in tl or "revenue" in tl) and "tax" not in tl and "comprehensive" not in tl and not re.search(r"\boci\b", tl)
+
+        def _is_oci_root(title: str, cls_str: str = "") -> bool:
+            tl = (title or "").lower()
+            return "comprehensive" in tl or bool(re.search(r"\boci\b", tl)) or cls_str == "OCI"
+
+        for root_nd in pl_tree:
+            root_leaves: List[Dict[str, Any]] = []
+            _collect_pl_leaves([root_nd], root_leaves, _is_oci_root(root_nd["title"], root_nd.get("account_type", "")))
+            root_nd["_cached_leaves"] = root_leaves
 
         for row in conso_tb.rows:
             code = (row.account_code or "").strip()
             if code in assigned_codes:
                 continue
             eff = coa.get_effective_classification(code)
+            desc_l = (row.account_description or "").strip().lower()
+            is_oci_row = ("comprehensive" in desc_l) or bool(re.search(r"\boci\b", desc_l))
             if eff is None:
                 eff, _ = ChartOfAccounts._infer_classification_from_labels(row.account_description or "", None, code)
-            if eff not in (AccountClassification.INCOME, AccountClassification.EXPENSE):
+            if eff not in (AccountClassification.INCOME, AccountClassification.EXPENSE) and not is_oci_row:
                 continue
-            target_l3 = "Income" if eff == AccountClassification.INCOME else "Expenses"
-            desc_l = (row.account_description or "").strip().lower()
             code_l = code.lower()
             best_target = None
             best_score = -1
-            for l3 in pl_tree:
-                if target_l3.lower() not in l3["title"].lower():
+            for root_nd in pl_tree:
+                r_title = root_nd["title"]
+                r_cls = root_nd.get("account_type", "")
+                r_is_oci = _is_oci_root(r_title, r_cls)
+                r_is_inc = _is_income_root(r_title)
+                if is_oci_row and not r_is_oci:
                     continue
-                all_l1s = list(l3["direct_l1"]) + [l1 for l2 in l3["l2_groups"] for l1 in l2["l1_items"]]
-                for x in all_l1s:
+                if eff == AccountClassification.INCOME and not is_oci_row and (not r_is_inc or r_is_oci):
+                    continue
+                if eff == AccountClassification.EXPENSE and not is_oci_row and (r_is_inc or r_is_oci):
+                    continue
+                for lf in root_nd.get("_cached_leaves", []):
+                    nd = lf["node"]
                     score = 0
-                    xt = x["title"].lower()
-                    xc = str(x.get("coa_code") or "").lower()
-                    if any(lc.lower().startswith(code_l) or code_l.startswith(lc.lower()[:5]) or code_l in lc.lower() for lc in x["l0_codes"] if len(lc) >= 4):
+                    xt = nd["title"].lower()
+                    xc = str(nd.get("code") or "").lower()
+                    if any(lc.lower().startswith(code_l) or code_l.startswith(lc.lower()[:5]) or code_l in lc.lower() for lc in nd.get("direct_l0_codes", []) if len(lc) >= 4):
                         score += 10
                     if xc and len(code_l) >= 4 and xc.startswith(code_l[:4]):
                         score += 8
@@ -905,28 +1054,46 @@ class FinancialStatementBuilder:
                         score += 6
                     if score > best_score:
                         best_score = score
-                        best_target = x
-            if best_target is not None and code not in best_target["l0_codes"]:
-                best_target["l0_codes"].append(code)
+                        best_target = nd
+            if best_target is not None and code not in best_target["direct_l0_codes"]:
+                best_target["direct_l0_codes"].append(code)
+                assigned_codes.add(code)
+
+        for root_nd in pl_tree:
+            root_nd.pop("_cached_leaves", None)
 
         computed_rows: List[Dict[str, Any]] = []
         used_canonical_tags: Set[str] = set()
+        used_tags_out: Set[str] = set()
+        tag_counter: Dict[str, int] = {}
         inc_accum = cls._empty_accum(entities)
         exp_accum = cls._empty_accum(entities)
         tax_accum = cls._empty_accum(entities)
+        oci_accum = cls._empty_accum(entities)
 
-        def _make_pl_l1_row(l1: Dict[str, Any], l3_title: str, l2_title: str, is_income: bool) -> Tuple[Dict[str, Any], Dict[str, float]]:
-            can_tag, default_note = cls._match_coa_l1_to_canonical(l1["title"], l1["coa_code"], l2_title, l3_title, "PL")
-            tag_out = can_tag if can_tag not in used_canonical_tags else f"COA_{l1['coa_code']}"
-            used_canonical_tags.add(can_tag)
-            note_num = cls._resolve_note_number(tag_out, str(l1.get("coa_code") or ""), default_note, note_number_overrides)
-            codes = list(l1["l0_codes"])
-            vals = cls._sum_exact_codes(conso_tb, set(codes), negate=is_income)
+        def _make_pl_leaf_row(
+            node: Dict[str, Any],
+            ancestors: List[str],
+            negate_pres: bool,
+            is_tax: bool = False,
+        ) -> Tuple[Dict[str, Any], Dict[str, float]]:
+            l3_title = ancestors[0] if ancestors else node["title"]
+            l2_title = ancestors[-1] if len(ancestors) >= 2 else (ancestors[0] if len(ancestors) == 1 else "")
+            node_code = str(node.get("code") or "")
+            can_tag, default_note = cls._match_coa_l1_to_canonical(node["title"], node_code, l2_title, l3_title, "PL")
+            if is_tax:
+                can_tag = "TAX_EXP"
+            tag_out = cls._unique_row_tag(can_tag, node_code, used_canonical_tags, used_tags_out, tag_counter)
+            note_num = cls._resolve_note_number(tag_out, node_code, default_note, note_number_overrides)
+            codes = list(node.get("direct_l0_codes") or [])
+            vals = cls._sum_exact_codes(conso_tb, set(codes), negate=negate_pres)
             row_dict = {
-                "title": l1["title"],
-                "coa_code": l1["coa_code"],
+                "title": node["title"],
+                "coa_code": node_code,
+                "level": int(node.get("level") or 1),
                 "l0_codes": codes,
-                "negate_presentation": is_income,
+                "negate_presentation": negate_pres,
+                "is_tax_row": is_tax,
                 "is_header": False,
                 "is_total": False,
                 "note": note_num,
@@ -934,47 +1101,134 @@ class FinancialStatementBuilder:
                 "tag": tag_out,
                 "canonical_tag": can_tag,
                 "statement_type": "PL",
-                "section_path": [s for s in ["Statement of Profit and Loss", l3_title, l2_title] if s],
+                "section_path": ["Statement of Profit and Loss"] + list(ancestors),
                 "values": vals,
             }
             return row_dict, vals
 
-        for l3_idx, l3 in enumerate(pl_tree, start=1):
-            l3_title = l3["title"]
-            is_income = "income" in l3_title.lower() or "revenue" in l3_title.lower()
-            computed_rows.append({
-                "title": l3_title,
-                "is_header": True,
-                "is_total": False,
-                "note": "",
-                "formula": None,
-                "tag": "H_INC" if is_income else "H_EXP",
-                "statement_type": "PL",
-                "section_path": ["Statement of Profit and Loss", l3_title],
-                "values": {},
-            })
+        tax_rows_deferred: List[Tuple[Dict[str, Any], Dict[str, float]]] = []
+        oci_roots: List[Dict[str, Any]] = []
+        non_oci_roots: List[Dict[str, Any]] = []
+        for rn in pl_tree:
+            if _is_oci_root(rn["title"], rn.get("account_type", "")):
+                oci_roots.append(rn)
+            else:
+                non_oci_roots.append(rn)
 
-            tax_rows_deferred: List[Tuple[Dict[str, Any], Dict[str, float]]] = []
-            for l1 in l3["direct_l1"]:
-                is_tax = (not is_income) and cls._is_income_tax_l1(l1["title"], l2_title="")
-                r_dict, vals = _make_pl_l1_row(l1, l3_title, "", is_income)
+        def _walk_pl_node(
+            node: Dict[str, Any],
+            ancestors: List[str],
+            is_income_sec: bool,
+            is_tax_sec: bool,
+            negate_pres: bool,
+            path_idx: str,
+            is_root: bool = False,
+            defer_tax: bool = True,
+        ) -> Dict[str, float]:
+            children = node.get("children") or []
+            direct_l0 = node.get("direct_l0_codes") or []
+            title = node["title"]
+            lvl = int(node.get("level") or 1)
+            l2_lbl = ancestors[-1] if ancestors else ""
+
+            if not children:
+                is_tax = defer_tax and (is_tax_sec or ((not is_income_sec) and cls._is_income_tax_l1(title, l2_title=l2_lbl)))
+                r_dict, vals = _make_pl_leaf_row(node, ancestors, negate_pres, is_tax=is_tax)
                 if is_tax:
                     tax_rows_deferred.append((r_dict, vals))
+                    return cls._empty_accum(entities)
+                computed_rows.append(r_dict)
+                acc = cls._empty_accum(entities)
+                cls._add_accum(acc, vals)
+                return acc
+
+            if is_root:
+                hdr_tag = "H_INC" if is_income_sec else ("H_OCI" if not defer_tax else "H_EXP")
+                tot_tag = "TOTAL_INCOME" if is_income_sec else ("TOTAL_OCI" if not defer_tax else ("TOTAL_TAX" if is_tax_sec else "TOTAL_EXP"))
+            else:
+                hdr_tag = f"H_PL_L{lvl}_{path_idx}"
+                tot_tag = f"SUM_PL_L{lvl}_{path_idx}_" + re.sub(r"[^A-Z0-9]+", "_", title.upper()).strip("_")
+
+            # Root P&L totals stay at bottom for PBT formula clarity; nested sub-levels respect is_top_inline
+            use_inline = is_top_inline and (not is_root)
+            hdr_row: Dict[str, Any] = {
+                "title": title,
+                "coa_code": node.get("code") or "",
+                "level": lvl,
+                "is_header": True,
+                "is_total": False,
+                "is_inline_total": use_inline,
+                "note": "",
+                "formula": "=SUM(CHILDREN)" if use_inline else None,
+                "tag": tot_tag if use_inline else hdr_tag,
+                "statement_type": "PL",
+                "section_path": ["Statement of Profit and Loss"] + list(ancestors) + [title],
+                "values": {},
+            }
+            computed_rows.append(hdr_row)
+            hdr_insert_idx = len(computed_rows) - 1
+
+            node_accum = cls._empty_accum(entities)
+            if direct_l0:
+                is_tax = defer_tax and (is_tax_sec or ((not is_income_sec) and cls._is_income_tax_l1(title, l2_title=l2_lbl)))
+                d_row, d_vals = _make_pl_leaf_row(
+                    {"title": title, "code": node.get("code") or "", "level": lvl, "direct_l0_codes": direct_l0},
+                    ancestors + [title],
+                    negate_pres,
+                    is_tax=is_tax,
+                )
+                if is_tax:
+                    tax_rows_deferred.append((d_row, d_vals))
                 else:
-                    computed_rows.append(r_dict)
-                    cls._add_accum(inc_accum if is_income else exp_accum, vals)
+                    computed_rows.append(d_row)
+                    cls._add_accum(node_accum, d_vals)
 
-            for l2 in l3["l2_groups"]:
-                for l1 in l2["l1_items"]:
-                    is_tax = (not is_income) and cls._is_income_tax_l1(l1["title"], l2_title=l2["title"])
-                    r_dict, vals = _make_pl_l1_row(l1, l3_title, l2["title"], is_income)
-                    if is_tax:
-                        tax_rows_deferred.append((r_dict, vals))
-                    else:
-                        computed_rows.append(r_dict)
-                        cls._add_accum(inc_accum if is_income else exp_accum, vals)
+            for c_idx, ch in enumerate(children, start=1):
+                ch_acc = _walk_pl_node(
+                    ch,
+                    ancestors + [title],
+                    is_income_sec,
+                    is_tax_sec or ("tax" in ch["title"].lower() and not is_income_sec),
+                    negate_pres,
+                    f"{path_idx}_{c_idx}",
+                    is_root=False,
+                    defer_tax=defer_tax,
+                )
+                cls._add_accum(node_accum, ch_acc)
 
-            if is_income:
+            # Suppress non-root header if it contained only deferred tax rows
+            if not is_root and len(computed_rows) == hdr_insert_idx + 1:
+                computed_rows.pop(hdr_insert_idx)
+                return node_accum
+
+            rounded_acc = {k: round(v, 2) for k, v in node_accum.items()}
+            if use_inline:
+                hdr_row["values"] = rounded_acc
+            elif not is_root:
+                computed_rows.append({
+                    "title": f"Total {title}",
+                    "level": lvl,
+                    "is_header": True,
+                    "is_total": True,
+                    "note": "",
+                    "formula": "=SUM(SECTION_ROWS)",
+                    "tag": tot_tag,
+                    "statement_type": "PL",
+                    "section_path": ["Statement of Profit and Loss"] + list(ancestors) + [title],
+                    "values": rounded_acc,
+                })
+            return node_accum
+
+        has_emitted_pbt = False
+        for r_idx, root_nd in enumerate(non_oci_roots, start=1):
+            r_title = root_nd["title"]
+            is_inc = _is_income_root(r_title)
+            is_tax_root = (not is_inc) and ("tax" in r_title.lower())
+            r_acc = _walk_pl_node(
+                root_nd, [], is_inc, is_tax_root, negate_pres=is_inc, path_idx=str(r_idx), is_root=True, defer_tax=True
+            )
+            if is_inc:
+                cls._add_accum(inc_accum, r_acc)
                 computed_rows.append({
                     "title": "Total Income",
                     "is_header": True,
@@ -983,10 +1237,14 @@ class FinancialStatementBuilder:
                     "formula": "=SUM(INCOME_ROWS)",
                     "tag": "TOTAL_INCOME",
                     "statement_type": "PL",
-                    "section_path": ["Statement of Profit and Loss", l3_title],
+                    "section_path": ["Statement of Profit and Loss", r_title],
                     "values": {k: round(v, 2) for k, v in inc_accum.items()},
                 })
+            elif is_tax_root:
+                if computed_rows and computed_rows[-1].get("is_header") and not computed_rows[-1].get("is_total"):
+                    computed_rows.pop()
             else:
+                cls._add_accum(exp_accum, r_acc)
                 computed_rows.append({
                     "title": "Total Expenses",
                     "is_header": True,
@@ -995,26 +1253,25 @@ class FinancialStatementBuilder:
                     "formula": "=SUM(EXPENSE_ROWS)",
                     "tag": "TOTAL_EXP",
                     "statement_type": "PL",
-                    "section_path": ["Statement of Profit and Loss", l3_title],
+                    "section_path": ["Statement of Profit and Loss", r_title],
                     "values": {k: round(v, 2) for k, v in exp_accum.items()},
                 })
-                pbt_vals = {k: round(inc_accum[k] - exp_accum[k], 2) for k in inc_accum}
-                computed_rows.append({
-                    "title": "Profit Before Tax (PBT)",
-                    "is_header": True,
-                    "is_total": True,
-                    "note": "",
-                    "formula": "=TOTAL_INCOME - TOTAL_EXP",
-                    "tag": "PBT",
-                    "statement_type": "PL",
-                    "section_path": ["Statement of Profit and Loss"],
-                    "values": pbt_vals,
-                })
-                for tr, tv in tax_rows_deferred:
-                    computed_rows.append(tr)
-                    cls._add_accum(tax_accum, tv)
+                if not has_emitted_pbt:
+                    has_emitted_pbt = True
+                    pbt_vals = {k: round(inc_accum[k] - exp_accum[k], 2) for k in inc_accum}
+                    computed_rows.append({
+                        "title": "Profit Before Tax (PBT)",
+                        "is_header": True,
+                        "is_total": True,
+                        "note": "",
+                        "formula": "=TOTAL_INCOME - TOTAL_EXP",
+                        "tag": "PBT",
+                        "statement_type": "PL",
+                        "section_path": ["Statement of Profit and Loss"],
+                        "values": pbt_vals,
+                    })
 
-        if not any(r.get("tag") == "PBT" for r in computed_rows):
+        if not has_emitted_pbt:
             pbt_vals = {k: round(inc_accum[k] - exp_accum[k], 2) for k in inc_accum}
             computed_rows.append({
                 "title": "Profit Before Tax (PBT)",
@@ -1027,6 +1284,10 @@ class FinancialStatementBuilder:
                 "section_path": ["Statement of Profit and Loss"],
                 "values": pbt_vals,
             })
+
+        for tr, tv in tax_rows_deferred:
+            computed_rows.append(tr)
+            cls._add_accum(tax_accum, tv)
 
         pat_vals = {k: round(inc_accum[k] - exp_accum[k] - tax_accum[k], 2) for k in inc_accum}
         computed_rows.append({
@@ -1076,12 +1337,44 @@ class FinancialStatementBuilder:
             "values": owners_vals,
         })
 
+        # Render OCI sections strictly if they were uploaded on the Profit & Loss COA sheet
+        for o_idx, o_root in enumerate(oci_roots, start=1):
+            o_acc = _walk_pl_node(
+                o_root, [], False, False, negate_pres=True, path_idx=f"OCI_{o_idx}", is_root=True, defer_tax=False
+            )
+            cls._add_accum(oci_accum, o_acc)
+        if oci_roots:
+            computed_rows.append({
+                "title": "Total Other Comprehensive Income",
+                "is_header": True,
+                "is_total": True,
+                "note": "",
+                "formula": "=SUM(OCI_ROWS)",
+                "tag": "TOTAL_OCI",
+                "statement_type": "PL",
+                "section_path": ["Statement of Profit and Loss"],
+                "values": {k: round(v, 2) for k, v in oci_accum.items()},
+            })
+            tci_vals = {k: round(pat_vals[k] + oci_accum[k], 2) for k in pat_vals}
+            computed_rows.append({
+                "title": "Total Comprehensive Income for the Period",
+                "is_header": True,
+                "is_total": True,
+                "note": "",
+                "formula": "=PAT + TOTAL_OCI",
+                "tag": "TOTAL_COMP_INC",
+                "statement_type": "PL",
+                "section_path": ["Statement of Profit and Loss"],
+                "values": tci_vals,
+            })
+
         return {
             "period": conso_tb.period,
             "currency": conso_tb.currency,
             "columns": cols,
             "rows": computed_rows,
             "is_coa_driven": True,
+            "rollup_total_placement": rollup_total_placement,
         }
 
     @classmethod
@@ -1091,11 +1384,17 @@ class FinancialStatementBuilder:
         coa: Optional[ChartOfAccounts] = None,
         entity_hierarchy: Optional[EntityHierarchy] = None,
         note_number_overrides: Optional[Dict[str, str]] = None,
+        rollup_total_placement: str = "bottom",
     ) -> Dict[str, Any]:
         """Generates IND AS Consolidated Statement of Profit and Loss structure."""
-        if coa is not None and coa.get_hierarchy_tree().get("has_hierarchy"):
+        tree = coa.get_hierarchy_tree() if coa is not None else {}
+        if coa is not None and tree.get("has_pl_hierarchy"):
             return cls._build_coa_driven_profit_and_loss(
-                conso_tb, coa, entity_hierarchy=entity_hierarchy, note_number_overrides=note_number_overrides
+                conso_tb,
+                coa,
+                entity_hierarchy=entity_hierarchy,
+                note_number_overrides=note_number_overrides,
+                rollup_total_placement=rollup_total_placement,
             )
         entities = conso_tb.entity_codes
         elim_cols = [f"{ec} Elim" for ec in entities]
@@ -1220,7 +1519,11 @@ class FinancialStatementBuilder:
                 return ("OTHER_CA", "9")
             if "other current asset" in t or "held for sale" in t:
                 return ("OTHER_CURRENT", "10")
-            if "other non-current" in t or ("non-current" in l2_l and ("loan" in t or "other financial" in t or "tax asset" in t)):
+            if "other non-current" in t or (
+                ("non-current" in l2_l or "non current" in l2_l)
+                and "liabilit" not in l2_l and "liabilit" not in l3_l and "liabilit" not in t
+                and ("loan" in t or "other financial" in t or "tax asset" in t)
+            ):
                 return ("OTHER_NCA", "5")
             if "share capital" in t or "equity capital" in t:
                 return ("EQUITY_CAPITAL", "11")
@@ -1228,7 +1531,12 @@ class FinancialStatementBuilder:
                 return ("FCTR", "13")
             if "non-controlling" in t or "nci" in t:
                 return ("NCI", "14")
-            if "retained" in t or "reserve" in t or "other equity" in t or "equity" in l3_l or "comprehensive" in l3_l or "oci" in l3_l:
+            l3_is_pure_eq = (
+                ("equity" in l3_l and "liabilit" not in l3_l and "liabilit" not in l2_l)
+                or "comprehensive" in l3_l
+                or bool(re.search(r"\boci\b", l3_l))
+            )
+            if "retained" in t or "reserve" in t or "other equity" in t or l3_is_pure_eq:
                 return ("OTHER_EQUITY", "12")
             if "borrowing" in t:
                 return ("C_BORROWINGS", "18") if is_current else ("NC_BORROWINGS", "15")
@@ -1243,9 +1551,11 @@ class FinancialStatementBuilder:
             return ("NC_PROVISIONS", "17")
 
         # Statement of Profit and Loss
+        if "tax" in t and ("income tax" in t or "deferred tax" in t or "current tax" in t or t.strip() == "tax" or "tax expense" in t):
+            return ("TAX_EXP", "30")
         if "revenue" in t or "sales" in t:
             return ("REV_OPS", "23")
-        if "other income" in t or "finance income" in t or "non-operating income" in t or "income" in l2_l:
+        if "other income" in t or "finance income" in t or "non-operating income" in t or ("income" in l2_l and "tax" not in t and "tax" not in l2_l):
             return ("OTHER_INC", "24")
         if "material" in t or "traded" in t or "changes in inventories" in t or "operating supplies" in t:
             return ("OP_EXP", "25")
@@ -1264,18 +1574,24 @@ class FinancialStatementBuilder:
         cls,
         coa: Optional[ChartOfAccounts],
         note_number_overrides: Optional[Dict[str, str]] = None,
+        rollup_total_placement: str = "bottom",
     ) -> Dict[str, Any]:
-        """Extracts Balance Sheet and P&L formats directly from a Company COA (L3 -> L2 -> L1), excluding L0 TB accounts."""
+        """Extracts Balance Sheet and P&L formats directly from a Company COA across arbitrary N levels, excluding L0 TB accounts."""
         if not coa or not coa.items:
             return {
                 "has_coa": False,
-                "balance_sheet": {"rows": [], "l1_count": 0, "l2_count": 0, "l3_count": 0, "l0_count": 0},
-                "profit_and_loss": {"rows": [], "l1_count": 0, "l2_count": 0, "l3_count": 0, "l0_count": 0},
+                "balance_sheet": {"rows": [], "l1_count": 0, "l2_count": 0, "l3_count": 0, "l0_count": 0, "max_level": 0, "levels_present": [], "level_counts": {}},
+                "profit_and_loss": {"rows": [], "l1_count": 0, "l2_count": 0, "l3_count": 0, "l0_count": 0, "max_level": 0, "levels_present": [], "level_counts": {}},
                 "warnings": [],
+                "rollup_total_placement": rollup_total_placement,
             }
 
         tree = coa.get_hierarchy_tree()
-        trees: Dict[str, List[Dict[str, Any]]] = {"BS": tree.get("BS", []), "PL": tree.get("PL", [])}
+        nlevel_trees: Dict[str, List[Dict[str, Any]]] = {
+            "BS": list(tree.get("nlevel_BS") or []),
+            "PL": list(tree.get("nlevel_PL") or []),
+        }
+        is_top_inline = (rollup_total_placement == "top_inline")
 
         # Fallback for flat COAs without explicit hierarchy headers: group L0s cleanly by BS/PL & AccountType
         if not tree.get("has_hierarchy"):
@@ -1288,125 +1604,142 @@ class FinancialStatementBuilder:
                 by_stmt[st_key].setdefault(grp, []).append(item)
             for st_key in ("BS", "PL"):
                 for grp, items_list in by_stmt[st_key].items():
-                    direct_l1 = []
-                    for it in items_list:
-                        can_tag, note_num = cls._match_coa_l1_to_canonical(it.account_name, it.account_code, "", grp, st_key)
-                        direct_l1.append({
+                    children = [
+                        {
+                            "level": 1,
                             "title": it.account_name,
-                            "coa_code": it.account_code,
-                            "l0_codes": [it.account_code],
-                            "l2": "",
-                            "l3": grp,
-                        })
-                    trees[st_key].append({"title": grp, "code": "", "l2_groups": [], "direct_l1": direct_l1})
+                            "code": it.account_code,
+                            "account_type": grp,
+                            "children": [],
+                            "direct_l0_codes": [it.account_code],
+                        }
+                        for it in items_list
+                    ]
+                    nlevel_trees[st_key].append({
+                        "level": 3,
+                        "title": grp,
+                        "code": "",
+                        "account_type": grp,
+                        "children": children,
+                        "direct_l0_codes": [],
+                    })
 
         def _flatten_statement(stmt: str) -> Dict[str, Any]:
             rows: List[Dict[str, Any]] = []
-            l1_count = 0
-            l2_count = 0
-            l3_count = 0
+            level_counts: Dict[int, int] = {}
             l0_seen: Set[str] = set()
-            used_tags: Set[str] = set()
+            used_canonical_tags: Set[str] = set()
+            used_tags_out: Set[str] = set()
+            tag_counter: Dict[str, int] = {}
 
-            for l3_idx, l3_node in enumerate(trees[stmt], start=1):
-                l3_count += 1
-                l3_title = l3_node["title"]
+            def _bump_lvl(lvl_num: int) -> None:
+                level_counts[lvl_num] = level_counts.get(lvl_num, 0) + 1
+
+            def _append_leaf(nd: Dict[str, Any], ancestors: List[str]) -> None:
+                lvl_num = int(nd.get("level") or 1)
+                _bump_lvl(lvl_num)
+                l3_title = ancestors[0] if ancestors else nd["title"]
+                l2_title = ancestors[-1] if len(ancestors) >= 2 else (ancestors[0] if len(ancestors) == 1 else "")
+                nd_code = str(nd.get("code") or "")
+                can_tag, default_note = cls._match_coa_l1_to_canonical(nd["title"], nd_code, l2_title, l3_title, stmt)
+                tag_out = cls._unique_row_tag(can_tag, nd_code, used_canonical_tags, used_tags_out, tag_counter)
+                note_num = cls._resolve_note_number(tag_out, nd_code, default_note, note_number_overrides)
+                l0s = list(nd.get("direct_l0_codes") or [])
+                l0_seen.update(l0s)
                 rows.append({
-                    "title": l3_title,
-                    "coa_code": l3_node.get("code") or "",
-                    "level": 3,
+                    "title": nd["title"],
+                    "coa_code": nd_code,
+                    "level": lvl_num,
+                    "is_header": False,
+                    "is_total": False,
+                    "is_inline_total": False,
+                    "note": note_num,
+                    "tag": tag_out,
+                    "canonical_tag": can_tag,
+                    "coa_tag": f"COA_{nd_code}" if nd_code else tag_out,
+                    "statement_type": stmt,
+                    "section_path": list(ancestors),
+                    "l0_count": len(l0s),
+                })
+
+            def _walk_fmt(nd: Dict[str, Any], ancestors: List[str], path_idx: str, is_root: bool = False) -> None:
+                children = nd.get("children") or []
+                direct_l0 = nd.get("direct_l0_codes") or []
+                lvl_num = int(nd.get("level") or 1)
+                title = nd["title"]
+
+                if not children:
+                    _append_leaf(nd, ancestors)
+                    return
+
+                _bump_lvl(lvl_num)
+                hdr_tag = f"COA_L{lvl_num}_{stmt}_{path_idx}"
+                rows.append({
+                    "title": title,
+                    "coa_code": nd.get("code") or "",
+                    "level": lvl_num,
                     "is_header": True,
                     "is_total": False,
+                    "is_inline_total": is_top_inline,
                     "note": "",
-                    "tag": f"COA_L3_{stmt}_{l3_idx}",
+                    "tag": hdr_tag,
                     "statement_type": stmt,
+                    "section_path": list(ancestors) + [title],
                     "l0_count": 0,
                 })
 
-                def _append_l1(entry: Dict[str, Any], l2_lbl: str) -> None:
-                    nonlocal l1_count
-                    l1_count += 1
-                    can_tag, default_note = cls._match_coa_l1_to_canonical(entry["title"], entry["coa_code"], l2_lbl, l3_title, stmt)
-                    tag_out = can_tag if can_tag not in used_tags else f"COA_{entry['coa_code']}"
-                    used_tags.add(can_tag)
-                    note_num = cls._resolve_note_number(tag_out, str(entry.get("coa_code") or ""), default_note, note_number_overrides)
-                    l0s = list(entry.get("l0_codes") or [])
-                    l0_seen.update(l0s)
-                    rows.append({
-                        "title": entry["title"],
-                        "coa_code": entry["coa_code"],
-                        "level": 1,
-                        "is_header": False,
-                        "is_total": False,
-                        "note": note_num,
-                        "tag": tag_out,
-                        "coa_tag": f"COA_{entry['coa_code']}",
-                        "statement_type": stmt,
-                        "section_path": [s for s in [l3_title, l2_lbl] if s],
-                        "l0_count": len(l0s),
-                    })
+                if direct_l0:
+                    _append_leaf(
+                        {"title": title, "code": nd.get("code") or "", "level": lvl_num, "direct_l0_codes": direct_l0},
+                        ancestors + [title],
+                    )
 
-                for item in l3_node.get("direct_l1", []):
-                    _append_l1(item, "")
+                for c_idx, ch in enumerate(children, start=1):
+                    _walk_fmt(ch, ancestors + [title], f"{path_idx}_{c_idx}", is_root=False)
 
-                for l2_idx, l2_node in enumerate(l3_node.get("l2_groups", []), start=1):
-                    l2_count += 1
-                    l2_title = l2_node["title"]
+                if not is_top_inline:
                     rows.append({
-                        "title": l2_title,
-                        "coa_code": l2_node.get("code") or "",
-                        "level": 2,
+                        "title": f"TOTAL {title.upper()}" if is_root else f"Total {title}",
+                        "coa_code": "",
+                        "level": lvl_num,
                         "is_header": True,
-                        "is_total": False,
+                        "is_total": True,
+                        "is_inline_total": False,
                         "note": "",
-                        "tag": f"COA_L2_{stmt}_{l3_idx}_{l2_idx}",
+                        "tag": f"TOTAL_L{lvl_num}_{stmt}_{path_idx}",
                         "statement_type": stmt,
+                        "section_path": list(ancestors) + [title],
                         "l0_count": 0,
                     })
-                    for item in l2_node.get("l1_items", []):
-                        _append_l1(item, l2_title)
-                    if l2_node.get("l1_items"):
-                        rows.append({
-                            "title": f"Total {l2_title}",
-                            "coa_code": "",
-                            "level": 2,
-                            "is_header": True,
-                            "is_total": True,
-                            "note": "",
-                            "tag": f"SUM_L2_{stmt}_{l3_idx}_{l2_idx}",
-                            "statement_type": stmt,
-                            "l0_count": 0,
-                        })
 
-                rows.append({
-                    "title": f"TOTAL {l3_title.upper()}",
-                    "coa_code": "",
-                    "level": 3,
-                    "is_header": True,
-                    "is_total": True,
-                    "note": "",
-                    "tag": f"TOTAL_L3_{stmt}_{l3_idx}",
-                    "statement_type": stmt,
-                    "l0_count": 0,
-                })
+            for r_idx, root_nd in enumerate(nlevel_trees[stmt], start=1):
+                _walk_fmt(root_nd, [], str(r_idx), is_root=True)
+
+            levels_present = sorted(level_counts.keys(), reverse=True)
+            max_lvl = max(levels_present) if levels_present else 0
             return {
                 "rows": rows,
-                "l1_count": l1_count,
-                "l2_count": l2_count,
-                "l3_count": l3_count,
+                "l1_count": level_counts.get(1, 0),
+                "l2_count": level_counts.get(2, 0),
+                "l3_count": level_counts.get(3, 0),
                 "l0_count": len(l0_seen),
+                "max_level": max_lvl,
+                "levels_present": levels_present,
+                "level_counts": {str(k): v for k, v in level_counts.items()},
+                "rollup_total_placement": rollup_total_placement,
             }
 
         bs_fmt = _flatten_statement("BS")
         pl_fmt = _flatten_statement("PL")
         warnings: List[str] = []
-        if bs_fmt["l1_count"] == 0:
+        if not bs_fmt["rows"]:
             warnings.append("No Balance Sheet line items detected in parsed Chart of Accounts.")
-        if pl_fmt["l1_count"] == 0:
+        if not pl_fmt["rows"]:
             warnings.append("No Profit & Loss line items detected in parsed Chart of Accounts.")
         return {
             "has_coa": True,
             "balance_sheet": bs_fmt,
             "profit_and_loss": pl_fmt,
             "warnings": warnings,
+            "rollup_total_placement": rollup_total_placement,
         }

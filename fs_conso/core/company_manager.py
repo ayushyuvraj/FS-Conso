@@ -1,6 +1,7 @@
 """Multi-Company workspace and master data persistence manager."""
 
 import json
+import os
 import re
 import shutil
 import uuid
@@ -102,6 +103,7 @@ class CompanyManager:
             "coa_uploaded_at": pdata.get("coa_uploaded_at"),
             "coa_extraction_method": pdata.get("coa_extraction_method"),
             "coa_telemetry": pdata.get("coa_telemetry"),
+            "rollup_total_placement": pdata.get("rollup_total_placement", "bottom"),
             "subsidiaries": subsidiaries,
             "created_at": pdata.get("created_at"),
             "updated_at": pdata.get("updated_at"),
@@ -247,31 +249,27 @@ class CompanyManager:
         cdir = self._company_dir(profile.company_id)
         cdir.mkdir(parents=True, exist_ok=True)
 
+        def _atomic_write_json(path: Path, obj: Any) -> None:
+            tmp_path = path.with_suffix(path.suffix + ".tmp")
+            tmp_path.write_text(json.dumps(obj, indent=2), encoding="utf-8")
+            os.replace(tmp_path, path)
+
         # Save main profile
         pdata = profile.model_dump(mode="json", exclude={"group_coa", "entity_hierarchy", "fx_tables_by_date"})
-        (cdir / "profile.json").write_text(json.dumps(pdata, indent=2), encoding="utf-8")
+        _atomic_write_json(cdir / "profile.json", pdata)
 
         # Save COA
         if profile.group_coa:
-            (cdir / "coa.json").write_text(
-                json.dumps(profile.group_coa.model_dump(mode="json"), indent=2),
-                encoding="utf-8"
-            )
+            _atomic_write_json(cdir / "coa.json", profile.group_coa.model_dump(mode="json"))
 
         # Save Entities
         if profile.entity_hierarchy:
-            (cdir / "entities.json").write_text(
-                json.dumps(profile.entity_hierarchy.model_dump(mode="json"), indent=2),
-                encoding="utf-8"
-            )
+            _atomic_write_json(cdir / "entities.json", profile.entity_hierarchy.model_dump(mode="json"))
 
         # Save FX Tables
         if profile.fx_tables_by_date:
             fx_data = {p: tbl.model_dump(mode="json") for p, tbl in profile.fx_tables_by_date.items()}
-            (cdir / "fx_rates.json").write_text(
-                json.dumps(fx_data, indent=2),
-                encoding="utf-8"
-            )
+            _atomic_write_json(cdir / "fx_rates.json", fx_data)
 
     def create_company(
         self,
@@ -301,28 +299,50 @@ class CompanyManager:
     def _parse_flexible_date(val: Any) -> Optional[date]:
         if val is None:
             return None
+        if isinstance(val, datetime):
+            return val.date()
         if isinstance(val, date):
             return val
         s = str(val).strip()
         if not s or s.lower() in ("none", "null", "nan", "dd-mm-yyyy", "yyyy-mm-dd", "optional"):
             return None
-        # Try ISO format first (YYYY-MM-DD or YYYY/MM/DD)
-        s_clean = s[:10].replace("/", "-")
-        try:
-            return date.fromisoformat(s_clean)
-        except Exception:
-            pass
-        # Try DD-MM-YYYY or DD/MM/YYYY
-        m = re.match(r"^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$", s)
-        if m:
+        # Strip optional time portion for ISO timestamps
+        s_date_part = re.sub(r"[T ]\d{1,2}:\d{2}(:\d{2}(\.\d+)?)?.*$", "", s).strip()
+        m_iso = re.match(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$", s_date_part)
+        if m_iso:
             try:
-                return date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+                return date(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3)))
             except Exception:
                 pass
-        # Try standard named-month formats
-        for fmt in ("%d-%b-%Y", "%d-%B-%Y", "%d/%b/%Y", "%d/%B/%Y", "%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y"):
+        # Excel serial number
+        if re.match(r"^\d{5}(?:\.0+)?$", s):
             try:
-                return datetime.strptime(s, fmt).date()
+                from datetime import timedelta
+                serial = int(float(s))
+                if 20000 <= serial <= 80000:
+                    return date(1899, 12, 30) + timedelta(days=serial)
+            except Exception:
+                pass
+        # Try DD-MM-YYYY / MM-DD-YYYY cleanly (default DMY unless month > 12)
+        m = re.match(r"^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$", s_date_part)
+        if m:
+            p1, p2, py = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            if py < 100:
+                py += 2000
+            if p2 > 12 and p1 <= 12:
+                return date(py, p1, p2)
+            try:
+                return date(py, p2, p1)
+            except Exception:
+                try:
+                    return date(py, p1, p2)
+                except Exception:
+                    pass
+        # Named-month formats
+        s_clean = re.sub(r"\s+", " ", s_date_part).replace(",", "")
+        for fmt in ("%d-%b-%Y", "%d-%B-%Y", "%d %b %Y", "%d %B %Y", "%b %d %Y", "%B %d %Y", "%d/%b/%Y", "%d/%B/%Y"):
+            try:
+                return datetime.strptime(s_clean, fmt).date()
             except Exception:
                 continue
         raise ValueError(f"Could not parse date '{val}'. Expected format: YYYY-MM-DD or DD-MM-YYYY.")
@@ -353,6 +373,7 @@ class CompanyManager:
         website_domain: Optional[str] = None,
         coa_extraction_method: Optional[str] = None,
         coa_telemetry: Optional[Dict[str, Any]] = None,
+        rollup_total_placement: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Creates a new CompanyProfile or updates an existing one with parent, N subsidiaries, and Base COA."""
         clean_name = company_name.strip()
@@ -496,6 +517,11 @@ class CompanyManager:
             resolved_coa_ts = now_ts if coa is not None else existing.coa_uploaded_at
             resolved_coa_method = coa_extraction_method if coa is not None else existing.coa_extraction_method
             resolved_coa_tel = coa_telemetry if coa is not None else existing.coa_telemetry
+            resolved_placement = (
+                rollup_total_placement.strip().lower()
+                if rollup_total_placement and rollup_total_placement.strip().lower() in ("bottom", "top_inline")
+                else getattr(existing, "rollup_total_placement", "bottom")
+            )
             profile = CompanyProfile(
                 company_id=target_id,
                 company_code=clean_code,
@@ -511,6 +537,7 @@ class CompanyManager:
                 coa_uploaded_at=resolved_coa_ts,
                 coa_extraction_method=resolved_coa_method,
                 coa_telemetry=resolved_coa_tel,
+                rollup_total_placement=resolved_placement,
                 group_coa=resolved_coa,
                 entity_hierarchy=hierarchy,
                 fx_tables_by_date=existing.fx_tables_by_date,
@@ -522,6 +549,11 @@ class CompanyManager:
         else:
             if coa is None:
                 raise ValueError("Default Chart of Accounts file is mandatory for creating a profile.")
+            resolved_placement = (
+                rollup_total_placement.strip().lower()
+                if rollup_total_placement and rollup_total_placement.strip().lower() in ("bottom", "top_inline")
+                else "bottom"
+            )
             profile = CompanyProfile(
                 company_id=target_id,
                 company_code=clean_code,
@@ -534,6 +566,7 @@ class CompanyManager:
                 coa_uploaded_at=now_ts,
                 coa_extraction_method=coa_extraction_method,
                 coa_telemetry=coa_telemetry,
+                rollup_total_placement=resolved_placement,
                 group_coa=coa,
                 entity_hierarchy=hierarchy,
                 fx_tables_by_date={},

@@ -41,6 +41,7 @@ class ExcelReportWriter:
         denomination_label: Optional[str] = None,
         as_on_date: Optional[str] = None,
         run_name: Optional[str] = None,
+        rollup_total_placement: str = "bottom",
     ):
         self.coa = coa or ChartOfAccounts()
         self.hierarchy = hierarchy or EntityHierarchy()
@@ -49,6 +50,7 @@ class ExcelReportWriter:
         self.logo_path = logo_path
         self.as_on_date = as_on_date
         self.run_name = run_name
+        self.rollup_total_placement = (rollup_total_placement or "bottom").strip().lower()
         self.denomination = normalize_denomination(denomination)
         self.denomination_factor = float(
             denomination_factor if denomination_factor is not None else get_denomination_factor(self.denomination)
@@ -1528,32 +1530,71 @@ class ExcelReportWriter:
         note_map = note_sheet_map or {}
         bs_row_map: Dict[str, int] = {}
 
-        # COA-Driven Balance Sheet when Company COA has L3->L2->L1 hierarchy
-        if self.coa and self.coa.get_hierarchy_tree().get("has_hierarchy"):
+        # COA-Driven Balance Sheet when Company COA has BS hierarchy (arbitrary N levels)
+        if self.coa and self.coa.get_hierarchy_tree().get("has_bs_hierarchy"):
             from fs_conso.core.statement_builder import FinancialStatementBuilder
 
+            placement_mode = getattr(self, "rollup_total_placement", "bottom")
             bs_data = FinancialStatementBuilder.build_balance_sheet(
-                consolidated_tb, coa=self.coa, entity_hierarchy=self.hierarchy, note_number_overrides=getattr(self, "_note_number_overrides", None)
+                consolidated_tb,
+                coa=self.coa,
+                entity_hierarchy=self.hierarchy,
+                note_number_overrides=getattr(self, "_note_number_overrides", None),
+                rollup_total_placement=placement_mode,
             )
             bs_rows = bs_data.get("rows") or []
 
             curr_row = 4
-            in_l2 = False
-            l2_detail_rows: List[int] = []
-            l3_component_rows: List[int] = []
+            section_stack: List[Dict[str, Any]] = []
             eq_liab_l3_rows: List[int] = []
+            input_cols_end = layout["input_cols_end"]
+
+            def _write_sum_formula_for_rows(target_r: int, component_rows: List[int], is_double_border: bool = False) -> None:
+                is_contiguous = bool(component_rows) and (
+                    component_rows == list(range(component_rows[0], component_rows[-1] + 1))
+                )
+                for col_idx in range(3, total_cols + 1):
+                    col_letter = get_column_letter(col_idx)
+                    cell = ws.cell(row=target_r, column=col_idx)
+                    cell.number_format = "#,##0.00"
+                    cell.font = self.font_bold
+                    cell.border = self.double_bottom_border if is_double_border else self.thin_border
+                    cell.fill = self.fill_subtle
+                    if not component_rows:
+                        cell.value = "=0.00"
+                    elif is_contiguous and len(component_rows) > 1:
+                        cell.value = f"=SUM({col_letter}{component_rows[0]}:{col_letter}{component_rows[-1]})"
+                    else:
+                        cell.value = "=" + "+".join(f"{col_letter}{r}" for r in component_rows)
+
+            def _flush_inline_until(max_depth: int) -> None:
+                while section_stack and section_stack[-1].get("is_inline") and section_stack[-1]["depth"] >= max_depth:
+                    popped = section_stack.pop()
+                    _write_sum_formula_for_rows(
+                        popped["row"],
+                        popped["components"],
+                        is_double_border=(popped["tag"] == "TOTAL_ASSETS"),
+                    )
+                    if section_stack:
+                        section_stack[-1]["components"].append(popped["row"])
+                    elif popped["is_root"] and popped["tag"] != "TOTAL_ASSETS":
+                        eq_liab_l3_rows.append(popped["row"])
 
             for r_meta in bs_rows:
                 title = str(r_meta.get("title") or "")
                 is_hdr = bool(r_meta.get("is_header", False))
                 is_tot = bool(r_meta.get("is_total", False))
+                is_inline = bool(r_meta.get("is_inline_total", False))
                 tag = str(r_meta.get("tag") or "")
                 can_tag = str(r_meta.get("canonical_tag") or tag)
                 note_num = str(r_meta.get("note") or "")
-                is_l3_total = is_tot and (
-                    tag in ("TOTAL_ASSETS", "SUM_EQUITY", "TOTAL_LIAB")
-                    or tag.startswith("TOTAL_L3_")
-                )
+                sec_path = list(r_meta.get("section_path") or [])
+                depth = len(sec_path)
+
+                if is_hdr and not is_tot:
+                    _flush_inline_until(depth)
+                elif tag == "TOTAL_EQUITY_LIAB":
+                    _flush_inline_until(0)
 
                 if tag:
                     bs_row_map[tag] = curr_row
@@ -1577,48 +1618,51 @@ class ExcelReportWriter:
                         note_cell.font = self.font_regular
 
                 if is_hdr and not is_tot:
-                    if tag.startswith("H_L3_"):
-                        in_l2 = False
-                        l3_component_rows = []
-                        l2_detail_rows = []
-                    elif tag.startswith("H_L2_"):
-                        in_l2 = True
-                        l2_detail_rows = []
+                    if r_meta.get("is_statement_title"):
+                        curr_row += 1
+                        continue
+                    is_root_hdr = (depth <= 2)
+                    section_stack.append({
+                        "row": curr_row,
+                        "tag": tag,
+                        "depth": depth,
+                        "is_inline": is_inline,
+                        "is_root": is_root_hdr,
+                        "components": [],
+                    })
                     curr_row += 1
                     continue
 
                 is_detail = not is_hdr and not is_tot
-                if is_detail:
-                    if in_l2:
-                        l2_detail_rows.append(curr_row)
-                    else:
-                        l3_component_rows.append(curr_row)
+                if is_detail and section_stack:
+                    section_stack[-1]["components"].append(curr_row)
 
-                # Populate entity, elim, optional Acq/GW Adj, and optional JE columns
-                input_cols_end = layout["input_cols_end"]
+                if is_tot:
+                    if tag == "TOTAL_EQUITY_LIAB":
+                        if section_stack and section_stack[-1].get("tag") == "TOTAL_EQUITY_LIAB":
+                            popped = section_stack.pop()
+                            _write_sum_formula_for_rows(curr_row, popped["components"], is_double_border=True)
+                        else:
+                            _write_sum_formula_for_rows(curr_row, eq_liab_l3_rows, is_double_border=True)
+                    else:
+                        popped = section_stack.pop() if section_stack else {"components": [], "is_root": False}
+                        is_root_tot = bool(popped.get("is_root")) or tag in ("TOTAL_ASSETS", "SUM_EQUITY", "TOTAL_LIAB") or tag.startswith("TOTAL_L3_")
+                        _write_sum_formula_for_rows(curr_row, popped["components"], is_double_border=(tag == "TOTAL_ASSETS"))
+                        if section_stack:
+                            section_stack[-1]["components"].append(curr_row)
+                        elif is_root_tot and tag != "TOTAL_ASSETS":
+                            eq_liab_l3_rows.append(curr_row)
+                    curr_row += 1
+                    continue
+
                 for col_idx in range(3, total_cols + 1):
                     col_letter = get_column_letter(col_idx)
                     cell = ws.cell(row=curr_row, column=col_idx)
                     cell.number_format = "#,##0.00"
-                    cell.font = self.font_bold if is_tot else self.font_formula
-                    cell.border = self.double_bottom_border if tag in ("TOTAL_ASSETS", "TOTAL_EQUITY_LIAB") else self.thin_border
-                    if is_tot:
-                        cell.fill = self.fill_subtle
+                    cell.font = self.font_formula
+                    cell.border = self.thin_border
 
-                    if is_tot:
-                        if tag == "TOTAL_EQUITY_LIAB":
-                            refs = "+".join(f"{col_letter}{r}" for r in eq_liab_l3_rows)
-                            cell.value = f"={refs}" if refs else "=0.00"
-                        elif is_l3_total:
-                            refs = "+".join(f"{col_letter}{r}" for r in l3_component_rows)
-                            cell.value = f"={refs}" if refs else "=0.00"
-                        else:
-                            # L2 total (SUM_NCA, SUM_CA, SUM_NCL, SUM_CL, SUM_L2_*)
-                            if l2_detail_rows:
-                                cell.value = f"=SUM({col_letter}{l2_detail_rows[0]}:{col_letter}{l2_detail_rows[-1]})"
-                            else:
-                                cell.value = "=0.00"
-                    elif r_meta.get("is_pat_link"):
+                    if r_meta.get("is_pat_link"):
                         cell.value = f"=Profit_and_Loss!{col_letter}{pl_pat_row}" if pl_pat_row else "=0.00"
                     elif col_idx == elim_tot_col:
                         cell.value = f"=SUM({first_elim_letter}{curr_row}:{last_elim_letter}{curr_row})"
@@ -1637,19 +1681,9 @@ class ExcelReportWriter:
                         negate = bool(r_meta.get("negate_presentation", False))
                         cell.value = self._sum_codes_formula(col_letter, l0_codes, negate=negate, use_scale=has_scale)
 
-                if is_tot and tag != "TOTAL_EQUITY_LIAB":
-                    if is_l3_total:
-                        if tag != "TOTAL_ASSETS":
-                            eq_liab_l3_rows.append(curr_row)
-                        l3_component_rows = []
-                        l2_detail_rows = []
-                        in_l2 = False
-                    else:
-                        l3_component_rows.append(curr_row)
-                        l2_detail_rows = []
-                        in_l2 = False
-
                 curr_row += 1
+
+            _flush_inline_until(0)
 
             # Balance Check row at bottom verifying Assets - Equity & Liabilities == 0.00
             if "TOTAL_ASSETS" in bs_row_map and "TOTAL_EQUITY_LIAB" in bs_row_map:
@@ -1913,11 +1947,16 @@ class ExcelReportWriter:
         note_map = note_sheet_map or {}
         pl_row_map: Dict[str, int] = {}
 
-        if self.coa and self.coa.get_hierarchy_tree().get("has_hierarchy"):
+        if self.coa and self.coa.get_hierarchy_tree().get("has_pl_hierarchy"):
             from fs_conso.core.statement_builder import FinancialStatementBuilder
 
+            placement_mode = getattr(self, "rollup_total_placement", "bottom")
             pl_data = FinancialStatementBuilder.build_profit_and_loss(
-                consolidated_tb, coa=self.coa, entity_hierarchy=self.hierarchy, note_number_overrides=getattr(self, "_note_number_overrides", None)
+                consolidated_tb,
+                coa=self.coa,
+                entity_hierarchy=self.hierarchy,
+                note_number_overrides=getattr(self, "_note_number_overrides", None),
+                rollup_total_placement=placement_mode,
             )
             pl_rows_meta = pl_data.get("rows") or []
 
@@ -1925,15 +1964,48 @@ class ExcelReportWriter:
             inc_rows: List[int] = []
             exp_rows: List[int] = []
             tax_rows: List[int] = []
-            in_income_sec = True
+            oci_rows: List[int] = []
+            pl_sub_stack: List[Dict[str, Any]] = []
+            sec_mode = "INC"
+
+            def _write_pl_sub_sum(target_r: int, comp_rows: List[int]) -> None:
+                is_contig = bool(comp_rows) and (comp_rows == list(range(comp_rows[0], comp_rows[-1] + 1)))
+                for c_idx in range(3, total_cols + 1):
+                    c_let = get_column_letter(c_idx)
+                    cell = ws.cell(row=target_r, column=c_idx)
+                    cell.number_format = "#,##0.00"
+                    cell.font = self.font_bold
+                    cell.border = self.thin_border
+                    cell.fill = self.fill_subtle
+                    if not comp_rows:
+                        cell.value = "=0.00"
+                    elif is_contig and len(comp_rows) > 1:
+                        cell.value = f"=SUM({c_let}{comp_rows[0]}:{c_let}{comp_rows[-1]})"
+                    else:
+                        cell.value = "=" + "+".join(f"{c_let}{r}" for r in comp_rows)
+
+            def _flush_pl_inline(max_depth: int) -> None:
+                while pl_sub_stack and pl_sub_stack[-1].get("is_inline") and pl_sub_stack[-1]["depth"] >= max_depth:
+                    popped = pl_sub_stack.pop()
+                    _write_pl_sub_sum(popped["row"], popped["components"])
+                    if pl_sub_stack:
+                        pl_sub_stack[-1]["components"].append(popped["row"])
 
             for r_meta in pl_rows_meta:
                 title = str(r_meta.get("title") or "")
                 is_hdr = bool(r_meta.get("is_header", False))
                 is_tot = bool(r_meta.get("is_total", False))
+                is_inline = bool(r_meta.get("is_inline_total", False))
                 tag = str(r_meta.get("tag") or "")
                 can_tag = str(r_meta.get("canonical_tag") or tag)
                 note_num = str(r_meta.get("note") or "")
+                sec_path = list(r_meta.get("section_path") or [])
+                depth = len(sec_path)
+
+                if is_hdr and not is_tot:
+                    _flush_pl_inline(depth)
+                elif tag in ("TOTAL_INCOME", "TOTAL_EXP", "PBT", "PAT", "TOTAL_OCI", "TOTAL_COMP_INC", "H_ATTR"):
+                    _flush_pl_inline(0)
 
                 if tag:
                     pl_row_map[tag] = curr_row
@@ -1973,19 +2045,41 @@ class ExcelReportWriter:
 
                 if is_hdr and not is_tot:
                     if tag == "H_INC":
-                        in_income_sec = True
+                        sec_mode = "INC"
                     elif tag == "H_EXP":
-                        in_income_sec = False
+                        sec_mode = "EXP"
+                    elif tag == "H_OCI":
+                        sec_mode = "OCI"
+                    elif tag != "H_ATTR":
+                        pl_sub_stack.append({
+                            "row": curr_row,
+                            "depth": depth,
+                            "is_inline": is_inline,
+                            "components": [],
+                        })
+                    curr_row += 1
+                    continue
+
+                if is_tot and tag not in ("TOTAL_INCOME", "TOTAL_EXP", "PBT", "PAT", "TOTAL_OCI", "TOTAL_COMP_INC"):
+                    popped = pl_sub_stack.pop() if pl_sub_stack else {"components": []}
+                    _write_pl_sub_sum(curr_row, popped["components"])
+                    if pl_sub_stack:
+                        pl_sub_stack[-1]["components"].append(curr_row)
                     curr_row += 1
                     continue
 
                 if not is_hdr and not is_tot and tag not in ("PAT_NCI", "PAT_OWNERS"):
-                    if can_tag == "TAX_EXP" or "tax" in title.lower():
+                    is_tax_flag = bool(r_meta.get("is_tax_row", False)) or (can_tag == "TAX_EXP")
+                    if is_tax_flag:
                         tax_rows.append(curr_row)
-                    elif in_income_sec:
+                    elif sec_mode == "OCI":
+                        oci_rows.append(curr_row)
+                    elif sec_mode == "INC":
                         inc_rows.append(curr_row)
                     else:
                         exp_rows.append(curr_row)
+                    if pl_sub_stack and not is_tax_flag:
+                        pl_sub_stack[-1]["components"].append(curr_row)
 
                 input_cols_end = layout["input_cols_end"]
                 for col_idx in range(3, total_cols + 1):
@@ -1993,14 +2087,25 @@ class ExcelReportWriter:
                     cell = ws.cell(row=curr_row, column=col_idx)
                     cell.number_format = "#,##0.00"
                     cell.font = self.font_bold if is_tot else self.font_formula
-                    cell.border = self.double_bottom_border if tag == "PAT" else self.thin_border
+                    cell.border = self.double_bottom_border if tag in ("PAT", "TOTAL_COMP_INC") else self.thin_border
                     if is_tot:
                         cell.fill = self.fill_subtle
 
                     if tag == "TOTAL_INCOME":
-                        cell.value = f"=SUM({col_letter}{inc_rows[0]}:{col_letter}{inc_rows[-1]})" if inc_rows else "=0.00"
+                        cell.value = ("=" + "+".join(f"{col_letter}{r}" for r in inc_rows)) if inc_rows else "=0.00"
                     elif tag == "TOTAL_EXP":
-                        cell.value = f"=SUM({col_letter}{exp_rows[0]}:{col_letter}{exp_rows[-1]})" if exp_rows else "=0.00"
+                        cell.value = ("=" + "+".join(f"{col_letter}{r}" for r in exp_rows)) if exp_rows else "=0.00"
+                    elif tag == "TOTAL_OCI":
+                        cell.value = ("=" + "+".join(f"{col_letter}{r}" for r in oci_rows)) if oci_rows else "=0.00"
+                    elif tag == "TOTAL_COMP_INC":
+                        pat_r = pl_row_map.get("PAT")
+                        toci_r = pl_row_map.get("TOTAL_OCI")
+                        if pat_r and toci_r:
+                            cell.value = f"={col_letter}{pat_r}+{col_letter}{toci_r}"
+                        elif pat_r:
+                            cell.value = f"={col_letter}{pat_r}"
+                        else:
+                            cell.value = "=0.00"
                     elif tag == "PBT":
                         ti_r = pl_row_map.get("TOTAL_INCOME")
                         te_r = pl_row_map.get("TOTAL_EXP")
@@ -2019,7 +2124,10 @@ class ExcelReportWriter:
                         if col_idx < elim_tot_col and pat_r:
                             ent_idx = (col_idx - ent_start_col) if col_idx <= ent_end_col else (col_idx - elim_start_col)
                             ent_code = str(entity_display[ent_idx]).replace('"', '')
-                            if has_scale:
+                            ent_obj = self.hierarchy.get_entity(ent_code) if self.hierarchy else None
+                            if ent_obj is not None and ent_obj.is_parent:
+                                cell.value = "=0.00"
+                            elif has_scale:
                                 cell.value = f'={col_letter}{pat_r}*IFERROR(INDEX(Entity_Structure!$E:$E, MATCH("{ent_code}", Entity_Structure!$A:$A, 0)), 0)'
                             else:
                                 cell.value = "=0.00"
@@ -2082,6 +2190,7 @@ class ExcelReportWriter:
 
                 curr_row += 1
 
+            _flush_pl_inline(0)
             self._custom_disc_ctx["pl_entity_cols"] = {
                 ec: (get_column_letter(ent_start_col + i), get_column_letter(elim_start_col + i))
                 for i, ec in enumerate(entity_display)

@@ -7,6 +7,7 @@ import math
 import re
 from typing import List, Optional
 from pydantic import BaseModel, Field
+from fs_conso.core.date_parser import parse_full_date
 from fs_conso.models.trial_balance import RawTBRow, RawTrialBalance
 
 
@@ -34,34 +35,14 @@ class TBValidator:
 
     @classmethod
     def _normalize_period(cls, p_str: Optional[str]) -> str:
-        """Normalizes dates like '31-Mar-2024', '2024-03-31', '31/03/2024' to '2024-03-31'."""
+        """Normalizes dates across international formats ('31-Mar-2024', '03/31/2025', '2024-03-31', etc.) to 'YYYY-MM-DD'."""
         if not p_str:
             return ""
-        s = p_str.strip().lower()
-        # Check ISO format YYYY-MM-DD
-        m_iso = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})$", s)
-        if m_iso:
-            y, m, d = m_iso.groups()
-            return f"{y}-{int(m):02d}-{int(d):02d}"
-
-        # Check DD-MMM-YYYY (e.g. 31-mar-2024)
-        months = {
-            "jan": "01", "feb": "02", "mar": "03", "apr": "04", "may": "05", "jun": "06",
-            "jul": "07", "aug": "08", "sep": "09", "oct": "10", "nov": "11", "dec": "12"
-        }
-        m_eng = re.match(r"^(\d{1,2})[-/ ]([a-z]{3})[-/ ](\d{4})$", s)
-        if m_eng:
-            d, m_name, y = m_eng.groups()
-            m_num = months.get(m_name, "00")
-            return f"{y}-{m_num}-{int(d):02d}"
-
-        # Check DD-MM-YYYY or DD/MM/YYYY
-        m_num_date = re.match(r"^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$", s)
-        if m_num_date:
-            d, m, y = m_num_date.groups()
-            return f"{y}-{int(m):02d}-{int(d):02d}"
-
-        return s
+        s = str(p_str).strip()
+        dt = parse_full_date(s)
+        if dt is not None:
+            return dt.isoformat()
+        return s.lower()
 
     @classmethod
     def validate(

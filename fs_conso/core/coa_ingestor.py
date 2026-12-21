@@ -21,7 +21,15 @@ import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 from fs_conso.config import _clean_key_string, config
-from fs_conso.core.coa_parser import COAParser, _parse_account_type, _parse_rollup
+from fs_conso.core.coa_parser import (
+    COAParser,
+    _classify_sheet_role,
+    _detect_headers_and_rows,
+    _parse_account_type,
+    _parse_rollup,
+    _strip_numeric_dot_zero,
+    _unescape_formula_cell,
+)
 from fs_conso.core.step_registry import step_registry
 from fs_conso.models.coa import (
     AccountClassification,
@@ -147,6 +155,23 @@ class DualEngineCOAIngestor:
                 "created_epoch": time.time(),
             }
         return preview_id
+
+    @classmethod
+    def peek_preview(
+        cls,
+        preview_id: str,
+        user_scope: str = "global",
+    ) -> Optional[Dict[str, Any]]:
+        cls._prune_preview_cache()
+        if not preview_id:
+            return None
+        with _PREVIEW_CACHE_LOCK:
+            rec = _PREVIEW_CACHE.get(preview_id)
+            if not rec:
+                return None
+            if rec.get("user_scope") != (user_scope or "global"):
+                return None
+            return rec
 
     @classmethod
     def pop_preview(cls, preview_id: str, user_scope: str = "global") -> Optional[Dict[str, Any]]:
@@ -290,16 +315,22 @@ class DualEngineCOAIngestor:
             non_empty = [r for r in raw_rows if any(c is not None and str(c).strip() for c in r)]
             if not non_empty:
                 continue
-            raw_hdr = non_empty[0]
+            hdr_idx, _col_map, start_row = _detect_headers_and_rows(raw_rows)
+            if hdr_idx is not None and hdr_idx < len(raw_rows):
+                raw_hdr = raw_rows[hdr_idx]
+                data_rows = [r for r in raw_rows[start_row:] if any(c is not None and str(c).strip() for c in r)]
+            else:
+                raw_hdr = non_empty[0]
+                data_rows = non_empty[1:] if len(non_empty) > 1 else non_empty
+            sheet_role = _classify_sheet_role(sname)
             # Keep only columns that have either a header or any non-empty cell
-            max_col = max((i for r in non_empty for i, c in enumerate(r) if c is not None and str(c).strip()), default=0)
+            max_col = max((i for r in ([raw_hdr] + data_rows) for i, c in enumerate(r) if c is not None and str(c).strip()), default=0)
             hdr_labels = [
                 _clean_cell_text(raw_hdr[ci]) if ci < len(raw_hdr) and raw_hdr[ci] is not None and str(raw_hdr[ci]).strip() else f"Col{ci+1}"
                 for ci in range(max_col + 1)
             ]
-            data_rows = non_empty[1:] if len(non_empty) > 1 else non_empty
             chunk_size = 160
-            carry_ctx = {"fs_statement": "BS", "level_4": None, "level_3": None, "level_2": None, "level_1": None}
+            carry_ctx: Dict[str, Any] = {"fs_statement": sheet_role or "BS", "levels": {}}
 
             for offset in range(0, max(1, len(data_rows)), chunk_size):
                 chunk = data_rows[offset : offset + chunk_size]
@@ -314,20 +345,24 @@ class DualEngineCOAIngestor:
                     if row_obj:
                         numbered_rows.append(f"R{offset + idx + 2}: " + json.dumps(row_obj, ensure_ascii=False))
 
+                safe_fn_prompt = _clean_cell_text(filename)[:80]
+                safe_sn_prompt = _clean_cell_text(sname)[:80]
                 prompt = (
                     "You are a Senior Ind AS / IFRS Chart of Accounts Architect.\n"
-                    f"File: {filename} | Worksheet: '{sname}'\n"
+                    f"File: {safe_fn_prompt} | Worksheet: '{safe_sn_prompt}'\n"
                     f"Prior running hierarchy context before this batch: {json.dumps(carry_ctx, ensure_ascii=False)}\n\n"
                     "TASK: Convert EVERY row below into a structured COA JSON entry (omit null fields).\n"
                     "RULES:\n"
-                    "1. Statement Split: rows under 'BS' / 'Balance Sheet' / 'ASSETS' / 'Equity' / 'Liabilities' / 'Other comprehensive income (OCI)' belong to 'BS'. "
-                    "Rows under 'IS' / 'Income Statement' / 'P&L' / 'Profit for the Year' / 'Income' / 'Expenses' belong to 'PL'.\n"
-                    "2. Pure divider markers (code 'BS' or 'IS' with only Level 4 label 'Balance Sheet' or 'Income Statement') must set is_divider=true.\n"
-                    "3. Preserve exact Level columns: if a row has Level 3 (e.g. 'ASSETS', 'Equity', 'Liabilities', 'Other comprehensive income'), set level_3 to that exact string; NEVER collapse 'Equity' or 'Liabilities' into level_2.\n"
-                    "4. For P&L items nested under 'Profit for the Year', set level_3 to 'Income' or 'Expenses' (never nest Income & Expenses inside a single 'Profit for the Year' L3).\n"
-                    "5. Keep OCI items (610xxx, O61xxx, X61xxx under Other comprehensive income) as fs_statement='BS' and account_type='Equity'.\n"
-                    "6. Set is_level_0=true ONLY for leaf posting accounts (lowest level, e.g. Level 0 column); is_level_0=false for L3/L2/L1 rollup rows.\n"
-                    "7. Return compact JSON: {\"accounts\": [{\"account_code\": str, \"account_name\": str, \"level_4\"?: str, \"level_3\"?: str, \"level_2\"?: str, \"level_1\"?: str, \"level_0_account\"?: str, \"account_type\": \"Asset\"|\"Liability\"|\"Equity\"|\"Income\"|\"Expense\", \"rollup_operator\": \"Addition\"|\"Subtraction\", \"fs_statement\": \"BS\"|\"PL\", \"is_level_0\": bool, \"is_divider\"?: bool}]}.\n\n"
+                    "1. Statement Split: rows under 'BS' / 'Balance Sheet' / 'ASSETS' / 'Equity' / 'Liabilities' belong to 'BS'. "
+                    "Rows under 'IS' / 'Income Statement' / 'P&L' / 'Profit for the Year' / 'Income' / 'Expenses' belong to 'PL'. "
+                    "If the worksheet itself is dedicated to P&L (or BS), preserve OCI in the worksheet where uploaded.\n"
+                    "2. Pure divider markers (code 'BS' or 'IS' with only Balance Sheet / Income Statement label) must set is_divider=true.\n"
+                    "3. Preserve EXACT uploaded Level columns (Level 0, Level 1, Level 2, Level 3, Level 4, Level 5, Level 6, ... N): "
+                    "output `levels` as a dictionary {\"6\": ..., \"5\": ..., \"4\": ..., \"3\": ..., \"2\": ..., \"1\": ...} (only levels present on that row) plus legacy `level_4..level_1` if <=4. "
+                    "NEVER collapse Level 4/5/6 into Level 1/2/3, and NEVER promote Level 0 accounts (e.g. NCI breakup under Level 2) up into Level 1 when Level 1 is blank.\n"
+                    "4. For P&L items nested under 'Profit for the Year', set level_3 to 'Income' or 'Expenses' when appropriate.\n"
+                    "5. Set is_level_0=true ONLY for leaf posting accounts (lowest Level 0 column); is_level_0=false for Level 1..N rollup rows.\n"
+                    "6. Return compact JSON: {\"accounts\": [{\"account_code\": str, \"account_name\": str, \"levels\"?: {\"1\": str, ...}, \"level_4\"?: str, \"level_3\"?: str, \"level_2\"?: str, \"level_1\"?: str, \"level_0_account\"?: str, \"account_type\": \"Asset\"|\"Liability\"|\"Equity\"|\"Income\"|\"Expense\", \"rollup_operator\": \"Addition\"|\"Subtraction\", \"fs_statement\": \"BS\"|\"PL\", \"is_level_0\": bool, \"is_divider\"?: bool}]}.\n\n"
                     "ROWS:\n" + "\n".join(numbered_rows)
                 )
 
@@ -352,44 +387,64 @@ class DualEngineCOAIngestor:
                 for entry in (payload.get("accounts") or []):
                     if not isinstance(entry, dict):
                         continue
-                    code = str(entry.get("account_code") or "").strip()
+                    raw_code = _unescape_formula_cell(str(entry.get("account_code") or "").strip())
+                    code = _strip_numeric_dot_zero(raw_code)
                     if not code:
                         continue
+
+                    row_levels: Dict[int, str] = {}
+                    raw_lvls = entry.get("levels")
+                    if isinstance(raw_lvls, dict):
+                        for lk, lv in raw_lvls.items():
+                            try:
+                                lnum = int(str(lk).strip())
+                            except (TypeError, ValueError):
+                                continue
+                            if lnum >= 1 and lv is not None:
+                                s_lv = _unescape_formula_cell(str(lv).strip())
+                                if s_lv and s_lv.lower() != "nan":
+                                    row_levels[lnum] = s_lv
+                    for lnum, key in ((4, "level_4"), (3, "level_3"), (2, "level_2"), (1, "level_1")):
+                        lv = entry.get(key)
+                        if lv is not None and str(lv).strip() and str(lv).strip().lower() != "nan":
+                            row_levels.setdefault(lnum, _unescape_formula_cell(str(lv).strip()))
+
                     if entry.get("is_divider") or (
                         code.upper() in _DIVIDER_CODES
-                        and not entry.get("level_1")
-                        and not entry.get("level_2")
-                        and not entry.get("level_3")
+                        and not any(k in row_levels for k in (1, 2, 3))
                     ):
-                        l4_div = (entry.get("level_4") or entry.get("account_name") or "").strip()
+                        l4_div = (row_levels.get(4) or entry.get("account_name") or "").strip()
                         if any(k in l4_div.lower() for k in ("income", "profit", "p&l")) or code.upper() in ("IS", "PL", "P&L"):
                             carry_ctx["fs_statement"] = "PL"
                         elif "balance" in l4_div.lower() or code.upper() == "BS":
                             carry_ctx["fs_statement"] = "BS"
-                        carry_ctx["level_4"] = l4_div or carry_ctx.get("level_4")
-                        carry_ctx["level_3"] = None
-                        carry_ctx["level_2"] = None
-                        carry_ctx["level_1"] = None
+                        carry_ctx["levels"] = {4: l4_div} if l4_div else {}
                         continue
 
-                    l4_v = (entry.get("level_4") or "").strip() or None
-                    l3_v = (entry.get("level_3") or "").strip() or None
-                    l2_v = (entry.get("level_2") or "").strip() or None
-                    l1_v = (entry.get("level_1") or "").strip() or None
-                    l0_v = (entry.get("level_0_account") or "").strip() or None
-                    name = (entry.get("account_name") or l0_v or l1_v or l2_v or l3_v or code).strip()
+                    l4_v = row_levels.get(4)
+                    l3_v = row_levels.get(3)
+                    l2_v = row_levels.get(2)
+                    l1_v = row_levels.get(1)
+                    l0_v = _unescape_formula_cell((entry.get("level_0_account") or "").strip()) or None
+                    deepest_row_lbl = row_levels[min(row_levels.keys())] if row_levels else None
+                    name = _unescape_formula_cell((entry.get("account_name") or l0_v or deepest_row_lbl or code).strip())
 
-                    raw_stmt = str(entry.get("fs_statement") or "").strip().upper()
+                    raw_stmt = str(entry.get("fs_statement") or sheet_role or carry_ctx.get("fs_statement") or "BS").strip().upper()
                     stmt = "PL" if raw_stmt in ("PL", "P&L", "IS", "INCOME STATEMENT") else "BS"
-                    ctx_str = f"{carry_ctx.get('level_3') or ''} {l3_v or ''} {l2_v or ''} {l1_v or ''} {name}".lower()
-                    is_oci_ctx = (
+                    ctx_lvls = carry_ctx.get("levels") or {}
+                    ctx_str = " ".join(
+                        str(x) for x in [ctx_lvls.get(3), l3_v, l2_v, l1_v, name] if x
+                    ).lower()
+                    is_oci_ctx = bool(
                         code.upper().startswith(("O61", "X61", "610", "OCI"))
-                        or "other comprehensive" in ctx_str
-                        or "oci" in ctx_str
+                        or re.search(r"\bother\s+comprehensive\b|\boci\b", ctx_str)
                     )
                     if is_oci_ctx:
-                        stmt = "BS"
                         acc_type = AccountClassification.EQUITY
+                        if sheet_role == "PL":
+                            stmt = "PL"
+                        else:
+                            stmt = "BS"
                     else:
                         acc_type = _normalize_ai_account_type(entry.get("account_type"), stmt, ctx_str, code)
                         if acc_type in (AccountClassification.INCOME, AccountClassification.EXPENSE):
@@ -399,24 +454,26 @@ class DualEngineCOAIngestor:
 
                     if stmt == "PL":
                         l3_v, l2_v = _normalize_pl_level3(l3_v, l2_v, acc_type)
+                        if l3_v:
+                            row_levels[3] = l3_v
+                        elif 3 in row_levels and not l3_v:
+                            row_levels.pop(3, None)
+                        if l2_v:
+                            row_levels[2] = l2_v
+                        elif 2 in row_levels and not l2_v:
+                            row_levels.pop(2, None)
 
                     is_l0 = entry.get("is_level_0")
                     if is_l0 is True and not l0_v:
                         l0_v = name
-                    elif is_l0 is False and not (l1_v or l2_v or l3_v):
+                    elif is_l0 is False and not row_levels:
+                        row_levels[1] = name
                         l1_v = name
 
-                    if l4_v:
-                        carry_ctx["level_4"] = l4_v
-                    if l3_v:
-                        carry_ctx["level_3"] = l3_v
-                        carry_ctx["level_2"] = None
-                        carry_ctx["level_1"] = None
-                    if l2_v:
-                        carry_ctx["level_2"] = l2_v
-                        carry_ctx["level_1"] = None
-                    if l1_v:
-                        carry_ctx["level_1"] = l1_v
+                    for ln in sorted(row_levels.keys(), reverse=True):
+                        carry_ctx["levels"][ln] = row_levels[ln]
+                        for lk in [k for k in list(carry_ctx["levels"].keys()) if k < ln]:
+                            carry_ctx["levels"].pop(lk, None)
                     carry_ctx["fs_statement"] = stmt
 
                     rollup = _parse_rollup(entry.get("rollup_operator"))
@@ -424,6 +481,7 @@ class DualEngineCOAIngestor:
                         COAItem(
                             account_code=code,
                             account_name=name,
+                            levels=row_levels,
                             level_4=l4_v,
                             level_3=l3_v,
                             level_2=l2_v,
@@ -456,13 +514,15 @@ class DualEngineCOAIngestor:
     ) -> Tuple[ChartOfAccounts, Dict[str, Any]]:
         """Runs Stage 1 Deterministic Gate and auto-routes non-standard formats to Stage 2 AI Agent."""
         t1 = time.perf_counter()
-        is_std, gate_reasons, meta = COAParser.inspect_standard_two_sheet_format(file_bytes, filename)
+        sheets = COAParser.extract_workbook_sheets(file_bytes, filename)
+        inspection = COAParser.inspect_standard_two_sheet_format(file_bytes, filename, sheets=sheets)
+        is_std, gate_reasons, meta = inspection
         stage1_ms = (time.perf_counter() - t1) * 1000.0
 
         active_model = getattr(config, "gemini_model", None) or "gemini-2.5-flash"
         if is_std:
             t_parse = time.perf_counter()
-            coa = COAParser.parse_file(file_bytes, filename)
+            coa = COAParser.parse_file(file_bytes, filename, sheets=sheets, inspection=inspection)
             stage1_ms += (time.perf_counter() - t_parse) * 1000.0
             bs_cnt = sum(1 for it in coa.items.values() if it.fs_statement != "PL")
             pl_cnt = sum(1 for it in coa.items.values() if it.fs_statement == "PL")

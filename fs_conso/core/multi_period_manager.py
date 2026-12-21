@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fs_conso.core.company_manager import CompanyManager, company_manager as default_company_manager
+from fs_conso.core.date_parser import parse_full_date
 from fs_conso.core.run_manager import RunManager, run_manager as default_run_manager
 from fs_conso.models.denomination import normalize_denomination
 from fs_conso.models.multi_period import MultiPeriodComparison, PeriodColumn
@@ -124,14 +125,9 @@ class MultiPeriodManager:
         raw = str(cutoff_date or "").strip()
         if not raw:
             return fallback
-        if re.match(r"^\d{4}-\d{2}-\d{2}\s+00:00:00$", raw):
-            raw = raw.split()[0]
-        for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%d-%b-%Y", "%d %b %Y"):
-            try:
-                dt = datetime.strptime(raw, fmt)
-                return dt.strftime("%d %b %Y")
-            except ValueError:
-                continue
+        dt = parse_full_date(raw)
+        if dt is not None:
+            return dt.strftime("%d %b %Y")
         return raw
 
     @staticmethod
@@ -139,16 +135,17 @@ class MultiPeriodManager:
         raw = str(raw_date or "").strip()
         if not raw:
             return ""
-        if re.match(r"^\d{4}-\d{2}-\d{2}\s+00:00:00$", raw):
-            raw = raw.split()[0]
-        for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%d-%b-%Y", "%d %b %Y", "%b %Y", "%B %Y"):
+        dt = parse_full_date(raw)
+        if dt is not None:
+            return dt.isoformat()
+        for fmt in ("%b %Y", "%B %Y"):
             try:
-                dt = datetime.strptime(raw, fmt)
-                return dt.strftime("%Y-%m-%d")
+                parsed = datetime.strptime(raw, fmt)
+                return parsed.strftime("%Y-%m")
             except ValueError:
                 continue
-        m_fy = re.search(r"(?:FY|fy)?\s*(\d{2,4})", raw)
-        if m_fy and len(m_fy.group(1)) == 4:
+        m_fy = re.match(r"^(?:FY|fy|fiscal)\s*(20\d{2})$", raw)
+        if m_fy:
             return f"{m_fy.group(1)}-03-31"
         return raw
 

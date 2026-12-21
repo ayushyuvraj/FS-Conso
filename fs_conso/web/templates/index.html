@@ -1509,7 +1509,7 @@
                             <h3 id="company-stmt-fmt-title" class="font-bold text-sm sm:text-base text-white truncate">Statement Formats</h3>
                             <span id="company-stmt-fmt-code" class="px-2 py-0.5 rounded bg-white/15 border border-white/20 font-mono text-[10px] font-bold text-[#ACEAFF] shrink-0"></span>
                         </div>
-                        <p id="company-stmt-fmt-subtitle" class="text-[11px] font-mono text-blue-200/90 truncate">Balance Sheet &amp; P&amp;L pre-populated from Group COA (L3 &rarr; L2 &rarr; L1); reusable Cash Flow format</p>
+                        <p id="company-stmt-fmt-subtitle" class="text-[11px] font-mono text-blue-200/90 truncate">Balance Sheet &amp; P&amp;L pre-populated from Group COA (N-level hierarchy); reusable Cash Flow format</p>
                     </div>
                 </div>
                 <div class="flex items-center space-x-3 shrink-0">
@@ -1546,7 +1546,17 @@
                         Statement of Changes in Equity
                     </button>
                 </div>
-                <span id="company-stmt-fmt-meta" class="text-[11px] font-mono text-slate-500">Format View Only &mdash; Run-level numbers populate during consolidation</span>
+                <div class="flex flex-wrap items-center gap-3">
+                    <label class="inline-flex items-center space-x-1.5 text-[11px] text-slate-600">
+                        <span class="font-semibold text-kpmg-navy">Rollup Totals:</span>
+                        <select id="company-stmt-rollup-placement" onchange="onChangeCompanyStmtRollupPlacement(this.value)"
+                            class="h-7 px-2 rounded border border-slate-300 bg-white text-[11px] font-medium text-slate-800 focus:ring-1 focus:ring-kpmg-blue focus:outline-none cursor-pointer">
+                            <option value="bottom">Bottom Total Row</option>
+                            <option value="top_inline">Top Header Inline Rollup</option>
+                        </select>
+                    </label>
+                    <span id="company-stmt-fmt-meta" class="text-[11px] font-mono text-slate-500">Format View Only &mdash; Run-level numbers populate during consolidation</span>
+                </div>
             </div>
 
             <!-- Modal Body -->
@@ -2200,6 +2210,25 @@
                             class="text-kpmg-blue font-bold">85%</strong></span>
                 </div>
 
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div class="inline-flex items-center p-0.5 rounded-lg bg-slate-100 border border-slate-200 text-[11px]">
+                        <button type="button" id="btn-batch-mode-append" onclick="setBatchUploadMode('append')"
+                            class="px-2.5 py-1 rounded-md font-semibold bg-kpmg-blue text-white shadow-2xs transition cursor-pointer">
+                            Append to Batch
+                        </button>
+                        <button type="button" id="btn-batch-mode-replace" onclick="setBatchUploadMode('replace')"
+                            class="px-2.5 py-1 rounded-md font-semibold text-slate-600 hover:text-slate-900 transition cursor-pointer">
+                            Replace Existing
+                        </button>
+                    </div>
+                    <button type="button" id="btn-batch-clear-all" onclick="clearBatchSelectedFiles()"
+                        class="hidden text-[11px] font-semibold text-rose-600 hover:text-rose-800 hover:underline cursor-pointer">
+                        Clear All
+                    </button>
+                </div>
+
+                <div id="batch-duplicate-alert" class="hidden px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900 font-medium"></div>
+
                 <div id="batch-selected-files-list" class="max-h-36 overflow-y-auto space-y-1"></div>
 
                 <div class="pt-2 flex justify-end space-x-3 border-t border-kpmg-border">
@@ -2563,11 +2592,29 @@
                             <div>
                                 <h3 class="text-xs font-bold uppercase tracking-wider text-kpmg-navy">Default Chart of
                                     Accounts (Base COA)</h3>
-                                <p class="text-[10.5px] text-slate-500 mt-0.5">Recommended standard: 2-sheet Excel (<span class="font-semibold text-slate-700">Balance Sheet</span> &amp; <span class="font-semibold text-slate-700">Profit and Loss</span>). Non-standard / single-sheet layouts auto-route to the COA AI Agent.</p>
+                                <p class="text-[10.5px] text-slate-500 mt-0.5">Standard 2-sheet Excel (<span class="font-semibold text-slate-700">Balance Sheet</span> &amp; <span class="font-semibold text-slate-700">Profit and Loss</span>) supporting <span class="font-semibold text-slate-700">Level 0..N</span> columns. Custom layouts auto-route to the COA AI Agent.</p>
                             </div>
-                            <div class="flex items-center gap-1.5 flex-shrink-0">
+                            <div class="flex flex-wrap items-center gap-1.5 flex-shrink-0">
+                                <label class="inline-flex items-center space-x-1 text-[11px] text-slate-600 mr-1" title="Choose whether section rollup totals display as a Bottom Total Row or Top Header Inline Rollup">
+                                    <span class="font-medium text-slate-600">Totals:</span>
+                                    <select id="profile-rollup-placement" onchange="onProfileRollupPlacementChange()"
+                                        class="h-7 px-2 rounded-md border border-slate-300 bg-white text-[11px] font-medium text-slate-800 focus:ring-1 focus:ring-kpmg-blue focus:outline-none cursor-pointer">
+                                        <option value="bottom">Bottom Total Row</option>
+                                        <option value="top_inline">Top Header Inline</option>
+                                    </select>
+                                </label>
+                                <a id="btn-download-current-coa" href="#" download
+                                    title="Download Existing Saved COA for Edit & Re-Upload"
+                                    aria-label="Download Current COA"
+                                    class="hidden inline-flex items-center space-x-1 px-2.5 h-7 rounded-md border border-kpmg-blue/30 bg-blue-50/70 hover:bg-blue-100 text-kpmg-blue text-[11px] font-semibold transition cursor-pointer btn-tactile">
+                                    <svg class="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                            d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                                    </svg>
+                                    <span>Download Current COA</span>
+                                </a>
                                 <a id="btn-download-coa-template" href="/api/companies/coa-template"
-                                    title="Download 2-Sheet COA Template"
+                                    title="Download Blank 2-Sheet COA Onboarding Template (Level 6..Level 0)"
                                     aria-label="Download 2-Sheet COA Template"
                                     class="btn-coa-ghost-icon">
                                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">

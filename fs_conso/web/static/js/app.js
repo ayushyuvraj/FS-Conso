@@ -315,6 +315,12 @@ let companyPageSize = 10;
 
 let currentDateFormat = "YYYY-MM-DD HH:mm";
 
+function syncDateFormatCookie() {
+    try {
+        document.cookie = `fs_conso_date_format=${encodeURIComponent(currentDateFormat)}; path=/; SameSite=Lax`;
+    } catch (_) { }
+}
+
 function initDateFormatSetting() {
     try {
         const saved = localStorage.getItem("fs_conso_date_format");
@@ -325,6 +331,7 @@ function initDateFormatSetting() {
         if (selectEl) {
             selectEl.value = currentDateFormat;
         }
+        syncDateFormatCookie();
     } catch (_) { }
 }
 
@@ -333,10 +340,12 @@ function handleDateFormatChange(val) {
     try {
         localStorage.setItem("fs_conso_date_format", currentDateFormat);
     } catch (_) { }
+    syncDateFormatCookie();
     renderCompanyTableBody();
     renderHeaderStatus();
     updateBatchUploadPeriodDisplay();
     if (activeNavSection === 'AUDIT') fetchAndRenderAuditRuns();
+    if (step1ApprovalState) renderPerimeterApprovalModalContent(step1ApprovalState);
     showToast("Date Format Updated", `Timestamps formatted as ${currentDateFormat}`, "info");
 }
 
@@ -355,25 +364,40 @@ function parseLocalDate(dateVal) {
         return new Date(y, m, d);
     }
 
-    // Check DD-MM-YYYY or DD/MM/YYYY
-    const dmyMatch = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
-    if (dmyMatch) {
-        const d = parseInt(dmyMatch[1], 10);
-        const m = parseInt(dmyMatch[2], 10) - 1;
-        const y = parseInt(dmyMatch[3], 10);
-        return new Date(y, m, d);
+    // Check DD-MM-YYYY / MM-DD-YYYY respecting Settings date format preference
+    const numMatch = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})/);
+    if (numMatch) {
+        const p1 = parseInt(numMatch[1], 10);
+        const p2 = parseInt(numMatch[2], 10);
+        let y = parseInt(numMatch[3], 10);
+        if (y < 100) y += 2000;
+        const preferMDY = currentDateFormat === "MM/DD/YYYY hh:mm A";
+        if (p1 > 12) return new Date(y, p2 - 1, p1);
+        if (p2 > 12) return new Date(y, p1 - 1, p2);
+        return preferMDY ? new Date(y, p1 - 1, p2) : new Date(y, p2 - 1, p1);
     }
 
-    // Check DD-Mon-YYYY (e.g. 31-Mar-2024 or 31 Mar 2024)
+    // Check DD-Mon-YYYY or Mon DD YYYY
     const monNames = {
         jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
         jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11
     };
-    const namedMonthMatch = str.match(/^(\d{1,2})[- ]([A-Za-z]{3,9})[- ](\d{4})/);
+    const namedMonthMatch = str.match(/^(\d{1,2})[-/\s]+([A-Za-z]{3,9})[-/\s,]+(\d{2,4})/);
     if (namedMonthMatch) {
         const d = parseInt(namedMonthMatch[1], 10);
         const monKey = namedMonthMatch[2].slice(0, 3).toLowerCase();
-        const y = parseInt(namedMonthMatch[3], 10);
+        let y = parseInt(namedMonthMatch[3], 10);
+        if (y < 100) y += 2000;
+        if (monNames[monKey] !== undefined) {
+            return new Date(y, monNames[monKey], d);
+        }
+    }
+    const mdyNamedMatch = str.match(/^([A-Za-z]{3,9})[-/\s]+(\d{1,2}),?[-/\s]+(\d{2,4})/);
+    if (mdyNamedMatch) {
+        const monKey = mdyNamedMatch[1].slice(0, 3).toLowerCase();
+        const d = parseInt(mdyNamedMatch[2], 10);
+        let y = parseInt(mdyNamedMatch[3], 10);
+        if (y < 100) y += 2000;
         if (monNames[monKey] !== undefined) {
             return new Date(y, monNames[monKey], d);
         }
@@ -456,19 +480,31 @@ function formatDateTime(dateVal) {
 }
 
 function buildCurrencyOptionsHtml(selectedCode = "") {
-    const placeholder = `<option value="" ${!selectedCode ? 'selected' : ''}>Select currency...</option>`;
-    const opts = (typeof TOP_CURRENCIES !== "undefined" ? TOP_CURRENCIES : []).map(c =>
-        `<option value="${escapeHtml(c.code)}" ${c.code === selectedCode ? 'selected' : ''}>${escapeHtml(c.code)} — ${escapeHtml(c.name)} (${escapeHtml(c.symbol)})</option>`
+    const clean = String(selectedCode || "").trim().toUpperCase();
+    const list = (typeof TOP_CURRENCIES !== "undefined" ? TOP_CURRENCIES : []);
+    const hasMatch = clean && list.some(c => String(c.code || "").toUpperCase() === clean);
+    const placeholder = `<option value="" ${!clean ? 'selected' : ''}>Select currency...</option>`;
+    const customOpt = (clean && !hasMatch)
+        ? `<option value="${escapeHtml(clean)}" selected>${escapeHtml(clean)} — Custom / Saved</option>`
+        : "";
+    const opts = list.map(c =>
+        `<option value="${escapeHtml(c.code)}" ${String(c.code || "").toUpperCase() === clean ? 'selected' : ''}>${escapeHtml(c.code)} — ${escapeHtml(c.name)} (${escapeHtml(c.symbol)})</option>`
     ).join("");
-    return placeholder + opts;
+    return placeholder + customOpt + opts;
 }
 
 function buildCountryOptionsHtml(selectedCountry = "") {
-    const placeholder = `<option value="" ${!selectedCountry ? 'selected' : ''}>Select country (optional)...</option>`;
-    const opts = (typeof ALL_COUNTRIES !== "undefined" ? ALL_COUNTRIES : []).map(country =>
-        `<option value="${escapeHtml(country)}" ${country === selectedCountry ? 'selected' : ''}>${escapeHtml(country)}</option>`
+    const clean = String(selectedCountry || "").trim();
+    const list = (typeof ALL_COUNTRIES !== "undefined" ? ALL_COUNTRIES : []);
+    const hasMatch = clean && list.some(country => country.toLowerCase() === clean.toLowerCase());
+    const placeholder = `<option value="" ${!clean ? 'selected' : ''}>Select country (optional)...</option>`;
+    const customOpt = (clean && !hasMatch)
+        ? `<option value="${escapeHtml(clean)}" selected>${escapeHtml(clean)}</option>`
+        : "";
+    const opts = list.map(country =>
+        `<option value="${escapeHtml(country)}" ${country.toLowerCase() === clean.toLowerCase() ? 'selected' : ''}>${escapeHtml(country)}</option>`
     ).join("");
-    return placeholder + opts;
+    return placeholder + customOpt + opts;
 }
 
 function populateProfileCurrencySelects() {
@@ -783,13 +819,27 @@ function showCOAShakeError(message) {
     }
 }
 
+let coaPreviewAbortCtrl = null;
+
 function handleCOAFileSelected(input) {
-    if (input.files && input.files.length > 0) {
+    if (input && input.files && input.files.length > 0) {
         selectedCOAFile = input.files[0];
         selectedCOAPreviewId = null;
         updateCOADropZoneLabel();
         resetCOAError();
         previewSelectedCOAFile(selectedCOAFile);
+    }
+    if (input) input.value = "";
+}
+
+function onProfileRollupPlacementChange() {
+    if (selectedCOAFile) {
+        previewSelectedCOAFile(selectedCOAFile);
+        return;
+    }
+    const editId = (document.getElementById("profile-edit-company-id")?.value || "").trim();
+    if (editId && editingProfileHasExistingCOA) {
+        loadExistingCompanyCOAPreview(editId);
     }
 }
 
@@ -851,35 +901,31 @@ function switchCOAPreviewTab(tabKey) {
 function _renderCOAStatementTableHtml(fmt) {
     const rows = (fmt && fmt.rows) || [];
     if (!rows.length) {
-        return `<div class="p-6 text-center text-xs text-slate-500">No line items detected for this statement. Check Level 3 / Level 2 / Level 1 structure or upload the recommended 2-sheet template.</div>`;
+        return `<div class="p-6 text-center text-xs text-slate-500">No line items detected for this statement. Check Level columns (Level 0..N) or upload the standard 2-sheet template.</div>`;
     }
+    const maxLvl = Math.max(3, Number((fmt && fmt.max_level) || 3));
     const bodyHtml = rows.map((r) => {
+        const lvl = Number(r.level || 1);
+        const depth = Math.max(0, maxLvl - lvl);
+        const indentPx = 12 + Math.min(depth, 6) * 14;
         let rowCls = "coa-preview-row-l1";
-        let indentStyle = "padding-left: 1.75rem;";
-        if (r.level === 3 && r.is_total) {
-            rowCls = "coa-preview-row-l3-total";
-            indentStyle = "padding-left: 0.75rem;";
-        } else if (r.level === 3) {
-            rowCls = "coa-preview-row-l3";
-            indentStyle = "padding-left: 0.75rem;";
-        } else if (r.level === 2 && r.is_total) {
-            rowCls = "coa-preview-row-l2-total";
-            indentStyle = "padding-left: 1.25rem;";
-        } else if (r.level === 2) {
-            rowCls = "coa-preview-row-l2";
-            indentStyle = "padding-left: 1.25rem;";
+        if (r.is_total) {
+            rowCls = lvl >= maxLvl ? "coa-preview-row-l3-total" : "coa-preview-row-l2-total";
+        } else if (r.is_header) {
+            rowCls = lvl >= maxLvl ? "coa-preview-row-l3" : "coa-preview-row-l2";
         }
         const lvlBadge = r.is_total
             ? "TOTAL"
-            : `L${escapeHtml(String(r.level || 1))}`;
+            : (r.is_inline_total ? `L${escapeHtml(String(lvl))} · ROLLUP` : `L${escapeHtml(String(lvl))}`);
         const codeCell = r.coa_code ? `<span class="coa-mono text-slate-600">${escapeHtml(String(r.coa_code))}</span>` : `<span class="text-slate-300">—</span>`;
         const noteCell = r.note ? `<span class="coa-mono px-1.5 py-0.5 rounded bg-slate-100 text-kpmg-navy text-[10px]">${escapeHtml(String(r.note))}</span>` : `<span class="text-slate-300">—</span>`;
-        const l0Cell = r.level === 1 && !r.is_header
+        const isLeaf = !r.is_header && !r.is_total;
+        const l0Cell = isLeaf
             ? `<span class="coa-mono text-slate-600">${Number(r.l0_count || 0)}</span>`
             : `<span class="text-slate-300">—</span>`;
         return `<tr class="${rowCls}">
-            <td style="${indentStyle}">${escapeHtml(String(r.title || ""))}</td>
-            <td class="text-center">${lvlBadge}</td>
+            <td style="padding-left: ${indentPx}px;">${escapeHtml(String(r.title || ""))}</td>
+            <td class="text-center whitespace-nowrap">${lvlBadge}</td>
             <td class="text-center">${codeCell}</td>
             <td class="text-center">${noteCell}</td>
             <td class="text-right">${l0Cell}</td>
@@ -932,11 +978,15 @@ function renderCOAPreviewPanel() {
     const bsFmt = data.balance_sheet_format || {};
     const plFmt = data.profit_and_loss_format || {};
     const counts = data.account_counts || {};
+    const bsLeafCnt = (bsFmt.rows || []).filter(r => !r.is_header && !r.is_total).length || Number(bsFmt.l1_count || 0);
+    const plLeafCnt = (plFmt.rows || []).filter(r => !r.is_header && !r.is_total).length || Number(plFmt.l1_count || 0);
+    const topMaxLvl = Math.max(Number(bsFmt.max_level || 0), Number(plFmt.max_level || 0), 3);
     const metricsEl = document.getElementById("coa-preview-metrics");
     if (metricsEl) {
         metricsEl.innerHTML = [
-            `<span>BS L1: <strong>${Number(bsFmt.l1_count || 0)}</strong></span>`,
-            `<span>P&amp;L L1: <strong>${Number(plFmt.l1_count || 0)}</strong></span>`,
+            `<span>Levels: <strong>L${topMaxLvl}..L0</strong></span>`,
+            `<span>BS Items: <strong>${bsLeafCnt}</strong></span>`,
+            `<span>P&amp;L Items: <strong>${plLeafCnt}</strong></span>`,
             `<span>L0 GLs: <strong>${Number(counts.level_0 || 0)}</strong></span>`,
         ].join(`<span class="text-slate-300">|</span>`);
     }
@@ -954,8 +1004,8 @@ function renderCOAPreviewPanel() {
 
     const bsCountEl = document.getElementById("coa-bs-count");
     const plCountEl = document.getElementById("coa-pl-count");
-    if (bsCountEl) bsCountEl.textContent = String(Number(bsFmt.l1_count || 0));
-    if (plCountEl) plCountEl.textContent = String(Number(plFmt.l1_count || 0));
+    if (bsCountEl) bsCountEl.textContent = String(bsLeafCnt);
+    if (plCountEl) plCountEl.textContent = String(plLeafCnt);
 
     [["BS", "coa-tab-bs"], ["PL", "coa-tab-pl"]].forEach(([key, id]) => {
         const btn = document.getElementById(id);
@@ -974,6 +1024,12 @@ function renderCOAPreviewPanel() {
 
 async function previewSelectedCOAFile(file) {
     if (!file) return;
+    if (coaPreviewAbortCtrl) {
+        try { coaPreviewAbortCtrl.abort(); } catch (_) { }
+    }
+    const ctrl = new AbortController();
+    coaPreviewAbortCtrl = ctrl;
+
     isCOAPreviewLoading = true;
     const loading = document.getElementById("coa-preview-loading");
     const loadingTxt = document.getElementById("coa-preview-loading-text");
@@ -988,8 +1044,11 @@ async function previewSelectedCOAFile(file) {
         fd.append("coa_file", file);
         const editId = (document.getElementById("profile-edit-company-id")?.value || "").trim();
         if (editId) fd.append("company_id", editId);
-        const res = await fetch("/api/companies/coa/preview", { method: "POST", body: fd });
+        const placement = (document.getElementById("profile-rollup-placement")?.value || "bottom").trim();
+        fd.append("rollup_total_placement", placement);
+        const res = await fetch("/api/companies/coa/preview", { method: "POST", body: fd, signal: ctrl.signal });
         const data = await res.json().catch(() => ({}));
+        if (ctrl.signal.aborted) return;
         isCOAPreviewLoading = false;
         if (!res.ok || !data.success) {
             activeCOAPreviewData = null;
@@ -1002,6 +1061,7 @@ async function previewSelectedCOAFile(file) {
         activeCOAPreviewTab = "BS";
         renderCOAPreviewPanel();
     } catch (err) {
+        if (err && err.name === "AbortError") return;
         isCOAPreviewLoading = false;
         activeCOAPreviewData = null;
         hideCOAPreviewPanel();
@@ -1012,7 +1072,9 @@ async function previewSelectedCOAFile(file) {
 async function loadExistingCompanyCOAPreview(companyId) {
     if (!companyId) return;
     try {
-        const res = await fetch(`/api/companies/${encodeURIComponent(companyId)}/coa/preview`);
+        const placement = (document.getElementById("profile-rollup-placement")?.value || "").trim();
+        const q = placement ? `?rollup_total_placement=${encodeURIComponent(placement)}` : "";
+        const res = await fetch(`/api/companies/${encodeURIComponent(companyId)}/coa/preview${q}`);
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.success && ((data.balance_sheet_format?.rows?.length || 0) > 0 || (data.profit_and_loss_format?.rows?.length || 0) > 0)) {
             selectedCOAPreviewId = null;
@@ -1322,6 +1384,13 @@ function openCreateProfileModal() {
     activeCOAPreviewData = null;
     activeCOAPreviewTab = "BS";
     editingProfileHasExistingCOA = false;
+    const placeSel = document.getElementById("profile-rollup-placement");
+    if (placeSel) placeSel.value = "bottom";
+    const dlCurrBtn = document.getElementById("btn-download-current-coa");
+    if (dlCurrBtn) {
+        dlCurrBtn.classList.add("hidden");
+        dlCurrBtn.href = "#";
+    }
     const coaInput = document.getElementById("profile-coa-input");
     if (coaInput) coaInput.value = "";
     updateCOADropZoneLabel();
@@ -1378,6 +1447,18 @@ function openEditProfileModal(companyId) {
     activeCOAPreviewData = null;
     activeCOAPreviewTab = "BS";
     editingProfileHasExistingCOA = (comp.coa_account_count || 0) > 0;
+    const placeSel = document.getElementById("profile-rollup-placement");
+    if (placeSel) placeSel.value = (comp.rollup_total_placement === "top_inline") ? "top_inline" : "bottom";
+    const dlCurrBtn = document.getElementById("btn-download-current-coa");
+    if (dlCurrBtn) {
+        if (editingProfileHasExistingCOA) {
+            dlCurrBtn.href = `/api/companies/${encodeURIComponent(comp.company_id)}/coa/download`;
+            dlCurrBtn.classList.remove("hidden");
+        } else {
+            dlCurrBtn.href = "#";
+            dlCurrBtn.classList.add("hidden");
+        }
+    }
     const coaInput = document.getElementById("profile-coa-input");
     if (coaInput) coaInput.value = "";
     updateCOADropZoneLabel(comp.coa_filename || "Base Chart of Accounts", comp.coa_account_count || 0);
@@ -1462,6 +1543,7 @@ async function submitCompanyProfile(e) {
 
     const domEl = document.getElementById("profile-company-domain");
     const autoFetchEl = document.getElementById("profile-logo-autofetch");
+    const placeEl = document.getElementById("profile-rollup-placement");
 
     const payload = {
         company_name: nameEl.value.trim(),
@@ -1472,7 +1554,8 @@ async function submitCompanyProfile(e) {
         website_domain: domEl ? (domEl.value.trim() || null) : null,
         auto_fetch_logo: autoFetchEl ? Boolean(autoFetchEl.checked) : true,
         remove_logo: Boolean(removeExistingLogo),
-        logo_data_url: selectedLogoDataUrl || null
+        logo_data_url: selectedLogoDataUrl || null,
+        rollup_total_placement: placeEl ? (placeEl.value || "bottom") : "bottom"
     };
 
     const formData = new FormData();
@@ -2581,13 +2664,13 @@ function renderCompanyTableBody() {
                                 </td>
                                 <td class="px-3 py-2 font-mono text-[11px] text-slate-600">${s.company_reg_number ? escapeHtml(s.company_reg_number) : '<span class="text-slate-400">—</span>'}</td>
                                 <td class="px-3 py-2 text-slate-700">${s.country_of_inc ? escapeHtml(s.country_of_inc) : '<span class="text-slate-400">—</span>'}</td>
-                                <td class="px-3 py-2 font-mono text-[11px] text-slate-600">${s.date_of_inc ? escapeHtml(s.date_of_inc) : '<span class="text-slate-400">—</span>'}</td>
+                                <td class="px-3 py-2 font-mono text-[11px] text-slate-600">${s.date_of_inc ? escapeHtml(formatDateOnly(s.date_of_inc)) : '<span class="text-slate-400">—</span>'}</td>
                                 <td class="px-3 py-2 text-center font-mono text-xs text-slate-700">
                                     ${escapeHtml(s.input_currency)}
                                 </td>
                                 <td class="px-3 py-2 text-right font-mono text-xs text-slate-700">${Number(s.ownership_pct).toFixed(2)}%</td>
                                 <td class="px-3 py-2 text-right font-mono text-xs text-slate-500">${Number(s.nci_pct).toFixed(2)}%</td>
-                                <td class="px-3 py-2 text-center font-mono text-[11px] text-slate-700">${s.acquisition_date ? escapeHtml(s.acquisition_date) : '<span class="text-slate-400">—</span>'}</td>
+                                <td class="px-3 py-2 text-center font-mono text-[11px] text-slate-700">${s.acquisition_date ? escapeHtml(formatDateOnly(s.acquisition_date)) : '<span class="text-slate-400">—</span>'}</td>
                             </tr>
                         `).join("")}
                     </tbody>
@@ -3594,9 +3677,9 @@ function switchApprovalTab(tabName) {
     validateApprovalFields(false);
 }
 
-function triggerRowFileUpload(entityCode) {
+function triggerRowFileUpload(domKey) {
     if (isRunFinalized()) return;
-    const input = document.getElementById(`row-file-input-${entityCode}`);
+    const input = document.getElementById(`row-file-input-${domKey}`);
     if (input) input.click();
 }
 
@@ -3611,9 +3694,19 @@ async function handleRowFileUpload(event, entityCode) {
     }
 
     const file = input.files[0];
+    if (file.size > 25 * 1024 * 1024) {
+        showToast('File Too Large', `${file.name} exceeds the 25 MB upload limit.`, 'error');
+        input.value = '';
+        return;
+    }
+    const targetObj = _getApprovalTargetObj(entityCode);
+    const resolvedEntityCode = (entityCode === 'FX_RATES')
+        ? 'FX_RATES'
+        : ((targetObj && targetObj.entity_code) || entityCode);
+
     const formData = new FormData();
     formData.append('file', file);
-    formData.append('entity_code', entityCode);
+    formData.append('entity_code', resolvedEntityCode);
 
     const targetPeriod = (step1ApprovalState && step1ApprovalState.target_period) || '';
     if (targetPeriod) formData.append('period', targetPeriod);
@@ -3700,7 +3793,7 @@ function showApprovalTooltip(event, entityCode, statusType) {
         bullets.push(`<li class="text-slate-400">• Method: ${fxConf}% Confidence (${escapeHtml(fxMethod)})</li>`);
     } else {
         if (target.date_status === 'MISMATCH') {
-            bullets.push(`<li class="text-rose-400 font-semibold">• Date Discrepancy: File has ${escapeHtml(target.detected_period || '')} vs Cutoff ${escapeHtml(targetPeriod)}</li>`);
+            bullets.push(`<li class="text-rose-400 font-semibold">• Date Discrepancy: File has ${escapeHtml(target.detected_period || '')} vs Cutoff ${escapeHtml(formatDateOnly(targetPeriod))}</li>`);
         } else {
             bullets.push(`<li class="text-emerald-400">• Period: Aligned with ${escapeHtml(targetPeriod)}</li>`);
         }
@@ -3969,25 +4062,48 @@ function renderPerimeterApprovalModalContent(state) {
         return opts;
     };
 
-    const genColOptions = (sampleRows, selectedCol, defaultLabel) => {
+    const _isNumericText = (val) => {
+        const s = String(val || '').trim();
+        if (!s) return true;
+        return /^[\(\[]?[+-]?[₹$€£]?\s*\d[\d,\.\s]*%?[\)\]]?$/.test(s);
+    };
+
+    const _HEADER_KEYWORDS = ['account', 'gl', 'code', 'desc', 'name', 'particular', 'debit', 'credit', 'balance', 'amount', 'currency', 'rate', 'date', 'ic', 'intercompany', 'counterparty', 'dr', 'cr', 'closing', 'average', 'historical', 'swap'];
+
+    const genColOptions = (entityOrFxObj, selectedCol, defaultLabel) => {
         const colSet = new Set();
-        if (sampleRows && sampleRows.length > 0) {
-            for (let r = 0; r < Math.min(10, sampleRows.length); r++) {
+        // Priority 1: genuine server-profiled header names (`available_columns` / `column_profiles`)
+        const avail = (entityOrFxObj && Array.isArray(entityOrFxObj.available_columns)) ? entityOrFxObj.available_columns : [];
+        avail.forEach(h => {
+            const trimmed = String(h || '').replace(/\s+/g, ' ').trim();
+            if (trimmed && !_isNumericText(trimmed) && !/^unnamed:/i.test(trimmed)) colSet.add(trimmed);
+        });
+        if (colSet.size === 0 && entityOrFxObj && Array.isArray(entityOrFxObj.column_profiles)) {
+            entityOrFxObj.column_profiles.forEach(p => {
+                const trimmed = String((p && p.header) || '').replace(/\s+/g, ' ').trim();
+                if (trimmed && !_isNumericText(trimmed) && !/^unnamed:/i.test(trimmed)) colSet.add(trimmed);
+            });
+        }
+        // Priority 2: fallback ONLY to the highest-scoring header row in sample_rows (never arbitrary data rows)
+        const sampleRows = (entityOrFxObj && Array.isArray(entityOrFxObj.sample_rows)) ? entityOrFxObj.sample_rows : (Array.isArray(entityOrFxObj) ? entityOrFxObj : []);
+        if (colSet.size === 0 && sampleRows.length > 0) {
+            let bestRow = null;
+            let bestScore = -1;
+            for (let r = 0; r < Math.min(20, sampleRows.length); r++) {
                 const row = sampleRows[r] || [];
-                const stringCount = row.filter(c => c && isNaN(Number(String(c).replace(/[,₹$%()]/g, '')))).length;
-                if (stringCount >= 2) {
-                    row.forEach(c => {
-                        const trimmed = String(c || '').trim();
-                        if (trimmed) colSet.add(trimmed);
-                    });
-                    break;
+                const cells = row.map(c => String(c || '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+                if (cells.length < 2) continue;
+                const nonNumCells = cells.filter(c => !_isNumericText(c));
+                if (nonNumCells.length < 2) continue;
+                const kwHits = nonNumCells.filter(c => _HEADER_KEYWORDS.some(k => c.toLowerCase().includes(k))).length;
+                const score = cells.length * 2 + kwHits * 6 + nonNumCells.length;
+                if (kwHits >= 1 && score > bestScore) {
+                    bestScore = score;
+                    bestRow = nonNumCells;
                 }
             }
-            if (colSet.size === 0 && sampleRows[0]) {
-                sampleRows[0].forEach(c => {
-                    const trimmed = String(c || '').trim();
-                    if (trimmed) colSet.add(trimmed);
-                });
+            if (bestRow) {
+                bestRow.forEach(h => colSet.add(h));
             }
         }
 
@@ -4207,27 +4323,27 @@ function renderPerimeterApprovalModalContent(state) {
                 </td>
                 <td class="py-1.5 px-2 align-middle">
                     <select id="col-parent-code" onchange="onApprovalColumnOrScaleChange('${escapeHtml(code)}', 'column', this)" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
-                        ${genColOptions(sampleRows, cols.account_code, 'Account Code')}
+                        ${genColOptions(parent, cols.account_code, 'Account Code')}
                     </select>
                 </td>
                 <td class="py-1.5 px-2 align-middle">
                     <select id="col-parent-debit" onchange="onApprovalColumnOrScaleChange('${escapeHtml(code)}', 'column', this)" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
-                        ${genColOptions(sampleRows, debitPrefill, 'Debit')}
+                        ${genColOptions(parent, debitPrefill, 'Debit')}
                     </select>
                 </td>
                 <td class="py-1.5 px-2 align-middle">
                     <select id="col-parent-credit" onchange="onApprovalColumnOrScaleChange('${escapeHtml(code)}', 'column', this)" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
-                        ${genColOptions(sampleRows, creditPrefill, 'Credit')}
+                        ${genColOptions(parent, creditPrefill, 'Credit')}
                     </select>
                 </td>
                 <td class="py-1.5 px-2 align-middle">
                     <select id="col-parent-icflag" onchange="onApprovalSelectChange(this)" title="${cols.ic_flag ? 'Detected IC Flag column' : 'Not detected — defaulted to N (non-blocking)'}" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
-                        ${genColOptions(sampleRows, cols.ic_flag || '', 'IC Flag')}
+                        ${genColOptions(parent, cols.ic_flag || '', 'IC Flag')}
                     </select>
                 </td>
                 <td class="py-1.5 px-2 align-middle">
                     <select id="col-parent-iccp" onchange="onApprovalSelectChange(this)" title="${cols.ic_counterparty ? 'Detected Counterparty column' : 'Not detected — optional (non-blocking)'}" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
-                        ${genColOptions(sampleRows, cols.ic_counterparty || '', 'Counterparty')}
+                        ${genColOptions(parent, cols.ic_counterparty || '', 'Counterparty')}
                     </select>
                 </td>
                 <td class="py-1.5 px-2 align-middle">
@@ -4266,7 +4382,7 @@ function renderPerimeterApprovalModalContent(state) {
                     ${hasDateMismatch ? `
                         <div class="mb-2 p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-900 text-xs flex items-center space-x-2">
                             <svg class="w-4 h-4 text-rose-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
-                            <span><strong>Period Discrepancy:</strong> File contains data for <strong>${escapeHtml(parent.detected_period || '')}</strong>, but active consolidation run cutoff is <strong>${escapeHtml(state.target_period || '31-03-2024')}</strong>. This data belongs to a different reporting period.</span>
+                            <span><strong>Period Discrepancy:</strong> File contains data for <strong>${escapeHtml(parent.detected_period || '')}</strong>, but active consolidation run cutoff is <strong>${escapeHtml(formatDateOnly(state.target_period) || '31-03-2024')}</strong>. This data belongs to a different reporting period.</span>
                         </div>
                     ` : ''}
                     ${parent.dry_run_status === 'FAIL' && parent.dry_run_summary && parent.dry_run_summary.errors && parent.dry_run_summary.errors.length > 0 ? `
@@ -4344,27 +4460,27 @@ function renderPerimeterApprovalModalContent(state) {
                 </td>
                 <td class="py-1.5 px-2 align-middle">
                     <select id="col-${escapeHtml(code)}-code" onchange="onApprovalColumnOrScaleChange('${escapeHtml(code)}', 'column', this)" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
-                        ${genColOptions(sampleRows, cols.account_code, 'Account Code')}
+                        ${genColOptions(sub, cols.account_code, 'Account Code')}
                     </select>
                 </td>
                 <td class="py-1.5 px-2 align-middle">
                     <select id="col-${escapeHtml(code)}-debit" onchange="onApprovalColumnOrScaleChange('${escapeHtml(code)}', 'column', this)" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
-                        ${genColOptions(sampleRows, debitPrefill, 'Debit')}
+                        ${genColOptions(sub, debitPrefill, 'Debit')}
                     </select>
                 </td>
                 <td class="py-1.5 px-2 align-middle">
                     <select id="col-${escapeHtml(code)}-credit" onchange="onApprovalColumnOrScaleChange('${escapeHtml(code)}', 'column', this)" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
-                        ${genColOptions(sampleRows, creditPrefill, 'Credit')}
+                        ${genColOptions(sub, creditPrefill, 'Credit')}
                     </select>
                 </td>
                 <td class="py-1.5 px-2 align-middle">
                     <select id="col-${escapeHtml(code)}-icflag" onchange="onApprovalSelectChange(this)" title="${cols.ic_flag ? 'Detected IC Flag column' : 'Not detected — defaulted to N (non-blocking)'}" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
-                        ${genColOptions(sampleRows, cols.ic_flag || '', 'IC Flag')}
+                        ${genColOptions(sub, cols.ic_flag || '', 'IC Flag')}
                     </select>
                 </td>
                 <td class="py-1.5 px-2 align-middle">
                     <select id="col-${escapeHtml(code)}-iccp" onchange="onApprovalSelectChange(this)" title="${cols.ic_counterparty ? 'Detected Counterparty column' : 'Not detected — optional (non-blocking)'}" class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
-                        ${genColOptions(sampleRows, cols.ic_counterparty || '', 'Counterparty')}
+                        ${genColOptions(sub, cols.ic_counterparty || '', 'Counterparty')}
                     </select>
                 </td>
                 <td class="py-1.5 px-2 align-middle">
@@ -4403,7 +4519,7 @@ function renderPerimeterApprovalModalContent(state) {
                     ${hasDateMismatch ? `
                         <div class="mb-2 p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-900 text-xs flex items-center space-x-2">
                             <svg class="w-4 h-4 text-rose-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
-                            <span><strong>Period Discrepancy:</strong> File contains data for <strong>${escapeHtml(sub.detected_period || '')}</strong>, but active consolidation run cutoff is <strong>${escapeHtml(state.target_period || '31-03-2024')}</strong>. This data belongs to a different reporting period.</span>
+                            <span><strong>Period Discrepancy:</strong> File contains data for <strong>${escapeHtml(sub.detected_period || '')}</strong>, but active consolidation run cutoff is <strong>${escapeHtml(formatDateOnly(state.target_period) || '31-03-2024')}</strong>. This data belongs to a different reporting period.</span>
                         </div>
                     ` : ''}
                     ${sub.currency_denom_warning ? `
@@ -4603,31 +4719,36 @@ function renderPerimeterApprovalModalContent(state) {
                         <label class="block text-[10px] font-semibold text-slate-500 mb-0.5">Closing Column</label>
                         <select id="col-fx-closing" onchange="onFxColumnMappingChange()"
                             class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
-                            ${genColOptions(fxSampleRows, (fx.detected_columns || {}).closing_rate, 'Closing Rate')}
+                            ${genColOptions(fx, (fx.detected_columns || {}).closing_rate, 'Closing Rate')}
                         </select>
                     </div>
                     <div>
                         <label class="block text-[10px] font-semibold text-slate-500 mb-0.5">Average Column</label>
                         <select id="col-fx-average" onchange="onFxColumnMappingChange()"
                             class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
-                            ${genColOptions(fxSampleRows, (fx.detected_columns || {}).average_rate, 'Average Rate')}
+                            ${genColOptions(fx, (fx.detected_columns || {}).average_rate, 'Average Rate')}
                         </select>
                     </div>
                     <div>
                         <label class="block text-[10px] font-semibold text-slate-500 mb-0.5">Historical Column</label>
                         <select id="col-fx-historical" onchange="onFxColumnMappingChange()"
                             class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
-                            ${genColOptions(fxSampleRows, (fx.detected_columns || {}).historical_rate, 'Historical Rate')}
+                            ${genColOptions(fx, (fx.detected_columns || {}).historical_rate, 'Historical Rate')}
                         </select>
                     </div>
                     <div>
                         <label class="block text-[10px] font-semibold text-slate-500 mb-0.5">Swap Column</label>
                         <select id="col-fx-swap" onchange="onFxColumnMappingChange()"
                             class="w-full h-7 px-1.5 py-0 text-[11px] font-mono rounded border border-slate-200 bg-white text-slate-700 focus:ring-1 focus:ring-kpmg-blue transition">
-                            ${genColOptions(fxSampleRows, (fx.detected_columns || {}).swap_rate, 'Swap Rate (Optional)')}
+                            ${genColOptions(fx, (fx.detected_columns || {}).swap_rate, 'Swap Rate (Optional)')}
                         </select>
                     </div>
                 </div>
+                ${fx.date_status === 'MISMATCH' ? `
+                    <div class="p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-900 text-xs">
+                        <strong>FX Period Discrepancy:</strong> FX schedule pertains to <strong>${escapeHtml(fx.detected_period || '')}</strong>, vs active run cutoff <strong>${escapeHtml(formatDateOnly(state.target_period) || '')}</strong>.
+                    </div>
+                ` : ''}
                 <div>
                     <div class="text-[10px] uppercase font-bold text-indigo-950 mb-1 tracking-wider">Top Extracted FX Rates Rows:</div>
                     ${fxSampleRows.length > 0 ? `
@@ -4841,6 +4962,8 @@ async function reInspectEntityMapping(entityCode, autoRedetect = false, preserve
         if (res.ok) {
             const data = await res.json();
             if (data.sample_rows) target.sample_rows = data.sample_rows;
+            if (data.available_columns) target.available_columns = data.available_columns;
+            if (data.column_profiles) target.column_profiles = data.column_profiles;
             if (data.detected_columns) target.detected_columns = data.detected_columns;
             if (data.rates_preview) target.rates_preview = data.rates_preview;
             if (data.foreign_subsidiaries) target.foreign_subsidiaries = data.foreign_subsidiaries;
@@ -5005,6 +5128,9 @@ async function confirmPerimeterApprovalModal() {
             mismatches.push(`${s.entity_name || s.entity_code} (${s.detected_period || 'Different Period'})`);
         }
     });
+    if (step1ApprovalState.fx_rates && step1ApprovalState.fx_rates.filename && step1ApprovalState.fx_rates.date_status === 'MISMATCH') {
+        mismatches.push(`FX Rates Schedule (${step1ApprovalState.fx_rates.detected_period || 'Different Period'})`);
+    }
 
     if (mismatches.length > 0) {
         if (btn) {
@@ -11767,7 +11893,7 @@ async function renderStep7(el, renderOpts = {}) {
         : stData.rows;
 
     const rowsHtml = displayStRows.map(r => {
-        if (r.is_header && !r.is_total) {
+        if (r.is_header && !r.is_total && !r.is_inline_total) {
             return `
                 <tr class="bg-slate-50 border-t border-b border-slate-200">
                     <td colspan="${isSingleEntityView ? 5 : cols.length + (step7IsComparing ? 1 : 0)}" class="py-2 pl-3 text-xs font-bold uppercase tracking-wider text-kpmg-navy border-l-4 border-kpmg-blue">
@@ -11777,13 +11903,16 @@ async function renderStep7(el, renderOpts = {}) {
             `;
         }
 
-        const isTotal = r.is_total;
+        const isInlineRollup = Boolean(r.is_inline_total);
+        const isTotal = Boolean(r.is_total) || isInlineRollup;
         const trAdjV = Number((r.values && (r.values["Trans. Adj"] ?? r.values["transactional_adjustments"])) || 0);
         const rcAdjV = Number((r.values && (r.values["Reclass"] ?? r.values["presentational_reclass"])) || 0);
         const rowJeImpacted = step7HasPostAuditCols && !isTotal && (Math.abs(trAdjV) > 0.001 || Math.abs(rcAdjV) > 0.001);
-        const rowClass = isTotal
-            ? "bg-blue-50/40 font-bold border-t border-b-2 border-kpmg-navy"
-            : (rowJeImpacted ? "bg-blue-50/35 hover:bg-blue-50/60 border-b border-gray-100 transition" : "hover:bg-slate-50/70 border-b border-gray-100 transition");
+        const rowClass = isInlineRollup
+            ? "bg-slate-100/90 font-bold border-t border-b border-slate-300"
+            : (isTotal
+                ? "bg-blue-50/40 font-bold border-t border-b-2 border-kpmg-navy"
+                : (rowJeImpacted ? "bg-blue-50/35 hover:bg-blue-50/60 border-b border-gray-100 transition" : "hover:bg-slate-50/70 border-b border-gray-100 transition"));
 
         const titleCell = `
             <td class="col-pinned-line-item py-2 pl-${isTotal ? '3 font-bold text-kpmg-navy' : '6 text-gray-800'} text-xs bg-white" style="position: sticky; left: 0px; width: 260px; min-width: 260px; max-width: 260px; z-index: 20;">
@@ -12029,6 +12158,68 @@ function inspectLineageFromStatement(title) {
 
 // BATCH UPLOAD MODAL
 let selectedBatchFiles = [];
+let batchUploadMode = "append"; // "append" | "replace"
+
+function setBatchUploadMode(mode) {
+    batchUploadMode = mode === "replace" ? "replace" : "append";
+    const appBtn = document.getElementById("btn-batch-mode-append");
+    const repBtn = document.getElementById("btn-batch-mode-replace");
+    if (appBtn && repBtn) {
+        appBtn.className = `px-2.5 py-1 rounded-md font-semibold transition cursor-pointer ${batchUploadMode === "append" ? "bg-kpmg-blue text-white shadow-2xs" : "text-slate-600 hover:text-slate-900"}`;
+        repBtn.className = `px-2.5 py-1 rounded-md font-semibold transition cursor-pointer ${batchUploadMode === "replace" ? "bg-kpmg-blue text-white shadow-2xs" : "text-slate-600 hover:text-slate-900"}`;
+    }
+}
+
+function showBatchDuplicateAlert(msg) {
+    const el = document.getElementById("batch-duplicate-alert");
+    if (!el) return;
+    if (msg) {
+        el.textContent = msg;
+        el.classList.remove("hidden");
+    } else {
+        el.textContent = "";
+        el.classList.add("hidden");
+    }
+}
+
+function addFilesToBatchSelection(fileListObj) {
+    const incoming = Array.from(fileListObj || []);
+    if (!incoming.length) return;
+    const dupes = [];
+    const oversized = [];
+    const existingNames = new Set(selectedBatchFiles.map(f => (f.name || "").trim().toLowerCase()));
+    incoming.forEach(f => {
+        const key = (f.name || "").trim().toLowerCase();
+        if (!key) return;
+        if (f.size > 25 * 1024 * 1024) {
+            oversized.push(f.name);
+            return;
+        }
+        if (existingNames.has(key)) {
+            dupes.push(f.name);
+            return;
+        }
+        existingNames.add(key);
+        selectedBatchFiles.push(f);
+    });
+    const alerts = [];
+    if (dupes.length) {
+        alerts.push(`Duplicate filename blocked: ${dupes.join(", ")}. Rename the file before uploading if it belongs to a different entity.`);
+    }
+    if (oversized.length) {
+        alerts.push(`File exceeds 25 MB limit: ${oversized.join(", ")}.`);
+    }
+    showBatchDuplicateAlert(alerts.join(" "));
+    renderBatchFilesList();
+}
+
+function clearBatchSelectedFiles() {
+    selectedBatchFiles = [];
+    const fileInput = document.getElementById("batch-file-input");
+    if (fileInput) fileInput.value = "";
+    showBatchDuplicateAlert("");
+    renderBatchFilesList();
+}
 
 function updateBatchUploadPeriodDisplay() {
     const dispEl = document.getElementById("batch-upload-period-disp");
@@ -12064,13 +12255,11 @@ function openBatchUploadModal() {
     if (modal) {
         modal.classList.remove("hidden");
         selectedBatchFiles = [];
+        setBatchUploadMode("append");
+        showBatchDuplicateAlert("");
         const fileInput = document.getElementById("batch-file-input");
         if (fileInput) fileInput.value = "";
-        const fileLabel = document.getElementById("batch-file-label");
-        if (fileLabel) fileLabel.textContent = "Drop batch files here or click to browse";
-        const filesList = document.getElementById("batch-selected-files-list");
-        if (filesList) filesList.innerHTML = "";
-
+        renderBatchFilesList();
         updateBatchUploadPeriodDisplay();
     }
 }
@@ -12081,16 +12270,25 @@ function closeBatchUploadModal() {
 }
 
 function handleBatchFilesSelected(input) {
-    if (input.files && input.files.length > 0) {
-        selectedBatchFiles = Array.from(input.files);
-        renderBatchFilesList();
+    if (input && input.files && input.files.length > 0) {
+        addFilesToBatchSelection(input.files);
     }
+    if (input) input.value = "";
 }
 
 function renderBatchFilesList() {
     const listEl = document.getElementById("batch-selected-files-list");
+    const lblEl = document.getElementById("batch-file-label");
+    const clrBtn = document.getElementById("btn-batch-clear-all");
+    if (lblEl) {
+        lblEl.innerHTML = selectedBatchFiles.length > 0
+            ? `<strong>Selected ${selectedBatchFiles.length} file(s)</strong> <span class="font-normal text-slate-500">— click or drop to add from other folders</span>`
+            : `Drop batch files here or click to browse`;
+    }
+    if (clrBtn) {
+        clrBtn.classList.toggle("hidden", selectedBatchFiles.length === 0);
+    }
     if (!listEl) return;
-    document.getElementById("batch-file-label").innerHTML = `<strong>Selected ${selectedBatchFiles.length} file(s)</strong>`;
     listEl.innerHTML = selectedBatchFiles.map((f, i) => `
         <div class="flex items-center justify-between p-2 rounded bg-slate-50 border border-gray-200 text-xs">
             <span class="font-mono text-gray-700 truncate max-w-xs">${escapeHtml(f.name)} (${(f.size / 1024).toFixed(1)} KB)</span>
@@ -12101,6 +12299,7 @@ function renderBatchFilesList() {
 
 function removeBatchFile(idx) {
     selectedBatchFiles.splice(idx, 1);
+    showBatchDuplicateAlert("");
     renderBatchFilesList();
 }
 
@@ -12128,8 +12327,7 @@ function initBatchDropZone() {
     dropZone.addEventListener('drop', (e) => {
         const dt = e.dataTransfer;
         if (dt.files && dt.files.length > 0) {
-            selectedBatchFiles = Array.from(dt.files);
-            renderBatchFilesList();
+            addFilesToBatchSelection(dt.files);
         }
     }, false);
 }
@@ -12156,6 +12354,7 @@ async function submitBatchUpload(e) {
     if (period) formData.append("period", period);
     formData.append("use_deterministic", useDet ? "true" : "false");
     formData.append("use_ai", useAI ? "true" : "false");
+    formData.append("mode", batchUploadMode || "append");
 
     try {
         const res = await fetch("/api/upload-batch", {
@@ -13249,7 +13448,7 @@ function renderAuditRunsTable() {
                     </div>
                 </td>
                 <td class="py-2.5 px-3 font-mono text-xs text-slate-700 font-medium">
-                    ${escapeHtml(run.run_date || '—')}
+                    ${run.run_date ? escapeHtml(formatDateOnly(run.run_date)) : '—'}
                 </td>
                 <td class="py-2.5 px-3 text-xs text-slate-600">
                     <span class="font-semibold text-slate-800">${run.entity_count || 1}</span> Entities
@@ -13981,6 +14180,8 @@ async function triggerResetBaseline() {
         const data = await res.json();
         if (data.success) {
             showToast("Reset Completed", "Consolidation workspace reset successfully.", "info");
+            step1ApprovalState = null;
+            selectedBatchFiles = [];
             statementsData = null;
             currentLineageTrace = null;
             await fetchStatus();
@@ -16349,7 +16550,7 @@ function _buildCfsPriorBaselineBarHtml() {
 
     const optsHtml = filteredRuns.map(r => {
         const tag = r.is_audit_locked ? "[Audit Sealed]" : (r.is_finalized ? "[Finalized]" : "[Completed]");
-        const lbl = `${tag} ${r.run_name || r.run_id} (${r.run_date || ""})`;
+        const lbl = `${tag} ${r.run_name || r.run_id} (${r.run_date ? formatDateOnly(r.run_date) : ""})`;
         return `<option value="${escapeHtml(r.run_id)}" ${selPriorId === r.run_id ? "selected" : ""}>${escapeHtml(lbl)}</option>`;
     }).join("");
 
@@ -17735,29 +17936,35 @@ function renderCoaStatementFormatTable(stmtData, stmtType, notesMap, companyId, 
         `;
     }
 
+    const maxLvl = Math.max(3, Number((stmtData && stmtData.max_level) || 3));
     const bodyHtml = rows.map(r => {
         const isTotal = Boolean(r.is_total);
         const isHeader = Boolean(r.is_header);
+        const isInline = Boolean(r.is_inline_total);
         const lvl = Number(r.level || 1);
+        const depth = Math.max(0, maxLvl - lvl);
+        const padLeftPx = 12 + Math.min(depth, 6) * 14;
 
         let trCls = "bg-white hover:bg-blue-50/30 border-b border-slate-200";
-        let tdCls = "py-2 px-3 text-xs text-slate-700 pl-9 font-medium";
+        let tdCls = "py-2 px-3 text-xs text-slate-700 font-medium";
         let codeCell = r.coa_code ? `<span class="font-mono text-[11px] text-slate-500">${escapeHtml(String(r.coa_code))}</span>` : `<span class="text-slate-300">&mdash;</span>`;
 
         if (isTotal) {
             trCls = "bg-slate-100/90 border-t border-b border-slate-300 font-bold";
             tdCls = "py-2 px-3 text-xs font-bold text-kpmg-navy";
             codeCell = "";
-        } else if (isHeader && lvl >= 3) {
+        } else if (isHeader && lvl >= maxLvl) {
             trCls = "bg-slate-50 border-t border-b border-slate-200";
             tdCls = "py-2 px-3 text-xs font-bold uppercase tracking-wider text-kpmg-navy border-l-4 border-kpmg-blue";
-        } else if (isHeader && lvl === 2) {
-            trCls = "bg-slate-50/50 border-b border-slate-200/80";
-            tdCls = "py-2 px-3 text-xs font-semibold text-kpmg-navy pl-5";
-        } else if (lvl === 2) {
+        } else if (isHeader) {
+            trCls = "bg-slate-50/60 border-b border-slate-200/80";
+            tdCls = "py-2 px-3 text-xs font-semibold text-kpmg-navy";
+        } else if (lvl > 1) {
             trCls = "bg-white hover:bg-blue-50/30 border-b border-slate-200";
-            tdCls = "py-2 px-3 text-xs font-semibold text-slate-800 pl-5";
+            tdCls = "py-2 px-3 text-xs font-semibold text-slate-800";
         }
+
+        const inlineTag = isInline ? `<span class="ml-2 px-1.5 py-0.5 rounded bg-blue-50 text-kpmg-blue border border-blue-200 text-[9px] font-mono uppercase">Top Rollup</span>` : "";
 
         let noteCellHtml = `<span class="text-slate-300 text-[11px]">&mdash;</span>`;
         if (!isTotal && r.tag && r.note) {
@@ -17796,8 +18003,8 @@ function renderCoaStatementFormatTable(stmtData, stmtType, notesMap, companyId, 
 
         return `
             <tr class="${trCls}">
-                <td class="col-pinned-line-item ${tdCls} bg-inherit" style="position: sticky; left: 0px; width: 380px; min-width: 380px; max-width: 380px; z-index: 20;">
-                    ${escapeHtml(r.title || "")}
+                <td class="col-pinned-line-item ${tdCls} bg-inherit" style="position: sticky; left: 0px; width: 380px; min-width: 380px; max-width: 380px; padding-left: ${padLeftPx}px; z-index: 20;">
+                    <span>${escapeHtml(r.title || "")}</span>${inlineTag}
                 </td>
                 <td class="py-2 px-3 text-center w-[110px] min-w-[110px] border-r border-slate-100">
                     ${codeCell}
@@ -17805,8 +18012,8 @@ function renderCoaStatementFormatTable(stmtData, stmtType, notesMap, companyId, 
                 <td class="py-2 px-3 text-center w-[150px] min-w-[150px] border-r border-slate-100">
                     ${noteCellHtml}
                 </td>
-                <td class="num-cell py-2 px-3 font-mono text-xs text-slate-400" title="Populates automatically during consolidation runs">
-                    ${isHeader && !isTotal ? "" : "&mdash;"}
+                <td class="num-cell py-2 px-3 font-mono text-xs ${isInline ? 'text-kpmg-blue font-semibold' : 'text-slate-400'}" title="${isInline ? 'Inline rollup total at header' : 'Populates automatically during consolidation runs'}">
+                    ${isHeader && !isTotal && !isInline ? "" : "&mdash;"}
                 </td>
             </tr>
         `;
@@ -17877,10 +18084,37 @@ async function openCompanyStatementFormatsModal(companyId, initialTab = "BS") {
             const cfsStatus = data.has_cash_flow_template ? "Cash Flow Format Saved" : "Cash Flow Unconfigured";
             subEl.textContent = `${data.reporting_currency || "INR"} • ${coaStatus} • ${cfsStatus}`;
         }
+        const rollupSel = document.getElementById("company-stmt-rollup-placement");
+        if (rollupSel) {
+            rollupSel.value = (data.rollup_total_placement === "top_inline") ? "top_inline" : "bottom";
+        }
 
         switchCompanyStatementFormatTab(companyStmtFormatsState.activeTab);
     } catch (err) {
         bodyEl.innerHTML = `<div class="p-6 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">${escapeHtml(err.message || String(err))}</div>`;
+    }
+}
+
+async function onChangeCompanyStmtRollupPlacement(val) {
+    const cid = companyStmtFormatsState.companyId;
+    if (!cid) return;
+    try {
+        const res = await fetch(`/api/companies/${encodeURIComponent(cid)}/statement-formats/rollup-placement`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ rollup_total_placement: val === "top_inline" ? "top_inline" : "bottom" })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+            showToast("Update Failed", data.detail || "Could not update rollup total placement.", "error");
+            return;
+        }
+        companyStmtFormatsState.data = data;
+        switchCompanyStatementFormatTab(companyStmtFormatsState.activeTab);
+        showToast("Rollup Format Saved", `New runs will place subtotals as ${val === "top_inline" ? "Top Header Inline Rollup" : "Bottom Total Row"}.`, "success");
+        if (typeof fetchCompanies === "function") fetchCompanies();
+    } catch (err) {
+        showToast("Network Error", err?.message || "Failed to save rollup placement.", "error");
     }
 }
 
@@ -18097,7 +18331,7 @@ function _renderRunCommentsDrawerPayload(data) {
     const subEl = document.getElementById("run-comments-subtitle");
     const sealEl = document.getElementById("run-comments-seal-banner");
     const listEl = document.getElementById("run-comments-list");
-    if (subEl) subEl.textContent = `${data.run_name || data.run_id} (${data.run_date || ""})`;
+    if (subEl) subEl.textContent = `${data.run_name || data.run_id} (${data.run_date ? formatDateOnly(data.run_date) : ""})`;
     if (sealEl) {
         if (data.is_audit_locked) {
             sealEl.classList.remove("hidden");

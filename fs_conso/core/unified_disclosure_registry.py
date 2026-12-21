@@ -16,30 +16,40 @@ from pydantic import BaseModel, Field
 from fs_conso.core.company_manager import CompanyManager, company_manager as default_company_manager
 
 
-_HIERARCHICAL_NUM_RE = re.compile(r"^\d+(?:\.\d+)*$")
+_HIERARCHICAL_NUM_RE = re.compile(r"^\d+[A-Za-z]?(?:\.\d+[A-Za-z]?)*$")
 
 
 def normalize_note_number(raw: Any) -> str:
-    """Normalizes and validates a hierarchical note number ('1', '1.1', '2.1.3')."""
+    """Normalizes and validates a hierarchical note number ('1', '1A', '1.1', '2.1.3')."""
     txt = str(raw if raw is not None else "").strip()
     if txt.lower().startswith("note "):
         txt = txt[5:].strip()
     if not txt or not _HIERARCHICAL_NUM_RE.match(txt):
         raise ValueError(
-            f"Invalid note number '{raw}'. Use digits and dots only (e.g. 1, 1.1, 2)."
+            f"Invalid note number '{raw}'. Use hierarchical numbers like 1, 1A, 1.1, 2."
         )
-    parts = [str(int(p)) for p in txt.split(".")]
+    parts = []
+    for p in txt.split("."):
+        m = re.match(r"^(\d+)([A-Za-z]?)$", p)
+        parts.append(f"{int(m.group(1))}{m.group(2).upper()}" if m else p)
     return ".".join(parts)
 
 
-def parse_note_number_tuple(raw: Any) -> Tuple[int, ...]:
-    """Converts a hierarchical note number string to an integer tuple for natural sorting."""
+def parse_note_number_tuple(raw: Any) -> Tuple[Any, ...]:
+    """Converts a hierarchical note number string to a comparable tuple for natural sorting."""
     txt = str(raw if raw is not None else "").strip()
     if txt.lower().startswith("note "):
         txt = txt[5:].strip()
     if not txt or not _HIERARCHICAL_NUM_RE.match(txt):
-        return (999999,)
-    return tuple(int(p) for p in txt.split("."))
+        return ((999999, ""),)
+    out = []
+    for p in txt.split("."):
+        m = re.match(r"^(\d+)([A-Za-z]?)$", p)
+        if m:
+            out.append((int(m.group(1)), m.group(2).upper()))
+        else:
+            out.append((999999, p))
+    return tuple(out)
 
 
 class UnifiedSequenceEntry(BaseModel):
@@ -149,10 +159,11 @@ class UnifiedDisclosureRegistry:
         used_top: set = set()
         for e in entries:
             tup = parse_note_number_tuple(e.note_number)
-            if tup and tup[0] != 999999:
-                used_top.add(tup[0])
-                if tup[0] > max_top:
-                    max_top = tup[0]
+            top_num = tup[0][0] if (tup and isinstance(tup[0], tuple)) else (tup[0] if tup else 999999)
+            if top_num != 999999:
+                used_top.add(top_num)
+                if top_num > max_top:
+                    max_top = top_num
         candidate = max_top + 1
         while candidate in used_top:
             candidate += 1
@@ -174,7 +185,10 @@ class UnifiedDisclosureRegistry:
 
         old_norm = normalize_note_number(target.note_number)
         old_prefix = f"{old_norm}."
-        descendants = [e for e in working if cascade_children and e.note_number.startswith(old_prefix)] if cascade_children else []
+        descendants = [
+            e for e in working
+            if cascade_children and normalize_note_number(e.note_number).startswith(old_prefix)
+        ] if cascade_children else []
         desc_ids = {d.entry_id for d in descendants}
 
         new_norm = cls.validate_unique_number(working, target_entry_id, new_number, ignore_entry_ids=desc_ids)
@@ -182,7 +196,8 @@ class UnifiedDisclosureRegistry:
         # Ensure cascaded children will also be unique against remaining items
         existing_others = {normalize_note_number(e.note_number): e for e in working if e.entry_id != target_entry_id and e.entry_id not in desc_ids}
         for d in descendants:
-            suffix = d.note_number[len(old_prefix):]
+            d_norm = normalize_note_number(d.note_number)
+            suffix = d_norm[len(old_prefix):]
             proposed_child = f"{new_norm}.{suffix}"
             if proposed_child in existing_others:
                 other = existing_others[proposed_child]
@@ -192,7 +207,8 @@ class UnifiedDisclosureRegistry:
 
         target.note_number = new_norm
         for d in descendants:
-            suffix = d.note_number[len(old_prefix):]
+            d_norm = normalize_note_number(d.note_number)
+            suffix = d_norm[len(old_prefix):]
             d.note_number = f"{new_norm}.{suffix}"
 
         return cls.sort_entries(working)
@@ -553,7 +569,8 @@ class UnifiedDisclosureRegistry:
                     continue
                 num_s = n_obj.get("note_number", "") if isinstance(n_obj, dict) else getattr(n_obj, "note_number", "")
                 tup = parse_note_number_tuple(num_s)
-                if tup and tup[0] < 10:
+                top_num = tup[0][0] if (tup and isinstance(tup[0], tuple)) else (tup[0] if tup else 999999)
+                if top_num < 10:
                     early_customs.append(n_obj)
                 else:
                     trailing_customs.append(n_obj)

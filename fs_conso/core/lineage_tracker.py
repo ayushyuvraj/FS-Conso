@@ -5,6 +5,7 @@ Consolidated TB, Intercompany Eliminations, FX Translations, and Raw Ingested TB
 """
 
 from typing import Any, Dict, List, Optional
+from openpyxl.utils import get_column_letter
 from fs_conso.agent.state import ConsolidationState
 
 
@@ -143,8 +144,8 @@ class LineageTracker:
 
         # 3. Consolidated TB Stage
         ent_count = len(state.consolidated_tb.entity_codes) if state.consolidated_tb else 4
-        last_ent_col = chr(ord('C') + max(0, ent_count - 1))
-        elim_col = chr(ord(last_ent_col) + 1)
+        last_ent_col = get_column_letter(2 + max(1, ent_count))
+        elim_col = get_column_letter(2 + max(1, ent_count) + 1)
         conso_formula = f'=SUM(C{row_idx}:{last_ent_col}{row_idx}) + {elim_col}{row_idx}'
 
         conso_stage = {
@@ -215,6 +216,9 @@ class LineageTracker:
             for idx, r in enumerate(raw_tb.rows, start=4):
                 mapped_match = False
                 for dec in state.mapping_decisions:
+                    dec_ent = getattr(dec, "entity_code", None)
+                    if dec_ent and raw_tb.entity_code and dec_ent != raw_tb.entity_code:
+                        continue
                     if dec.local_code == r.account_code and dec.group_code == target_code:
                         mapped_match = True
                         break

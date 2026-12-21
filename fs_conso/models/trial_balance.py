@@ -36,6 +36,7 @@ class RawTrialBalance(BaseModel):
     source_sheet: Optional[str] = None
     entity_name: Optional[str] = None
     detected_columns: Dict[str, str] = Field(default_factory=dict)
+    available_columns: List[str] = Field(default_factory=list)
     detection_trace: Optional[str] = None
     ic_columns_present: bool = False
     ic_flag_column_found: bool = False

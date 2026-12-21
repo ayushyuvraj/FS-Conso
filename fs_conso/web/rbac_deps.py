@@ -294,7 +294,7 @@ def resolve_route_permissions(method: str, path: str) -> Optional[tuple]:
                 return ("companies.delete",)
         if len(parts) >= 5:
             sub = parts[4]
-            if sub == "coa" and len(parts) >= 6 and parts[5] == "preview" and m == "GET":
+            if sub == "coa" and len(parts) >= 6 and parts[5] in ("preview", "download") and m == "GET":
                 return ("companies.view", "companies.edit")
             if sub == "logo":
                 return ("companies.view", "pipeline.view", "dashboards.view", "audit.view", "multi_period.view") if m == "GET" else ("companies.edit",)

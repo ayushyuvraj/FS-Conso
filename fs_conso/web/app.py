@@ -78,6 +78,11 @@ from fs_conso.models.equity_changes import (
 from fs_conso.models.statement_checks import StatementCheckRule
 from fs_conso.core.custom_disclosure_manager import custom_disclosure_manager
 from fs_conso.core.custom_disclosure_engine import build_slash_token_catalog, resolve_custom_disclosures
+from fs_conso.core.date_parser import (
+    evaluate_period_discrepancy,
+    reset_date_format_pref,
+    set_date_format_pref,
+)
 from fs_conso.core.unified_disclosure_registry import (
     UnifiedDisclosureRegistry,
     UnifiedSequenceEntry,
@@ -140,7 +145,7 @@ app.add_middleware(
     allow_origin_regex=_CORS_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization", "X-CSRF-Token"],
+    allow_headers=["Content-Type", "Authorization", "X-CSRF-Token", "X-Date-Format"],
 )
 
 
@@ -164,6 +169,9 @@ async def add_security_headers(request: Request, call_next):
         return response
 
     cookie_val = request.cookies.get(SESSION_COOKIE_NAME)
+    date_fmt_token = set_date_format_pref(
+        request.headers.get("X-Date-Format") or request.cookies.get("fs_conso_date_format")
+    )
     sid = rbac_manager.verify_session_cookie(cookie_val)
     ws_token = None
     auth_token = None
@@ -254,6 +262,7 @@ async def add_security_headers(request: Request, call_next):
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         return response
     finally:
+        reset_date_format_pref(date_fmt_token)
         if auth_token is not None:
             _active_auth_ctx_var.reset(auth_token)
         if ws_token is not None:
@@ -285,6 +294,8 @@ class SessionManager:
         self.current_stage: Optional[str] = None
         self.current_node: Optional[str] = None
         self.pending_approval_state: Optional[Dict[str, Any]] = None
+        self.pending_classified_files: List[ClassifiedFile] = []
+        self.pending_files_map: Dict[str, List[str]] = {}
         self.cached_file_bytes: Dict[str, bytes] = {}
         companies = company_manager.list_companies()
         if companies:
@@ -293,6 +304,8 @@ class SessionManager:
 
     def initialize_company(self, company_id: Optional[str], load_samples: bool = False):
         self.pending_approval_state = None
+        self.pending_classified_files = []
+        self.pending_files_map = {}
         self.cached_file_bytes = {}
         if not company_id:
             self.active_company_id = None
@@ -324,9 +337,12 @@ class SessionManager:
             self.active_run_name = None
 
         self.active_company_id = prof.company_id
+        coa_snap = prof.group_coa.model_copy(deep=True) if (getattr(prof, "group_coa", None) and prof.group_coa.items) else None
         self.state = ConsolidationState(
             company_id=self.active_company_id,
             period=prof.current_period or "",
+            coa_snapshot=coa_snap,
+            rollup_total_placement=getattr(prof, "rollup_total_placement", "bottom") or "bottom",
             raw_tbs=[],
             current_step=1,
             completed_steps=[],
@@ -876,6 +892,7 @@ class CompanyProfilePayload(BaseModel):
     auto_fetch_logo: bool = True
     remove_logo: bool = False
     logo_data_url: Optional[str] = None
+    rollup_total_placement: Optional[str] = None
 
 class LogoSearchRequest(BaseModel):
     company_name: str = ""
@@ -906,13 +923,36 @@ async def list_companies():
 
 @app.get("/api/companies/coa-template")
 async def download_coa_template():
-    """Downloads a clean Excel template for a company's Base Chart of Accounts."""
+    """Downloads a clean 2-sheet Excel template (Level 6..Level 0) for a company's Base Chart of Accounts."""
     content = COAParser.generate_template_bytes()
     return Response(
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={
             "Content-Disposition": 'attachment; filename="Base_Chart_of_Accounts_Template.xlsx"',
+            "Cache-Control": "no-cache",
+        },
+    )
+
+
+@app.get("/api/companies/{company_id}/coa/download")
+async def download_company_coa(company_id: str):
+    """Exports a company profile's currently saved Base Chart of Accounts in exact round-trip 2-sheet Excel format."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, company_id)
+    prof = company_manager.get_company(company_id)
+    if not prof:
+        raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
+    if not prof.group_coa or not prof.group_coa.items:
+        raise HTTPException(status_code=404, detail="No Chart of Accounts has been saved for this company yet.")
+    content = COAParser.generate_template_bytes(coa=prof.group_coa)
+    safe_code = re.sub(r"[^A-Za-z0-9_-]+", "_", (prof.company_code or prof.company_id or "Company")).strip("_") or "Company"
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_code}_Chart_of_Accounts.xlsx"',
             "Cache-Control": "no-cache",
         },
     )
@@ -970,6 +1010,9 @@ async def create_new_run(req: CreateRunRequest):
         session.state.period = req.run_date
         session.state.denomination = norm_denom
         session.state.denomination_factor = get_denomination_factor(norm_denom)
+        if prof.group_coa and prof.group_coa.items:
+            session.state.coa_snapshot = prof.group_coa.model_copy(deep=True)
+        session.state.rollup_total_placement = getattr(prof, "rollup_total_placement", "bottom") or "bottom"
         _get_or_init_unified_sequence(session.state, prof.company_id, persist=False)
         run_manager.save_run_state(prof.company_id, rec["run_id"], session.state)
     return {"success": True, "run": rec}
@@ -1462,8 +1505,11 @@ def _build_coa_preview_response(
     telemetry: Optional[Dict[str, Any]],
     preview_id: Optional[str] = None,
     extraction_method: Optional[str] = None,
+    rollup_total_placement: str = "bottom",
 ) -> Dict[str, Any]:
-    formats = FinancialStatementBuilder.build_coa_statement_formats(coa)
+    formats = FinancialStatementBuilder.build_coa_statement_formats(
+        coa, rollup_total_placement=rollup_total_placement
+    )
     is_two_sheet_file = bool(
         (telemetry and not telemetry.get("rerouted_to_agent", False) and telemetry.get("provenance") != "GEMINI_AI")
     )
@@ -1509,12 +1555,19 @@ def _build_coa_preview_response(
 async def preview_uploaded_coa(
     coa_file: UploadFile = File(...),
     company_id: Optional[str] = Form(None),
+    rollup_total_placement: Optional[str] = Form(None),
 ):
     """Runs Stage 1 Deterministic Gate -> optional Stage 2 AI Agent and returns full live BS & P&L format preview."""
     ctx = get_current_auth_ctx_var()
     user_scope = ctx.user_id if ctx else "global"
     if company_id and ctx is not None:
         assert_company_access(ctx, company_id)
+    prof_for_preview = company_manager.get_company(company_id) if company_id else None
+    placement = (
+        rollup_total_placement.strip().lower()
+        if rollup_total_placement and rollup_total_placement.strip().lower() in ("bottom", "top_inline")
+        else (getattr(prof_for_preview, "rollup_total_placement", "bottom") if prof_for_preview else "bottom")
+    )
     coa_bytes = await coa_file.read()
     coa, safe_name, telemetry = _read_and_parse_coa_upload(coa_bytes, coa_file.filename or "coa.xlsx")
     preview_id = DualEngineCOAIngestor.store_preview(
@@ -1525,7 +1578,7 @@ async def preview_uploaded_coa(
         user_scope=user_scope,
     )
     if company_id and telemetry.get("rerouted_to_agent"):
-        prof = company_manager.get_company(company_id)
+        prof = prof_for_preview
         if prof:
             ent_count = (
                 len(prof.entity_hierarchy.entities)
@@ -1550,11 +1603,11 @@ async def preview_uploaded_coa(
                 coa_changed=False,
                 preview_id=preview_id,
             )
-    return _build_coa_preview_response(coa, safe_name, telemetry, preview_id=preview_id)
+    return _build_coa_preview_response(coa, safe_name, telemetry, preview_id=preview_id, rollup_total_placement=placement)
 
 
 @app.get("/api/companies/{company_id}/coa/preview")
-async def get_company_coa_preview(company_id: str):
+async def get_company_coa_preview(company_id: str, rollup_total_placement: Optional[str] = None):
     """Returns the live Balance Sheet & Profit and Loss format preview + saved COA telemetry for an existing Company Profile."""
     ctx = get_current_auth_ctx_var()
     if ctx is not None:
@@ -1562,6 +1615,11 @@ async def get_company_coa_preview(company_id: str):
     prof = company_manager.get_company(company_id)
     if not prof:
         raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
+    placement = (
+        rollup_total_placement.strip().lower()
+        if rollup_total_placement and rollup_total_placement.strip().lower() in ("bottom", "top_inline")
+        else getattr(prof, "rollup_total_placement", "bottom")
+    )
     if not prof.group_coa:
         return {
             "success": True,
@@ -1575,12 +1633,14 @@ async def get_company_coa_preview(company_id: str):
             "balance_sheet_format": {"rows": [], "l1_count": 0, "l2_count": 0, "l3_count": 0, "l0_count": 0},
             "profit_and_loss_format": {"rows": [], "l1_count": 0, "l2_count": 0, "l3_count": 0, "l0_count": 0},
             "warnings": [],
+            "rollup_total_placement": placement,
         }
     return _build_coa_preview_response(
         prof.group_coa,
         prof.coa_filename or "Base Chart of Accounts",
         prof.coa_telemetry,
         extraction_method=prof.coa_extraction_method,
+        rollup_total_placement=placement,
     )
 
 
@@ -1597,11 +1657,14 @@ def _compute_coa_diff(old_coa: Any, new_coa: Any, old_filename: str, new_filenam
     for code in sorted(old_codes & new_codes):
         o = old_items[code]
         n = new_items[code]
+        o_lvls = o.get_levels_map() if hasattr(o, "get_levels_map") else {}
+        n_lvls = n.get_levels_map() if hasattr(n, "get_levels_map") else {}
         if (
             (o.account_name or "") != (n.account_name or "")
             or str(o.account_type) != str(n.account_type)
             or (o.fs_statement or "") != (n.fs_statement or "")
-            or (o.level_1 or "") != (n.level_1 or "")
+            or (o.rollup_operator or "+") != (n.rollup_operator or "+")
+            or o_lvls != n_lvls
         ):
             modified_entries.append(f"{code}: {o.account_name} -> {n.account_name}")
 
@@ -1896,7 +1959,7 @@ async def create_company(
     coa = None
     safe_coa_name = None
     coa_telemetry = None
-    cached = DualEngineCOAIngestor.pop_preview(coa_preview_id, user_scope=user_scope) if coa_preview_id else None
+    cached = DualEngineCOAIngestor.peek_preview(coa_preview_id, user_scope=user_scope) if coa_preview_id else None
     if cached:
         coa = cached["coa"]
         safe_coa_name = cached["filename"]
@@ -1918,7 +1981,10 @@ async def create_company(
             website_domain=payload.website_domain,
             coa_extraction_method=(coa_telemetry or {}).get("provenance"),
             coa_telemetry=coa_telemetry,
+            rollup_total_placement=payload.rollup_total_placement,
         )
+        if cached and coa_preview_id:
+            DualEngineCOAIngestor.pop_preview(coa_preview_id, user_scope=user_scope)
         summary = await _apply_profile_logo_changes(summary, payload, logo_file, is_create=True)
         audit_changes = [
             f"Created company profile '{summary.get('company_name')}' ({summary.get('company_code')}, {summary.get('reporting_currency')})",
@@ -1969,7 +2035,7 @@ async def update_company(
     coa = None
     safe_coa_name = None
     coa_telemetry = None
-    cached = DualEngineCOAIngestor.pop_preview(coa_preview_id, user_scope=user_scope) if coa_preview_id else None
+    cached = DualEngineCOAIngestor.peek_preview(coa_preview_id, user_scope=user_scope) if coa_preview_id else None
     if cached:
         coa = cached["coa"]
         safe_coa_name = cached["filename"]
@@ -1992,7 +2058,10 @@ async def update_company(
             website_domain=payload.website_domain,
             coa_extraction_method=(coa_telemetry or {}).get("provenance") if coa is not None else None,
             coa_telemetry=coa_telemetry if coa is not None else None,
+            rollup_total_placement=payload.rollup_total_placement,
         )
+        if cached and coa_preview_id:
+            DualEngineCOAIngestor.pop_preview(coa_preview_id, user_scope=user_scope)
         summary = await _apply_profile_logo_changes(summary, payload, logo_file, is_create=False)
         audit_changes: List[str] = []
         coa_diff_obj: Optional[Dict[str, Any]] = None
@@ -2178,6 +2247,8 @@ def build_perimeter_approval_state(
         "filename": parent_cf.filename if parent_cf else "",
         "sheet_name": parent_cf.sheet_name if parent_cf else (files_map.get(parent_cf.filename, ["Sheet1"])[0] if parent_cf and files_map.get(parent_cf.filename) else ""),
         "detected_columns": parent_cols,
+        "available_columns": [str(p.get("header") or "").strip() for p in (getattr(parent_cf, "column_profiles", None) or []) if p.get("header")] if parent_cf else [],
+        "column_profiles": list(getattr(parent_cf, "column_profiles", None) or []) if parent_cf else [],
         "sample_rows": parent_cf.sample_rows if parent_cf else [],
         "confidence": parent_cf.confidence if parent_cf else 0.0,
         "classification_method": parent_cf.classification_method if parent_cf else "NONE",
@@ -2226,6 +2297,8 @@ def build_perimeter_approval_state(
             "filename": sub_cf.filename if sub_cf else "",
             "sheet_name": sub_cf.sheet_name if sub_cf else (files_map.get(sub_cf.filename, ["Sheet1"])[0] if sub_cf and files_map.get(sub_cf.filename) else ""),
             "detected_columns": sub_cols,
+            "available_columns": [str(p.get("header") or "").strip() for p in (getattr(sub_cf, "column_profiles", None) or []) if p.get("header")] if sub_cf else [],
+            "column_profiles": list(getattr(sub_cf, "column_profiles", None) or []) if sub_cf else [],
             "sample_rows": sub_cf.sample_rows if sub_cf else [],
             "confidence": sub_cf.confidence if sub_cf else 0.0,
             "classification_method": sub_cf.classification_method if sub_cf else "NONE",
@@ -2344,6 +2417,8 @@ def build_perimeter_approval_state(
         "detected_columns": fx_item.detected_columns if fx_item else {
             "date": "as_on_date", "from_currency": "from_currency", "to_currency": "to_currency", "closing_rate": "closing_rate", "average_rate": "average_rate", "historical_rate": "historical_rate", "swap_rate": "swap_rate"
         },
+        "available_columns": [str(p.get("header") or "").strip() for p in (getattr(fx_item, "column_profiles", None) or []) if p.get("header")] if fx_item else [],
+        "column_profiles": list(getattr(fx_item, "column_profiles", None) or []) if fx_item else [],
         "sample_rows": fx_item.sample_rows if fx_item else [],
         "rates_preview": fx_rates_preview,
         "foreign_subsidiaries": foreign_subsidiaries,
@@ -2376,14 +2451,77 @@ def build_perimeter_approval_state(
         "is_ready_to_confirm": all_matched
     }
 
+def _merge_classified_items(
+    existing_items: List[ClassifiedFile],
+    new_items: List[ClassifiedFile],
+    *,
+    explicit_target: Optional[str] = None,
+) -> List[ClassifiedFile]:
+    """Merges newly classified sheets/files into prior pending uploads without nullifying existing entities or FX."""
+    new_fnames = {str(cf.filename or "").strip().lower() for cf in new_items if cf.filename}
+    new_entities = {str(cf.entity_code or "").strip().upper() for cf in new_items if cf.entity_code and cf.file_type in ("CURRENT_TB", "PRIOR_TB")}
+    has_new_fx = (explicit_target == "FX_RATES") or any(cf.file_type == "FX_RATES" for cf in new_items)
+    if explicit_target and explicit_target != "FX_RATES":
+        new_entities.add(explicit_target.upper())
+
+    retained: List[ClassifiedFile] = []
+    for cf in (existing_items or []):
+        cf_fn = str(cf.filename or "").strip().lower()
+        cf_ent = str(cf.entity_code or "").strip().upper()
+        if cf.file_type == "FX_RATES" and has_new_fx:
+            continue
+        if cf.file_type in ("CURRENT_TB", "PRIOR_TB") and cf_ent and cf_ent in new_entities:
+            continue
+        if cf_fn and cf_fn in new_fnames:
+            continue
+        retained.append(cf)
+    return retained + list(new_items or [])
+
+
+def _synthetic_classified_from_state(state: Optional[ConsolidationState], cached_bytes: Dict[str, bytes]) -> List[ClassifiedFile]:
+    """Builds ClassifiedFile items from currently committed session.state.raw_tbs for non-destructive edits."""
+    out: List[ClassifiedFile] = []
+    if not state or not state.raw_tbs:
+        return out
+    for tb in state.raw_tbs:
+        cols = list(getattr(tb, "available_columns", None) or [])
+        if not cols and tb.detected_columns:
+            cols = list(dict.fromkeys(str(v).strip() for v in tb.detected_columns.values() if v and str(v).strip()))
+        header_row = cols if cols else ["account_code", "account_description", "debit", "credit", "amount"]
+        sample_rows = [header_row] + [
+            [r.account_code, r.account_description, str(r.debit or ''), str(r.credit or ''), str(r.amount or '')]
+            for r in tb.rows[:5]
+        ]
+        col_profs = [{"header": h} for h in cols] if cols else [{"header": h} for h in header_row]
+        fn = tb.source_filename or f"{tb.entity_code}.xlsx"
+        out.append(ClassifiedFile(
+            filename=fn,
+            sheet_name=getattr(tb, "source_sheet", None) or "Sheet1",
+            file_type="CURRENT_TB",
+            entity_code=tb.entity_code,
+            entity_name=tb.entity_name,
+            period=tb.period,
+            currency=tb.currency,
+            confidence=1.0,
+            classification_method="DETERMINISTIC",
+            reasoning="Ingested trial balance loaded from active session.",
+            detected_columns=tb.detected_columns or {},
+            column_profiles=col_profs,
+            sample_rows=sample_rows,
+            raw_data=cached_bytes.get(fn),
+        ))
+    return out
+
+
 @app.post("/api/upload-batch")
 async def upload_batch(
     files: List[UploadFile] = File(...),
     period: Optional[str] = Form(None),
     use_deterministic: bool = Form(True),
-    use_ai: bool = Form(True)
+    use_ai: bool = Form(True),
+    mode: str = Form("append"),
 ):
-    """Accepts a batch of arbitrary Excel/CSV files and classifies them for perimeter approval."""
+    """Accepts a batch of Excel/CSV files and classifies them, appending or replacing non-destructively."""
     _assert_run_not_finalized()
     prof = company_manager.get_company(session.active_company_id) if session.active_company_id else None
     if prof is None:
@@ -2391,11 +2529,16 @@ async def upload_batch(
     hierarchy = prof.entity_hierarchy or EntityHierarchy(parent_code=prof.company_code or prof.company_id)
     target_period = period or (session.state.period if session.state and session.state.period else None) or prof.current_period or config.current_period
 
+    upload_mode = (mode or "append").strip().lower()
+    if upload_mode == "replace":
+        session.pending_classified_files = []
+        session.pending_files_map = {}
+
     upload_dir = (config.project_root / "inputs" / "uploads").resolve()
     upload_dir.mkdir(parents=True, exist_ok=True)
 
     files_data = []
-    files_map: Dict[str, List[str]] = {}
+    files_map: Dict[str, List[str]] = dict(session.pending_files_map or {})
 
     for f in files:
         b = await f.read()
@@ -2439,7 +2582,17 @@ async def upload_batch(
         reporting_currency=prof.reporting_currency,
     )
 
-    approval_state = build_perimeter_approval_state(classified_files, files_map, prof, target_period)
+    if upload_mode == "replace":
+        merged_classified = list(classified_files)
+    else:
+        base_existing = list(session.pending_classified_files or [])
+        if not base_existing:
+            base_existing = _synthetic_classified_from_state(session.state, session.cached_file_bytes)
+        merged_classified = _merge_classified_items(base_existing, classified_files)
+
+    session.pending_classified_files = merged_classified
+    session.pending_files_map = files_map
+    approval_state = build_perimeter_approval_state(merged_classified, files_map, prof, target_period)
     session.pending_approval_state = approval_state
 
     return {
@@ -2461,29 +2614,22 @@ async def get_ingestion_approval_state():
     if session.pending_approval_state:
         return {"success": True, "approval_state": session.pending_approval_state}
 
-    # Generate baseline state from already ingested raw_tbs or profile
-    files_map = {}
-    for fn in session.cached_file_bytes:
-        files_map[fn] = ["Sheet1"]
+    files_map: Dict[str, List[str]] = dict(session.pending_files_map or {})
+    for fn, fbytes in session.cached_file_bytes.items():
+        if fn in files_map:
+            continue
+        if fn.lower().endswith((".xlsx", ".xls")):
+            try:
+                import openpyxl
+                wb = openpyxl.load_workbook(io.BytesIO(fbytes), read_only=True, data_only=True)
+                files_map[fn] = list(wb.sheetnames) or ["Sheet1"]
+                wb.close()
+            except Exception:
+                files_map[fn] = ["Sheet1"]
+        else:
+            files_map[fn] = ["Sheet1"]
 
-    synthetic_classified: List[ClassifiedFile] = []
-    if session.state and session.state.raw_tbs:
-        for tb in session.state.raw_tbs:
-            synthetic_classified.append(ClassifiedFile(
-                filename=tb.source_filename or f"{tb.entity_code}.xlsx",
-                sheet_name="Sheet1",
-                file_type="CURRENT_TB",
-                entity_code=tb.entity_code,
-                entity_name=tb.entity_name,
-                period=tb.period,
-                currency=tb.currency,
-                confidence=1.0,
-                classification_method="DETERMINISTIC",
-                reasoning="Ingested trial balance loaded from active session.",
-                detected_columns=tb.detected_columns or {},
-                sample_rows=[[r.account_code, r.account_description, str(r.debit or ''), str(r.credit or ''), str(r.amount or '')] for r in tb.rows[:5]]
-            ))
-
+    synthetic_classified = _synthetic_classified_from_state(session.state, session.cached_file_bytes)
     state = build_perimeter_approval_state(synthetic_classified, files_map, prof, target_period)
     return {"success": True, "approval_state": state}
 
@@ -2495,13 +2641,19 @@ async def single_entity_upload(
     use_deterministic: bool = Form(True),
     use_ai: bool = Form(True)
 ):
-    """Uploads and classifies a specific file designated for an individual entity or FX rates."""
+    """Uploads and classifies a specific file designated for an individual entity or FX rates without clearing other uploads."""
     _assert_run_not_finalized()
     prof = company_manager.get_company(session.active_company_id) if session.active_company_id else None
     if prof is None:
         raise HTTPException(status_code=400, detail="No active Company Profile found.")
     hierarchy = prof.entity_hierarchy or EntityHierarchy(parent_code=prof.company_code or prof.company_id)
     target_period = period or (session.state.period if session.state and session.state.period else None) or prof.current_period or config.current_period
+
+    norm_entity_code = (entity_code or "").strip()
+    if norm_entity_code.lower() == "parent":
+        norm_entity_code = hierarchy.parent_code or prof.company_code or prof.company_id
+    if norm_entity_code.upper() == "FX_RATES":
+        norm_entity_code = "FX_RATES"
 
     content = await file.read()
     safe_n, _ = _validate_uploaded_file_bytes(file.filename or "upload.xlsx", content)
@@ -2543,12 +2695,12 @@ async def single_entity_upload(
     )
 
     # If entity_code is specified, ensure match and re-evaluate currency-aware denomination & dry-run
-    if entity_code.upper() != "FX_RATES":
-        legal_ent = hierarchy.get_entity(entity_code)
+    if norm_entity_code != "FX_RATES":
+        legal_ent = hierarchy.get_entity(norm_entity_code)
         ent_curr = legal_ent.input_currency if legal_ent else prof.reporting_currency
         for cf in classified_items:
-            cf.entity_code = entity_code
-            cf.entity_name = legal_ent.entity_name if legal_ent else entity_code
+            cf.entity_code = legal_ent.entity_code if legal_ent else norm_entity_code
+            cf.entity_name = legal_ent.entity_name if legal_ent else norm_entity_code
             cf.currency = ent_curr
             cf.file_type = "CURRENT_TB"
             cf.confidence = max(cf.confidence, 0.95)
@@ -2565,7 +2717,7 @@ async def single_entity_upload(
                 file_bytes=content,
                 filename=safe_n,
                 sheet_name=cf.sheet_name,
-                entity_code=entity_code,
+                entity_code=cf.entity_code,
                 entity_currency=ent_curr,
                 reporting_currency=prof.reporting_currency,
                 expected_period=target_period,
@@ -2577,19 +2729,31 @@ async def single_entity_upload(
             cf.dry_run_status = dr_st
             cf.dry_run_summary = dr_sum
             cf.warnings = dr_warn
-            cf.needs_review = (dr_st == "FAIL")
+            cf.needs_review = (dr_st == "FAIL") or (cf.date_status == "MISMATCH")
     else:
         for cf in classified_items:
             cf.file_type = "FX_RATES"
-            cf.needs_review = False
+            cf.needs_review = (cf.date_status == "MISMATCH")
             cf.confidence = max(cf.confidence, 0.95)
 
-    files_map = (session.pending_approval_state.get("files_map", {}) if session.pending_approval_state else {})
+    files_map = dict(
+        session.pending_files_map
+        or (session.pending_approval_state.get("files_map", {}) if session.pending_approval_state else {})
+    )
     files_map[safe_n] = sheet_names
 
-    existing_cf = []
-    # Retain other classified items if present in pending approval state
-    approval_state = build_perimeter_approval_state(classified_items, files_map, prof, target_period)
+    base_existing = list(session.pending_classified_files or [])
+    if not base_existing:
+        base_existing = _synthetic_classified_from_state(session.state, session.cached_file_bytes)
+    merged_classified = _merge_classified_items(
+        base_existing,
+        classified_items,
+        explicit_target=norm_entity_code,
+    )
+
+    session.pending_classified_files = merged_classified
+    session.pending_files_map = files_map
+    approval_state = build_perimeter_approval_state(merged_classified, files_map, prof, target_period)
     session.pending_approval_state = approval_state
 
     return {"success": True, "approval_state": approval_state}
@@ -2691,9 +2855,12 @@ async def re_inspect_mapping(payload: ReInspectMappingPayload):
             column_profiles=col_profiles,
         )
 
-    flat_text = f"{payload.filename} {payload.sheet_name or ''} " + " ".join(" ".join(str(c) for c in r) for r in top_rows).lower()
-    date_status, detected_period = FileClassifier._evaluate_date_discrepancy(flat_text, target_period)
+    focused_date_text = FileClassifier._build_focused_date_text(
+        payload.filename, payload.sheet_name, top_rows, col_profiles
+    ) + " " + " ".join(str(v) for v in (det_cols or {}).values() if v)
+    date_status, detected_period = FileClassifier._evaluate_date_discrepancy(focused_date_text, target_period)
 
+    avail_cols = [str(p.get("header") or "").strip() for p in col_profiles if p.get("header")]
     if is_fx:
         rep_curr_u = (prof.reporting_currency or "INR").strip().upper()
         req_currs = sorted({
@@ -2753,6 +2920,8 @@ async def re_inspect_mapping(payload: ReInspectMappingPayload):
             "success": True,
             "sample_rows": top_rows[:8],
             "detected_columns": det_cols,
+            "available_columns": avail_cols,
+            "column_profiles": col_profiles,
             "rates_preview": list(fx_map.values()),
             "foreign_subsidiaries": foreign_subs,
             "classification_method": fx_method,
@@ -2764,7 +2933,7 @@ async def re_inspect_mapping(payload: ReInspectMappingPayload):
             "currency_denom_warning": None,
         }
 
-    # Re-evaluate scale from selected columns if auto_redetect or scale_multiplier omitted
+    # Preserve explicit scale override if user edited Scale directly; re-evaluate only on auto_redetect
     d_name, d_mult, d_instr = FileClassifier._detect_denomination(
         top_rows,
         payload.sheet_name,
@@ -2813,6 +2982,8 @@ async def re_inspect_mapping(payload: ReInspectMappingPayload):
         "success": True,
         "sample_rows": top_rows[:5],
         "detected_columns": det_cols,
+        "available_columns": avail_cols,
+        "column_profiles": col_profiles,
         "denomination": eff_denom,
         "scale_multiplier": eff_scale,
         "scale_instruction": eff_instr,
@@ -2853,25 +3024,23 @@ async def confirm_ingestion(payload: ConfirmIngestionPayload):
 
     ingested_tbs = []
     async with pipeline_lock:
+        # Stage all parsed TBs into a temporary map first so failed validation never corrupts committed state
+        staged_raw_tbs = list(session.state.raw_tbs or [])
         for ent_item in payload.entities:
             file_bytes = get_file_bytes(ent_item.filename)
             if not file_bytes:
                 raise HTTPException(status_code=400, detail=f"Source file '{ent_item.filename}' for entity '{ent_item.entity_code}' not found.")
 
-            # Strict Period Validation: verify that mapped columns do not cover a different financial year
+            # Strict Period Validation: verify that mapped columns do not cover a different reporting period
             if target_period:
-                exp_yr_m = re.search(r"20\d{2}", target_period)
-                if exp_yr_m:
-                    exp_yr = int(exp_yr_m.group(0))
-                    mapped_cols_str = " ".join(ent_item.columns.values())
-                    fy_matches = re.findall(r"(?:fy|fiscal|financial\s*year)?\s*(20\d{2})[-/](\d{2,4})", mapped_cols_str, re.IGNORECASE)
-                    for s_yr, e_yr in fy_matches:
-                        c_closing_yr = int(s_yr[:2] + e_yr) if len(e_yr) == 2 else int(e_yr)
-                        if c_closing_yr != exp_yr:
-                            raise HTTPException(
-                                status_code=400,
-                                detail=f"Cannot ingest entity '{ent_item.entity_code}': The mapped column '{mapped_cols_str}' covers FY {s_yr}-{e_yr} (ending 31-Mar-{c_closing_yr}), but the active consolidation run cutoff is {target_period}. Data belongs to a different reporting period."
-                            )
+                mapped_cols_str = " ".join(str(v) for v in ent_item.columns.values() if v)
+                if mapped_cols_str.strip():
+                    col_date_st, col_det_period = evaluate_period_discrepancy(mapped_cols_str, target_period)
+                    if col_date_st == "MISMATCH":
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Cannot ingest entity '{ent_item.entity_code}': The mapped column '{mapped_cols_str}' pertains to period '{col_det_period}', but the active consolidation run cutoff is {target_period}. Data belongs to a different reporting period."
+                        )
 
             legal_ent = hierarchy.get_entity(ent_item.entity_code)
             ent_name = legal_ent.entity_name if legal_ent else ent_item.entity_code
@@ -2914,20 +3083,21 @@ async def confirm_ingestion(payload: ConfirmIngestionPayload):
                         r.ic_counterparty, raw_tb.entity_code, hierarchy, perimeter_list
                     )
 
-            # Insert or replace in session state
+            # Insert or replace in staged list
             replaced = False
-            for idx, existing in enumerate(session.state.raw_tbs):
+            for idx, existing in enumerate(staged_raw_tbs):
                 if existing.entity_code.upper() == raw_tb.entity_code.upper():
-                    session.state.raw_tbs[idx] = raw_tb
+                    staged_raw_tbs[idx] = raw_tb
                     replaced = True
                     break
             if not replaced:
-                session.state.raw_tbs.append(raw_tb)
+                staged_raw_tbs.append(raw_tb)
             ingested_tbs.append(ent_item.entity_code)
 
         # Parse FX Rates from uploaded file and/or apply inline manual overrides
+        staged_fx_table = prof.get_fx_table_for_period(target_period) or FXRateTable()
         if payload.fx_rates:
-            fx_table = prof.get_fx_table_for_period(target_period) or FXRateTable()
+            fx_table = FXRateTable(entries=[e.model_copy(deep=True) for e in staged_fx_table.entries])
             if payload.fx_rates.filename:
                 fx_bytes = get_file_bytes(payload.fx_rates.filename)
                 if fx_bytes:
@@ -2968,13 +3138,11 @@ async def confirm_ingestion(payload: ConfirmIngestionPayload):
                             ))
                     except (TypeError, ValueError):
                         pass
-            if fx_table.entries:
-                prof.set_fx_table_for_period(target_period, fx_table)
-                company_manager.save_company(prof)
+            staged_fx_table = fx_table
 
         # Verification 1: Check that all perimeter entities have ingested TBs
         all_perimeter_codes = set(hierarchy.entities.keys()) if hierarchy.entities else {prof.company_code or prof.company_id}
-        ingested_codes = {tb.entity_code.upper() for tb in session.state.raw_tbs}
+        ingested_codes = {tb.entity_code.upper() for tb in staged_raw_tbs}
         missing_codes = [c for c in all_perimeter_codes if c.upper() not in ingested_codes]
 
         if missing_codes:
@@ -2986,37 +3154,34 @@ async def confirm_ingestion(payload: ConfirmIngestionPayload):
         # Verification 2: Validate every ingested TB (non-empty, debit==credit, no blank cells, valid numeric)
         val_results = []
         tb_blocking_errors = []
-        for raw_tb in session.state.raw_tbs:
+        for raw_tb in staged_raw_tbs:
             v_res = TBValidator.validate(raw_tb, expected_period=target_period, expected_entity=raw_tb.entity_code)
             val_results.append(v_res)
             if not v_res.is_valid:
                 for err in v_res.errors:
                     if err.severity == "BLOCKING":
                         tb_blocking_errors.append(f"[{raw_tb.entity_code}] {err.message}")
-        session.state.validation_results = val_results
 
         if tb_blocking_errors:
-            session.state.completed_steps = []
-            session.state.current_step = 1
-            if session.active_company_id and session.active_run_id and session.state:
-                run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
             raise HTTPException(
                 status_code=400,
                 detail="Cannot close Step 1: " + "; ".join(tb_blocking_errors[:6])
             )
 
         # Verification 3: Verify FX table exists and has positive Closing, Average, and Historical rates
-        current_fx = prof.get_fx_table_for_period(target_period)
-        fx_issues = TBValidator.validate_fx_rates(list(hierarchy.entities.values()), current_fx, prof.reporting_currency)
+        fx_issues = TBValidator.validate_fx_rates(list(hierarchy.entities.values()), staged_fx_table, prof.reporting_currency)
         if fx_issues:
-            session.state.completed_steps = []
-            session.state.current_step = 1
-            if session.active_company_id and session.active_run_id and session.state:
-                run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
             raise HTTPException(
                 status_code=400,
                 detail="Cannot close Step 1: " + " ".join(fx_issues)
             )
+
+        # Commit atomically once all verifications pass
+        session.state.raw_tbs = staged_raw_tbs
+        session.state.validation_results = val_results
+        if payload.fx_rates and staged_fx_table.entries:
+            prof.set_fx_table_for_period(target_period, staged_fx_table)
+            company_manager.save_company(prof)
 
         # Mark Step 1 completed and advance to Step 2
         _invalidate_downstream_steps(session.state, 2)
@@ -4539,19 +4704,41 @@ def _resolve_note_meta_for_company(
     return meta
 
 
+def _resolve_state_coa(state: Optional[ConsolidationState], company_id: Optional[str] = None):
+    """Returns a run's isolated COA snapshot if present, else resolves the current company Base COA."""
+    if state is not None:
+        snap = getattr(state, "coa_snapshot", None)
+        if snap is not None and getattr(snap, "items", None):
+            return snap
+    cid = company_id or (getattr(state, "company_id", None) if state else None)
+    return _resolve_company_coa(cid) if cid else None
+
+
+def _resolve_rollup_placement(state: Optional[ConsolidationState] = None, company_id: Optional[str] = None) -> str:
+    if state is not None and getattr(state, "rollup_total_placement", None) in ("bottom", "top_inline"):
+        return state.rollup_total_placement
+    cid = company_id or (getattr(state, "company_id", None) if state else None)
+    if cid:
+        prof = company_manager.get_company(cid)
+        if prof and getattr(prof, "rollup_total_placement", None) in ("bottom", "top_inline"):
+            return prof.rollup_total_placement
+    return "bottom"
+
+
 def _build_statements_for_state(state: Optional[ConsolidationState]):
     """Builds COA-driven Balance Sheet and P&L for a ConsolidationState."""
     if not state or not state.consolidated_tb:
         return None, None
-    coa = _resolve_company_coa(state.company_id) if getattr(state, "company_id", None) else None
+    coa = _resolve_state_coa(state)
     hierarchy = load_entity_hierarchy_for_company(state.company_id) if getattr(state, "company_id", None) else None
     overrides = _get_note_number_overrides(state, state.company_id) if getattr(state, "company_id", None) else None
     legacy_mode = _is_legacy_locked_run(state)
+    placement = _resolve_rollup_placement(state)
     bs = FinancialStatementBuilder.build_balance_sheet(
-        state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy, note_number_overrides=overrides, legacy_note_mode=legacy_mode
+        state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy, note_number_overrides=overrides, legacy_note_mode=legacy_mode, rollup_total_placement=placement
     )
     pl = FinancialStatementBuilder.build_profit_and_loss(
-        state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy, note_number_overrides=overrides
+        state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy, note_number_overrides=overrides, rollup_total_placement=placement
     )
     return bs, pl
 
@@ -4580,9 +4767,12 @@ async def get_financial_statements():
             "profit_and_loss": None
         }
 
-    coa = _resolve_company_coa(comp_id)
+    coa = _resolve_state_coa(session.state, comp_id)
     overrides = _get_note_number_overrides(session.state, comp_id)
-    coa_formats = FinancialStatementBuilder.build_coa_statement_formats(coa, note_number_overrides=overrides)
+    placement = _resolve_rollup_placement(session.state, comp_id)
+    coa_formats = FinancialStatementBuilder.build_coa_statement_formats(
+        coa, note_number_overrides=overrides, rollup_total_placement=placement
+    )
     return {
         "success": True,
         "is_format_preview": True,
@@ -4704,7 +4894,7 @@ async def export_excel():
         if session.state and session.state.consolidated_tb:
             try:
                 from fs_conso.excel.report_writer import ExcelReportWriter
-                coa = load_coa_for_company(session.state.company_id)
+                coa = _resolve_state_coa(session.state, session.state.company_id)
                 hierarchy = load_entity_hierarchy_for_company(session.state.company_id)
                 fx_table = load_fx_rates_for_company(session.state.company_id, session.state.period)
                 prof = company_manager.get_company(session.state.company_id)
@@ -4719,6 +4909,7 @@ async def export_excel():
                     denomination_factor=getattr(session.state, "denomination_factor", 1.0) or 1.0,
                     as_on_date=session.state.period,
                     run_name=session.active_run_name,
+                    rollup_total_placement=_resolve_rollup_placement(session.state, session.state.company_id),
                 )
                 merged_disclosures = _collect_merged_disclosures(session.state)
                 custom_disclosures_payload = _resolve_custom_disclosures_for_export(session.state)
@@ -5380,7 +5571,7 @@ async def export_single_note_xlsx(line_item_tag: str, company_id: Optional[str] 
         raise HTTPException(status_code=404, detail="No format or data attached to this Note yet.")
 
     from fs_conso.excel.report_writer import ExcelReportWriter
-    coa = load_coa_for_company(target_company_id)
+    coa = _resolve_state_coa(state_for_company, target_company_id)
     hierarchy = load_entity_hierarchy_for_company(target_company_id)
     fx_table = load_fx_rates_for_company(target_company_id, state_for_company.period if state_for_company else None)
     prof = company_manager.get_company(target_company_id)
@@ -5391,6 +5582,7 @@ async def export_single_note_xlsx(line_item_tag: str, company_id: Optional[str] 
         fx_table,
         company_name=prof.company_name if prof else None,
         logo_path=logo_path,
+        rollup_total_placement=_resolve_rollup_placement(state_for_company, target_company_id),
     )
 
     safe_nomenclature = re.sub(r"[^A-Za-z0-9_.-]+", "_", payload["nomenclature"]).strip("_") or f"Note_{payload['note_number']}"
@@ -6174,7 +6366,8 @@ def _build_company_statement_formats_payload(company_id: str) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
 
     coa = _resolve_company_coa(prof.company_id)
-    coa_formats = FinancialStatementBuilder.build_coa_statement_formats(coa)
+    placement = getattr(prof, "rollup_total_placement", "bottom") or "bottom"
+    coa_formats = FinancialStatementBuilder.build_coa_statement_formats(coa, rollup_total_placement=placement)
     bs_items = _extract_coa_selector_items(coa_formats["balance_sheet"], "BS")
     pl_items = _extract_coa_selector_items(coa_formats["profit_and_loss"], "PL")
 
@@ -6241,6 +6434,7 @@ def _build_company_statement_formats_payload(company_id: str) -> Dict[str, Any]:
         "company_code": (prof.company_code or prof.company_id.upper()).strip(),
         "company_name": prof.company_name,
         "reporting_currency": prof.reporting_currency,
+        "rollup_total_placement": placement,
         "has_coa": coa_formats["has_coa"],
         "balance_sheet": coa_formats["balance_sheet"],
         "profit_and_loss": coa_formats["profit_and_loss"],
@@ -6263,6 +6457,23 @@ async def get_company_statement_formats(company_id: str):
     if ctx is not None:
         assert_company_access(ctx, company_id)
     return _build_company_statement_formats_payload(company_id)
+
+
+@app.put("/api/companies/{company_id}/statement-formats/rollup-placement")
+async def update_company_rollup_placement(company_id: str, payload: Dict[str, Any] = Body(...)):
+    """Updates a company's statement rollup total placement ('bottom' | 'top_inline') for newly created runs & preview."""
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, company_id)
+    prof = company_manager.get_company(company_id)
+    if not prof:
+        raise HTTPException(status_code=404, detail=f"Company profile '{company_id}' not found.")
+    val = str(payload.get("rollup_total_placement") or "bottom").strip().lower()
+    if val not in ("bottom", "top_inline"):
+        raise HTTPException(status_code=400, detail="rollup_total_placement must be 'bottom' or 'top_inline'.")
+    prof.rollup_total_placement = val
+    company_manager.save_company(prof)
+    return _build_company_statement_formats_payload(prof.company_id)
 
 
 @app.put("/api/companies/{company_id}/statement-formats/cash-flow")

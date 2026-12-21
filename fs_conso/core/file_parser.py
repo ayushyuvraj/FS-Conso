@@ -21,6 +21,7 @@ import openpyxl
 import pandas as pd
 
 from fs_conso.config import config
+from fs_conso.core.date_parser import extract_dates_from_text, parse_full_date
 from fs_conso.models.fx import FXRateEntry, FXRateTable
 from fs_conso.models.trial_balance import RawTBRow, RawTrialBalance
 
@@ -420,24 +421,29 @@ class FlexibleTBParser:
                 if "translated" in c_norm or (has_competing_curr and not has_target_curr):
                     score -= 40
 
-            fy_m = re.search(r"(?:fy|fiscal|financial\s*year)?\s*(20\d{2})[-/](\d{2,4})", c_lower)
-            if fy_m:
-                s_yr, e_yr = fy_m.groups()
-                c_closing_yr = int(s_yr[:2] + e_yr) if len(e_yr) == 2 else int(e_yr)
-                if exp_year and c_closing_yr == exp_year:
+            col_dates = extract_dates_from_text(c_lower)
+            if col_dates["exact_dates"]:
+                exp_dt = parse_full_date(expected_period) if expected_period else None
+                if exp_dt and exp_dt in col_dates["exact_dates"]:
+                    score += 35
+                elif exp_year and any(d.year == exp_year for d in col_dates["exact_dates"]):
+                    score += 20 if not exp_dt else -15
+                elif exp_year:
+                    score -= 30
+            elif col_dates["fy_closing_years"]:
+                if exp_year and exp_year in col_dates["fy_closing_years"]:
                     score += 30
-                else:
+                elif exp_year:
                     score -= 30
             elif exp_year:
-                yr_matches = re.findall(r"(?<!\d)(20\d{2})(?!\d)", c_lower)
-                if str(exp_year) in yr_matches or (not yr_matches and str(exp_year)[2:] in c_lower):
+                if exp_year in col_dates["years"] or (not col_dates["years"] and str(exp_year)[2:] in c_lower):
                     score += 20
-                elif yr_matches:
+                elif col_dates["years"]:
                     score -= 25
             elif re.search(r"(?:fy|fiscal|yr|year|cy|py)?\s*(?:20\d\d|\d\d)", c_lower):
                 score += 5
 
-            if any(w in c_lower for w in ["lakh", "crore", "cr", "million", "mn", "thousand", "bal", "amt", "amount"]):
+            if any(w in c_lower for w in ["lakh", "crore", "million", "mn", "thousand", "bal", "amt", "amount"]):
                 score += 5
 
             if numeric_check_fn and numeric_check_fn(c):
@@ -723,7 +729,8 @@ Schema:
         if df.empty:
             return RawTrialBalance(entity_code=entity_code, entity_name=entity_name, period=period, currency=currency, rows=[])
 
-        cols = [str(c).strip() for c in df.columns]
+        cols = [re.sub(r"\s+", " ", str(c)).strip() for c in df.columns]
+        df.columns = cols
 
         # Multi-period date filtering
         date_candidates = ["date", "period", "as_on_date", "as_of_date", "reporting_period", "year", "fiscal_year"]
@@ -743,10 +750,10 @@ Schema:
         if not code_col or not any(cls._find_column(cols, a) for a in (cls.DEBIT_ALIASES, cls.AMOUNT_ALIASES, cls.DESCRIPTION_ALIASES)):
             header_idx, _ = cls.detect_header_row_df(df)
             if header_idx is not None and header_idx < len(df):
-                new_cols = [str(x).strip() for x in df.iloc[header_idx].values]
+                new_cols = [re.sub(r"\s+", " ", str(x)).strip() if pd.notna(x) else f"Unnamed: {i}" for i, x in enumerate(df.iloc[header_idx].values)]
                 df = df.iloc[header_idx + 1:].copy()
                 df.columns = new_cols
-                cols = [str(c).strip() for c in df.columns]
+                cols = list(new_cols)
                 code_col = cls._find_column(cols, cls.ACCOUNT_CODE_ALIASES)
 
         if not code_col:
@@ -986,6 +993,7 @@ Schema:
         if ic_flag_col: detected["ic_flag"] = ic_flag_col
         if ic_cp_col: detected["ic_counterparty"] = ic_cp_col
 
+        clean_avail_cols = [c for c in cols if c and not str(c).lower().startswith("unnamed:")]
         return RawTrialBalance(
             entity_code=entity_code,
             entity_name=entity_name,
@@ -993,6 +1001,7 @@ Schema:
             currency=currency,
             rows=rows,
             detected_columns=detected,
+            available_columns=clean_avail_cols,
             detection_trace=f"Mapped columns for {entity_name or entity_code} ({currency}): Code={code_col}, Desc={desc_col}, Debit={debit_col}, Credit={credit_col}, Amount={amount_col}, ICFlag={ic_flag_col}, Counterparty={ic_cp_col}",
             ic_columns_present=bool(ic_flag_col or ic_cp_col),
             ic_flag_column_found=bool(ic_flag_col),
@@ -1073,6 +1082,7 @@ Schema:
             allow_wide_matrix=allow_wide_matrix,
         )
         res.source_filename = filename
+        res.source_sheet = sheet_name or "Sheet1"
         return res
 
     @classmethod
@@ -1106,26 +1116,22 @@ Schema:
         """Scores how well an FX row/column label aligns with target as_on_date (positive=match, negative=mismatch)."""
         if not as_on_date or not text:
             return 0
-        exp_m = re.search(r"20\d{2}", str(as_on_date))
-        if not exp_m:
+        exp_dt = parse_full_date(as_on_date)
+        exp_m = re.search(r"(?<!\d)(20\d{2})(?!\d)", str(as_on_date))
+        exp_year = exp_dt.year if exp_dt else (int(exp_m.group(1)) if exp_m else None)
+        if not exp_year:
             return 0
-        exp_year = int(exp_m.group(0))
-        low = str(text).lower()
-
-        # Check explicit ISO / calendar dates first (e.g. 2026-03-31 or 31-Mar-2026) so 2026-03 is not read as FY 2026-03
-        iso_m = re.search(r"\b(20\d{2})[-/](\d{1,2})[-/](\d{1,2})\b", low)
-        if iso_m:
-            return 10 if int(iso_m.group(1)) == exp_year else -10
-
-        fy_m = re.search(r"(?:fy|fiscal|financial\s*year)?\s*(20\d{2})[-/](\d{2,4})(?![-/]\d)", low)
-        if fy_m:
-            s_yr, e_yr = fy_m.groups()
-            c_yr = int(s_yr[:2] + e_yr) if len(e_yr) == 2 else int(e_yr)
-            return 10 if c_yr == exp_year else -10
-
-        yrs = [int(y) for y in re.findall(r"(?<!\d)(20\d{2})(?!\d)", low)]
-        if yrs:
-            return 10 if exp_year in yrs else -10
+        ext = extract_dates_from_text(str(text))
+        if ext["exact_dates"]:
+            if exp_dt and exp_dt in ext["exact_dates"]:
+                return 15
+            if any(d.year == exp_year for d in ext["exact_dates"]):
+                return 10 if not exp_dt else -5
+            return -10
+        if ext["fy_closing_years"]:
+            return 10 if exp_year in ext["fy_closing_years"] else -10
+        if ext["years"]:
+            return 10 if exp_year in ext["years"] else -10
         return 0
 
     @classmethod
@@ -1160,7 +1166,8 @@ Schema:
         if df.empty:
             return FXRateTable()
 
-        cols = [str(c).strip() for c in df.columns]
+        cols = [re.sub(r"\s+", " ", str(c)).strip() for c in df.columns]
+        df.columns = cols
 
         # Preamble detection if rate/currency header is offset below row 0
         from_col = cls._find_column(cols, cls.FX_FROM_CURRENCY_ALIASES)
@@ -1175,10 +1182,10 @@ Schema:
                 a_c = cls._find_column(row_vals, cls.FX_AVERAGE_RATE_ALIASES)
                 h_c = cls._find_column(row_vals, cls.FX_HISTORICAL_RATE_ALIASES)
                 if c_c and (a_c or h_c or cls._find_column(row_vals, cls.FX_FROM_CURRENCY_ALIASES)):
-                    raw_hdrs = [str(x).strip() if pd.notna(x) else f"Unnamed: {i}" for i, x in enumerate(df.iloc[r_idx].values)]
+                    raw_hdrs = [re.sub(r"\s+", " ", str(x)).strip() if pd.notna(x) else f"Unnamed: {i}" for i, x in enumerate(df.iloc[r_idx].values)]
                     df.columns = raw_hdrs
                     df = df.iloc[r_idx + 1:].copy()
-                    cols = [str(c).strip() for c in df.columns]
+                    cols = list(raw_hdrs)
                     break
 
         date_col = cls._find_column(cols, cls.FX_AS_ON_DATE_ALIASES)

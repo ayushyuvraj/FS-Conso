@@ -221,7 +221,11 @@ def mapper_node(state: ConsolidationState) -> ConsolidationState:
     t0 = time.perf_counter()
     start_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
-    coa = load_coa_for_company(state.company_id)
+    coa = (
+        state.coa_snapshot
+        if (getattr(state, "coa_snapshot", None) and getattr(state.coa_snapshot, "items", None))
+        else load_coa_for_company(state.company_id)
+    )
     hist_mappings = load_mappings_for_company(state.company_id)
     # Purge any non-Level 0 items from global cache to ensure universal Level 0 compliance
     COAMappingEngine._global_decision_cache = {
@@ -371,7 +375,11 @@ def translator_node(state: ConsolidationState) -> ConsolidationState:
     t0 = time.perf_counter()
     start_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
-    coa = load_coa_for_company(state.company_id)
+    coa = (
+        state.coa_snapshot
+        if (getattr(state, "coa_snapshot", None) and getattr(state.coa_snapshot, "items", None))
+        else load_coa_for_company(state.company_id)
+    )
     fx_table = load_fx_rates_for_company(state.company_id, state.period)
     engine = FXTranslationEngine(coa, fx_table)
 
@@ -464,7 +472,11 @@ def elimination_node(state: ConsolidationState) -> ConsolidationState:
     t0 = time.perf_counter()
     start_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
-    coa = load_coa_for_company(state.company_id)
+    coa = (
+        state.coa_snapshot
+        if (getattr(state, "coa_snapshot", None) and getattr(state.coa_snapshot, "items", None))
+        else load_coa_for_company(state.company_id)
+    )
     hierarchy = load_entity_hierarchy_for_company(state.company_id)
     prof = get_active_profile(state.company_id)
     rep_curr = (prof.reporting_currency if prof else None) or (hierarchy.reporting_currency if hierarchy else None) or config.reporting_currency or "INR"
@@ -815,7 +827,11 @@ def aggregator_node(state: ConsolidationState) -> ConsolidationState:
     t0 = time.perf_counter()
     start_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
-    coa = load_coa_for_company(state.company_id)
+    coa = (
+        state.coa_snapshot
+        if (getattr(state, "coa_snapshot", None) and getattr(state.coa_snapshot, "items", None))
+        else load_coa_for_company(state.company_id)
+    )
     hierarchy = load_entity_hierarchy_for_company(state.company_id)
     vouchers = state.elimination_result.vouchers if state.elimination_result else []
 
@@ -832,8 +848,11 @@ def aggregator_node(state: ConsolidationState) -> ConsolidationState:
     state.consolidated_tb = conso_tb
 
     # Generate structured statements (COA-driven when hierarchy exists)
-    bs = FinancialStatementBuilder.build_balance_sheet(conso_tb, coa=coa, entity_hierarchy=hierarchy)
-    pl = FinancialStatementBuilder.build_profit_and_loss(conso_tb, coa=coa, entity_hierarchy=hierarchy)
+    from fs_conso.core.company_manager import company_manager as _cm_agg
+    _prof_agg = _cm_agg.get_company(state.company_id) if state.company_id else None
+    _placement = getattr(state, "rollup_total_placement", None) or (getattr(_prof_agg, "rollup_total_placement", "bottom") if _prof_agg else "bottom")
+    bs = FinancialStatementBuilder.build_balance_sheet(conso_tb, coa=coa, entity_hierarchy=hierarchy, rollup_total_placement=_placement)
+    pl = FinancialStatementBuilder.build_profit_and_loss(conso_tb, coa=coa, entity_hierarchy=hierarchy, rollup_total_placement=_placement)
     state.financial_statements = {"balance_sheet": bs, "profit_and_loss": pl}
 
     t1 = time.perf_counter()
@@ -926,11 +945,16 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
     start_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
     from fs_conso.core.company_manager import company_manager as _cm
-    coa = load_coa_for_company(state.company_id)
+    coa = (
+        state.coa_snapshot
+        if (getattr(state, "coa_snapshot", None) and getattr(state.coa_snapshot, "items", None))
+        else load_coa_for_company(state.company_id)
+    )
     hierarchy = load_entity_hierarchy_for_company(state.company_id)
     fx_table = load_fx_rates_for_company(state.company_id, state.period)
     _prof = _cm.get_company(state.company_id) if state.company_id else None
     _logo_path = _cm.get_logo_path(state.company_id) if state.company_id else None
+    _placement = getattr(state, "rollup_total_placement", None) or (getattr(_prof, "rollup_total_placement", "bottom") if _prof else "bottom")
     writer = ExcelReportWriter(
         coa,
         hierarchy,
@@ -940,6 +964,7 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
         denomination=getattr(state, "denomination", "units") or "units",
         denomination_factor=getattr(state, "denomination_factor", 1.0) or 1.0,
         as_on_date=state.period,
+        rollup_total_placement=_placement,
     )
 
     # Merge Company Profile reusable Note templates with run-level filled Note data

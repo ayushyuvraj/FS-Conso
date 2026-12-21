@@ -27,6 +27,10 @@ import pandas as pd
 from pydantic import BaseModel, Field
 
 from fs_conso.config import config
+from fs_conso.core.date_parser import (
+    evaluate_period_discrepancy,
+    get_date_format_pref,
+)
 from fs_conso.core.file_parser import FlexibleTBParser
 from fs_conso.core.validator import TBValidator
 
@@ -83,22 +87,32 @@ class FileClassifier:
         top_rows = [r[:20] for r in all_rows[:20]]
         tail_rows = [r[:20] for r in all_rows[-5:]] if len(all_rows) > 5 else [r[:20] for r in all_rows]
 
-        # Detect header row index within first 15 rows
+        # Detect header row index within first 25 rows by scoring non-empty width + accounting header tokens
+        _HDR_KEYWORDS = (
+            "account", "gl", "code", "desc", "particular", "name", "debit", "credit",
+            "balance", "amount", "currency", "rate", "date", "ic", "intercompany", "counterparty",
+            "dr", "cr", "entity", "closing", "average", "historical",
+        )
         hdr_idx = 0
-        for idx in range(min(15, len(all_rows))):
+        best_hdr_score = -1
+        for idx in range(min(25, len(all_rows))):
             row = all_rows[idx]
-            non_empty = [c for c in row if str(c or "").strip()]
+            non_empty = [re.sub(r"\s+", " ", str(c)).strip() for c in row if str(c or "").strip()]
             if len(non_empty) < 2:
                 continue
-            str_like = sum(
+            str_like = sum(1 for c in non_empty if FlexibleTBParser.clean_number(c) is None)
+            if str_like < 2:
+                continue
+            kw_hits = sum(
                 1 for c in non_empty
-                if FlexibleTBParser.clean_number(c) is None
+                if any(kw in c.lower() for kw in _HDR_KEYWORDS)
             )
-            if str_like >= 2:
+            score = len(non_empty) * 2 + kw_hits * 5 + str_like
+            if score > best_hdr_score:
+                best_hdr_score = score
                 hdr_idx = idx
-                break
 
-        headers = [str(c or "").strip() for c in all_rows[hdr_idx]]
+        headers = [re.sub(r"\s+", " ", str(c or "")).strip() for c in all_rows[hdr_idx]]
         data_rows = all_rows[hdr_idx + 1:]
         profiles: List[Dict[str, Any]] = []
 
@@ -149,6 +163,8 @@ class FileClassifier:
             "top_rows": top_rows,
             "tail_rows": tail_rows,
             "column_profiles": profiles,
+            "header_row_index": hdr_idx,
+            "headers": [h for h in headers if h],
         }
 
     @classmethod
@@ -372,53 +388,48 @@ class FileClassifier:
         return best_mapping
 
     @classmethod
+    def _build_focused_date_text(
+        cls,
+        filename: str,
+        sheet_name: Optional[str],
+        rows: List[List[str]],
+        column_profiles: Optional[List[Dict[str, Any]]] = None,
+    ) -> str:
+        """Collects date signals from filename, sheet name, preamble/header rows, and date columns (never body GL codes)."""
+        parts: List[str] = [str(filename or ""), str(sheet_name or "")]
+        prof_headers = {str(p.get("header") or "").strip().lower() for p in (column_profiles or []) if p.get("header")}
+        hdr_row_idx = None
+        if rows:
+            for idx, r in enumerate(rows[:15]):
+                cells = [str(c or "").strip() for c in r if str(c or "").strip()]
+                if len(cells) >= 2 and prof_headers and sum(1 for c in cells if c.lower() in prof_headers) >= min(2, len(prof_headers)):
+                    hdr_row_idx = idx
+                    break
+            if hdr_row_idx is None:
+                # Include up to 5 preamble/header rows if column_profiles didn't pinpoint
+                for r in rows[:5]:
+                    parts.append(" ".join(str(c or "") for c in r))
+            else:
+                for r in rows[: hdr_row_idx + 1]:
+                    parts.append(" ".join(str(c or "") for c in r))
+        for p in (column_profiles or []):
+            h = str(p.get("header") or "").strip()
+            if h:
+                parts.append(h)
+                hl = h.lower()
+                if any(k in hl for k in ("date", "period", "as on", "as at", "cutoff", "fy")):
+                    parts.extend(str(v) for v in (p.get("sample_values") or []) if v is not None)
+        return " ".join(parts)
+
+    @classmethod
     def _evaluate_date_discrepancy(
         cls,
         text_corpus: str,
-        expected_period: Optional[str]
+        expected_period: Optional[str],
+        date_format_pref: Optional[str] = None,
     ) -> Tuple[str, Optional[str]]:
         """Evaluates whether detected dates match the expected run date or indicate discrepancy / multi-period."""
-        if not expected_period:
-            return "MATCH", None
-
-        exp_year_m = re.search(r"20\d{2}", expected_period)
-        exp_year = int(exp_year_m.group(0)) if exp_year_m else None
-
-        fy_matches = re.findall(
-            r"(?:fy|fiscal|financial\s*year)?\s*(20\d{2})[-/](\d{2,4})",
-            text_corpus,
-            re.IGNORECASE
-        )
-        fy_closing_years = set()
-        for s_yr, e_yr in fy_matches:
-            if len(e_yr) == 2:
-                fy_closing_years.add(int(s_yr[:2] + e_yr))
-            else:
-                fy_closing_years.add(int(e_yr))
-
-        if fy_closing_years:
-            if exp_year and exp_year in fy_closing_years:
-                if len(fy_closing_years) > 1:
-                    return "MULTI_PERIOD", expected_period
-                return "MATCH", expected_period
-            else:
-                detected_fys = ", ".join([f"FY {y-1}-{str(y)[2:]}" for y in sorted(fy_closing_years)])
-                return "MISMATCH", f"{detected_fys} (ending 31-Mar-{max(fy_closing_years)})"
-
-        dates = re.findall(r"(\d{1,2}[-_/][a-zA-Z]{3,}[-_/]\d{2,4})", text_corpus)
-        years = set(re.findall(r"(?<!\d)(20\d{2})(?!\d)", text_corpus))
-
-        if exp_year and years:
-            int_years = {int(y) for y in years}
-            if exp_year in int_years:
-                if len(int_years) > 1:
-                    return "MULTI_PERIOD", expected_period
-                return "MATCH", expected_period
-            else:
-                detected_date = dates[0] if dates else ", ".join(sorted(years))
-                return "MISMATCH", detected_date
-
-        return "MATCH", expected_period
+        return evaluate_period_discrepancy(text_corpus, expected_period, date_format_pref=date_format_pref)
 
     @classmethod
     def _match_denomination_text(
@@ -445,18 +456,18 @@ class FileClassifier:
         if indian_allowed and re.search(r"\b(?:in\s+)?(?:rs\.?|inr|₹)?\s*(?:ten\s+crores?|10\s*crores?|10\s*cr\.?)\b", norm):
             return "TEN_CRORES", 100000000.0, "Reported in Ten Crores — multiplied by 100,000,000 to normalize to absolute currency"
 
-        # 1. Crores (10^7) — never match bare 'cr' / 'cr.' (Credit header)
+        # 1. Crores (10^7) — never match bare '(Cr)' / 'cr' / 'cr.' (Credit column header)
         if indian_allowed and re.search(
             r"\b(?:in\s+)?(?:rs\.?|inr|₹)?\s*crores?\b"
             r"|\b(?:in\s+cr\.?)\b"
             r"|\b(?:rs\.?|inr|₹)\s*cr\.?\b"
-            r"|\(\s*(?:rs\.?|inr|₹)?\s*cr\.?\s*\)",
+            r"|\(\s*(?:rs\.?|inr|₹)\s*cr\.?\s*\)",
             norm
         ):
             return "CRORES", 10000000.0, "Reported in ₹ Crores — multiplied by 10,000,000 to normalize to absolute currency"
 
         # 2. Lakhs (10^5)
-        if indian_allowed and re.search(r"\b(?:in\s+)?(?:rs\.?|inr|₹)?\s*(?:lakh?s?|lacs?)\b|\b(?:in\s+lakh?s?)\b|\blakh?s?\b|\blacs?\b", norm):
+        if indian_allowed and re.search(r"\b(?:in\s+)?(?:rs\.?|inr|₹)?\s*(?:lakhs?|lacs?)\b|\b(?:in\s+(?:lakhs?|lacs?))\b|\b(?:lakhs?|lacs?)\b", norm):
             return "LAKHS", 100000.0, "Reported in ₹ Lakhs — multiplied by 100,000 to normalize to absolute currency"
 
         # 3. Millions (10^6)
@@ -467,8 +478,8 @@ class FileClassifier:
         if re.search(r"\b(?:in\s+)?(?:ten\s+thousands?|10\s*thousands?|10k)\b", norm):
             return "TEN_THOUSAND", 10000.0, "Reported in Ten Thousands — multiplied by 10,000 to normalize to absolute currency"
 
-        # 5. Thousands (10^3)
-        if re.search(r"\b(?:in\s+)?(?:usd|\$|eur|€|sgd|gbp|£|inr|₹)?\s*(?:thousands?|'000|000s?)\b|\b(?:in\s+'000)\b|\bthousands?\b", norm):
+        # 5. Thousands (10^3) — require apostrophe `'000` or `in 000s` (never bare `000`)
+        if re.search(r"\b(?:in\s+)?(?:usd|\$|eur|€|sgd|gbp|£|inr|₹)?\s*(?:thousands?|'000s?)\b|\b(?:in\s+'?000s?)\b|\bthousands?\b", norm):
             return "THOUSANDS", 1000.0, "Reported in Thousands — multiplied by 1,000 to normalize to absolute currency"
 
         # 6. Hundreds (10^2)
@@ -862,8 +873,8 @@ class FileClassifier:
         tail_rows = tail_rows or []
         column_profiles = column_profiles or []
 
-        flat_text = f"{fname_lower} {sname_lower} " + " ".join(" ".join(str(c) for c in r) for r in rows).lower()
-        date_status, detected_date = cls._evaluate_date_discrepancy(flat_text, expected_period)
+        focused_date_text = cls._build_focused_date_text(filename, sheet_name, rows, column_profiles)
+        date_status, detected_date = cls._evaluate_date_discrepancy(focused_date_text, expected_period)
 
         det_proposal_cf: Optional[ClassifiedFile] = None
         matched_ent = None
@@ -1150,6 +1161,7 @@ class FileClassifier:
                         "denomination": det_proposal_cf.denomination,
                         "scale_multiplier": det_proposal_cf.scale_multiplier,
                         "date_status": det_proposal_cf.date_status,
+                        "detected_period": det_proposal_cf.detected_period,
                     }
 
                 ai_cf = cls._classify_with_gemini(
@@ -1206,12 +1218,15 @@ class FileClassifier:
                         ai_cf.scale_multiplier = det_m
                         ai_cf.scale_instruction = det_i
 
-                    if date_status == "MISMATCH" and ai_cf.file_type != "PRIOR_TB":
+                    # Respect Gemini AI's independent date verification verdict; only apply deterministic date mismatch if AI did not return a date_status
+                    if not ai_cf.ai_validated and date_status == "MISMATCH" and ai_cf.file_type != "PRIOR_TB":
                         ai_cf.date_status = date_status
                         ai_cf.detected_period = detected_date
                         ai_cf.needs_review = True
-                        if "Period Mismatch" not in ai_cf.reasoning:
-                            ai_cf.reasoning += f" [Period Mismatch: Found {detected_date} vs Run Date {expected_period}]"
+                    elif ai_cf.date_status in ("MISMATCH", "MULTI_PERIOD") and ai_cf.file_type != "PRIOR_TB":
+                        ai_cf.needs_review = True
+                        if "Period Mismatch" not in ai_cf.reasoning and ai_cf.detected_period:
+                            ai_cf.reasoning += f" [Period Verification: {ai_cf.detected_period} vs Run Date {expected_period}]"
 
                     if use_deterministic and det_proposal_cf is not None:
                         ai_cf.classification_method = "DETERMINISTIC+AI_VALIDATED"
@@ -1307,6 +1322,9 @@ class FileClassifier:
                             ai_cf, file_bytes, filename, sheet_name, expected_period, rep_curr, roster, use_ai=use_ai
                         )
                     return ai_cf
+                elif det_proposal_cf is not None:
+                    det_proposal_cf.warnings.append("AI inspection returned no response; deterministic verification applied.")
+                    return det_proposal_cf
 
         # If deterministic produced a confident proposal (and AI is OFF or unavailable), finalize with dry-run check
         if det_proposal_cf is not None:
@@ -1439,6 +1457,7 @@ File Name: {preview['filename']}
 Sheet Name: {preview.get('sheet_name', 'Default')}
 All Sheets in Workbook: {preview.get('sheets', [])}
 Expected Consolidation Cutoff Date: {expected_period or '31-Mar-2024'}
+User Regional Date Format Preference: {get_date_format_pref()} (use this to disambiguate slash/dash dates like 03/04/2025)
 Group Reporting Currency: {reporting_currency or 'INR'}
 Verification Mode: {mode_label}
 
@@ -1485,9 +1504,10 @@ Each entry shows: header, unique_ratio (0..1), numeric_ratio (0..1), non_empty_c
    - Set false for multi-year comparative TBs, FX-rate/translated TBs, or TBs with attribute columns.
 7. SUMMARY / CONTROL FOOTER ROWS (`summary_row_labels`):
    - Check BOTTOM TAIL ROWS and list any exact code/label strings representing totals, subtotals, differences, or control checks (e.g., "Grand Total", "TB CHECK", "Check") to exclude from GL rows.
-8. PERIOD & DATA WARNINGS:
-   - Compare dates/years in the selected column vs Expected Consolidation Cutoff Date.
-   - Flag any currency mismatch, period mismatch, or visible imbalance in "warnings".
+8. PERIOD & DATA WARNINGS (FULL CALENDAR DATE VERIFICATION):
+   - Parse exact full calendar dates (Year, Month, Day) from sheet headers, banners, and date columns (e.g., ISO `2025-03-31` is 31-Mar-2025, NOT FY 2002-03!). Disambiguate numeric slash dates using User Regional Date Format Preference (`MM/DD` vs `DD/MM`).
+   - Only interpret `FY 2024-25` as 31-Mar-2025 when FY/fiscal span is explicit. Never coerce explicit calendar dates like `31 December 2025` to 31 March.
+   - Compare exact period against Expected Consolidation Cutoff Date ({expected_period or '31-Mar-2024'}), return `date_status` (`MATCH` | `MISMATCH` | `MULTI_PERIOD`) and `detected_period`, and flag any currency mismatch, period mismatch, or visible imbalance in "warnings".
 
 Return STRICT JSON matching this exact schema (use exact verbatim header strings from COLUMN DATA PROFILE for all column fields):
 {{
@@ -1594,6 +1614,10 @@ Return STRICT JSON matching this exact schema (use exact verbatim header strings
             if is_wide is not None:
                 is_wide = bool(is_wide)
 
+            ai_date_status = str(data.get("date_status") or "MATCH").upper()
+            if ai_date_status not in ("MATCH", "MISMATCH", "MULTI_PERIOD"):
+                ai_date_status = "MATCH"
+            date_needs_rev = (ai_date_status in ("MISMATCH", "MULTI_PERIOD")) and ftype != "PRIOR_TB"
             return ClassifiedFile(
                 filename=preview["filename"],
                 sheet_name=preview.get("sheet_name"),
@@ -1605,10 +1629,10 @@ Return STRICT JSON matching this exact schema (use exact verbatim header strings
                 confidence=conf,
                 classification_method="GEMINI_AI",
                 reasoning=str(data.get("reasoning") or "Classified via Gemini Agentic Brain layout inspection."),
-                needs_review=(conf < threshold or (ent_code is None and ftype == "CURRENT_TB") or bool(warnings)),
+                needs_review=(conf < threshold or (ent_code is None and ftype == "CURRENT_TB") or bool(warnings) or date_needs_rev),
                 sheet_names=preview.get("sheets", []),
                 detected_columns=ai_cols_str,
-                date_status=str(data.get("date_status") or "MATCH"),
+                date_status=ai_date_status,
                 detected_period=data.get("detected_period") or expected_period,
                 is_extra_unassigned=is_extra,
                 candidates=roster or [],

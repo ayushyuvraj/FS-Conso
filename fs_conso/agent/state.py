@@ -8,6 +8,7 @@ from fs_conso.core.elimination_engine import EliminationResult
 from fs_conso.core.mapper import MappingDecision
 from fs_conso.core.translator import TranslatedTrialBalance
 from fs_conso.core.validator import ValidationResult
+from fs_conso.models.coa import ChartOfAccounts
 from fs_conso.models.goodwill import GoodwillSchedule
 from fs_conso.models.journal_entry import ConsolidationVersionSnapshot, JournalEntry
 from fs_conso.models.trial_balance import RawTrialBalance, StandardizedTrialBalance
@@ -50,6 +51,8 @@ class ConsolidationState(BaseModel):
     missing_prerequisites: List[str] = Field(default_factory=list)
 
     # Pipeline data
+    coa_snapshot: Optional[ChartOfAccounts] = None
+    rollup_total_placement: Optional[str] = None
     raw_tbs: List[RawTrialBalance] = Field(default_factory=list)
     validation_results: List[ValidationResult] = Field(default_factory=list)
     standardized_tbs: List[StandardizedTrialBalance] = Field(default_factory=list)

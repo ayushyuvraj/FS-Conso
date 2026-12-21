@@ -1,8 +1,9 @@
 """Chart of Accounts (COA) domain models."""
 
 from enum import Enum
+import re
 from typing import Any, Dict, List, Optional, Set, Tuple
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 class AccountClassification(str, Enum):
     ASSET = "Asset"
@@ -19,7 +20,8 @@ class COAItem(BaseModel):
     """An individual line item within the Group Chart of Accounts."""
     account_code: str = Field(..., description="Unique standardized GL code (e.g. 100000, A110101)")
     account_name: str = Field(..., description="Standardized account description")
-    level_4: Optional[str] = None  # Top statement group (e.g. Balance Sheet, Income Statement)
+    levels: Dict[int, str] = Field(default_factory=dict, description="Dynamic hierarchy levels keyed by level number (>=1, e.g. 1..N)")
+    level_4: Optional[str] = None  # Top statement group or Level 4
     level_3: Optional[str] = None  # Assets, Liabilities, Equity, Income, Expenses
     level_2: Optional[str] = None  # Non-Current Assets, Current Assets
     level_1: Optional[str] = None  # Property, Plant & Equipment
@@ -29,21 +31,58 @@ class COAItem(BaseModel):
     fs_statement: str = "BS"  # "BS" for Balance Sheet, "PL" for Profit & Loss
     fs_line: Optional[str] = None
 
+    @model_validator(mode="after")
+    def _sync_levels(self) -> "COAItem":
+        """Synchronizes dynamic `levels` dict (1..N) with legacy `level_1`..`level_4` fields."""
+        cleaned: Dict[int, str] = {}
+        for k, v in (self.levels or {}).items():
+            try:
+                lvl_num = int(k)
+            except (TypeError, ValueError):
+                continue
+            if lvl_num >= 1 and v is not None:
+                s = str(v).strip()
+                if s and s.lower() != "nan":
+                    cleaned[lvl_num] = s
+        for lvl_num, attr in ((4, "level_4"), (3, "level_3"), (2, "level_2"), (1, "level_1")):
+            val = getattr(self, attr, None)
+            if val is not None and str(val).strip() and str(val).strip().lower() != "nan":
+                cleaned.setdefault(lvl_num, str(val).strip())
+            elif lvl_num in cleaned:
+                setattr(self, attr, cleaned[lvl_num])
+        self.levels = dict(sorted(cleaned.items(), reverse=True))
+        return self
+
+    def get_levels_map(self) -> Dict[int, str]:
+        """Returns ordered {level_num: label} for all non-empty structural levels >= 1."""
+        out: Dict[int, str] = {}
+        for k, v in (self.levels or {}).items():
+            try:
+                ln = int(k)
+            except (TypeError, ValueError):
+                continue
+            if ln >= 1 and v is not None and str(v).strip():
+                out[ln] = str(v).strip()
+        for ln, val in ((4, self.level_4), (3, self.level_3), (2, self.level_2), (1, self.level_1)):
+            if val is not None and str(val).strip():
+                out.setdefault(ln, str(val).strip())
+        return dict(sorted(out.items(), reverse=True))
+
+    def max_level(self) -> int:
+        lvls = self.get_levels_map()
+        return max(lvls.keys(), default=0)
+
     @property
     def is_level_0(self) -> bool:
-        """Returns True only if this account is a leaf Level 0 account, not a Level 1/2/3/4 rollup header."""
-        # Pure statement divider rows (e.g. Level 4 = 'Balance Sheet' / 'Income Statement') are not Level 0 leaf accounts
-        if bool(self.level_1 or self.level_2 or self.level_3 or self.level_4):
+        """Returns True only if this account is a leaf Level 0 account, not a Level 1..N rollup header."""
+        if (self.account_code or "").strip().upper() in {"BS", "IS", "PL", "P&L", "OCI"}:
+            return False
+        lvls = self.get_levels_map()
+        if lvls:
             if self.level_0_account and str(self.level_0_account).strip():
-                higher_names = {
-                    str(h).strip().lower()
-                    for h in (self.level_1, self.level_2, self.level_3, self.level_4)
-                    if h
-                }
+                higher_names = {str(h).strip().lower() for h in lvls.values() if h}
                 if str(self.level_0_account).strip().lower() not in higher_names:
                     return True
-            return False
-        if (self.account_code or "").strip().upper() in {"BS", "IS", "PL", "P&L"}:
             return False
         return bool(self.level_0_account and str(self.level_0_account).strip()) or bool(self.account_code)
 
@@ -89,9 +128,10 @@ class ChartOfAccounts(BaseModel):
         raw_type: Optional[AccountClassification] = None,
         code: str = "",
     ) -> Tuple[AccountClassification, str]:
-        """Infers (AccountClassification, fs_statement) from L3/L2/L1 labels, code prefix, and item type."""
+        """Infers (AccountClassification, fs_statement) from hierarchy labels, code prefix, and item type."""
         lbl = (label_text or "").strip().lower()
         c_up = (code or "").strip().upper()
+        has_oci = bool(re.search(r"\bother\s+comprehensive\b|\boci\b", lbl))
 
         # 1. Explicit code-prefix authority for canonical codes (A*, L*, E*, I*, X*, O*)
         if c_up.startswith("I") and len(c_up) >= 4 and c_up[1:2].isdigit():
@@ -104,46 +144,57 @@ class ChartOfAccounts(BaseModel):
             return AccountClassification.ASSET, "BS"
         if c_up.startswith("L") and len(c_up) >= 4 and c_up[1:2].isdigit():
             return AccountClassification.LIABILITY, "BS"
-        if c_up.startswith("E") and len(c_up) >= 4 and c_up[1:2].isdigit():
+        if c_up.startswith("E") and len(c_up) >= 4 and c_up[1:2].isdigit() and (raw_type is None or raw_type == AccountClassification.EQUITY or len(c_up) >= 7):
             return AccountClassification.EQUITY, "BS"
 
-        # 2. Hierarchy / L3 / L4 text context
+        # 2. Hierarchy / L3 / L4 text context (check Asset/Liability/Equity before generic 'tax'/'income')
         if c_up in ("IS", "PL", "P&L"):
             return AccountClassification.INCOME, "PL"
-        if any(k in lbl for k in ("other comprehensive", "oci")):
+        if has_oci:
             return AccountClassification.EQUITY, "BS"
-        if any(k in lbl for k in ("income", "revenue", "profit for the year", "profit and loss", "profit & loss", "statement of profit")):
-            return AccountClassification.INCOME, "PL"
-        if any(k in lbl for k in ("expense", "cost", "tax")):
-            return AccountClassification.EXPENSE, "PL"
         if "balance sheet" in lbl:
             return AccountClassification.ASSET, "BS"
         if "equity" in lbl and "liabilit" not in lbl:
             return AccountClassification.EQUITY, "BS"
-        if "liabilit" in lbl:
+        if "liabilit" in lbl or "deferred revenue" in lbl or "unearned income" in lbl:
             return AccountClassification.LIABILITY, "BS"
         if "asset" in lbl:
             return AccountClassification.ASSET, "BS"
+        if any(k in lbl for k in ("income tax", "current tax", "deferred tax", "tax expense", "provision for tax")):
+            return AccountClassification.EXPENSE, "PL"
+        if any(k in lbl for k in ("income", "revenue", "profit for the year", "profit and loss", "profit & loss", "statement of profit")):
+            return AccountClassification.INCOME, "PL"
+        if any(k in lbl for k in ("expense", "cost", "tax")):
+            return AccountClassification.EXPENSE, "PL"
 
         if raw_type is not None:
             stmt = "PL" if raw_type in (AccountClassification.INCOME, AccountClassification.EXPENSE) else "BS"
             return raw_type, stmt
         return AccountClassification.ASSET, "BS"
 
-    def get_hierarchy_tree(self) -> Dict[str, Any]:
-        """Builds an ordered L3 -> L2 -> L1 -> [L0 codes] tree from the COA.
+    def max_level(self) -> int:
+        """Returns the highest structural level number present across all items."""
+        return max((it.max_level() for it in self.items.values()), default=0)
 
-        Supports both sequential rollup COAs (where L3/L2/L1 appear as separate header rows
-        above L0 leaf rows) and denormalized COAs (where L3/L2/L1 columns appear on L0 rows).
+    def get_hierarchy_tree(self) -> Dict[str, Any]:
+        """Builds an ordered N-level (Level N -> ... -> Level 1 -> [L0 codes]) tree AND backward-compatible L3/L2/L1 projection.
+
+        Supports arbitrary levels (0..N), sparse/skipped intermediate levels (e.g. L2 -> L0 directly),
+        sequential rollup COAs, and denormalized COAs without promoting Level 0 accounts to Level 1.
         """
         trees: Dict[str, List[Dict[str, Any]]] = {"BS": [], "PL": []}
+        nlevel_trees: Dict[str, List[Dict[str, Any]]] = {"BS": [], "PL": []}
         l0_to_meta: Dict[str, Dict[str, Any]] = {}
         cur_stmt = "BS"
         cur_l3: Optional[Dict[str, Any]] = None
         cur_l2: Optional[Dict[str, Any]] = None
         cur_l1: Optional[Dict[str, Any]] = None
+        ctx_nodes: Dict[int, Dict[str, Any]] = {}
+        ctx_stmt = "BS"
         in_pl_umbrella = False
-        has_hierarchy = False
+        has_bs_hierarchy = False
+        has_pl_hierarchy = False
+        max_lvl_seen = 0
 
         def _ensure_l3(stmt: str, title: str, code: str = "", cls_val: AccountClassification = AccountClassification.ASSET) -> Dict[str, Any]:
             for node in trees[stmt]:
@@ -155,6 +206,7 @@ class ChartOfAccounts(BaseModel):
                 "account_type": cls_val.value,
                 "l2_groups": [],
                 "direct_l1": [],
+                "direct_l0_codes": [],
             }
             trees[stmt].append(node)
             return node
@@ -163,7 +215,7 @@ class ChartOfAccounts(BaseModel):
             for g in l3_node["l2_groups"]:
                 if g["title"].lower() == title.lower():
                     return g
-            g = {"title": title, "code": code, "l1_items": []}
+            g = {"title": title, "code": code, "l1_items": [], "direct_l0_codes": []}
             l3_node["l2_groups"].append(g)
             return g
 
@@ -183,19 +235,114 @@ class ChartOfAccounts(BaseModel):
             parent_list.append(entry)
             return entry
 
+        def _ensure_nlevel_node(
+            sibling_list: List[Dict[str, Any]],
+            lvl: int,
+            title: str,
+            code: str,
+            cls_val: AccountClassification,
+            stmt: str,
+            ancestors: List[str],
+        ) -> Dict[str, Any]:
+            for node in sibling_list:
+                if node["level"] == lvl and node["title"].lower() == title.lower():
+                    if code and not node.get("code"):
+                        node["code"] = code
+                    return node
+            node = {
+                "level": lvl,
+                "title": title,
+                "code": code,
+                "account_type": cls_val.value,
+                "fs_statement": stmt,
+                "section_path": list(ancestors),
+                "children": [],
+                "direct_l0_codes": [],
+            }
+            sibling_list.append(node)
+            return node
+
         def _is_pl_container_title(title: str) -> bool:
             t = (title or "").strip().lower()
             return any(k in t for k in ("profit for the year", "income statement", "profit and loss", "profit & loss", "statement of profit"))
 
+        def _is_statement_divider_title(title: str) -> bool:
+            t = re.sub(r"\s+", " ", (title or "").strip().lower())
+            return t in ("bs", "is", "pl", "p&l", "balance sheet", "income statement", "profit and loss", "profit & loss", "statement of profit and loss")
+
         for item in self.items.values():
+            lvls = item.get_levels_map()
             is_rollup = not item.is_level_0
-            has_h_cols = bool(item.level_4 or item.level_3 or item.level_2 or item.level_1)
+            has_h_cols = bool(lvls)
             if has_h_cols:
-                has_hierarchy = True
+                max_lvl_seen = max(max_lvl_seen, max(lvls.keys()))
 
             if is_rollup:
-                if item.level_4:
-                    _, l4_stmt = self._infer_classification_from_labels(item.level_4, item.account_type, item.account_code)
+                # --- A. Update generalized N-level tree ---
+                if lvls or item.account_name:
+                    eff_lvls = dict(lvls)
+                    if not eff_lvls and item.account_name and not _is_statement_divider_title(item.account_name):
+                        eff_lvls = {1: item.account_name.strip()}
+                    sorted_lvl_keys = sorted(eff_lvls.keys(), reverse=True)
+                    lowest_lvl = sorted_lvl_keys[-1] if sorted_lvl_keys else None
+
+                    for lvl_num in sorted_lvl_keys:
+                        lbl_txt = eff_lvls[lvl_num].strip()
+                        if not lbl_txt:
+                            continue
+                        # Clear context at and below this level
+                        for k in list(ctx_nodes.keys()):
+                            if k <= lvl_num:
+                                ctx_nodes.pop(k, None)
+
+                        if _is_statement_divider_title(lbl_txt):
+                            _, div_stmt = self._infer_classification_from_labels(lbl_txt, item.account_type, item.account_code)
+                            ctx_stmt = "PL" if (item.fs_statement or "").upper() == "PL" else div_stmt
+                            continue
+
+                        if _is_pl_container_title(lbl_txt):
+                            ctx_stmt = "PL"
+                            continue
+
+                        explicit_stmt = (item.fs_statement or "").strip().upper()
+                        cls_n, inf_stmt_n = self._infer_classification_from_labels(lbl_txt, item.account_type, item.account_code if lvl_num == lowest_lvl else "")
+                        has_higher_ctx = any(k > lvl_num for k in ctx_nodes)
+                        if lvl_num >= 3 or not has_higher_ctx:
+                            if explicit_stmt == "PL":
+                                ctx_stmt = "PL"
+                            elif cls_n in (AccountClassification.ASSET, AccountClassification.LIABILITY, AccountClassification.EQUITY):
+                                ctx_stmt = "BS"
+                            elif cls_n in (AccountClassification.INCOME, AccountClassification.EXPENSE):
+                                ctx_stmt = "PL"
+                            elif explicit_stmt in ("BS", "PL"):
+                                ctx_stmt = explicit_stmt
+                            else:
+                                ctx_stmt = inf_stmt_n
+
+                        # Prevent cross-statement ancestor leakage (e.g. BS Equity node must never wrap PL Income/Expenses/OCI)
+                        if any(nd.get("fs_statement") != ctx_stmt for nd in ctx_nodes.values()):
+                            ctx_nodes.clear()
+
+                        ancestors_keys = sorted((k for k in ctx_nodes.keys() if k > lvl_num), reverse=True)
+                        parent_node = ctx_nodes[ancestors_keys[-1]] if ancestors_keys else None
+                        ancestors_titles = [ctx_nodes[k]["title"] for k in ancestors_keys]
+                        target_siblings = parent_node["children"] if parent_node is not None else nlevel_trees[ctx_stmt]
+                        node_code = item.account_code if lvl_num == lowest_lvl else ""
+                        anc_ctx = " ".join(ancestors_titles + [lbl_txt])
+                        cls_eff, _ = self._infer_classification_from_labels(anc_ctx, item.account_type, node_code)
+                        n_node = _ensure_nlevel_node(
+                            target_siblings, lvl_num, lbl_txt, node_code, cls_eff, ctx_stmt, ancestors_titles
+                        )
+                        ctx_nodes[lvl_num] = n_node
+                        if ctx_stmt == "PL":
+                            has_pl_hierarchy = True
+                        else:
+                            has_bs_hierarchy = True
+
+                # --- B. Update backward-compatible L3 -> L2 -> L1 tree ---
+                top_higher = [lvls[k] for k in sorted(lvls.keys(), reverse=True) if k >= 4]
+                if top_higher:
+                    _, l4_stmt = self._infer_classification_from_labels(" ".join(top_higher), item.account_type, item.account_code)
                     cur_stmt = "PL" if (item.fs_statement or "").upper() == "PL" else l4_stmt
                     in_pl_umbrella = cur_stmt == "PL"
                     cur_l3 = None
@@ -205,16 +352,17 @@ class ChartOfAccounts(BaseModel):
                     l3_title = item.level_3.strip()
                     cls_val, inferred_stmt = self._infer_classification_from_labels(l3_title, item.account_type, item.account_code)
                     explicit_stmt = (item.fs_statement or "").strip().upper()
-                    # Keep OCI under BS Equity presentation so Consolidated Assets == Equity + Liabilities
-                    if cls_val in (AccountClassification.ASSET, AccountClassification.LIABILITY, AccountClassification.EQUITY):
+                    if explicit_stmt == "PL" and not bool(re.search(r"\bother\s+comprehensive\b|\boci\b", l3_title.lower())):
+                        cur_stmt = "PL"
+                    elif cls_val in (AccountClassification.ASSET, AccountClassification.LIABILITY, AccountClassification.EQUITY):
                         cur_stmt = "BS"
                     elif explicit_stmt == "PL":
                         cur_stmt = "PL"
                     else:
                         cur_stmt = inferred_stmt
-                    if cur_stmt == "PL" and _is_pl_container_title(l3_title):
-                        # Container row like 'Profit for the Year' resets context so child Income/Expenses promote to clean PL L3s
+                    if _is_pl_container_title(l3_title):
                         in_pl_umbrella = True
+                        cur_stmt = "PL"
                         cur_l3 = None
                     else:
                         in_pl_umbrella = False
@@ -227,18 +375,18 @@ class ChartOfAccounts(BaseModel):
                         cls_l2, stmt_l2 = self._infer_classification_from_labels(l2_title, item.account_type, item.account_code)
                         cur_stmt = "PL" if (item.fs_statement or "").upper() == "PL" else stmt_l2
                         if cur_stmt == "PL":
-                            # Split Income and Expenses as dedicated top-level L3s in PL when nested under a reset PL container
                             cur_l3 = _ensure_l3("PL", l2_title, item.account_code, cls_l2)
                             cur_l2 = None
                         else:
                             cur_l3 = _ensure_l3(cur_stmt, "Balance Sheet", "", cls_l2)
                             cur_l2 = _ensure_l2(cur_l3, l2_title, item.account_code)
+                            in_pl_umbrella = False
                     else:
                         cur_l2 = _ensure_l2(cur_l3, l2_title, item.account_code)
                     cur_l1 = None
-                if item.level_1 or (not item.level_4 and not item.level_3 and not item.level_2 and item.account_name):
+                if item.level_1 or (not lvls and item.account_name):
                     l1_title = (item.level_1 or item.account_name or "").strip()
-                    if not l1_title or l1_title.upper() in ("BS", "IS", "BALANCE SHEET", "INCOME STATEMENT"):
+                    if not l1_title or _is_statement_divider_title(l1_title):
                         continue
                     if cur_l3 is None:
                         cls_val, inferred_stmt = self._infer_classification_from_labels(l1_title, item.account_type, item.account_code)
@@ -249,28 +397,106 @@ class ChartOfAccounts(BaseModel):
                     cls_val, _ = self._infer_classification_from_labels(f"{l3_lbl} {l2_lbl} {l1_title}", item.account_type, item.account_code)
                     target_list = cur_l2["l1_items"] if cur_l2 is not None else cur_l3["direct_l1"]
                     cur_l1 = _ensure_l1(target_list, l1_title, item.account_code, cls_val, cur_stmt, l3_lbl, l2_lbl)
-            elif has_h_cols and item.level_1:
-                l3_lbl = (item.level_3 or ("Balance Sheet" if item.fs_statement != "PL" else "Profit & Loss")).strip()
+            elif has_h_cols:
+                # Denormalized L0 row with inline Level columns (any levels N..1, even if Level 1 is skipped)
+                explicit_stmt = (item.fs_statement or "").strip().upper()
+                all_lbls = " ".join(lvls[k] for k in sorted(lvls.keys(), reverse=True))
+                cls_val, stmt_h = self._infer_classification_from_labels(all_lbls, item.account_type, item.account_code)
+                if explicit_stmt in ("BS", "PL") and (explicit_stmt == "PL" or cls_val not in (AccountClassification.INCOME, AccountClassification.EXPENSE)):
+                    stmt_h = explicit_stmt
+                if stmt_h == "PL":
+                    has_pl_hierarchy = True
+                else:
+                    has_bs_hierarchy = True
+
+                # Populate N-level tree: prefer matching an existing branch anywhere in nlevel_trees[stmt_h] so denormalized L0s don't duplicate N-level subtrees
+                sorted_keys = sorted(lvls.keys(), reverse=True)
+                filtered_pairs = [
+                    (k, lvls[k].strip())
+                    for k in sorted_keys
+                    if lvls[k].strip()
+                    and not _is_statement_divider_title(lvls[k].strip())
+                    and not (stmt_h == "PL" and _is_pl_container_title(lvls[k].strip()))
+                ]
+
+                def _match_existing_chain(nodes_list: List[Dict[str, Any]], pairs: List[Tuple[int, str]]) -> Optional[Dict[str, Any]]:
+                    if not pairs:
+                        return None
+                    target_lvl, target_lbl = pairs[0]
+                    target_low = target_lbl.lower()
+                    for nd in nodes_list:
+                        if nd["level"] == target_lvl and nd["title"].lower() == target_low:
+                            if len(pairs) == 1:
+                                return nd
+                            deeper = _match_existing_chain(nd.get("children") or [], pairs[1:])
+                            if deeper is not None:
+                                return deeper
+                        deeper_nested = _match_existing_chain(nd.get("children") or [], pairs)
+                        if deeper_nested is not None:
+                            return deeper_nested
+                    return None
+
+                matched_leaf = _match_existing_chain(nlevel_trees[stmt_h], filtered_pairs)
+                if matched_leaf is not None:
+                    anc_titles = list(matched_leaf.get("section_path") or []) + [matched_leaf["title"]]
+                    if item.account_code not in matched_leaf["direct_l0_codes"]:
+                        matched_leaf["direct_l0_codes"].append(item.account_code)
+                else:
+                    parent_n: Optional[Dict[str, Any]] = None
+                    anc_titles = []
+                    for k, lbl_k in filtered_pairs:
+                        sib_list = parent_n["children"] if parent_n is not None else nlevel_trees[stmt_h]
+                        n_node = _ensure_nlevel_node(
+                            sib_list, k, lbl_k, "", cls_val, stmt_h, anc_titles
+                        )
+                        anc_titles.append(lbl_k)
+                        parent_n = n_node
+                    if parent_n is not None and item.account_code not in parent_n["direct_l0_codes"]:
+                        parent_n["direct_l0_codes"].append(item.account_code)
+
+                # Populate legacy L3/L2/L1 projection
+                l3_lbl = (item.level_3 or ("Balance Sheet" if stmt_h != "PL" else "Profit & Loss")).strip()
                 l2_lbl = (item.level_2 or "").strip()
-                l1_lbl = item.level_1.strip()
-                cls_val, stmt_h = self._infer_classification_from_labels(f"{l3_lbl} {l2_lbl} {l1_lbl}", item.account_type, item.account_code)
-                if (item.fs_statement or "").strip().upper() == "PL" and cls_val not in (AccountClassification.EQUITY,):
-                    stmt_h = "PL"
+                l1_lbl = (item.level_1 or "").strip()
                 l3_node = _ensure_l3(stmt_h, l3_lbl, "", cls_val)
-                target_list = _ensure_l2(l3_node, l2_lbl)["l1_items"] if l2_lbl else l3_node["direct_l1"]
-                l1_entry = _ensure_l1(target_list, l1_lbl, item.account_code, cls_val, stmt_h, l3_lbl, l2_lbl)
-                if item.account_code not in l1_entry["l0_codes"]:
-                    l1_entry["l0_codes"].append(item.account_code)
+                if l1_lbl:
+                    target_list = _ensure_l2(l3_node, l2_lbl)["l1_items"] if l2_lbl else l3_node["direct_l1"]
+                    l1_entry = _ensure_l1(target_list, l1_lbl, item.account_code, cls_val, stmt_h, l3_lbl, l2_lbl)
+                    if item.account_code not in l1_entry["l0_codes"]:
+                        l1_entry["l0_codes"].append(item.account_code)
+                    l1_code_out = l1_entry["coa_code"]
+                elif l2_lbl:
+                    l2_node = _ensure_l2(l3_node, l2_lbl)
+                    if item.account_code not in l2_node["direct_l0_codes"]:
+                        l2_node["direct_l0_codes"].append(item.account_code)
+                    l1_code_out = l2_node.get("code") or ""
+                    l1_lbl = l2_lbl
+                else:
+                    if item.account_code not in l3_node["direct_l0_codes"]:
+                        l3_node["direct_l0_codes"].append(item.account_code)
+                    l1_code_out = l3_node.get("code") or ""
+                    l1_lbl = l3_lbl
+
                 l0_to_meta[item.account_code] = {
                     "account_type": cls_val,
                     "fs_statement": stmt_h,
                     "l3": l3_lbl,
                     "l2": l2_lbl,
                     "l1": l1_lbl,
-                    "l1_code": l1_entry["coa_code"],
+                    "l1_code": l1_code_out,
+                    "levels_path": anc_titles,
                 }
             else:
                 # Leaf L0 row following sequential rollup headers
+                if ctx_nodes:
+                    deepest_lvl = min(ctx_nodes.keys())
+                    deepest_node = ctx_nodes[deepest_lvl]
+                    if item.account_code not in deepest_node["direct_l0_codes"]:
+                        deepest_node["direct_l0_codes"].append(item.account_code)
+                    anc_path = list(deepest_node.get("section_path") or []) + [deepest_node["title"]]
+                else:
+                    anc_path = []
+
                 if cur_l1 is not None:
                     if item.account_code not in cur_l1["l0_codes"]:
                         cur_l1["l0_codes"].append(item.account_code)
@@ -286,6 +512,42 @@ class ChartOfAccounts(BaseModel):
                         "l2": cur_l1["l2"],
                         "l1": cur_l1["title"],
                         "l1_code": cur_l1["coa_code"],
+                        "levels_path": anc_path,
+                    }
+                elif cur_l2 is not None:
+                    if item.account_code not in cur_l2["direct_l0_codes"]:
+                        cur_l2["direct_l0_codes"].append(item.account_code)
+                    l3_lbl = cur_l3["title"] if cur_l3 else ""
+                    cls_val, stmt_eff = self._infer_classification_from_labels(
+                        f"{l3_lbl} {cur_l2['title']}",
+                        item.account_type,
+                        item.account_code,
+                    )
+                    l0_to_meta[item.account_code] = {
+                        "account_type": cls_val,
+                        "fs_statement": stmt_eff,
+                        "l3": l3_lbl,
+                        "l2": cur_l2["title"],
+                        "l1": cur_l2["title"],
+                        "l1_code": cur_l2.get("code") or "",
+                        "levels_path": anc_path,
+                    }
+                elif cur_l3 is not None:
+                    if item.account_code not in cur_l3["direct_l0_codes"]:
+                        cur_l3["direct_l0_codes"].append(item.account_code)
+                    cls_val, stmt_eff = self._infer_classification_from_labels(
+                        cur_l3["title"],
+                        item.account_type,
+                        item.account_code,
+                    )
+                    l0_to_meta[item.account_code] = {
+                        "account_type": cls_val,
+                        "fs_statement": stmt_eff,
+                        "l3": cur_l3["title"],
+                        "l2": "",
+                        "l1": cur_l3["title"],
+                        "l1_code": cur_l3.get("code") or "",
+                        "levels_path": anc_path,
                     }
                 else:
                     cls_val, stmt_eff = self._infer_classification_from_labels(item.account_name, item.account_type, item.account_code)
@@ -296,12 +558,19 @@ class ChartOfAccounts(BaseModel):
                         "l2": "",
                         "l1": "",
                         "l1_code": "",
+                        "levels_path": [],
                     }
 
+        has_h_any = bool(nlevel_trees["BS"] or nlevel_trees["PL"] or trees["BS"] or trees["PL"]) and (has_bs_hierarchy or has_pl_hierarchy or max_lvl_seen > 0)
         return {
-            "has_hierarchy": has_hierarchy and bool(trees["BS"] or trees["PL"]),
+            "has_hierarchy": has_h_any,
+            "has_bs_hierarchy": bool(nlevel_trees["BS"] or trees["BS"]),
+            "has_pl_hierarchy": bool(nlevel_trees["PL"] or trees["PL"]),
+            "max_level": max_lvl_seen,
             "BS": trees["BS"],
             "PL": trees["PL"],
+            "nlevel_BS": nlevel_trees["BS"],
+            "nlevel_PL": nlevel_trees["PL"],
             "l0_to_meta": l0_to_meta,
         }
 
@@ -314,8 +583,10 @@ class ChartOfAccounts(BaseModel):
         meta = tree["l0_to_meta"].get(code)
         if meta and meta.get("account_type"):
             return meta["account_type"]
+        lvls = item.get_levels_map()
+        lbls = " ".join(lvls[k] for k in sorted(lvls.keys(), reverse=True))
         cls_val, _ = self._infer_classification_from_labels(
-            f"{item.level_3 or ''} {item.level_2 or ''} {item.level_1 or ''} {item.account_name}",
+            f"{lbls} {item.account_name}",
             item.account_type,
             item.account_code,
         )

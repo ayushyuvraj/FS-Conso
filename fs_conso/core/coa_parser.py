@@ -58,13 +58,37 @@ _HEADER_SYNONYMS: Dict[str, Tuple[str, ...]] = {
         "report",
         "fs",
     ),
-    "level_4": ("level 4", "level_4", "l4"),
-    "level_3": ("level 3", "level_3", "l3", "statement group", "major group"),
-    "level_2": ("level 2", "level_2", "l2", "sub group", "subgroup"),
-    "level_1": ("level 1", "level_1", "l1", "fs line", "line item"),
+    "level_3": ("statement group", "major group"),
+    "level_2": ("sub group", "subgroup"),
+    "level_1": ("fs line", "line item"),
     "level_0_account": ("level 0", "level_0", "level_0_account", "l0"),
-    "rollup_operator": ("rollup operator", "rollup_operator", "rollup", "operator", "sign"),
+    "rollup_operator": ("rollup operator", "rollup_operator", "rollup", "operator", "sign", "operator / comment"),
 }
+
+_LEVEL_HEADER_RE = re.compile(r"^(?:level|lvl|l)\s*(\d+)$", re.IGNORECASE)
+_FORMULA_PREFIXES = ("=", "+", "-", "@")
+
+
+def _escape_formula_cell(val: Optional[str]) -> str:
+    if val is None:
+        return ""
+    s = str(val)
+    if s and s[0] in _FORMULA_PREFIXES:
+        return "'" + s
+    return s
+
+
+def _unescape_formula_cell(val: str) -> str:
+    if len(val) >= 2 and val[0] == "'" and val[1] in _FORMULA_PREFIXES:
+        return val[1:]
+    return val
+
+
+def _strip_numeric_dot_zero(code: str) -> str:
+    s = str(code).strip()
+    if re.fullmatch(r"\d+\.0+", s):
+        return s.split(".", 1)[0]
+    return s
 
 _BS_SHEET_ALIASES = {
     "balance sheet",
@@ -90,27 +114,40 @@ _DIVIDER_CODES = {"BS", "IS", "PL", "P&L"}
 def _norm_header(val: object) -> str:
     if val is None:
         return ""
-    return re.sub(r"\s+", " ", str(val).replace("_", " ").strip().lower())
+    return re.sub(r"\s+", " ", str(val).replace("\ufeff", "").replace("_", " ").strip().lower())
 
 
 def _match_header_field(header_text: object) -> Optional[str]:
     norm = _norm_header(header_text)
     if not norm:
         return None
+    m_lvl = _LEVEL_HEADER_RE.match(norm)
+    if m_lvl:
+        lvl_num = int(m_lvl.group(1))
+        return "level_0_account" if lvl_num == 0 else f"level_{lvl_num}"
     for field, aliases in _HEADER_SYNONYMS.items():
         if norm in aliases:
             return field
+    # Only multi-word or exact-boundary aliases (>4 chars, excluding generic 'code'/'name'/'type'/'class')
+    _SAFE_SUBSTR_SKIP = {"code", "name", "type", "class", "title", "sign", "report"}
     for field, aliases in _HEADER_SYNONYMS.items():
-        if any(alias in norm for alias in aliases if len(alias) > 3):
-            return field
+        for alias in aliases:
+            if len(alias) > 4 and alias not in _SAFE_SUBSTR_SKIP:
+                if re.search(rf"\b{re.escape(alias)}\b", norm):
+                    return field
     return None
 
 
 def _classify_sheet_role(sheet_name: str) -> Optional[str]:
-    norm = _norm_header(sheet_name)
+    norm = re.sub(r"[-_/]+", " ", _norm_header(sheet_name))
+    norm = re.sub(r"\s+", " ", norm).strip()
     if norm in _BS_SHEET_ALIASES:
         return "BS"
     if norm in _PL_SHEET_ALIASES:
+        return "PL"
+    if "balance sheet" in norm and "profit" not in norm and "loss" not in norm:
+        return "BS"
+    if any(k in norm for k in ("profit and loss", "profit & loss", "income statement", "statement of profit")):
         return "PL"
     return None
 
@@ -122,17 +159,18 @@ def _parse_account_type(
     default_stmt: Optional[str] = None,
 ) -> AccountClassification:
     raw = (raw_val or "").strip().lower()
+    raw_has_oci = bool(re.search(r"\bother\s+comprehensive\b|\boci\b", raw))
     if raw:
+        if raw_has_oci or any(k in raw for k in ("equity", "capital", "reserve", "retained", "nci")):
+            return AccountClassification.EQUITY
+        if any(k in raw for k in ("liab", "payable", "debt", "borrowing", "provision")):
+            return AccountClassification.LIABILITY
+        if any(k in raw for k in ("asset", "receivable", "cash", "bank", "inventory", "ppe", "goodwill")):
+            return AccountClassification.ASSET
         if any(k in raw for k in ("exp", "cost", "cogs")):
             return AccountClassification.EXPENSE
         if any(k in raw for k in ("inc", "rev", "sales", "turnover")):
             return AccountClassification.INCOME
-        if any(k in raw for k in ("liab", "payable", "debt", "borrowing", "provision")):
-            return AccountClassification.LIABILITY
-        if any(k in raw for k in ("equity", "capital", "reserve", "retained", "nci", "oci", "comprehensive")):
-            return AccountClassification.EQUITY
-        if any(k in raw for k in ("asset", "receivable", "cash", "bank", "inventory", "ppe", "goodwill")):
-            return AccountClassification.ASSET
 
     c_up = (code or "").strip().upper()
     if c_up.startswith("I") and len(c_up) >= 4 and c_up[1:2].isdigit():
@@ -149,22 +187,23 @@ def _parse_account_type(
         return AccountClassification.ASSET
 
     combined = f"{raw} {fallback_text}".strip().lower()
-    if any(k in combined for k in ("other comprehensive", "oci", "fctr", "translation reserve", "equity", "share capital", "retained earnings")):
+    has_oci = bool(re.search(r"\bother\s+comprehensive\b|\boci\b", combined))
+    if has_oci or any(k in combined for k in ("fctr", "translation reserve", "equity", "share capital", "retained earnings")):
         return AccountClassification.EQUITY
+    if any(k in combined for k in ("liab", "payable", "debt", "borrowing", "provision", "deferred revenue", "unearned income")):
+        return AccountClassification.LIABILITY
+    if any(k in combined for k in ("asset", "receivable", "cash", "bank", "inventory", "ppe", "goodwill")):
+        return AccountClassification.ASSET
     if any(k in combined for k in ("written back", "revenue", "other income", "sales", "turnover", "gain on")):
         return AccountClassification.INCOME
     if any(k in combined for k in ("income tax", "current tax", "deferred tax", "expense", "cost", "cogs", "depreciation", "amort", "salary", "wages", "rent", "interest on")):
         return AccountClassification.EXPENSE
-    if any(k in combined for k in ("liab", "payable", "debt", "borrowing", "provision")):
-        return AccountClassification.LIABILITY
     if any(k in combined for k in ("inc", "gain", "profit for the year", "income statement", "profit and loss")):
         return AccountClassification.INCOME
     if "tax" in combined:
         return AccountClassification.EXPENSE
     if any(k in combined for k in ("capital", "reserve", "retained", "nci")):
         return AccountClassification.EQUITY
-    if any(k in combined for k in ("asset", "receivable", "cash", "bank", "inventory", "ppe", "goodwill")):
-        return AccountClassification.ASSET
     if default_stmt == "PL":
         return AccountClassification.EXPENSE
     return AccountClassification.ASSET
@@ -181,14 +220,15 @@ def _detect_headers_and_rows(rows: List[List[object]]) -> Tuple[Optional[int], D
     col_map: Dict[str, int] = {}
     best_score = 0
 
-    for idx, row in enumerate(rows[:15]):
+    for idx, row in enumerate(rows[:25]):
         candidate: Dict[str, int] = {}
         for col_i, cell in enumerate(row):
             field = _match_header_field(cell)
             if field and field not in candidate:
                 candidate[field] = col_i
         score = len(candidate)
-        if "account_code" in candidate and ("account_name" in candidate or "level_0_account" in candidate or "level_1" in candidate):
+        has_any_lvl = any(k.startswith("level_") for k in candidate)
+        if "account_code" in candidate and ("account_name" in candidate or "level_0_account" in candidate or has_any_lvl):
             score += 5
         if score > best_score and len(candidate) >= 2:
             best_score = score
@@ -225,10 +265,15 @@ def _parse_sheet_rows_into_coa(
     forced_stmt: Optional[str] = None,
 ) -> int:
     added = 0
-    ctx_l4: Optional[str] = None
-    ctx_l3: Optional[str] = None
-    ctx_l2: Optional[str] = None
-    ctx_l1: Optional[str] = None
+    ctx_levels: Dict[int, str] = {}
+    level_cols: List[Tuple[int, str]] = sorted(
+        [
+            (int(k.split("_", 1)[1]), k)
+            for k in col_map
+            if re.fullmatch(r"level_\d+", k) and int(k.split("_", 1)[1]) >= 1
+        ],
+        reverse=True,
+    )
 
     for row in rows[start_row:]:
         def _get(field: str) -> Optional[str]:
@@ -238,53 +283,53 @@ def _parse_sheet_rows_into_coa(
             val = row[ci]
             if val is None:
                 return None
-            s = str(val).strip()
+            s = _unescape_formula_cell(str(val).strip())
             return s if s and s.lower() != "nan" else None
 
         code = _get("account_code")
         if not code:
             continue
-        if re.fullmatch(r"\d+\.0", code):
-            code = code[:-2]
-
-        l4 = _get("level_4")
-        l3 = _get("level_3")
-        l2 = _get("level_2")
-        l1 = _get("level_1")
-        l0 = _get("level_0_account")
-        if l4:
-            ctx_l4 = l4
-            ctx_l3 = None
-            ctx_l2 = None
-            ctx_l1 = None
-        if l3:
-            ctx_l3 = l3
-            ctx_l2 = None
-            ctx_l1 = None
-        if l2:
-            ctx_l2 = l2
-            ctx_l1 = None
-        if l1:
-            ctx_l1 = l1
-
-        # Skip pure statement divider marker rows (e.g., BS | Balance Sheet, IS | Income Statement)
-        if code.strip().upper() in _DIVIDER_CODES and not l3 and not l2 and not l1 and not l0:
-            if not ctx_l4 and l4:
-                ctx_l4 = l4
+        code = _strip_numeric_dot_zero(code)
+        code_up = code.strip().upper()
+        if code_up in ("---", "TOTAL", "SUBTOTAL", "SUB-TOTAL", "GRAND TOTAL"):
             continue
 
-        name = _get("account_name") or l0 or l1 or l2 or l3 or l4 or code
+        row_levels: Dict[int, str] = {}
+        for lvl_num, field_key in level_cols:
+            v = _get(field_key)
+            if v:
+                row_levels[lvl_num] = v
+                ctx_levels[lvl_num] = v
+                for lower_k in [lk for lk in list(ctx_levels.keys()) if lk < lvl_num]:
+                    ctx_levels.pop(lower_k, None)
+
+        l4 = row_levels.get(4)
+        l3 = row_levels.get(3)
+        l2 = row_levels.get(2)
+        l1 = row_levels.get(1)
+        l0 = _get("level_0_account")
+
+        # Skip pure statement divider marker rows (e.g., BS | Balance Sheet, IS | Income Statement)
+        if code_up in _DIVIDER_CODES and not l2 and not l1 and not l0:
+            top_lbl = (row_levels.get(4) or row_levels.get(3) or "").lower()
+            if not row_levels or any(k in top_lbl for k in ("balance sheet", "income statement", "profit for the year", "profit and loss", "profit & loss")):
+                continue
+
+        deepest_row_lbl = row_levels[min(row_levels.keys())] if row_levels else None
+        name = _get("account_name") or l0 or deepest_row_lbl or code
         raw_type = _get("account_type")
-        active_l4 = l4 or ctx_l4
+
+        top_ctx_parts = [ctx_levels[k] for k in sorted(ctx_levels.keys(), reverse=True) if k >= 4]
         default_stmt = forced_stmt
-        if default_stmt is None and active_l4:
-            l4_low = active_l4.lower()
-            if any(k in l4_low for k in ("income statement", "profit and loss", "profit & loss", "p&l")):
+        if default_stmt is None and top_ctx_parts:
+            top_low = " ".join(top_ctx_parts).lower()
+            if any(k in top_low for k in ("income statement", "profit and loss", "profit & loss", "p&l")):
                 default_stmt = "PL"
-            elif "balance sheet" in l4_low:
+            elif "balance sheet" in top_low:
                 default_stmt = "BS"
 
-        fallback_ctx = " ".join(p for p in (active_l4, l3 or ctx_l3, l2 or ctx_l2, l1 or ctx_l1, name) if p)
+        ctx_parts = [row_levels.get(k) or ctx_levels.get(k) for k in sorted(set(row_levels.keys()) | set(ctx_levels.keys()), reverse=True)]
+        fallback_ctx = " ".join(p for p in (*ctx_parts, name) if p)
         acc_type = _parse_account_type(raw_type, fallback_text=fallback_ctx, code=code, default_stmt=default_stmt)
         rollup = _parse_rollup(_get("rollup_operator"))
 
@@ -300,15 +345,17 @@ def _parse_sheet_rows_into_coa(
         else:
             stmt = "PL" if acc_type in (AccountClassification.INCOME, AccountClassification.EXPENSE) else "BS"
 
+        has_any_higher = bool(row_levels)
         coa.add_item(
             COAItem(
                 account_code=code,
                 account_name=name,
+                levels=row_levels,
                 level_4=l4,
                 level_3=l3,
                 level_2=l2,
                 level_1=l1,
-                level_0_account=l0 if l0 else (None if (l1 or l2 or l3 or l4) else name),
+                level_0_account=l0 if l0 else (None if has_any_higher else name),
                 account_type=acc_type,
                 rollup_operator=rollup,
                 fs_statement=stmt,
@@ -333,7 +380,25 @@ class COAParser:
 
         sheets: Dict[str, List[List[object]]] = {}
         if ext == ".csv":
-            df = pd.read_csv(io.BytesIO(file_bytes), header=None, dtype=object)
+            import csv as _csv
+            text = None
+            for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+                try:
+                    text = file_bytes.decode(enc)
+                    break
+                except UnicodeDecodeError:
+                    continue
+            if text is None:
+                text = file_bytes.decode("utf-8-sig", errors="replace")
+            sample = "\n".join(text.splitlines()[:10])
+            sep = ","
+            try:
+                sep = _csv.Sniffer().sniff(sample, delimiters=[",", ";", "\t", "|"]).delimiter
+            except Exception:
+                counts = {d: sample.count(d) for d in (",", ";", "\t", "|")}
+                if max(counts.values()) > 0:
+                    sep = max(counts, key=counts.get)
+            df = pd.read_csv(io.StringIO(text), header=None, dtype=object, sep=sep)
             sheets["CSV"] = df.where(pd.notnull(df), None).values.tolist()
             return sheets
 
@@ -344,26 +409,52 @@ class COAParser:
                 sheets[sname] = df.where(pd.notnull(df), None).values.tolist()
             return sheets
 
-        wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True, read_only=True)
         try:
-            for sname in wb.sheetnames:
-                ws = wb[sname]
-                sheets[sname] = [list(r) for r in ws.iter_rows(values_only=True)]
-        finally:
-            wb.close()
+            wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True, read_only=False)
+            try:
+                for sname in wb.sheetnames:
+                    ws = wb[sname]
+                    if hasattr(ws, "reset_dimensions"):
+                        try:
+                            ws.reset_dimensions()
+                        except Exception:
+                            pass
+                    grid = [list(r) for r in ws.iter_rows(values_only=True)]
+                    # Forward-fill merged cells when present
+                    for m_range in list(getattr(ws.merged_cells, "ranges", []) or []):
+                        top_val = grid[m_range.min_row - 1][m_range.min_col - 1] if (m_range.min_row - 1 < len(grid) and m_range.min_col - 1 < len(grid[m_range.min_row - 1])) else None
+                        if top_val is not None:
+                            for rr in range(m_range.min_row - 1, min(m_range.max_row, len(grid))):
+                                for cc in range(m_range.min_col - 1, min(m_range.max_col, len(grid[rr]))):
+                                    if grid[rr][cc] is None:
+                                        grid[rr][cc] = top_val
+                    sheets[sname] = grid
+            finally:
+                wb.close()
+        except Exception:
+            wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True, read_only=True)
+            try:
+                for sname in wb.sheetnames:
+                    ws = wb[sname]
+                    sheets[sname] = [list(r) for r in ws.iter_rows(values_only=True)]
+            finally:
+                wb.close()
         return sheets
 
     @staticmethod
     def inspect_standard_two_sheet_format(
-        file_bytes: bytes, filename: str
+        file_bytes: bytes,
+        filename: str,
+        sheets: Optional[Dict[str, List[List[object]]]] = None,
     ) -> Tuple[bool, List[str], Dict[str, Any]]:
         """Deterministic Quality Gate verifying whether an upload matches the recommended 2-sheet COA format.
 
-        Returns (is_standard, gate_reasons, metadata).
+        Supports arbitrary hierarchy depth (Level 0 .. Level N). Returns (is_standard, gate_reasons, metadata).
         """
         reasons: List[str] = []
         ext = Path(filename).suffix.lower()
-        sheets = COAParser.extract_workbook_sheets(file_bytes, filename)
+        if sheets is None:
+            sheets = COAParser.extract_workbook_sheets(file_bytes, filename)
         sheet_names = list(sheets.keys())
 
         if ext == ".csv":
@@ -394,24 +485,20 @@ class COAParser:
                 reasons.append("Missing dedicated 'Profit and Loss' worksheet.")
             return False, reasons, {"sheet_names": sheet_names, "sheets": sheets}
 
-        # Validate structure and clean separation on each sheet
         parsed_counts: Dict[str, int] = {}
+        seen_codes_by_sheet: Dict[str, set] = {}
         for role_key, sname in (("BS", bs_sheet), ("PL", pl_sheet)):
             srows = sheets[sname]
             hdr_idx, col_map, start_row = _detect_headers_and_rows(srows)
             if hdr_idx is None or "account_code" not in col_map:
                 reasons.append(f"Sheet '{sname}' is missing standard column headers (requires 'Account Code' + description/level columns).")
                 continue
-            if "level_4" in col_map:
-                reasons.append(f"Sheet '{sname}' contains a 'Level 4' hierarchy column requiring dynamic AI normalization.")
-                continue
-            # Ensure no inline divider rows (BS/IS/P&L) or mismatched account classifications
             temp_coa = ChartOfAccounts()
             cnt = _parse_sheet_rows_into_coa(temp_coa, srows, col_map, start_row, forced_stmt=role_key)
             if cnt == 0:
                 reasons.append(f"Sheet '{sname}' contains no valid GL accounts.")
                 continue
-            # Check for obvious mixed statement leakage on raw rows
+            seen_codes_by_sheet[role_key] = set(temp_coa.items.keys())
             for r in srows[start_row:]:
                 ci = col_map.get("account_code")
                 code_val = str(r[ci]).strip().upper() if (ci is not None and ci < len(r) and r[ci] is not None) else ""
@@ -419,6 +506,10 @@ class COAParser:
                     reasons.append(f"Sheet '{sname}' contains inline statement divider '{code_val}'; routing to AI Agent for clean structural extraction.")
                     break
             parsed_counts[role_key] = cnt
+
+        overlap = seen_codes_by_sheet.get("BS", set()) & seen_codes_by_sheet.get("PL", set())
+        if overlap:
+            reasons.append(f"Duplicate account code(s) found across Balance Sheet and Profit & Loss sheets: {', '.join(sorted(overlap)[:5])}.")
 
         is_std = len(reasons) == 0 and parsed_counts.get("BS", 0) > 0 and parsed_counts.get("PL", 0) > 0
         return is_std, reasons, {
@@ -430,10 +521,19 @@ class COAParser:
         }
 
     @staticmethod
-    def parse_file(file_bytes: bytes, filename: str) -> ChartOfAccounts:
+    def parse_file(
+        file_bytes: bytes,
+        filename: str,
+        sheets: Optional[Dict[str, List[List[object]]]] = None,
+        inspection: Optional[Tuple[bool, List[str], Dict[str, Any]]] = None,
+    ) -> ChartOfAccounts:
         """Deterministically parses standard 2-sheet Excel COA workbooks or legacy single-sheet/CSV files."""
-        sheets = COAParser.extract_workbook_sheets(file_bytes, filename)
-        is_std, _reasons, meta = COAParser.inspect_standard_two_sheet_format(file_bytes, filename)
+        if sheets is None:
+            sheets = COAParser.extract_workbook_sheets(file_bytes, filename)
+        if inspection is not None:
+            is_std, _reasons, meta = inspection
+        else:
+            is_std, _reasons, meta = COAParser.inspect_standard_two_sheet_format(file_bytes, filename, sheets=sheets)
 
         coa = ChartOfAccounts()
         if is_std:
@@ -442,7 +542,6 @@ class COAParser:
                 _hdr, col_map, start_row = _detect_headers_and_rows(srows)
                 _parse_sheet_rows_into_coa(coa, srows, col_map, start_row, forced_stmt=role_key)
         else:
-            # Deterministic single-sheet/best-match fallback (used for legacy/direct callers)
             sheet_names = list(sheets.keys())
             target_name = next((s for s in sheet_names if any(k in s.lower() for k in ("chart", "coa"))), sheet_names[0])
             srows = sheets[target_name]
@@ -460,24 +559,30 @@ class COAParser:
         return coa
 
     @staticmethod
-    def generate_template_bytes() -> bytes:
-        """Generates the standardized 2-sheet Excel COA template ('Balance Sheet' & 'Profit and Loss')."""
+    def generate_template_bytes(coa: Optional[ChartOfAccounts] = None) -> bytes:
+        """Generates the standardized 2-sheet Excel COA template ('Balance Sheet' & 'Profit and Loss').
+
+        - When `coa` is None: generates the onboarding template with Level 6 down to Level 0 columns
+          (supporting Level 7+ dynamically if added).
+        - When `coa` is provided: exports the company's existing Chart of Accounts preserving all its
+          levels (Level N .. Level 0) for round-trip editing and deterministic re-upload.
+        """
+        from openpyxl.comments import Comment
+
         wb = openpyxl.Workbook()
         header_fill = PatternFill(start_color="00338D", end_color="00338D", fill_type="solid")
         header_font = Font(color="FFFFFF", bold=True, size=10)
-        headers = [
-            "Account Code",
-            "Account Name",
-            "Account Type",
-            "Level 3",
-            "Level 2",
-            "Level 1",
-            "Level 0",
-            "Rollup Operator",
-        ]
-        col_widths = [16, 30, 14, 18, 24, 28, 28, 16]
 
-        def _populate_sheet(ws: Any, sheet_title: str, sample_rows: List[List[str]]) -> None:
+        max_lvl = max(3, coa.max_level()) if coa is not None else 6
+        level_headers = [f"Level {lvl}" for lvl in range(max_lvl, 0, -1)]
+        headers = (
+            ["Account Code", "Account Name", "Account Type"]
+            + level_headers
+            + ["Level 0", "Rollup Operator"]
+        )
+        col_widths = [16, 30, 14] + [22 for _ in level_headers] + [28, 16]
+
+        def _populate_sheet(ws: Any, sheet_title: str, data_rows: List[List[str]]) -> None:
             ws.title = sheet_title
             ws.append(headers)
             for col_idx in range(1, len(headers) + 1):
@@ -485,33 +590,59 @@ class COAParser:
                 cell.fill = header_fill
                 cell.font = header_font
                 cell.alignment = Alignment(horizontal="left", vertical="center")
-            for row_data in sample_rows:
-                ws.append(row_data)
+            ws.cell(row=1, column=1).comment = Comment(
+                "Keep fixed column headers unchanged (Account Code, Account Name, Account Type, Level N..Level 0, Rollup Operator). "
+                "You may add higher levels (e.g. Level 7, Level 8) to the left of the highest Level column if needed.",
+                "FS Conso",
+            )
+            ws.freeze_panes = "A2"
+            for row_data in data_rows:
+                ws.append([_escape_formula_cell(v) for v in row_data])
             for idx, width in enumerate(col_widths, start=1):
                 ws.column_dimensions[openpyxl.utils.get_column_letter(idx)].width = width
 
+        if coa is not None:
+            bs_rows: List[List[str]] = []
+            pl_rows: List[List[str]] = []
+            for it in coa.items.values():
+                lvls = it.get_levels_map()
+                lvl_cells = [lvls.get(lvl, "") for lvl in range(max_lvl, 0, -1)]
+                row = (
+                    [
+                        it.account_code,
+                        it.account_name,
+                        it.account_type.value if hasattr(it.account_type, "value") else str(it.account_type),
+                    ]
+                    + lvl_cells
+                    + [
+                        it.level_0_account or "",
+                        it.rollup_operator.value if hasattr(it.rollup_operator, "value") else str(it.rollup_operator),
+                    ]
+                )
+                if (it.fs_statement or "").strip().upper() == "PL":
+                    pl_rows.append(row)
+                else:
+                    bs_rows.append(row)
+        else:
+            # Blank onboarding template with Level 6 .. Level 0 sample structure
+            pad_6_4 = ["", "", ""]  # Level 6, Level 5, Level 4 (optional higher levels)
+            bs_rows = [
+                ["A110101", "Land & Buildings", "Asset"] + pad_6_4 + ["Assets", "Non-Current Assets", "Property, Plant & Equipment", "Land & Buildings", "Addition"],
+                ["A120301", "Trade Receivables - Domestic", "Asset"] + pad_6_4 + ["Assets", "Current Assets", "Trade Receivables", "Trade Receivables - Domestic", "Addition"],
+                ["A120401", "Cash and Cash Equivalents", "Asset"] + pad_6_4 + ["Assets", "Current Assets", "Cash and Bank Balances", "Cash and Cash Equivalents", "Addition"],
+                ["L320301", "Trade Payables - Vendors", "Liability"] + pad_6_4 + ["Liabilities", "Current Liabilities", "Trade Payables", "Trade Payables - Vendors", "Addition"],
+                ["E210101", "Equity Share Capital", "Equity"] + pad_6_4 + ["Equity", "Shareholders' Equity", "Share Capital", "Equity Share Capital", "Addition"],
+            ]
+            pl_rows = [
+                ["I410101", "Hospital & Service Revenue", "Income"] + pad_6_4 + ["Income", "Operating Revenue", "Revenue from Operations", "Hospital & Service Revenue", "Addition"],
+                ["X510101", "Direct Operating Supplies", "Expense"] + pad_6_4 + ["Expenses", "Operating Expenses", "Cost of Services", "Direct Operating Supplies", "Addition"],
+            ]
+
         bs_ws = wb.active
-        _populate_sheet(
-            bs_ws,
-            "Balance Sheet",
-            [
-                ["A110101", "Land & Buildings", "Asset", "Assets", "Non-Current Assets", "Property, Plant & Equipment", "Land & Buildings", "Addition"],
-                ["A120301", "Trade Receivables - Domestic", "Asset", "Assets", "Current Assets", "Trade Receivables", "Trade Receivables - Domestic", "Addition"],
-                ["A120401", "Cash and Cash Equivalents", "Asset", "Assets", "Current Assets", "Cash and Bank Balances", "Cash and Cash Equivalents", "Addition"],
-                ["L320301", "Trade Payables - Vendors", "Liability", "Liabilities", "Current Liabilities", "Trade Payables", "Trade Payables - Vendors", "Addition"],
-                ["E210101", "Equity Share Capital", "Equity", "Equity", "Shareholders' Equity", "Share Capital", "Equity Share Capital", "Addition"],
-            ],
-        )
+        _populate_sheet(bs_ws, "Balance Sheet", bs_rows)
 
         pl_ws = wb.create_sheet("Profit and Loss")
-        _populate_sheet(
-            pl_ws,
-            "Profit and Loss",
-            [
-                ["I410101", "Hospital & Service Revenue", "Income", "Income", "Operating Revenue", "Revenue from Operations", "Hospital & Service Revenue", "Addition"],
-                ["X510101", "Direct Operating Supplies", "Expense", "Expenses", "Operating Expenses", "Cost of Services", "Direct Operating Supplies", "Addition"],
-            ],
-        )
+        _populate_sheet(pl_ws, "Profit and Loss", pl_rows)
 
         buf = io.BytesIO()
         wb.save(buf)
