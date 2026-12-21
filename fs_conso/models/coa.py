@@ -115,10 +115,36 @@ class ChartOfAccounts(BaseModel):
         """Set of valid Level 0 account codes."""
         return {item.account_code for item in self.get_level_0_items()}
 
+    @staticmethod
+    def _normalize_match_text(text: str) -> str:
+        s = (text or "").strip().lower()
+        s = s.replace("&", " and ")
+        s = re.sub(r"[^a-z0-9\s]", " ", s)
+        return re.sub(r"\s+", " ", s).strip()
+
     def find_by_name(self, name: str) -> Optional[COAItem]:
-        normalized = name.strip().lower()
+        raw_norm = (name or "").strip().lower()
+        if not raw_norm:
+            return None
+        # Pass 1: Exact raw string match prioritizing Level 0 leaf accounts
         for item in self.items.values():
-            if item.account_name.strip().lower() == normalized:
+            if item.is_level_0 and (
+                item.account_name.strip().lower() == raw_norm
+                or (item.level_0_account and item.level_0_account.strip().lower() == raw_norm)
+            ):
+                return item
+        # Pass 2: Normalized punctuation/whitespace match on Level 0 leaf accounts
+        canon = self._normalize_match_text(name)
+        if canon:
+            for item in self.items.values():
+                if item.is_level_0 and (
+                    self._normalize_match_text(item.account_name) == canon
+                    or (item.level_0_account and self._normalize_match_text(item.level_0_account) == canon)
+                ):
+                    return item
+        # Pass 3: Fallback to non-L0 item exact match (backward compatibility)
+        for item in self.items.values():
+            if item.account_name.strip().lower() == raw_norm:
                 return item
         return None
 

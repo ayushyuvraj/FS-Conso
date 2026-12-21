@@ -6203,6 +6203,7 @@ async function approveMappingItem(entityCode, localCode, groupCode, l0Name, reas
             d.level_0_code = groupCode;
             d.level_0_name = data.level_0_name || l0Name;
             d.method = "USER_APPROVED_RULE";
+            d.provenance_origin = data.provenance_origin || d.provenance_origin || ((d.candidates && d.candidates.length > 0) ? "GEMINI_AI" : "MANUAL");
             d.confidence = 1.0;
             d.needs_review = false;
             d.is_ambiguous = false;
@@ -6215,7 +6216,8 @@ async function approveMappingItem(entityCode, localCode, groupCode, l0Name, reas
             }
 
             // In-place DOM update of the table row to guarantee ZERO scrolling or jumping
-            const tr = document.querySelector(`tr[data-entity="${entityCode}"][data-code="${localCode}"]`);
+            const escAttr = (v) => (window.CSS && typeof CSS.escape === "function") ? CSS.escape(String(v)) : String(v).replace(/"/g, '\\"');
+            const tr = document.querySelector(`tr[data-entity="${escAttr(entityCode)}"][data-code="${escAttr(localCode)}"]`);
             if (tr) {
                 // Update row styling: remove amber background, restore standard row styling
                 tr.className = "hover:bg-slate-50/70 border-b border-slate-100 text-slate-800 transition duration-150";
@@ -6323,9 +6325,17 @@ function openCandidatePopover(event, entityCode, localCode) {
 
     const threshold = Math.round((appStatus && appStatus.ai_confidence_threshold ? appStatus.ai_confidence_threshold : 0.85) * 100);
     const method = m.method || (m.needs_review ? 'UNMAPPED_EXCEPTION' : 'DIRECT_CODE_MATCH');
-    const isDeterministic = (method === 'DIRECT_CODE_MATCH' || method === 'EXACT_NAME_MATCH' || method === 'DETERMINISTIC');
+    const origin = m.provenance_origin || '';
+    const isDeterministic = (
+        origin === 'DIRECT_CODE_MATCH' || origin === 'EXACT_NAME_MATCH' || origin === 'DETERMINISTIC' ||
+        method === 'DIRECT_CODE_MATCH' || method === 'EXACT_NAME_MATCH' || method === 'DETERMINISTIC'
+    );
     const isUnmapped = (method === 'UNMAPPED_EXCEPTION' || (!m.group_code || m.group_code === '999999'));
-    const isGemini = !isDeterministic && !isUnmapped;
+    const candidates = (m.candidates || []).slice(0, 3);
+    const isManualOverride = !isDeterministic && !isUnmapped && (
+        origin === 'MANUAL' || (method === 'USER_APPROVED_RULE' && candidates.length === 0)
+    );
+    const isGemini = !isDeterministic && !isUnmapped && !isManualOverride;
     const isUserApproved = (method === 'USER_APPROVED_RULE' || !m.needs_review);
     const confPct = Math.round((m.confidence || 0) * 100);
 
@@ -6346,8 +6356,16 @@ function openCandidatePopover(event, entityCode, localCode) {
                 <span>${isUserApproved ? 'Evaluated semantically by AI agent (Gemini LLM) and confirmed by auditor.' : 'Evaluated semantically by AI agent (Gemini LLM) with candidate ranking.'}</span>
             </div>
         `;
+    } else if (isManualOverride) {
+        methodBadgeHtml = `<span class="text-[9px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">Auditor Confirmed</span>`;
+        methodExplainHtml = `
+            <div class="px-2 py-1 rounded bg-slate-50 border border-slate-200/80 text-[10px] text-slate-800 font-medium mb-1.5 flex items-center space-x-1.5">
+                <svg class="w-3 h-3 text-emerald-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                <span>Assigned directly to Group COA by auditor.</span>
+            </div>
+        `;
     } else if (isDeterministic) {
-        const detLabel = method === 'EXACT_NAME_MATCH' ? 'Exact Title Match' : 'Direct GL Code Match';
+        const detLabel = (origin === 'EXACT_NAME_MATCH' || method === 'EXACT_NAME_MATCH') ? 'Exact Title Match' : 'Direct GL Code Match';
         methodBadgeHtml = `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">Deterministic Match</span>`;
         methodExplainHtml = `
             <div class="px-2 py-1 rounded bg-emerald-50/80 border border-emerald-200/70 text-[10px] text-emerald-900 font-medium mb-1.5 flex items-center space-x-1.5">
@@ -6356,19 +6374,28 @@ function openCandidatePopover(event, entityCode, localCode) {
             </div>
         `;
     } else {
-        methodBadgeHtml = `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">Unmapped (Review Required)</span>`;
+        methodBadgeHtml = `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">Unmapped Exception (Review Required)</span>`;
         methodExplainHtml = `
             <div class="px-2 py-1 rounded bg-amber-50/80 border border-amber-200/70 text-[10px] text-amber-900 font-medium mb-1.5 flex items-center space-x-1.5">
                 <svg class="w-3 h-3 text-amber-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
-                <span>Manual mapping required by auditor.</span>
+                <span>Manual mapping required via L0 dropdown.</span>
             </div>
         `;
     }
 
-    // Render candidate options or primary match
-    const candidates = m.candidates || [];
+    // Render candidate options or primary match (max 3 compact cards, zero vertical scrollbar)
     let optionsHtml = '';
-    if (candidates.length === 0) {
+    if (isUnmapped) {
+        optionsHtml = `
+            <div class="py-1 px-2 rounded border border-amber-200 bg-amber-50/50 flex items-center justify-between">
+                <div class="truncate pr-2">
+                    <span class="font-mono font-bold text-amber-900 text-[11px] mr-1.5">Unmapped</span>
+                    <span class="font-medium text-amber-800 text-[11px]">No Level 0 target assigned</span>
+                </div>
+                <span class="font-mono font-bold text-[10px] px-1.5 py-0.2 rounded border shrink-0 bg-amber-100 text-amber-800 border-amber-200">0%</span>
+            </div>
+        `;
+    } else if (candidates.length === 0) {
         optionsHtml = `
             <div class="py-1 px-2 rounded border border-slate-200 bg-white flex items-center justify-between">
                 <div class="truncate pr-2">
@@ -6386,17 +6413,18 @@ function openCandidatePopover(event, entityCode, localCode) {
             const isSelected = String(c.group_account_code) === String(m.group_code);
             const confBadgeColor = cPct >= threshold ? 'bg-emerald-100 text-emerald-800 border-emerald-200' : 'bg-amber-100 text-amber-800 border-amber-200';
             const roFinalized = isRunFinalized();
+            const candName = c.level_0_account || c.group_account_name || '';
 
             return `
-                <div ${roFinalized ? '' : `onclick="approveMappingItem('${escapeHtml(entityCode)}', '${escapeHtml(localCode)}', '${escapeHtml(c.group_account_code)}', '${escapeHtml(c.level_0_account || c.group_account_name)}', 'Auditor selected candidate option ${i + 1}'); document.getElementById('step2-candidate-popover').classList.add('hidden');"`}
-                    class="py-1 px-2 rounded border transition select-none flex items-center justify-between gap-1.5 ${roFinalized ? 'cursor-default' : 'cursor-pointer'} ${isSelected
+                <div ${roFinalized ? '' : `data-cand-entity="${escapeHtml(entityCode)}" data-cand-local="${escapeHtml(localCode)}" data-cand-code="${escapeHtml(c.group_account_code)}" data-cand-name="${escapeHtml(candName)}" data-cand-idx="${i + 1}"`}
+                    class="step2-cand-option py-1 px-2 rounded border transition select-none flex items-center justify-between gap-1.5 ${roFinalized ? 'cursor-default' : 'cursor-pointer'} ${isSelected
                     ? 'bg-blue-50/80 border-kpmg-blue/50 shadow-2xs'
                     : (roFinalized ? 'bg-white border-slate-200' : 'bg-white border-slate-200 hover:bg-slate-50 hover:border-slate-300')
                 }">
                     <div class="flex items-center space-x-1.5 truncate min-w-0">
                         <span class="text-[9px] font-bold uppercase tracking-wider text-slate-400 shrink-0">Opt ${i + 1}</span>
                         <span class="font-mono font-bold text-slate-800 text-[11px] shrink-0">${escapeHtml(c.group_account_code)}</span>
-                        <span class="font-medium text-slate-800 text-[11px] truncate" title="${escapeHtml(c.level_0_account || c.group_account_name)}">${escapeHtml(c.level_0_account || c.group_account_name)}</span>
+                        <span class="font-medium text-slate-800 text-[11px] truncate" title="${escapeHtml(candName)}">${escapeHtml(candName)}</span>
                         ${isSelected ? '<span class="text-[9px] font-bold text-kpmg-blue px-1 py-0.1 bg-blue-100 rounded shrink-0">Current</span>' : ''}
                     </div>
                     <span class="font-mono font-bold text-[10px] px-1.5 py-0.2 rounded border shrink-0 ${confBadgeColor}">
@@ -6423,17 +6451,29 @@ function openCandidatePopover(event, entityCode, localCode) {
         <div class="p-2">
             ${methodExplainHtml}
             <div class="text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                ${(candidates.length > 0) ? 'Ranked AI Candidates' : 'Assigned Mapping'}
+                ${(candidates.length > 0 && !isUnmapped) ? 'Ranked AI Candidates' : 'Assigned Mapping'}
             </div>
             <div class="space-y-1">
                 ${optionsHtml}
             </div>
             <div class="flex items-center justify-between text-[9px] text-slate-400 mt-1.5 pt-1 border-t border-slate-100">
-                <span>${isRunFinalized() ? 'Read-only finalized view' : 'Click any candidate to select'}</span>
+                <span>${isRunFinalized() ? 'Read-only finalized view' : (isUnmapped ? 'Use Level 0 dropdown to assign' : 'Click any candidate to select')}</span>
                 <span class="font-mono">Threshold: ${threshold}%</span>
             </div>
         </div>
     `;
+    popover.querySelectorAll(".step2-cand-option[data-cand-code]").forEach(el => {
+        el.addEventListener("click", () => {
+            popover.classList.add("hidden");
+            approveMappingItem(
+                el.dataset.candEntity,
+                el.dataset.candLocal,
+                el.dataset.candCode,
+                el.dataset.candName,
+                `Auditor selected candidate option ${el.dataset.candIdx}`
+            );
+        });
+    });
 
     // Position popover directly adjacent to the (i) icon: align its top closely with the row
     popover.classList.remove("hidden");
@@ -6458,6 +6498,8 @@ function openCandidatePopover(event, entityCode, localCode) {
 }
 
 // Global Level 0 Floating Dropdown Popover
+let l0PopoverHighlightIdx = 0;
+
 function openL0Dropdown(event, entityCode, localCode) {
     event.stopPropagation();
     if (isRunFinalized()) return;
@@ -6469,6 +6511,7 @@ function openL0Dropdown(event, entityCode, localCode) {
         popover = document.createElement("div");
         popover.id = "step2-l0-popover";
         popover.className = "fixed z-50 bg-white border border-slate-200 rounded-lg shadow-xl w-80 max-w-[90vw] overflow-hidden text-xs transition-all";
+        popover.addEventListener("click", (e) => e.stopPropagation());
         document.body.appendChild(popover);
 
         // Global click listener to close popover
@@ -6482,25 +6525,86 @@ function openL0Dropdown(event, entityCode, localCode) {
     }
 
     currentL0PopoverTarget = { entityCode, localCode };
+    l0PopoverHighlightIdx = 0;
 
-    // Position popover right below button, adjusting if near right edge
-    const top = rect.bottom + 4;
+    // Position popover cleanly within viewport (flip above if too close to bottom)
+    const estHeight = 290;
+    let top = rect.bottom + 4;
+    if (top + estHeight > window.innerHeight - 10) {
+        top = Math.max(10, rect.top - estHeight - 4);
+    }
     const left = Math.min(rect.left, window.innerWidth - 330);
-    popover.style.top = `${top}px`;
-    popover.style.left = `${Math.max(10, left)}px`;
+    popover.style.top = `${Math.max(10, Math.round(top))}px`;
+    popover.style.left = `${Math.max(10, Math.round(left))}px`;
+
+    // Build static header + search input shell ONCE so typing never destroys focus
+    popover.innerHTML = `
+        <div class="p-2 border-b border-slate-100 bg-slate-50">
+            <div class="relative">
+                <svg class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                </svg>
+                <input type="text" id="l0-popover-search-input" value=""
+                    placeholder="Search by code or description..."
+                    class="w-full h-7 pl-8 pr-2 text-xs bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-kpmg-blue font-mono">
+            </div>
+        </div>
+        <div id="l0-popover-list" class="max-h-56 overflow-y-auto p-1 space-y-0.5"></div>
+    `;
+
+    const inp = document.getElementById("l0-popover-search-input");
+    if (inp) {
+        inp.addEventListener("input", () => {
+            l0PopoverHighlightIdx = 0;
+            renderL0PopoverContent(inp.value, entityCode, localCode);
+        });
+        inp.addEventListener("keydown", (e) => {
+            const listEl = document.getElementById("l0-popover-list");
+            const btns = listEl ? listEl.querySelectorAll("[data-l0-code]") : [];
+            if (e.key === "Escape") {
+                e.preventDefault();
+                popover.classList.add("hidden");
+                currentL0PopoverTarget = null;
+                return;
+            }
+            if (btns.length === 0) return;
+            if (e.key === "ArrowDown") {
+                e.preventDefault();
+                l0PopoverHighlightIdx = Math.min(btns.length - 1, l0PopoverHighlightIdx + 1);
+                _syncPopoverHighlight(btns, l0PopoverHighlightIdx);
+            } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                l0PopoverHighlightIdx = Math.max(0, l0PopoverHighlightIdx - 1);
+                _syncPopoverHighlight(btns, l0PopoverHighlightIdx);
+            } else if (e.key === "Enter") {
+                e.preventDefault();
+                const targetBtn = btns[l0PopoverHighlightIdx] || btns[0];
+                if (targetBtn) {
+                    selectL0Option(targetBtn.dataset.l0Code, targetBtn.dataset.l0Name);
+                }
+            }
+        });
+    }
 
     renderL0PopoverContent('', entityCode, localCode);
     popover.classList.remove("hidden");
 
     setTimeout(() => {
-        const inp = document.getElementById("l0-popover-search-input");
-        if (inp) inp.focus();
-    }, 50);
+        const focusInp = document.getElementById("l0-popover-search-input");
+        if (focusInp) focusInp.focus();
+    }, 30);
+}
+
+function _syncPopoverHighlight(btns, idx) {
+    btns.forEach((b, i) => {
+        b.classList.toggle("bg-blue-50", i === idx);
+        if (i === idx) b.scrollIntoView({ block: "nearest" });
+    });
 }
 
 function renderL0PopoverContent(query, entityCode, localCode) {
-    const popover = document.getElementById("step2-l0-popover");
-    if (!popover) return;
+    const listEl = document.getElementById("l0-popover-list");
+    if (!listEl) return;
 
     // Get all available L0 choices from pipelineData or fallback
     let choices = (pipelineData && pipelineData.level_0_choices) ? pipelineData.level_0_choices : [];
@@ -6528,33 +6632,28 @@ function renderL0PopoverContent(query, entityCode, localCode) {
         )
         : choices;
 
-    popover.innerHTML = `
-        <div class="p-2 border-b border-slate-100 bg-slate-50">
-            <div class="relative">
-                <svg class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-                </svg>
-                <input type="text" id="l0-popover-search-input" value="${escapeHtml(query)}"
-                    placeholder="Search by code or description..."
-                    oninput="renderL0PopoverContent(this.value, '${escapeHtml(entityCode)}', '${escapeHtml(localCode)}')"
-                    class="w-full h-7 pl-8 pr-2 text-xs bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-kpmg-blue font-mono">
-            </div>
-        </div>
-        <div class="max-h-56 overflow-y-auto p-1 space-y-0.5">
-            ${filtered.length > 0
-            ? filtered.map(c => `
-                    <div onclick="selectL0Option('${escapeHtml(c.account_code)}', '${escapeHtml(c.level_0_account || c.account_name)}')"
-                        class="px-2.5 py-1.5 rounded hover:bg-kpmg-blue hover:text-white cursor-pointer transition flex items-center justify-between group">
-                        <div class="flex items-center space-x-2 truncate">
-                            <span class="font-mono font-bold text-slate-700 group-hover:text-white">${escapeHtml(c.account_code)}</span>
-                            <span class="truncate text-slate-800 group-hover:text-white">${escapeHtml(c.level_0_account || c.account_name)}</span>
-                        </div>
+    listEl.innerHTML = filtered.length > 0
+        ? filtered.map((c, i) => {
+            const label = c.level_0_account || c.account_name || c.account_code;
+            return `
+                <button type="button"
+                    data-l0-code="${escapeHtml(c.account_code)}"
+                    data-l0-name="${escapeHtml(label)}"
+                    class="w-full text-left px-2.5 py-1.5 rounded hover:bg-kpmg-blue hover:text-white cursor-pointer transition flex items-center justify-between group ${i === l0PopoverHighlightIdx ? 'bg-blue-50' : ''}">
+                    <div class="flex items-center space-x-2 truncate">
+                        <span class="font-mono font-bold text-slate-700 group-hover:text-white">${escapeHtml(c.account_code)}</span>
+                        <span class="truncate text-slate-800 group-hover:text-white">${escapeHtml(label)}</span>
                     </div>
-                `).join("")
-            : `<div class="p-4 text-center text-slate-400 text-xs">No Level 0 accounts found matching "${escapeHtml(query)}".</div>`
-        }
-        </div>
-    `;
+                </button>
+            `;
+        }).join("")
+        : `<div class="p-4 text-center text-slate-400 text-xs">No Level 0 accounts found matching "${escapeHtml(query)}".</div>`;
+
+    listEl.querySelectorAll("button[data-l0-code]").forEach(btn => {
+        btn.addEventListener("click", () => {
+            selectL0Option(btn.dataset.l0Code, btn.dataset.l0Name);
+        });
+    });
 }
 
 async function selectL0Option(groupCode, l0Name) {
@@ -7553,6 +7652,8 @@ async function renderStep5(el) {
 }
 
 // Global Level 0 Floating Dropdown Popover for Step 5 Goodwill
+let goodwillL0HighlightIdx = 0;
+
 function openGoodwillL0Dropdown(event, entityCode) {
     event.stopPropagation();
     if (isRunFinalized()) return;
@@ -7564,6 +7665,7 @@ function openGoodwillL0Dropdown(event, entityCode) {
         popover = document.createElement("div");
         popover.id = "step5-goodwill-l0-popover";
         popover.className = "fixed z-50 bg-white border border-slate-200 rounded-lg shadow-xl w-80 max-w-[90vw] overflow-hidden text-xs transition-all";
+        popover.addEventListener("click", (e) => e.stopPropagation());
         document.body.appendChild(popover);
 
         document.addEventListener("click", (e) => {
@@ -7576,23 +7678,77 @@ function openGoodwillL0Dropdown(event, entityCode) {
     }
 
     currentGoodwillL0Target = { entityCode };
-    const top = rect.bottom + 4;
+    goodwillL0HighlightIdx = 0;
+    const estHeight = 320;
+    let top = rect.bottom + 4;
+    if (top + estHeight > window.innerHeight - 10) {
+        top = Math.max(10, rect.top - estHeight - 4);
+    }
     const left = Math.min(rect.left, window.innerWidth - 330);
-    popover.style.top = `${top}px`;
-    popover.style.left = `${Math.max(10, left)}px`;
+    popover.style.top = `${Math.max(10, Math.round(top))}px`;
+    popover.style.left = `${Math.max(10, Math.round(left))}px`;
+
+    popover.innerHTML = `
+        <div class="p-2 border-b border-slate-100 bg-slate-50 flex items-center justify-between">
+            <span class="font-bold text-xs text-kpmg-navy">Select Level 0 Account</span>
+            <span id="goodwill-l0-popover-count" class="text-[10px] font-mono text-slate-500"></span>
+        </div>
+        <div class="p-2 border-b border-slate-100">
+            <input type="text" id="goodwill-l0-popover-search-input"
+                placeholder="Search code or description..."
+                value=""
+                class="w-full h-7 px-2 text-xs font-mono rounded bg-slate-100 border border-slate-200 focus:bg-white focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
+        </div>
+        <div id="goodwill-l0-popover-list" class="max-h-60 overflow-y-auto divide-y divide-slate-100"></div>
+    `;
+
+    const inp = document.getElementById("goodwill-l0-popover-search-input");
+    if (inp) {
+        inp.addEventListener("input", () => {
+            goodwillL0HighlightIdx = 0;
+            renderGoodwillL0PopoverContent(inp.value, entityCode);
+        });
+        inp.addEventListener("keydown", (e) => {
+            const listEl = document.getElementById("goodwill-l0-popover-list");
+            const btns = listEl ? listEl.querySelectorAll("button[data-gw-l0-code]") : [];
+            if (e.key === "Escape") {
+                e.preventDefault();
+                popover.classList.add("hidden");
+                currentGoodwillL0Target = null;
+                return;
+            }
+            if (btns.length === 0) return;
+            if (e.key === "ArrowDown") {
+                e.preventDefault();
+                goodwillL0HighlightIdx = Math.min(btns.length - 1, goodwillL0HighlightIdx + 1);
+                _syncPopoverHighlight(btns, goodwillL0HighlightIdx);
+            } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                goodwillL0HighlightIdx = Math.max(0, goodwillL0HighlightIdx - 1);
+                _syncPopoverHighlight(btns, goodwillL0HighlightIdx);
+            } else if (e.key === "Enter") {
+                e.preventDefault();
+                const targetBtn = btns[goodwillL0HighlightIdx] || btns[0];
+                if (targetBtn) {
+                    selectGoodwillL0(targetBtn.dataset.gwEntity, targetBtn.dataset.gwL0Code);
+                }
+            }
+        });
+    }
 
     renderGoodwillL0PopoverContent('', entityCode);
     popover.classList.remove("hidden");
 
     setTimeout(() => {
-        const inp = document.getElementById("goodwill-l0-popover-search-input");
-        if (inp) inp.focus();
-    }, 50);
+        const focusInp = document.getElementById("goodwill-l0-popover-search-input");
+        if (focusInp) focusInp.focus();
+    }, 30);
 }
 
 function renderGoodwillL0PopoverContent(query, entityCode) {
-    const popover = document.getElementById("step5-goodwill-l0-popover");
-    if (!popover) return;
+    const listEl = document.getElementById("goodwill-l0-popover-list");
+    const countEl = document.getElementById("goodwill-l0-popover-count");
+    if (!listEl) return;
 
     let choices = (pipelineData && pipelineData.level_0_choices) ? pipelineData.level_0_choices : [];
     if (!choices || choices.length === 0) {
@@ -7618,31 +7774,25 @@ function renderGoodwillL0PopoverContent(query, entityCode) {
         )
         : choices;
 
-    popover.innerHTML = `
-        <div class="p-2 border-b border-slate-100 bg-slate-50 flex items-center justify-between">
-            <span class="font-bold text-xs text-kpmg-navy">Select Level 0 Account</span>
-            <span class="text-[10px] font-mono text-slate-500">${filtered.length} available</span>
-        </div>
-        <div class="p-2 border-b border-slate-100">
-            <input type="text" id="goodwill-l0-popover-search-input"
-                placeholder="Search code or description..."
-                value="${escapeHtml(query || '')}"
-                oninput="renderGoodwillL0PopoverContent(this.value, '${escapeHtml(entityCode)}')"
-                class="w-full h-7 px-2 text-xs font-mono rounded bg-slate-100 border border-slate-200 focus:bg-white focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
-        </div>
-        <div class="max-h-60 overflow-y-auto divide-y divide-slate-100">
-            ${filtered.length === 0 ? `
-                <div class="p-4 text-center text-slate-400 text-xs">No Level 0 accounts match search.</div>
-            ` : filtered.map(c => `
-                <button type="button"
-                    onclick="selectGoodwillL0('${escapeHtml(entityCode)}', '${escapeHtml(c.account_code)}')"
-                    class="w-full text-left p-2 hover:bg-blue-50/80 transition flex items-start space-x-2 cursor-pointer">
-                    <span class="font-mono font-bold text-xs text-kpmg-blue shrink-0">${escapeHtml(c.account_code)}</span>
-                    <span class="text-xs text-slate-800 line-clamp-1">${escapeHtml(c.level_0_account || c.account_name || c.account_code)}</span>
-                </button>
-            `).join("")}
-        </div>
-    `;
+    if (countEl) countEl.textContent = `${filtered.length} available`;
+
+    listEl.innerHTML = filtered.length === 0
+        ? `<div class="p-4 text-center text-slate-400 text-xs">No Level 0 accounts match search.</div>`
+        : filtered.map((c, i) => `
+            <button type="button"
+                data-gw-entity="${escapeHtml(entityCode)}"
+                data-gw-l0-code="${escapeHtml(c.account_code)}"
+                class="w-full text-left p-2 hover:bg-blue-50/80 transition flex items-start space-x-2 cursor-pointer ${i === goodwillL0HighlightIdx ? 'bg-blue-50' : ''}">
+                <span class="font-mono font-bold text-xs text-kpmg-blue shrink-0">${escapeHtml(c.account_code)}</span>
+                <span class="text-xs text-slate-800 line-clamp-1">${escapeHtml(c.level_0_account || c.account_name || c.account_code)}</span>
+            </button>
+        `).join("");
+
+    listEl.querySelectorAll("button[data-gw-l0-code]").forEach(btn => {
+        btn.addEventListener("click", () => {
+            selectGoodwillL0(btn.dataset.gwEntity, btn.dataset.gwL0Code);
+        });
+    });
 }
 
 async function selectGoodwillL0(entityCode, l0Code) {
@@ -7687,6 +7837,7 @@ async function selectGoodwillL0(entityCode, l0Code) {
 
 // Global Investment TB Floating Dropdown Popover for Step 5 Goodwill
 let currentGoodwillInvestTarget = null;
+let goodwillInvestHighlightIdx = 0;
 
 function openGoodwillInvestDropdown(event, entityCode) {
     event.stopPropagation();
@@ -7699,6 +7850,7 @@ function openGoodwillInvestDropdown(event, entityCode) {
         popover = document.createElement("div");
         popover.id = "step5-goodwill-invest-popover";
         popover.className = "fixed z-50 bg-white border border-slate-200 rounded-lg shadow-xl w-80 max-w-[90vw] overflow-hidden text-xs transition-all";
+        popover.addEventListener("click", (e) => e.stopPropagation());
         document.body.appendChild(popover);
 
         document.addEventListener("click", (e) => {
@@ -7711,23 +7863,77 @@ function openGoodwillInvestDropdown(event, entityCode) {
     }
 
     currentGoodwillInvestTarget = { entityCode };
-    const top = rect.bottom + 4;
+    goodwillInvestHighlightIdx = 0;
+    const estHeight = 320;
+    let top = rect.bottom + 4;
+    if (top + estHeight > window.innerHeight - 10) {
+        top = Math.max(10, rect.top - estHeight - 4);
+    }
     const left = Math.min(rect.left, window.innerWidth - 330);
-    popover.style.top = `${top}px`;
-    popover.style.left = `${Math.max(10, left)}px`;
+    popover.style.top = `${Math.max(10, Math.round(top))}px`;
+    popover.style.left = `${Math.max(10, Math.round(left))}px`;
+
+    popover.innerHTML = `
+        <div class="p-2 border-b border-slate-100 bg-slate-50 flex items-center justify-between">
+            <span class="font-bold text-xs text-kpmg-navy">Select Parent TB Account</span>
+            <span id="goodwill-invest-popover-count" class="text-[10px] font-mono text-slate-500"></span>
+        </div>
+        <div class="p-2 border-b border-slate-100">
+            <input type="text" id="goodwill-invest-popover-search-input"
+                placeholder="Search account code or name..."
+                value=""
+                class="w-full h-7 px-2 text-xs font-mono rounded bg-slate-100 border border-slate-200 focus:bg-white focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
+        </div>
+        <div id="goodwill-invest-popover-list" class="max-h-60 overflow-y-auto divide-y divide-slate-100"></div>
+    `;
+
+    const inp = document.getElementById("goodwill-invest-popover-search-input");
+    if (inp) {
+        inp.addEventListener("input", () => {
+            goodwillInvestHighlightIdx = 0;
+            renderGoodwillInvestPopoverContent(inp.value, entityCode);
+        });
+        inp.addEventListener("keydown", (e) => {
+            const listEl = document.getElementById("goodwill-invest-popover-list");
+            const btns = listEl ? listEl.querySelectorAll("button[data-gw-invest-code]") : [];
+            if (e.key === "Escape") {
+                e.preventDefault();
+                popover.classList.add("hidden");
+                currentGoodwillInvestTarget = null;
+                return;
+            }
+            if (btns.length === 0) return;
+            if (e.key === "ArrowDown") {
+                e.preventDefault();
+                goodwillInvestHighlightIdx = Math.min(btns.length - 1, goodwillInvestHighlightIdx + 1);
+                _syncPopoverHighlight(btns, goodwillInvestHighlightIdx);
+            } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                goodwillInvestHighlightIdx = Math.max(0, goodwillInvestHighlightIdx - 1);
+                _syncPopoverHighlight(btns, goodwillInvestHighlightIdx);
+            } else if (e.key === "Enter") {
+                e.preventDefault();
+                const targetBtn = btns[goodwillInvestHighlightIdx] || btns[0];
+                if (targetBtn) {
+                    selectGoodwillInvestAccount(targetBtn.dataset.gwEntity, targetBtn.dataset.gwInvestCode);
+                }
+            }
+        });
+    }
 
     renderGoodwillInvestPopoverContent('', entityCode);
     popover.classList.remove("hidden");
 
     setTimeout(() => {
-        const inp = document.getElementById("goodwill-invest-popover-search-input");
-        if (inp) inp.focus();
-    }, 50);
+        const focusInp = document.getElementById("goodwill-invest-popover-search-input");
+        if (focusInp) focusInp.focus();
+    }, 30);
 }
 
 function renderGoodwillInvestPopoverContent(query, entityCode) {
-    const popover = document.getElementById("step5-goodwill-invest-popover");
-    if (!popover) return;
+    const listEl = document.getElementById("goodwill-invest-popover-list");
+    const countEl = document.getElementById("goodwill-invest-popover-count");
+    if (!listEl) return;
 
     const parentAccounts = (goodwillScheduleData && goodwillScheduleData.parent_tb_accounts) ? goodwillScheduleData.parent_tb_accounts : [];
     const q = (query || '').trim().toLowerCase();
@@ -7738,36 +7944,30 @@ function renderGoodwillInvestPopoverContent(query, entityCode) {
         )
         : parentAccounts;
 
-    popover.innerHTML = `
-        <div class="p-2 border-b border-slate-100 bg-slate-50 flex items-center justify-between">
-            <span class="font-bold text-xs text-kpmg-navy">Select Parent TB Account</span>
-            <span class="text-[10px] font-mono text-slate-500">${filtered.length} available</span>
-        </div>
-        <div class="p-2 border-b border-slate-100">
-            <input type="text" id="goodwill-invest-popover-search-input"
-                placeholder="Search account code or name..."
-                value="${escapeHtml(query || '')}"
-                oninput="renderGoodwillInvestPopoverContent(this.value, '${escapeHtml(entityCode)}')"
-                class="w-full h-7 px-2 text-xs font-mono rounded bg-slate-100 border border-slate-200 focus:bg-white focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
-        </div>
-        <div class="max-h-60 overflow-y-auto divide-y divide-slate-100">
-            ${filtered.length === 0 ? `
-                <div class="p-4 text-center text-slate-400 text-xs">No accounts match search.</div>
-            ` : filtered.map(acc => `
-                <button type="button"
-                    onclick="selectGoodwillInvestAccount('${escapeHtml(entityCode)}', '${escapeHtml(acc.code)}')"
-                    class="w-full text-left p-2 hover:bg-blue-50/80 transition flex items-start justify-between space-x-2 cursor-pointer">
-                    <div class="min-w-0 pr-1">
-                        <div class="font-mono font-bold text-xs text-kpmg-blue">${escapeHtml(acc.code)}</div>
-                        <div class="text-[11px] text-slate-700 truncate">${escapeHtml(acc.description || '')}</div>
-                    </div>
-                    <div class="font-mono text-xs text-slate-900 font-semibold shrink-0">
-                        ${formatNum(acc.amount)}
-                    </div>
-                </button>
-            `).join("")}
-        </div>
-    `;
+    if (countEl) countEl.textContent = `${filtered.length} available`;
+
+    listEl.innerHTML = filtered.length === 0
+        ? `<div class="p-4 text-center text-slate-400 text-xs">No accounts match search.</div>`
+        : filtered.map((acc, i) => `
+            <button type="button"
+                data-gw-entity="${escapeHtml(entityCode)}"
+                data-gw-invest-code="${escapeHtml(acc.code)}"
+                class="w-full text-left p-2 hover:bg-blue-50/80 transition flex items-start justify-between space-x-2 cursor-pointer ${i === goodwillInvestHighlightIdx ? 'bg-blue-50' : ''}">
+                <div class="min-w-0 pr-1">
+                    <div class="font-mono font-bold text-xs text-kpmg-blue">${escapeHtml(acc.code)}</div>
+                    <div class="text-[11px] text-slate-700 truncate">${escapeHtml(acc.description || '')}</div>
+                </div>
+                <div class="font-mono text-xs text-slate-900 font-semibold shrink-0">
+                    ${formatNum(acc.amount)}
+                </div>
+            </button>
+        `).join("");
+
+    listEl.querySelectorAll("button[data-gw-invest-code]").forEach(btn => {
+        btn.addEventListener("click", () => {
+            selectGoodwillInvestAccount(btn.dataset.gwEntity, btn.dataset.gwInvestCode);
+        });
+    });
 }
 
 function selectGoodwillInvestAccount(entityCode, accountCode) {
@@ -9500,7 +9700,7 @@ function _refreshStep6ValidationUi() {
                 return `<span class="text-slate-600"><strong class="text-kpmg-navy">${escapeHtml(it.code)} (${escapeHtml(it.name)}):</strong> ${_formatDrCrAmount(it.before)} &rarr; <span class="font-bold text-kpmg-blue">${_formatDrCrAmount(it.after)}</span> ${escapeHtml(it.nativeCurr)}${fxNote}</span>`;
             }).join('<span class="text-slate-300">|</span>');
             const fctrHtml = Math.abs(fctr) >= 0.01
-                ? `<span class="text-slate-300">|</span><span class="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900 font-semibold">Auto FCTR (O620102): ${_formatDrCrAmount(fctr)} ${escapeHtml(transactionalPreview.repCurr)}</span>`
+                ? `<span class="text-slate-300">|</span><span class="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900 font-semibold">Auto FCTR: ${_formatDrCrAmount(fctr)} ${escapeHtml(transactionalPreview.repCurr)}</span>`
                 : "";
             transPreviewEl.innerHTML = `<div class="flex flex-wrap items-center gap-2.5 text-[11px] font-mono">${itemsHtml}${fctrHtml}</div>`;
         } else {
@@ -11635,6 +11835,7 @@ async function renderStep7(el, renderOpts = {}) {
                         </div>
                     </div>
                     <div class="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
+                        <div id="step7-baseline-indicator" class="hidden"></div>
                         <div id="step7-contextual-slot" class="flex flex-wrap items-center gap-1.5" data-ctx-mode="NONE"></div>
                         <div id="step7-toolbar-divider" class="hidden h-4 w-px bg-slate-200 mx-0.5"></div>
                         <div id="step7-persistent-actions" class="flex flex-wrap items-center gap-1.5">
@@ -11667,6 +11868,10 @@ async function renderStep7(el, renderOpts = {}) {
     const ctxSlot = shell.querySelector("#step7-contextual-slot");
     const ctxDivider = shell.querySelector("#step7-toolbar-divider");
     const bodyEl = shell.querySelector("#step7-statement-body");
+
+    if (typeof _syncStep7BaselineIndicator === "function") {
+        _syncStep7BaselineIndicator();
+    }
 
     if (renderOpts.animateBody && bodyEl && typeof renderOpts.fromTabIdx === "number") {
         const toIdx = STATEMENT_TAB_INDEX[currentStatementTab] ?? 0;
@@ -15501,13 +15706,15 @@ function renderNoteExcelGrid() {
             const isEditing = noteWsState.editingCell && noteWsState.editingCell.r === r && noteWsState.editingCell.c === c;
             const isTotalTarget = totalRefParsed && totalRefParsed.r === r && totalRefParsed.c === c;
 
+            const isTbLinked = Boolean(cell.source_type && cell.source_code && !cell.is_overridden);
             const cls = [
                 "excel-grid-cell",
                 cell.is_header ? "is-header-cell" : "",
                 cell.is_total ? "is-total-cell" : "",
                 isSel ? "is-selected-cell" : "",
                 inRange ? "in-range" : "",
-                isTotalTarget ? "is-target-total-cell" : ""
+                isTotalTarget ? "is-target-total-cell" : "",
+                isTbLinked ? "note-tb-linked-cell" : "",
             ].filter(Boolean).join(" ");
 
             const alignCls = cell.align === "right" || cell.data_type === "number" || cell.data_type === "formula"
@@ -15528,7 +15735,14 @@ function renderNoteExcelGrid() {
             } else {
                 const disp = _formatExcelCellDisplay(cell);
                 const fxTag = cell.data_type === "formula" ? `<span class="excel-formula-chip" title="${escapeHtml(String(cell.value || ""))}">fx</span>` : "";
-                inner = `<div class="excel-cell-inner ${alignCls} ${cell.bold ? "font-bold" : ""}">${fxTag}<span>${escapeHtml(disp)}</span></div>`;
+                const tbTitle = isTbLinked
+                    ? `${cell.source_type}: ${cell.source_code}${cell.source_entity_code ? ` (${cell.source_entity_code})` : ""}${cell.source_label ? ` — ${cell.source_label}` : ""}`
+                    : "";
+                const tbDot = isTbLinked ? `<span class="note-tb-linked-dot" title="${escapeHtml(tbTitle)}"></span>` : "";
+                const tbGhost = (!cell.is_header && !noteWsState.isFinalized && c > 0)
+                    ? `<button type="button" class="note-cell-tb-btn" onmousedown="event.stopPropagation()" onclick="openNoteTbPicker(event, ${r}, ${c})" title="${isTbLinked ? escapeHtml(tbTitle) : 'Link from Trial Balance (CTB/TTB/RTB) or Enter Manually'}">TB</button>`
+                    : "";
+                inner = `${tbGhost}<div class="excel-cell-inner ${alignCls} ${cell.bold ? "font-bold" : ""}">${fxTag}${tbDot}<span>${escapeHtml(disp)}</span></div>`;
             }
 
             bodyHtml += `<td class="${cls}" ${spanAttrs}
@@ -15606,6 +15820,17 @@ function _applyCellValueUpdate(r, c, rawVal, opts = {}) {
     if (!row || !row[c]) return;
     const cell = row[c];
     const trimmed = String(rawVal ?? "").trim();
+    if (!opts.keepTbLink) {
+        if (cell.source_type || cell.source_code) {
+            cell.is_overridden = true;
+            delete cell.source_type;
+            delete cell.source_entity_code;
+            delete cell.source_code;
+            delete cell.source_label;
+            delete cell.source_field;
+            delete cell.source_sign;
+        }
+    }
     if (trimmed === "") {
         cell.value = null;
         cell.computed_value = null;
@@ -15884,10 +16109,334 @@ async function saveNoteWorkspace() {
     }
 }
 
-function exportCurrentNoteXlsx() {
+async function exportCurrentNoteXlsx(mode = "with_numbers") {
     if (!noteWsState.rows || noteWsState.rows.length === 0) return;
-    const cidParam = noteWsState.companyId ? `?company_id=${encodeURIComponent(noteWsState.companyId)}` : "";
-    window.location.href = `/api/step7/notes/${encodeURIComponent(noteWsState.lineItemTag)}/export-xlsx${cidParam}`;
+    const exportMode = mode === "format_only" ? "format_only" : "with_numbers";
+    try {
+        const res = await fetch(`/api/step7/notes/${encodeURIComponent(noteWsState.lineItemTag)}/export-xlsx`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                mode: exportMode,
+                company_id: noteWsState.companyId || null,
+                rows: noteWsState.rows,
+                merges: noteWsState.merges || [],
+                col_widths: noteWsState.colWidths || [],
+                total_cell_ref: noteWsState.totalCellRef || null,
+            }),
+        });
+        if (!res.ok) {
+            const errD = await res.json().catch(() => ({}));
+            throw new Error(errD.detail || "Export failed.");
+        }
+        const blob = await res.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        const dispHdr = res.headers.get("Content-Disposition") || "";
+        const mFn = dispHdr.match(/filename="?([^"]+)"?/i);
+        a.href = url;
+        a.download = mFn ? mFn[1] : `Note_${noteWsState.lineItemTag}_${exportMode}.xlsx`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.URL.revokeObjectURL(url);
+    } catch (err) {
+        showToast("Export Failed", err.message || String(err), "error");
+    }
+}
+
+let noteTbPickerCtx = {
+    r: 0,
+    c: 0,
+    kind: "CTB",
+    entityCode: "",
+    field: "consolidated_total",
+    sign: "natural",
+    items: [],
+    entities: [],
+    manualVal: "",
+};
+
+function _syncStep7BaselineIndicator() {
+    const el = document.getElementById("step7-baseline-indicator");
+    if (!el) return;
+    const pb = (statementsData && statementsData.prior_baseline) || null;
+    if (!pb || !pb.has_baseline) {
+        el.innerHTML = `<span class="step7-baseline-whisper text-slate-400" title="No Step 7 baseline selected">Baseline: <span class="text-slate-500">None</span></span>`;
+        el.classList.remove("hidden");
+        return;
+    }
+    const nameTxt = pb.prior_run_name || pb.prior_run_id || "Baseline";
+    const perTxt = pb.prior_run_period ? ` (${pb.prior_run_period})` : "";
+    el.innerHTML = `<span class="step7-baseline-whisper" title="Active Step 7 Prior Baseline Run"><span class="w-1.5 h-1.5 rounded-full bg-indigo-500 inline-block"></span><span>Baseline: <strong class="text-kpmg-navy font-semibold">${escapeHtml(nameTxt)}</strong>${escapeHtml(perTxt)}</span></span>`;
+    el.classList.remove("hidden");
+}
+
+function syncStep7BaselineIndicatorFromLocal(priorRunId, runMeta) {
+    if (!statementsData) statementsData = {};
+    if (!priorRunId) {
+        statementsData.prior_baseline = { has_baseline: false, explicit_none: true };
+    } else {
+        statementsData.prior_baseline = {
+            has_baseline: true,
+            prior_run_id: priorRunId,
+            prior_run_name: (runMeta && (runMeta.run_name || runMeta.run_id)) || priorRunId,
+            prior_run_period: (runMeta && runMeta.run_date) || "",
+            prior_run_locked: Boolean(runMeta && runMeta.is_audit_locked),
+            explicit_none: false,
+        };
+    }
+    _syncStep7BaselineIndicator();
+}
+
+async function refreshNoteTbLinks() {
+    if (!noteWsState.lineItemTag || noteWsState.contextMode === "COMPANY_TEMPLATE") return;
+    try {
+        const res = await fetch(`/api/step7/notes/${encodeURIComponent(noteWsState.lineItemTag)}/refresh-tb`, { method: "POST" });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.detail || "Unable to refresh TB links.");
+        _hydrateNoteWorkspaceState(data);
+        renderNoteExcelGrid();
+        showToast("TB Links Refreshed", "Updated all TB-linked cells from active Trial Balances.", "success");
+    } catch (err) {
+        showToast("Refresh Failed", err.message || String(err), "error");
+    }
+}
+
+async function openNoteTbPicker(event, r, c) {
+    event.stopPropagation();
+    if (noteWsState.isFinalized) return;
+    const cell = (noteWsState.rows[r] && noteWsState.rows[r][c]) || {};
+    noteTbPickerCtx.r = r;
+    noteTbPickerCtx.c = c;
+    noteTbPickerCtx.kind = cell.source_type || "CTB";
+    noteTbPickerCtx.entityCode = cell.source_entity_code || "";
+    noteTbPickerCtx.field = cell.source_field || "consolidated_total";
+    noteTbPickerCtx.sign = cell.source_sign || "natural";
+    noteTbPickerCtx.manualVal = cell.value !== null && cell.value !== undefined ? String(cell.value) : "";
+
+    let pop = document.getElementById("note-tb-picker-popover");
+    if (!pop) {
+        pop = document.createElement("div");
+        pop.id = "note-tb-picker-popover";
+        pop.className = "fixed z-[130] bg-white border border-slate-300 rounded-xl shadow-2xl w-[400px] max-w-[94vw] overflow-hidden text-xs";
+        pop.addEventListener("click", (e) => e.stopPropagation());
+        document.body.appendChild(pop);
+        document.addEventListener("click", (e) => {
+            const p = document.getElementById("note-tb-picker-popover");
+            if (p && !p.classList.contains("hidden") && !p.contains(e.target)) {
+                p.classList.add("hidden");
+            }
+        });
+    }
+
+    const rect = event.currentTarget.getBoundingClientRect();
+    const popW = Math.min(400, window.innerWidth - 16);
+    const estH = 360;
+    let top = rect.bottom + 6;
+    if (top + estH > window.innerHeight - 10) top = Math.max(10, rect.top - estH - 6);
+    const left = Math.min(window.innerWidth - popW - 10, Math.max(10, rect.left));
+    pop.style.width = `${popW}px`;
+    pop.style.top = `${Math.round(top)}px`;
+    pop.style.left = `${Math.round(left)}px`;
+
+    // Render static shell ONCE so search input focus NEVER disappears while typing
+    pop.innerHTML = `
+        <div class="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+            <span class="font-bold text-xs text-kpmg-navy">Link Cell ${_toA1Ref(r, c)} (${noteWsState.lineItemTag || ""})</span>
+            <button type="button" onclick="document.getElementById('note-tb-picker-popover').classList.add('hidden')" class="text-slate-400 hover:text-slate-600 cursor-pointer">&times;</button>
+        </div>
+        <div class="px-3 pt-2 pb-1.5 border-b border-slate-100 bg-white space-y-2">
+            <div id="note-tb-picker-tabs" class="grid grid-cols-4 gap-1"></div>
+            <div id="note-tb-picker-filters" class="flex flex-wrap items-center gap-1.5"></div>
+            <div id="note-tb-search-wrap">
+                <input type="text" id="note-tb-search-input" value="" placeholder="Search GL code or description..."
+                    class="w-full h-7 px-2.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded focus:bg-white focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
+            </div>
+        </div>
+        <div id="note-tb-picker-body" class="max-h-60 overflow-y-auto divide-y divide-slate-100"></div>
+    `;
+
+    const inp = document.getElementById("note-tb-search-input");
+    if (inp) {
+        inp.addEventListener("input", () => _loadNoteTbPickerList(inp.value));
+        inp.addEventListener("keydown", (e) => {
+            if (e.key === "Escape") {
+                e.preventDefault();
+                pop.classList.add("hidden");
+            }
+        });
+    }
+
+    pop.classList.remove("hidden");
+    _renderNoteTbPickerControls();
+    await _loadNoteTbPickerList("");
+    setTimeout(() => {
+        const si = document.getElementById("note-tb-search-input");
+        if (si && noteTbPickerCtx.kind !== "MANUAL") si.focus();
+    }, 30);
+}
+
+function _switchNoteTbKind(k) {
+    noteTbPickerCtx.kind = k;
+    _renderNoteTbPickerControls();
+    _loadNoteTbPickerList(document.getElementById("note-tb-search-input")?.value || "");
+}
+
+function _renderNoteTbPickerControls() {
+    const tabsEl = document.getElementById("note-tb-picker-tabs");
+    const filtEl = document.getElementById("note-tb-picker-filters");
+    const searchWrap = document.getElementById("note-tb-search-wrap");
+    if (!tabsEl || !filtEl) return;
+
+    const k = noteTbPickerCtx.kind;
+    const kinds = [
+        ["CTB", "Conso TB"],
+        ["TTB", "Translated"],
+        ["RTB", "Step 1 Raw"],
+        ["MANUAL", "Manual"],
+    ];
+    tabsEl.innerHTML = kinds.map(([id, lbl]) => `
+        <button type="button" onclick="_switchNoteTbKind('${id}')"
+            class="h-6 rounded text-[10px] font-bold transition cursor-pointer ${k === id ? "bg-kpmg-blue text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"}">${lbl}</button>
+    `).join("");
+
+    if (searchWrap) searchWrap.classList.toggle("hidden", k === "MANUAL");
+    if (k === "MANUAL") {
+        filtEl.innerHTML = "";
+        return;
+    }
+
+    const ents = noteTbPickerCtx.entities || [];
+    const entHtml = (k === "TTB" || k === "RTB") ? `
+        <select onchange="noteTbPickerCtx.entityCode=this.value; _loadNoteTbPickerList(document.getElementById('note-tb-search-input')?.value || '')"
+            class="h-6 px-1.5 rounded border border-slate-200 bg-white text-[10px] font-mono text-slate-700">
+            <option value="" ${!noteTbPickerCtx.entityCode ? "selected" : ""}>All Entities</option>
+            ${ents.map(e => `<option value="${escapeHtml(e.entity_code)}" ${noteTbPickerCtx.entityCode === e.entity_code ? "selected" : ""}>${escapeHtml(e.entity_code)} (${escapeHtml(e.currency || "")})</option>`).join("")}
+        </select>
+    ` : `
+        <select onchange="noteTbPickerCtx.field=this.value"
+            class="h-6 px-1.5 rounded border border-slate-200 bg-white text-[10px] font-mono text-slate-700">
+            <option value="consolidated_total" ${noteTbPickerCtx.field === "consolidated_total" ? "selected" : ""}>Consolidated Net</option>
+            <option value="total_entities" ${noteTbPickerCtx.field === "total_entities" ? "selected" : ""}>Total Entities</option>
+            <option value="eliminations" ${noteTbPickerCtx.field === "eliminations" ? "selected" : ""}>Eliminations</option>
+        </select>
+    `;
+
+    const signHtml = `
+        <select onchange="noteTbPickerCtx.sign=this.value"
+            class="h-6 px-1.5 rounded border border-slate-200 bg-white text-[10px] font-mono text-slate-700">
+            <option value="natural" ${noteTbPickerCtx.sign === "natural" ? "selected" : ""}>Natural Sign</option>
+            <option value="negate" ${noteTbPickerCtx.sign === "negate" ? "selected" : ""}>Flip Sign (-)</option>
+            <option value="abs" ${noteTbPickerCtx.sign === "abs" ? "selected" : ""}>Absolute (ABS)</option>
+        </select>
+    `;
+    filtEl.innerHTML = `${entHtml}${signHtml}`;
+}
+
+async function _loadNoteTbPickerList(query) {
+    const bodyEl = document.getElementById("note-tb-picker-body");
+    if (!bodyEl) return;
+
+    if (noteTbPickerCtx.kind === "MANUAL") {
+        bodyEl.innerHTML = `
+            <div class="p-3 space-y-2">
+                <label class="block text-[11px] font-semibold text-slate-700">Enter Manual Number or Excel Formula</label>
+                <input type="text" id="note-tb-manual-input" value="${escapeHtml(noteTbPickerCtx.manualVal)}"
+                    placeholder="e.g. 125000.50 or =SUM(B2:B5)"
+                    class="w-full h-8 px-2.5 text-xs font-mono border border-slate-300 rounded focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
+                <div class="flex items-center justify-between pt-1">
+                    <button type="button" onclick="applyNoteManualValue()" class="h-7 px-3 rounded bg-kpmg-blue text-white text-xs font-semibold cursor-pointer">Apply Manual Input</button>
+                    <button type="button" onclick="document.getElementById('note-tb-picker-popover').classList.add('hidden')" class="h-7 px-2.5 rounded bg-slate-100 text-slate-600 text-xs cursor-pointer">Cancel</button>
+                </div>
+            </div>
+        `;
+        setTimeout(() => document.getElementById("note-tb-manual-input")?.focus(), 20);
+        return;
+    }
+
+    try {
+        const params = new URLSearchParams({
+            kind: noteTbPickerCtx.kind,
+            q: query || "",
+        });
+        if (noteTbPickerCtx.entityCode && (noteTbPickerCtx.kind === "TTB" || noteTbPickerCtx.kind === "RTB")) {
+            params.set("entity_code", noteTbPickerCtx.entityCode);
+        }
+        const res = await fetch(`/api/step7/tb-lookup?${params.toString()}`);
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.detail || "Lookup failed");
+
+        noteTbPickerCtx.entities = data.entities || [];
+        noteTbPickerCtx.items = data.items || [];
+        if (document.getElementById("note-tb-picker-filters")?.children.length === 0) {
+            _renderNoteTbPickerControls();
+        }
+
+        const list = noteTbPickerCtx.items;
+        bodyEl.innerHTML = list.length === 0
+            ? `<div class="p-4 text-center text-slate-400 text-[11px]">No matching accounts in ${noteTbPickerCtx.kind}.</div>`
+            : list.map((it, idx) => `
+                <button type="button" data-tb-idx="${idx}"
+                    class="w-full text-left px-3 py-2 hover:bg-blue-50/80 transition flex items-center justify-between gap-2 cursor-pointer">
+                    <div class="min-w-0">
+                        <div class="text-xs font-semibold text-kpmg-navy truncate"><span class="font-mono">${escapeHtml(it.code)}</span> &mdash; ${escapeHtml(it.description)}</div>
+                        <div class="text-[10px] font-mono text-slate-400 truncate">${escapeHtml(it.rollup_hint || "")}</div>
+                    </div>
+                    <span class="font-mono text-xs font-bold text-kpmg-blue shrink-0">${formatNum(it.amount_display)} ${escapeHtml(it.currency || "")}</span>
+                </button>
+            `).join("");
+
+        bodyEl.querySelectorAll("button[data-tb-idx]").forEach(btn => {
+            btn.addEventListener("click", () => {
+                const it = noteTbPickerCtx.items[Number(btn.dataset.tbIdx)];
+                if (it) _applyNoteTbLink(it);
+            });
+        });
+    } catch (err) {
+        bodyEl.innerHTML = `<div class="p-3 text-xs text-rose-600">${escapeHtml(err.message || String(err))}</div>`;
+    }
+}
+
+function _applyNoteTbLink(item) {
+    const { r, c, kind, field, sign } = noteTbPickerCtx;
+    const row = noteWsState.rows[r];
+    if (!row || !row[c]) return;
+    if (typeof ExcelGridEngine !== "undefined") ExcelGridEngine.pushUndo("NOTE_GRID");
+
+    let val = Number(item.amount_display || 0);
+    if (sign === "negate") val = -val;
+    else if (sign === "abs") val = Math.abs(val);
+    val = Math.round(val * 100) / 100;
+
+    const cell = row[c];
+    cell.source_type = kind;
+    cell.source_entity_code = item.entity_code || noteTbPickerCtx.entityCode || null;
+    cell.source_code = item.code;
+    cell.source_label = item.description || item.code;
+    cell.source_field = kind === "CTB" ? field : "amount";
+    cell.source_sign = sign || "natural";
+    cell.is_overridden = false;
+    cell.value = val;
+    cell.computed_value = val;
+    cell.data_type = "number";
+    cell.align = "right";
+
+    evaluateClientGridFormulas(noteWsState.rows);
+    _updateNoteReconciliationBanner();
+    _updateDirtyIndicator(true);
+    document.getElementById("note-tb-picker-popover")?.classList.add("hidden");
+    renderNoteExcelGrid();
+    showToast("TB Linked", `Linked ${_toA1Ref(r, c)} to ${kind} ${item.code} (${item.description})`, "success");
+}
+
+function applyNoteManualValue() {
+    const inp = document.getElementById("note-tb-manual-input");
+    if (!inp) return;
+    const { r, c } = noteTbPickerCtx;
+    _applyCellValueUpdate(r, c, inp.value);
+    document.getElementById("note-tb-picker-popover")?.classList.add("hidden");
+    renderNoteExcelGrid();
 }
 
 // ============================================================================
@@ -16256,7 +16805,7 @@ async function _persistCfsState(seq, reRender = true) {
             body: JSON.stringify({
                 items: cfsWorkspace.state.items || [],
                 opening_cash: cfsWorkspace.state.opening_cash || {},
-                prior_run_id: cfsWorkspace.state.prior_run_id || null,
+                prior_run_id: (cfsWorkspace.state.prior_run_id ? cfsWorkspace.state.prior_run_id : "__NONE__"),
             }),
         });
         const data = await res.json();
@@ -18411,6 +18960,10 @@ async function submitRunComment() {
 function _onCfsPriorBaselineChange(priorRunId) {
     if (!cfsWorkspace.state || cfsWorkspace.isFinalized) return;
     cfsWorkspace.state.prior_run_id = priorRunId || null;
+    if (typeof syncStep7BaselineIndicatorFromLocal === "function") {
+        const meta = (cfsWorkspace.baselineRuns || []).find(r => r.run_id === priorRunId) || null;
+        syncStep7BaselineIndicatorFromLocal(priorRunId || null, meta);
+    }
     _paintStep7CashFlowTable(document.getElementById(cfsWorkspace.containerId || "step7-cfs-container"));
     _scheduleCfsSave(true);
 }

@@ -228,18 +228,22 @@ def mapper_node(state: ConsolidationState) -> ConsolidationState:
     )
     hist_mappings = load_mappings_for_company(state.company_id)
     # Purge any non-Level 0 items from global cache to ensure universal Level 0 compliance
-    COAMappingEngine._global_decision_cache = {
-        k: v for k, v in COAMappingEngine._global_decision_cache.items()
-        if coa.get_item(v[0]) and coa.get_item(v[0]).is_level_0
-    }
-    mapper = COAMappingEngine(coa, hist_mappings)
+    with COAMappingEngine._cache_lock:
+        COAMappingEngine._global_decision_cache = {
+            k: v for k, v in COAMappingEngine._global_decision_cache.items()
+            if (
+                isinstance(v, dict) and coa.get_item(v.get("group_code", "")) and coa.get_item(v.get("group_code", "")).is_level_0
+            ) or (
+                isinstance(v, (tuple, list)) and len(v) > 0 and coa.get_item(v[0]) and coa.get_item(v[0]).is_level_0
+            )
+        }
+    mapper = COAMappingEngine(coa, hist_mappings, company_id=state.company_id)
 
-    from concurrent.futures import ThreadPoolExecutor
-    def _map_tb(raw_tb):
-        return mapper.standardize_trial_balance(raw_tb, use_ai=True)
-
-    with ThreadPoolExecutor(max_workers=min(4, len(state.raw_tbs) or 1)) as executor:
-        tb_results = list(executor.map(_map_tb, state.raw_tbs))
+    tb_results = mapper.standardize_all_trial_balances(
+        state.raw_tbs,
+        company_id=state.company_id,
+        use_ai=True,
+    )
 
     std_tbs = [r[0] for r in tb_results]
     all_decisions = []
@@ -708,6 +712,12 @@ def goodwill_node(state: ConsolidationState) -> ConsolidationState:
     if state.goodwill_schedule is None:
         state.goodwill_schedule = GoodwillEngine.initialize_schedule(state.company_id, state.period, state, hierarchy)
     else:
+        coa_gw = (
+            state.coa_snapshot
+            if (getattr(state, "coa_snapshot", None) and getattr(state.coa_snapshot, "items", None))
+            else load_coa_for_company(state.company_id)
+        )
+        GoodwillEngine.sync_coa_targets(state.goodwill_schedule, coa_gw)
         state.goodwill_schedule = GoodwillEngine.recalculate_schedule(state.goodwill_schedule)
 
     sched = state.goodwill_schedule

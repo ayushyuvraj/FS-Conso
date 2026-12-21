@@ -22,7 +22,7 @@ TokenKind = Literal[
     "FORMULA_EXPR",
 ]
 
-StatementSourceType = Literal["BS", "PL", "CFS", "SOCIE", "NOTE"]
+StatementSourceType = Literal["BS", "PL", "CFS", "SOCIE", "NOTE", "CTB", "TTB", "RTB"]
 
 
 class DisclosureTokenOperand(BaseModel):
@@ -35,6 +35,10 @@ class DisclosureTokenOperand(BaseModel):
     cell_ref: Optional[str] = None
     socie_part: Optional[Literal["PART_A", "PART_B"]] = None
     period_scope: Literal["CUR", "PREV"] = "CUR"
+    source_field: Optional[str] = None
+    source_sign: Literal["natural", "negate", "abs"] = "natural"
+    source_field: Optional[str] = None
+    source_sign: Literal["natural", "negate", "abs"] = "natural"
     label: str = ""
 
 
@@ -50,6 +54,8 @@ class DisclosureTokenSpec(BaseModel):
     cell_ref: Optional[str] = None
     socie_part: Optional[Literal["PART_A", "PART_B"]] = None
     period_scope: Literal["CUR", "PREV"] = "CUR"
+    source_field: Optional[str] = None
+    source_sign: Literal["natural", "negate", "abs"] = "natural"
     operands: List[DisclosureTokenOperand] = Field(default_factory=list)
     formula_expr: str = ""
     formula_bindings: Dict[str, DisclosureTokenOperand] = Field(default_factory=dict)

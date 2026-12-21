@@ -15,6 +15,14 @@ class DisclosureCell(BaseModel):
     is_total: bool = False
     bold: bool = False
     align: Literal["left", "center", "right"] = "left"
+    is_overridden: bool = Field(False, description="True if manually edited in active run, overriding TB link")
+    error: Optional[str] = Field(None, description="Evaluation or TB link error message")
+    source_type: Optional[Literal["CTB", "TTB", "RTB"]] = Field(None, description="Linked TB source: CTB, TTB, or RTB")
+    source_entity_code: Optional[str] = Field(None, description="Entity code for TTB/RTB or entity CTB column")
+    source_code: Optional[str] = Field(None, description="Linked Group L0 or Local GL account code")
+    source_label: Optional[str] = Field(None, description="Human-readable TB account description")
+    source_field: Optional[str] = Field(None, description="TB value field (consolidated_total, total_entities, eliminations, entity)")
+    source_sign: Literal["natural", "negate", "abs"] = Field("natural", description="Sign convention applied to TB value")
 
 
 class MergedRange(BaseModel):

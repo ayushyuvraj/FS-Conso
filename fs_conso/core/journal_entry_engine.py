@@ -838,17 +838,22 @@ class JournalEntryEngine:
                     net_base_before_fctr = round(sum(l.signed_amount for l in lines), 2)
                     if ent_curr != rep_curr and abs(net_base_before_fctr) >= 0.01:
                         fctr_amount = round(-net_base_before_fctr, 2)
-                        fctr_opt = opt_by_code.get("O620102")
+                        from fs_conso.core.coa_resolver import COATargetResolver
+                        fctr_target = COATargetResolver.resolve_consolidation_targets(coa, use_ai=False).fctr if coa else None
+                        fctr_code = fctr_target.code if fctr_target else "O620102"
+                        fctr_opt = opt_by_code.get(fctr_code)
+                        fctr_name = (fctr_opt["account_name"] if fctr_opt else (fctr_target.name if fctr_target else "Foreign Currency Translation Reserve (FCTR Plug)"))
+                        fctr_rollup = (fctr_opt["rollup_path"] if fctr_opt else (fctr_target.rollup_path if fctr_target and fctr_target.rollup_path else f"BS › Equity › {fctr_code} - {fctr_name}"))
                         lines.append(JournalEntryLine(
-                            account_code="O620102",
-                            account_description=(fctr_opt["account_name"] if fctr_opt else "Foreign Currency Translation Reserve (FCTR Plug)"),
-                            coa_rollup_path=(fctr_opt["rollup_path"] if fctr_opt else "BS › Equity › O620102 - Foreign Currency Translation Reserve (FCTR)"),
-                            fs_statement="BS",
-                            account_type="Equity",
+                            account_code=fctr_code,
+                            account_description=fctr_name,
+                            coa_rollup_path=fctr_rollup,
+                            fs_statement=(fctr_target.statement_type if fctr_target else "BS"),
+                            account_type=(fctr_target.classification if fctr_target else "Equity"),
                             debit=round(fctr_amount, 2) if fctr_amount > 0 else 0.0,
                             credit=round(-fctr_amount, 2) if fctr_amount < 0 else 0.0,
                             signed_amount=fctr_amount,
-                            local_account_code="O620102",
+                            local_account_code=fctr_code,
                             local_description="FCTR Translation Plug (Ind AS 21)",
                             actual_currency=ent_curr,
                             actual_debit=0.0,
@@ -858,7 +863,7 @@ class JournalEntryEngine:
                             fx_rate_type="FCTR_Plug",
                             is_fctr_plug=True,
                         ))
-                        checks.append({"id": "fctr", "label": f"Ind AS 21 FCTR ({rep_curr})", "status": "PASS", "detail": f"O620102 {fctr_amount:+,.2f}"})
+                        checks.append({"id": "fctr", "label": f"Ind AS 21 FCTR ({rep_curr})", "status": "PASS", "detail": f"{fctr_code} {fctr_amount:+,.2f}"})
                     elif ent_curr != rep_curr:
                         checks.append({"id": "fctr", "label": f"Ind AS 21 FCTR ({rep_curr})", "status": "PASS", "detail": "0.00 (Same rate type)"})
 
@@ -1527,16 +1532,21 @@ class JournalEntryEngine:
             if abs(fctr_net) >= 0.01:
                 fctr_val = round(-fctr_net, 2)
                 orig_fctr = next((l for l in orig.lines if getattr(l, "is_fctr_plug", False)), None)
+                from fs_conso.core.coa_resolver import COATargetResolver
+                fctr_target = COATargetResolver.resolve_consolidation_targets(coa, use_ai=False).fctr if coa else None
+                fctr_code = (orig_fctr.account_code if orig_fctr else (fctr_target.code if fctr_target else "O620102"))
+                fctr_name = (orig_fctr.account_description if orig_fctr else (fctr_target.name if fctr_target else "Foreign Currency Translation Reserve (FCTR Plug)"))
+                fctr_rollup = (orig_fctr.coa_rollup_path if orig_fctr else (fctr_target.rollup_path if fctr_target and fctr_target.rollup_path else f"BS › Equity › {fctr_code} - {fctr_name}"))
                 rev_lines.append(JournalEntryLine(
-                    account_code="O620102",
-                    account_description=(orig_fctr.account_description if orig_fctr else "Foreign Currency Translation Reserve (FCTR Plug)"),
-                    coa_rollup_path=(orig_fctr.coa_rollup_path if orig_fctr else "BS › Equity › O620102 - Foreign Currency Translation Reserve (FCTR)"),
-                    fs_statement="BS",
-                    account_type="Equity",
+                    account_code=fctr_code,
+                    account_description=fctr_name,
+                    coa_rollup_path=fctr_rollup,
+                    fs_statement=(orig_fctr.fs_statement if orig_fctr else (fctr_target.statement_type if fctr_target else "BS")),
+                    account_type=(orig_fctr.account_type if orig_fctr else (fctr_target.classification if fctr_target else "Equity")),
                     debit=round(fctr_val, 2) if fctr_val > 0 else 0.0,
                     credit=round(-fctr_val, 2) if fctr_val < 0 else 0.0,
                     signed_amount=fctr_val,
-                    local_account_code="O620102",
+                    local_account_code=fctr_code,
                     local_description="FCTR Translation Plug (Ind AS 21)",
                     actual_currency=getattr(orig, "actual_currency", "") or "",
                     actual_debit=0.0,
@@ -1793,14 +1803,17 @@ class JournalEntryEngine:
         note_grids: Dict[str, Any] = {}
         seen = set()
         notes_src = note_disclosures if note_disclosures is not None else (getattr(state, "note_disclosures", None) or {})
+        from fs_conso.core.note_tb_linker import hydrate_note_tb_links
         for tag, run_d in notes_src.items():
             if isinstance(run_d, dict) and run_d.get("rows"):
                 parsed = [[DisclosureCell(**c) if isinstance(c, dict) else c for c in r] for r in run_d["rows"]]
-                note_grids[tag] = evaluate_grid_formulas(parsed)
+                hyd, _ = hydrate_note_tb_links(parsed, state)
+                note_grids[tag] = evaluate_grid_formulas(hyd)
                 seen.add(tag)
         for tpl_n in disclosure_manager.list_company_disclosures(state.company_id):
             if tpl_n.line_item_tag not in seen and tpl_n.rows:
-                note_grids[tpl_n.line_item_tag] = evaluate_grid_formulas(tpl_n.rows)
+                hyd_t, _ = hydrate_note_tb_links(tpl_n.rows, state)
+                note_grids[tpl_n.line_item_tag] = evaluate_grid_formulas(hyd_t)
 
         workbooks: Dict[str, NonTBWorkbook] = {}
         for wid, rwb in (getattr(state, "non_tb_workbooks", None) or {}).items():
@@ -1852,14 +1865,17 @@ class JournalEntryEngine:
         note_grids: Dict[str, Any] = {}
         seen = set()
         notes_src = note_disclosures if note_disclosures is not None else (getattr(state, "note_disclosures", None) or {})
+        from fs_conso.core.note_tb_linker import hydrate_note_tb_links
         for tag, run_d in notes_src.items():
             if isinstance(run_d, dict) and run_d.get("rows"):
                 parsed = [[DisclosureCell(**c) if isinstance(c, dict) else c for c in r] for r in run_d["rows"]]
-                note_grids[tag] = evaluate_grid_formulas(parsed)
+                hyd, _ = hydrate_note_tb_links(parsed, state)
+                note_grids[tag] = evaluate_grid_formulas(hyd)
                 seen.add(tag)
         for tpl_n in disclosure_manager.list_company_disclosures(state.company_id):
             if tpl_n.line_item_tag not in seen and tpl_n.rows:
-                note_grids[tpl_n.line_item_tag] = evaluate_grid_formulas(tpl_n.rows)
+                hyd_t, _ = hydrate_note_tb_links(tpl_n.rows, state)
+                note_grids[tpl_n.line_item_tag] = evaluate_grid_formulas(hyd_t)
 
         workbooks: Dict[str, NonTBWorkbook] = {}
         for wid, rwb in (getattr(state, "non_tb_workbooks", None) or {}).items():
@@ -1911,14 +1927,17 @@ class JournalEntryEngine:
         note_grids: Dict[str, Any] = {}
         seen = set()
         notes_src = note_disclosures if note_disclosures is not None else (getattr(state, "note_disclosures", None) or {})
+        from fs_conso.core.note_tb_linker import hydrate_note_tb_links
         for tag, run_d in notes_src.items():
             if isinstance(run_d, dict) and run_d.get("rows"):
                 parsed = [[DisclosureCell(**c) if isinstance(c, dict) else c for c in r] for r in run_d["rows"]]
-                note_grids[tag] = evaluate_grid_formulas(parsed)
+                hyd, _ = hydrate_note_tb_links(parsed, state)
+                note_grids[tag] = evaluate_grid_formulas(hyd)
                 seen.add(tag)
         for tpl_n in disclosure_manager.list_company_disclosures(state.company_id):
             if tpl_n.line_item_tag not in seen and tpl_n.rows:
-                note_grids[tpl_n.line_item_tag] = evaluate_grid_formulas(tpl_n.rows)
+                hyd_t, _ = hydrate_note_tb_links(tpl_n.rows, state)
+                note_grids[tpl_n.line_item_tag] = evaluate_grid_formulas(hyd_t)
 
         cf_obj = CashFlowStatementState(**cf_out) if cf_out else None
         socie_obj = EquityChangesState(**socie_out) if socie_out else None
@@ -1934,6 +1953,7 @@ class JournalEntryEngine:
             socie_state=socie_obj,
             note_grids=note_grids,
             is_preview=False,
+            tb_state=state,
         )
         return [n.model_dump(mode="json") for n in resolved]
 

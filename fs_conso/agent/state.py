@@ -68,6 +68,8 @@ class ConsolidationState(BaseModel):
     unified_sequence_initialized: bool = False
     cash_flow_statement: Dict[str, Any] = Field(default_factory=dict)
     equity_changes_statement: Dict[str, Any] = Field(default_factory=dict)
+    step7_prior_run_id: Optional[str] = None
+    step7_baseline_explicit_none: bool = False
     non_tb_workbooks: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     output_excel_path: Optional[str] = None
 

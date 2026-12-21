@@ -25,11 +25,17 @@ class GoodwillEntityData(BaseModel):
     share_capital_amount: float = Field(0.0, description="Sum of mapped TB balances in reporting currency")
 
     # Row 3: Retained earnings and addition
+    retained_earnings_l0_code: str = Field("E210102", description="Level 0 code for Pre-Acquisition Retained Earnings")
     retained_earnings_amount: float = Field(0.0, description="Manual retained earnings at acquisition input")
     retained_earnings_remarks: str = Field("", description="Remarks for retained earnings")
 
+    # Ownership & NCI split
+    holding_percentage: float = Field(1.0, description="Parent ownership share (0.0 to 1.0)")
+    nci_percentage: float = Field(0.0, description="Non-Controlling Interest share (1.0 - holding_percentage)")
+
     # Row 4: Net asset acquisition (Row 1 + sum(Row 2 adjustments) + Row 3)
     net_assets_at_acquisition: float = Field(0.0, description="Calculated net assets at acquisition")
+    nci_equity_amount: float = Field(0.0, description="NCI Share of Net Assets at acquisition")
 
     # Row 5: Investment by company
     investment_account_code: Optional[str] = Field(None, description="Account code representing investment in this entity")
@@ -59,3 +65,18 @@ class GoodwillSchedule(BaseModel):
     is_completed: bool = Field(False, description="Whether Step 5 has been confirmed and verified")
     total_goodwill: float = Field(0.0, description="Group aggregate Goodwill")
     total_capital_reserve: float = Field(0.0, description="Group aggregate Capital Reserve")
+    total_nci_equity: float = Field(0.0, description="Group aggregate NCI Pre-Acquisition Equity")
+    goodwill_l0_code: str = Field("A110301", description="Resolved Group COA code for Goodwill")
+    goodwill_l0_name: str = Field("Goodwill on Consolidation", description="Resolved Group COA name for Goodwill")
+    goodwill_l0_is_synthetic: bool = Field(False, description="True if Goodwill line was synthesized")
+    goodwill_resolution_method: str = Field("DETERMINISTIC", description="DETERMINISTIC, AI_AGENT, or SYNTHETIC")
+    capital_reserve_l0_code: str = Field("E210103", description="Resolved Group COA code for Capital Reserve")
+    capital_reserve_l0_name: str = Field("Capital Reserve on Consolidation", description="Resolved Group COA name for Capital Reserve")
+    capital_reserve_l0_is_synthetic: bool = Field(False, description="True if Capital Reserve line was synthesized")
+    capital_reserve_resolution_method: str = Field("DETERMINISTIC", description="DETERMINISTIC, AI_AGENT, or SYNTHETIC")
+    nci_equity_l0_code: str = Field("E210301", description="Resolved Group COA code for NCI Equity")
+    nci_equity_l0_name: str = Field("Non-Controlling Interests (NCI)", description="Resolved Group COA name for NCI Equity")
+    nci_equity_l0_is_synthetic: bool = Field(False, description="True if NCI Equity line was synthesized")
+    fctr_l0_code: str = Field("O620102", description="Resolved Group COA code for FCTR")
+    fctr_l0_name: str = Field("Foreign Currency Translation Reserve (FCTR)", description="Resolved Group COA name for FCTR")
+    fctr_l0_is_synthetic: bool = Field(False, description="True if FCTR line was synthesized")

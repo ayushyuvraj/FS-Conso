@@ -1200,11 +1200,20 @@
                     <button type="button" onclick="ExcelGridEngine.autoSum('NOTE_GRID')" class="h-7 px-2.5 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-kpmg-blue font-bold cursor-pointer" title="AutoSum contiguous cells (Alt+=)">&Sigma; AutoSum</button>
                     <button type="button" onclick="noteGridSetReconcileCell()" class="h-7 px-2.5 rounded bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-800 font-semibold cursor-pointer" title="Designate selected cell as the Note's total for BS/P&amp;L reconciliation">Set Total Cell</button>
                     <div class="h-5 w-[1px] bg-slate-200 mx-0.5"></div>
-                    <button type="button" onclick="exportCurrentNoteXlsx()" class="h-7 px-2.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-kpmg-navy font-semibold cursor-pointer flex items-center space-x-1">
+                    <button type="button" onclick="refreshNoteTbLinks()" title="Re-fetch live Trial Balance amounts for all TB-linked cells"
+                        class="h-7 px-2 rounded bg-white hover:bg-teal-50 border border-slate-200 text-teal-800 font-medium cursor-pointer flex items-center space-x-1">
+                        <span>Refresh TB</span>
+                    </button>
+                    <button type="button" onclick="exportCurrentNoteXlsx('with_numbers')" title="Download this Note with populated numbers and formulas"
+                        class="h-7 px-2.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-kpmg-navy font-semibold cursor-pointer flex items-center space-x-1">
                         <svg class="w-3.5 h-3.5 text-kpmg-blue" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
                         </svg>
-                        <span>Export .xlsx</span>
+                        <span>Download (Numbers)</span>
+                    </button>
+                    <button type="button" onclick="exportCurrentNoteXlsx('format_only')" title="Download empty template format without numbers"
+                        class="h-7 px-2.5 rounded bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 font-medium cursor-pointer flex items-center space-x-1">
+                        <span>Format Only</span>
                     </button>
                 </div>
             </div>

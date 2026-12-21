@@ -8,6 +8,8 @@ import json
 import logging
 import os
 import re
+import threading
+import time
 from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel, Field
 
@@ -23,6 +25,7 @@ class MappingDecision(BaseModel):
     group_code: str
     group_description: str
     method: str  # "HISTORICAL_RULE", "DIRECT_CODE_MATCH", "HEURISTIC_EXACT", "ACCOUNTING_SYNONYM", "GEMINI_AI", "HEURISTIC_FALLBACK", "USER_APPROVED_RULE", "MANUAL", "UNMAPPED_EXCEPTION"
+    provenance_origin: Optional[str] = None
     confidence: float = 1.0
     reasoning: Optional[str] = None
     needs_review: bool = False
@@ -41,36 +44,47 @@ ACCOUNTING_SYNONYMS = []
 
 
 class COAMappingEngine:
-    """Standardizes local entity accounts to Group COA import format with batched AI inference."""
-    _global_decision_cache: Dict[Tuple[str, str], Tuple[str, float, str, str]] = {}
+    """Standardizes local entity accounts to Group COA import format with deduplicated batched AI inference."""
+    _global_decision_cache: Dict[Any, Dict[str, Any]] = {}
+    _cache_lock = threading.Lock()
 
-    def __init__(self, coa: ChartOfAccounts, historical_mappings: Optional[Dict[Tuple[str, str], str]] = None):
+    def __init__(self, coa: ChartOfAccounts, historical_mappings: Optional[Dict[Tuple[str, str], str]] = None, company_id: Optional[str] = None):
         self.coa = coa
         self.historical_mappings = historical_mappings or {}
+        self.company_id = (company_id or "").strip().lower()
         self._gemini_client = None
+        self._client_lock = threading.Lock()
         self.last_token_usage: Dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         self.last_ai_error: Optional[str] = None
+
+    @staticmethod
+    def _normalize_desc_key(desc: str) -> str:
+        s = (desc or "").strip().lower()
+        s = s.replace("&", " and ")
+        s = re.sub(r"\s+", " ", s).strip()
+        return s
 
     def _get_gemini_client(self, client=None):
         if client is not None:
             return client
-        clean_key = config.gemini_api_key or os.getenv("GEMINI_API_KEY", "")
-        if not clean_key:
-            config.reload_environment()
+        with self._client_lock:
             clean_key = config.gemini_api_key or os.getenv("GEMINI_API_KEY", "")
-        clean_key = clean_key.strip("'\" \t\r\n") if clean_key else ""
-        if self._gemini_client is not None and getattr(self, "_cached_api_key", None) == clean_key and clean_key:
-            return self._gemini_client
-        if not clean_key:
-            return None
-        try:
-            from google import genai
-            self._gemini_client = genai.Client(api_key=clean_key)
-            self._cached_api_key = clean_key
-            return self._gemini_client
-        except Exception as exc:
-            logger.warning(f"Failed to create Google GenAI client: {exc}")
-            return None
+            if not clean_key:
+                config.reload_environment()
+                clean_key = config.gemini_api_key or os.getenv("GEMINI_API_KEY", "")
+            clean_key = clean_key.strip("'\" \t\r\n") if clean_key else ""
+            if self._gemini_client is not None and getattr(self, "_cached_api_key", None) == clean_key and clean_key:
+                return self._gemini_client
+            if not clean_key:
+                return None
+            try:
+                from google import genai
+                self._gemini_client = genai.Client(api_key=clean_key)
+                self._cached_api_key = clean_key
+                return self._gemini_client
+            except Exception as exc:
+                logger.warning(f"Failed to create Google GenAI client: {exc}")
+                return None
 
     def _format_complete_coa_candidates(self) -> str:
         """Categorizes all available leaf Level 0 Chart of Accounts into a structured reference prompt."""
@@ -95,80 +109,108 @@ class COAMappingEngine:
 
     @staticmethod
     def _detect_accounting_nature(desc_norm: str) -> Optional[str]:
-        """Infers primary accounting nature from account description tokens to prevent invalid cross-category mappings."""
-        liability_keywords = ["liability", "liabilities", "payable", "payables", "borrowing", "borrowings", "provision", "provisions", "dues", "creditor", "creditors", "loan from"]
-        asset_keywords = ["asset", "assets", "receivable", "receivables", "debtor", "debtors", "cash", "bank", "deposit to", "prepaid", "advance", "advances", "inventor", "stock", "equipment", "plant", "machinery", "building", "land", "cwip"]
-        equity_keywords = ["equity", "share capital", "reserve", "surplus", "retained earning"]
-        income_keywords = ["revenue", "sales", "income", "turnover", "fees earned"]
-        expense_keywords = ["expense", "expenses", "cost", "costs", "salary", "salaries", "wages", "depreciation", "amortisation", "interest on", "purchases", "consumed"]
+        """Infers primary accounting nature from unambiguous account tokens to prevent invalid cross-category mappings."""
+        cleaned = re.sub(r"[^a-z0-9\s]", " ", (desc_norm or "").lower())
+        d = f" {cleaned} "
+        d = re.sub(r"\s+", " ", d)
+
+        # Explicit composite disambiguators first
+        if any(k in d for k in ("deferred tax asset", "mat credit", "advance tax", "prepaid expense", "prepaid expenses", "security deposit given", "deposit to related")):
+            return "ASSET"
+        if any(k in d for k in ("deferred tax liabilit", "lease liabilit", "provisions", "provision for", "trade payable", "accounts payable", "accrued liabilit", "accrued expense", "borrowing", "term loan", "bank overdraft", "unearned revenue", "deferred revenue", "gst payable", "tds payable", "pf payable", "esi payable")):
+            return "LIABILITY"
+
+        liability_keywords = [" liability ", " liabilities ", " payable ", " payables ", " borrowing ", " borrowings ", " creditor ", " creditors ", " loan from ", " dues to "]
+        asset_keywords = [" asset ", " assets ", " receivable ", " receivables ", " debtor ", " debtors ", " cash ", " bank balance", " prepaid ", " inventor", " equipment ", " plant ", " machinery ", " building ", " land ", " cwip ", " goodwill "]
+        equity_keywords = [" equity ", " share capital ", " general reserve", " retained earning", " securities premium", " capital reserve", " fctr ", " translation reserve"]
+        income_keywords = [" revenue from", " sales ", " turnover ", " fees earned", " dividend income", " interest income"]
+        expense_keywords = [" expense ", " expenses ", " salary ", " salaries ", " wages ", " depreciation ", " amortisation ", " amortization ", " interest on ", " finance cost", " purchases ", " consumed "]
 
         for kw in liability_keywords:
-            if kw in desc_norm:
+            if kw in d:
                 return "LIABILITY"
         for kw in equity_keywords:
-            if kw in desc_norm:
+            if kw in d:
                 return "EQUITY"
         for kw in asset_keywords:
-            if kw in desc_norm:
+            if kw in d:
                 return "ASSET"
         for kw in income_keywords:
-            if kw in desc_norm:
+            if kw in d:
                 return "INCOME"
         for kw in expense_keywords:
-            if kw in desc_norm:
+            if kw in d:
                 return "EXPENSE"
         return None
 
-    def _call_gemini_mapping_batch(
+    @staticmethod
+    def _is_nature_compatible(source_nature: Optional[str], target_item: COAItem) -> bool:
+        """Enforces Balance Sheet & P&L accounting nature gating."""
+        if not source_nature or not target_item:
+            return True
+        tgt = target_item.account_type.value.upper()
+        if source_nature in ("ASSET", "LIABILITY"):
+            return tgt == source_nature
+        if source_nature == "EQUITY":
+            return tgt == "EQUITY"
+        if source_nature == "INCOME":
+            return tgt == "INCOME"
+        if source_nature == "EXPENSE":
+            return tgt == "EXPENSE"
+        return True
+
+    def _standardize_candidates(self, raw_matches: List[Dict[str, Any]], desc_norm: str) -> List[Dict[str, Any]]:
+        """Normalizes confidence scale, applies nature gating, deduplicates, sorts deterministically, and caps to 3."""
+        detected_nature = self._detect_accounting_nature(desc_norm)
+        deduped: Dict[str, Dict[str, Any]] = {}
+
+        for m in (raw_matches or []):
+            g_code = str(m.get("group_account_code") or "").strip()
+            if not g_code:
+                continue
+            coa_it = self.coa.get_item(g_code)
+            if not (coa_it and coa_it.is_level_0):
+                continue
+            if not self._is_nature_compatible(detected_nature, coa_it):
+                logger.info(f"Nature gate rejected candidate '{g_code}' ({coa_it.account_type.value}) for '{desc_norm}' (detected: {detected_nature})")
+                continue
+
+            raw_conf = float(m.get("confidence", 0.0) or 0.0)
+            if raw_conf > 1.0:
+                raw_conf = raw_conf / 100.0
+            conf = round(max(0.0, min(1.0, raw_conf)), 4)
+
+            cand_obj = {
+                "group_account_code": coa_it.account_code,
+                "group_account_name": coa_it.account_name,
+                "level_0_account": coa_it.level_0_account or coa_it.account_name,
+                "confidence": conf,
+                "reasoning": str(m.get("reasoning") or "Inferred via Gemini LLM judge.").strip(),
+            }
+            prev = deduped.get(coa_it.account_code)
+            if prev is None or conf > prev["confidence"]:
+                deduped[coa_it.account_code] = cand_obj
+
+        ordered = sorted(
+            deduped.values(),
+            key=lambda c: (-float(c["confidence"]), str(c["group_account_code"]))
+        )
+        return ordered[:3]
+
+    def _call_gemini_chunk(
         self,
-        unmapped_rows: List[Tuple[str, str, str]],  # (entity_code, local_code, local_desc)
-        client=None,
-        gemini_client=None
-    ) -> Dict[str, Dict[str, Any]]:
-        """Batches unmapped accounts into a Gemini LLM-as-a-Judge prompt returning top 1-3 candidates with confidence scores."""
-        results: Dict[str, Dict[str, Any]] = {}
-        if not unmapped_rows:
-            return results
-
-        active_client = client or gemini_client
-        if active_client is None and not config.validate_api_key_strict():
-            err = "Active Gemini API key is missing or invalid. Please check your Gemini API key in Settings."
-            self.last_ai_error = err
-            logger.warning(err)
-            for ent, code, desc in unmapped_rows:
-                results[code] = {
-                    "group_code": "999999",
-                    "confidence": 0.0,
-                    "reasoning": f"AI Mapping Offline: {err} Click 'Refresh Mapping' to retry after updating key.",
-                    "candidates": [],
-                    "method": "UNMAPPED_EXCEPTION"
-                }
-            return results
-
-        ai_client = self._get_gemini_client(active_client)
-        if ai_client is None:
-            err = "Unable to initialize Google GenAI Client. Verify your Gemini API key in Settings."
-            self.last_ai_error = err
-            logger.warning(err)
-            for ent, code, desc in unmapped_rows:
-                results[code] = {
-                    "group_code": "999999",
-                    "confidence": 0.0,
-                    "reasoning": f"AI Mapping Offline: {err} Click 'Refresh Mapping' to retry.",
-                    "candidates": [],
-                    "method": "UNMAPPED_EXCEPTION"
-                }
-            return results
-
-        coa_reference = self._format_complete_coa_candidates()
-
+        chunk_items: List[Tuple[str, str, str, str]],  # (batch_id, ent_hint, code_hint, desc)
+        ai_client: Any,
+        coa_reference: str,
+    ) -> Tuple[Dict[str, Dict[str, Any]], Optional[str]]:
+        """Executes a single deterministic-temperature Gemini mapping chunk with transient retry."""
         accounts_list = "\n".join([
-            f"- Entity: {ent} | Local Code: {code} | Local Description: {desc}"
-            for ent, code, desc in unmapped_rows
+            f"- Item ID: {bid} | Sample Local Code: {code} | Account Description: {desc}"
+            for bid, _ent, code, desc in chunk_items
         ])
 
         prompt = f"""You are an elite Enterprise Financial Accounting Auditor specializing in IND AS 110 / IFRS 10 group consolidation.
-Your role is to act as an expert accounting judge to standardize subsidiary and parent trial balance accounts to the Group Chart of Accounts.
+Your role is to act as an expert accounting judge to standardize trial balance account descriptions to the Group Chart of Accounts.
 
 === GROUP CHART OF ACCOUNTS (AVAILABLE TARGETS) ===
 {coa_reference}
@@ -177,17 +219,16 @@ Your role is to act as an expert accounting judge to standardize subsidiary and 
 {accounts_list}
 
 === AUDIT INSTRUCTIONS ===
-1. Examine each account's nature (Asset, Liability, Equity, Revenue, Expense) from its local code and description.
-2. Select the top matching leaf Level 0 Group Account Code from the Level 0 Group Chart of Accounts above.
-3. CRITICAL REQUIREMENT: You MUST map ONLY to the leaf Level 0 accounts listed above. NEVER select higher-level rollups, sub-headers, or summary groups (e.g., do not select parent rollup codes).
-4. Identify if there are secondary or tertiary probable Level 0 matches in the Group COA.
-5. Assign an exact confidence score (between 0.00 and 1.00) to each candidate option representing the probabilistic fit.
-6. Provide a concise accounting justification for each option citing relevant financial statement principles.
-7. Return ONLY a valid JSON array of objects matching this exact schema:
+1. Examine each account's fundamental accounting nature (Asset, Liability, Equity, Income, Expense) strictly from its description and sample code. NEVER cross Asset <-> Liability or Income <-> Expense.
+2. Select up to 3 top matching leaf Level 0 Group Account Codes from the Group Chart of Accounts above, ordered strictly by best fit descending.
+3. CRITICAL REQUIREMENT: You MUST map ONLY to the leaf Level 0 accounts listed above. NEVER select higher-level rollups, sub-headers, or summary groups.
+4. Confidence scoring rule: Assign an independent probabilistic fit score (0.00 to 1.00) to EACH candidate option (do NOT artificially split 1.00 across options; if Option A is an 85% fit and Option B is a plausible 78% alternative, score them 0.85 and 0.78).
+5. Return ONLY a valid JSON array matching this schema (echo back the exact `item_id` or `local_code`):
 
 [
   {{
-    "local_code": "code",
+    "item_id": "exact_item_id",
+    "local_code": "sample_code",
     "top_matches": [
       {{
         "group_account_code": "selected_code",
@@ -195,119 +236,234 @@ Your role is to act as an expert accounting judge to standardize subsidiary and 
         "level_0_account": "Level 0 Rollup Name",
         "confidence": 0.94,
         "reasoning": "brief accounting justification"
-      }},
-      {{
-        "group_account_code": "secondary_code",
-        "group_account_name": "Secondary Name",
-        "level_0_account": "Level 0 Rollup Name",
-        "confidence": 0.86,
-        "reasoning": "accounting rationale for secondary match"
       }}
     ]
   }}
 ]
 """
-        try:
-            response = ai_client.models.generate_content(
-                model=config.gemini_model,
-                contents=prompt
-            )
-            if hasattr(response, "usage_metadata") and response.usage_metadata:
-                p_tok = getattr(response.usage_metadata, "prompt_token_count", 0) or 0
-                c_tok = getattr(response.usage_metadata, "candidates_token_count", 0) or 0
-                t_tok = getattr(response.usage_metadata, "total_token_count", 0) or (p_tok + c_tok)
-                self.last_token_usage["prompt_tokens"] += p_tok
-                self.last_token_usage["completion_tokens"] += c_tok
-                self.last_token_usage["total_tokens"] += t_tok
+        last_exc: Optional[Exception] = None
+        for attempt in range(3):
+            try:
+                gen_cfg = None
+                try:
+                    from google.genai import types as genai_types
+                    gen_cfg = genai_types.GenerateContentConfig(
+                        temperature=0.0,
+                        response_mime_type="application/json",
+                    )
+                except Exception:
+                    gen_cfg = None
 
-            text = (response.text or "").strip()
-            # Robust JSON extraction: handle markdown fences or conversational preambles
-            if "```" in text:
-                parts = text.split("```")
-                for p in parts:
-                    p_clean = p.strip()
-                    if p_clean.startswith("json"):
-                        p_clean = p_clean[4:].strip()
-                    if p_clean.startswith("[") or p_clean.startswith("{"):
-                        text = p_clean
-                        break
-            if not (text.startswith("[") or text.startswith("{")):
-                s_idx = text.find("[")
-                e_idx = text.rfind("]")
-                if s_idx != -1 and e_idx != -1 and e_idx > s_idx:
-                    text = text[s_idx:e_idx + 1]
-                else:
-                    s_idx = text.find("{")
-                    e_idx = text.rfind("}")
+                try:
+                    if gen_cfg is not None:
+                        response = ai_client.models.generate_content(
+                            model=config.gemini_model,
+                            contents=prompt,
+                            config=gen_cfg,
+                        )
+                    else:
+                        response = ai_client.models.generate_content(
+                            model=config.gemini_model,
+                            contents=prompt,
+                        )
+                except TypeError:
+                    response = ai_client.models.generate_content(
+                        model=config.gemini_model,
+                        contents=prompt,
+                    )
+
+                if hasattr(response, "usage_metadata") and response.usage_metadata:
+                    p_tok = getattr(response.usage_metadata, "prompt_token_count", 0) or 0
+                    c_tok = getattr(response.usage_metadata, "candidates_token_count", 0) or 0
+                    t_tok = getattr(response.usage_metadata, "total_token_count", 0) or (p_tok + c_tok)
+                    with self._client_lock:
+                        self.last_token_usage["prompt_tokens"] += p_tok
+                        self.last_token_usage["completion_tokens"] += c_tok
+                        self.last_token_usage["total_tokens"] += t_tok
+
+                text = (response.text or "").strip()
+                if "```" in text:
+                    parts = text.split("```")
+                    for p in parts:
+                        p_clean = p.strip()
+                        if p_clean.startswith("json"):
+                            p_clean = p_clean[4:].strip()
+                        if p_clean.startswith("[") or p_clean.startswith("{"):
+                            text = p_clean
+                            break
+                if not (text.startswith("[") or text.startswith("{")):
+                    s_idx = text.find("[")
+                    e_idx = text.rfind("]")
                     if s_idx != -1 and e_idx != -1 and e_idx > s_idx:
                         text = text[s_idx:e_idx + 1]
+                    else:
+                        s_idx = text.find("{")
+                        e_idx = text.rfind("}")
+                        if s_idx != -1 and e_idx != -1 and e_idx > s_idx:
+                            text = text[s_idx:e_idx + 1]
 
-            items = json.loads(text)
-            if isinstance(items, dict):
-                items = items.get("mappings") or items.get("accounts") or [items]
-            for item in items:
-                l_code = str(item.get("local_code") or item.get("local_account_code") or item.get("account_code") or "").strip()
-                matches = item.get("top_matches") or item.get("candidates") or item.get("matches") or []
-                if not matches and item.get("group_account_code"):
-                    matches = [{
-                        "group_account_code": item.get("group_account_code"),
-                        "group_account_name": item.get("group_account_name", ""),
-                        "level_0_account": item.get("level_0_account", ""),
-                        "confidence": float(item.get("confidence", 0.90)),
-                        "reasoning": item.get("reasoning", "")
-                    }]
-                if l_code and matches:
-                    valid_l0_matches = []
-                    for m in matches:
-                        g_code = str(m.get("group_account_code", "")).strip()
-                        coa_it = self.coa.get_item(g_code)
-                        # STRICT LEVEL 0 CHECK: Only accept matches that are true Level 0 accounts
-                        if coa_it and coa_it.is_level_0:
-                            m["group_account_code"] = coa_it.account_code
-                            m["group_account_name"] = coa_it.account_name
-                            m["level_0_account"] = coa_it.level_0_account or coa_it.account_name
-                            valid_l0_matches.append(m)
+                items = json.loads(text)
+                if isinstance(items, dict):
+                    items = items.get("mappings") or items.get("accounts") or [items]
 
+                desc_by_id = {bid: self._normalize_desc_key(desc) for bid, _, _, desc in chunk_items}
+                id_by_code = {code: bid for bid, _, code, _ in chunk_items}
+
+                parsed_out: Dict[str, Dict[str, Any]] = {}
+                for item in items:
+                    bid = str(item.get("item_id") or "").strip()
+                    l_code = str(item.get("local_code") or item.get("local_account_code") or item.get("account_code") or "").strip()
+                    target_key = bid if bid in desc_by_id else id_by_code.get(l_code)
+                    if not target_key:
+                        continue
+
+                    matches = item.get("top_matches") or item.get("candidates") or item.get("matches") or []
+                    if not matches and item.get("group_account_code"):
+                        matches = [{
+                            "group_account_code": item.get("group_account_code"),
+                            "group_account_name": item.get("group_account_name", ""),
+                            "level_0_account": item.get("level_0_account", ""),
+                            "confidence": float(item.get("confidence", 0.90)),
+                            "reasoning": item.get("reasoning", "")
+                        }]
+
+                    valid_l0_matches = self._standardize_candidates(matches, desc_by_id[target_key])
                     if valid_l0_matches:
                         top = valid_l0_matches[0]
-                        results[l_code] = {
-                            "group_code": top.get("group_account_code"),
-                            "confidence": float(top.get("confidence", 0.90)),
+                        parsed_out[target_key] = {
+                            "group_code": top["group_account_code"],
+                            "confidence": float(top["confidence"]),
                             "reasoning": top.get("reasoning", "Inferred via Gemini LLM judge."),
                             "candidates": valid_l0_matches,
-                            "method": "GEMINI_AI"
+                            "method": "GEMINI_AI",
+                            "provenance_origin": "GEMINI_AI",
                         }
-        except Exception as exc:
-            err = f"Gemini LLM mapping batch call failed ({exc}). Please check your API key in Settings."
-            self.last_ai_error = err
+                return parsed_out, None
+            except Exception as exc:
+                last_exc = exc
+                err_str = str(exc).lower()
+                is_transient = any(k in err_str for k in ("429", "503", "resource_exhausted", "temporarily", "timeout", "unavailable"))
+                if is_transient and attempt < 2:
+                    time.sleep(0.5 * (2 ** attempt))
+                    continue
+                break
+
+        return {}, f"Gemini LLM mapping batch call failed ({last_exc}). Please check your API key in Settings."
+
+    def _call_gemini_mapping_batch(
+        self,
+        unmapped_rows: List[Tuple[str, str, str]],  # (entity_code, local_code, local_desc)
+        client=None,
+        gemini_client=None
+    ) -> Dict[str, Dict[str, Any]]:
+        """Deduplicates by normalized description and batches unmapped accounts into Gemini LLM-as-a-Judge calls."""
+        results: Dict[str, Dict[str, Any]] = {}
+        if not unmapped_rows:
+            return results
+
+        active_client = client or gemini_client
+        if active_client is None and not config.validate_api_key_strict():
+            err = "Active Gemini API key is missing or invalid. Please check your Gemini API key in Settings."
+            with self._client_lock:
+                self.last_ai_error = err
             logger.warning(err)
             for ent, code, desc in unmapped_rows:
-                if code not in results:
-                    results[code] = {
-                        "group_code": "999999",
-                        "confidence": 0.0,
-                        "reasoning": f"AI Mapping Offline: {exc}. Verify your Gemini API key in Settings and click 'Refresh Mapping' to retry.",
-                        "candidates": [],
-                        "method": "UNMAPPED_EXCEPTION"
-                    }
-
-        # Any unparsed rows marked as unmapped exceptions
-        for ent, code, desc in unmapped_rows:
-            if code not in results:
                 results[code] = {
                     "group_code": "999999",
                     "confidence": 0.0,
-                    "reasoning": "Unmapped account. Gemini LLM found no Level 0 candidate. Auditor review required.",
+                    "reasoning": f"AI Mapping Offline: {err} Click 'Refresh Mapping' to retry after updating key.",
                     "candidates": [],
-                    "method": "UNMAPPED_EXCEPTION"
+                    "method": "UNMAPPED_EXCEPTION",
+                    "provenance_origin": "UNMAPPED_EXCEPTION",
                 }
+            return results
+
+        ai_client = self._get_gemini_client(active_client)
+        if ai_client is None:
+            err = "Unable to initialize Google GenAI Client. Verify your Gemini API key in Settings."
+            with self._client_lock:
+                self.last_ai_error = err
+            logger.warning(err)
+            for ent, code, desc in unmapped_rows:
+                results[code] = {
+                    "group_code": "999999",
+                    "confidence": 0.0,
+                    "reasoning": f"AI Mapping Offline: {err} Click 'Refresh Mapping' to retry.",
+                    "candidates": [],
+                    "method": "UNMAPPED_EXCEPTION",
+                    "provenance_origin": "UNMAPPED_EXCEPTION",
+                }
+            return results
+
+        # Deduplicate by normalized account description so identical accounts across entities always get identical AI options
+        norm_to_rows: Dict[str, List[Tuple[str, str, str]]] = {}
+        unique_items: List[Tuple[str, str, str, str]] = []
+        id_to_norm: Dict[str, str] = {}
+        for idx, (ent, code, desc) in enumerate(unmapped_rows):
+            nkey = self._normalize_desc_key(desc) or f"__code__{code.strip().lower()}"
+            if nkey not in norm_to_rows:
+                norm_to_rows[nkey] = []
+                bid = f"U{len(unique_items) + 1}"
+                unique_items.append((bid, ent, code, desc))
+                id_to_norm[bid] = nkey
+            norm_to_rows[nkey].append((ent, code, desc))
+
+        coa_reference = self._format_complete_coa_candidates()
+        chunk_size = 40
+        norm_results: Dict[str, Dict[str, Any]] = {}
+
+        for start in range(0, len(unique_items), chunk_size):
+            chunk = unique_items[start:start + chunk_size]
+            chunk_parsed, chunk_err = self._call_gemini_chunk(chunk, ai_client, coa_reference)
+            if chunk_err:
+                with self._client_lock:
+                    self.last_ai_error = chunk_err
+                logger.warning(chunk_err)
+                for bid, _ent, _code, _desc in chunk:
+                    nkey = id_to_norm[bid]
+                    if nkey not in norm_results:
+                        norm_results[nkey] = {
+                            "group_code": "999999",
+                            "confidence": 0.0,
+                            "reasoning": f"AI Mapping Offline: {chunk_err} Click 'Refresh Mapping' to retry.",
+                            "candidates": [],
+                            "method": "UNMAPPED_EXCEPTION",
+                            "provenance_origin": "UNMAPPED_EXCEPTION",
+                        }
+            for bid, res_obj in chunk_parsed.items():
+                nkey = id_to_norm.get(bid)
+                if nkey:
+                    norm_results[nkey] = res_obj
+
+        # Fan out identical standardized decision to every row sharing that normalized description
+        for nkey, rows_for_key in norm_to_rows.items():
+            resolved = norm_results.get(nkey) or {
+                "group_code": "999999",
+                "confidence": 0.0,
+                "reasoning": "Unmapped account. Gemini LLM found no nature-compatible Level 0 candidate. Auditor review required.",
+                "candidates": [],
+                "method": "UNMAPPED_EXCEPTION",
+                "provenance_origin": "UNMAPPED_EXCEPTION",
+            }
+            for ent, code, _desc in rows_for_key:
+                # Copy candidates list per row so downstream mutations never alias across rows
+                row_copy = {
+                    **resolved,
+                    "candidates": [dict(c) for c in (resolved.get("candidates") or [])],
+                }
+                results[code] = row_copy
+                results[f"{ent}::{code}"] = row_copy
 
         return results
 
     @classmethod
     def clear_cache(cls) -> None:
         """Clears the global decision cache across all entities."""
-        cls._global_decision_cache.clear()
+        with cls._cache_lock:
+            cls._global_decision_cache.clear()
+
+    def _cache_scope(self) -> str:
+        return self.company_id or "__default__"
 
     def add_user_mapping(self, entity_code: str, local_code: str, group_code: str, reasoning: str = "User approved in HITL workbench") -> None:
         """Stores user approved mapping into learning memory cache and historical rules."""
@@ -315,7 +471,291 @@ Your role is to act as an expert accounting judge to standardize subsidiary and 
         if target_item and not target_item.is_level_0:
             raise ValueError(f"Cannot map to '{group_code}' because it is a higher-level rollup header. Universal consolidation requires Level 0 leaf accounts only.")
         self.historical_mappings[(entity_code, local_code)] = group_code
-        self._global_decision_cache[(entity_code, local_code)] = (group_code, 1.0, "USER_APPROVED_RULE", reasoning)
+        with self._cache_lock:
+            self._global_decision_cache[(self._cache_scope(), "ENTITY", entity_code, local_code)] = {
+                "group_code": group_code,
+                "confidence": 1.0,
+                "method": "USER_APPROVED_RULE",
+                "provenance_origin": "MANUAL",
+                "reasoning": reasoning,
+                "candidates": [{
+                    "group_account_code": target_item.account_code if target_item else group_code,
+                    "group_account_name": target_item.account_name if target_item else group_code,
+                    "level_0_account": (target_item.level_0_account or target_item.account_name) if target_item else group_code,
+                    "confidence": 1.0,
+                    "reasoning": reasoning,
+                }],
+                "is_ambiguous": False,
+            }
+
+    def standardize_all_trial_balances(
+        self,
+        raw_tbs: List[RawTrialBalance],
+        company_id: Optional[str] = None,
+        use_ai: bool = True,
+        gemini_client=None,
+    ) -> List[Tuple[StandardizedTrialBalance, List[MappingDecision]]]:
+        """Standardizes all entity Trial Balances together with cross-entity description deduplication."""
+        if company_id and not self.company_id:
+            self.company_id = company_id.strip().lower()
+        if not raw_tbs:
+            return []
+
+        per_tb_pending: List[Tuple[RawTrialBalance, List[Tuple[Any, ...]], Dict[int, RawTBRow]]] = []
+        pooled_unmapped: List[Tuple[str, str, str]] = []
+        seen_norm_descs: set = set()
+
+        for raw_tb in raw_tbs:
+            pending_rows: List[Tuple[Any, ...]] = []
+            row_by_idx: Dict[int, RawTBRow] = {}
+
+            for idx, row in enumerate(raw_tb.rows, start=1):
+                row_by_idx[idx] = row
+                local_code = row.account_code.strip()
+                local_desc = row.account_description.strip()
+                norm_desc = self._normalize_desc_key(local_desc)
+
+                if row.amount is not None and (row.debit is None or row.credit is None or row.debit == row.credit):
+                    signed_amount = row.amount
+                elif row.debit is not None or row.credit is not None:
+                    signed_amount = (row.debit or 0.0) - (row.credit or 0.0)
+                else:
+                    signed_amount = row.amount or 0.0
+
+                # 0a. Per-entity explicit user override cache
+                with self._cache_lock:
+                    ent_cached = self._global_decision_cache.get((self._cache_scope(), "ENTITY", raw_tb.entity_code, local_code))
+                    if not ent_cached:
+                        # Legacy tuple compatibility if injected directly in tests
+                        legacy = self._global_decision_cache.get((raw_tb.entity_code, local_code))
+                        if isinstance(legacy, tuple) and len(legacy) >= 4:
+                            ent_cached = {
+                                "group_code": legacy[0],
+                                "confidence": legacy[1],
+                                "method": legacy[2],
+                                "reasoning": legacy[3],
+                                "candidates": [],
+                                "is_ambiguous": False,
+                            }
+                if ent_cached:
+                    target_item = self.coa.get_item(ent_cached["group_code"])
+                    if target_item and target_item.is_level_0:
+                        pending_rows.append((
+                            idx, local_code, local_desc, norm_desc, signed_amount,
+                            target_item, ent_cached["method"], float(ent_cached.get("confidence", 1.0)),
+                            ent_cached.get("reasoning"), ent_cached.get("candidates") or [],
+                            bool(ent_cached.get("is_ambiguous", False)), ent_cached.get("provenance_origin") or ent_cached["method"],
+                        ))
+                        continue
+
+                # 1. Direct code match in Group COA (Level 0 leaf only)
+                if local_code in self.coa.items:
+                    target_item = self.coa.get_item(local_code)
+                    if target_item and target_item.is_level_0:
+                        pending_rows.append((
+                            idx, local_code, local_desc, norm_desc, signed_amount,
+                            target_item, "DIRECT_CODE_MATCH", 1.0,
+                            "Local GL code directly matches Group COA code.", [], False, "DIRECT_CODE_MATCH",
+                        ))
+                        continue
+
+                # 2. Exact normalized title match in Group COA (Level 0 leaf only)
+                found = self.coa.find_by_name(local_desc)
+                if found and found.is_level_0:
+                    pending_rows.append((
+                        idx, local_code, local_desc, norm_desc, signed_amount,
+                        found, "EXACT_NAME_MATCH", 1.0,
+                        f"Account description matched '{found.account_name}'.", [], False, "EXACT_NAME_MATCH",
+                    ))
+                    continue
+
+                # 3. Cross-entity normalized-description cache (AI decisions)
+                with self._cache_lock:
+                    desc_cached = self._global_decision_cache.get((self._cache_scope(), "DESC", norm_desc)) if norm_desc else None
+                if desc_cached:
+                    target_item = self.coa.get_item(desc_cached["group_code"])
+                    if target_item and target_item.is_level_0:
+                        pending_rows.append((
+                            idx, local_code, local_desc, norm_desc, signed_amount,
+                            target_item, desc_cached["method"], float(desc_cached.get("confidence", 0.0)),
+                            desc_cached.get("reasoning"), [dict(c) for c in (desc_cached.get("candidates") or [])],
+                            bool(desc_cached.get("is_ambiguous", False)), desc_cached.get("provenance_origin") or desc_cached["method"],
+                        ))
+                        continue
+                    with self._cache_lock:
+                        self._global_decision_cache.pop((self._cache_scope(), "DESC", norm_desc), None)
+
+                # 4. Route to pooled Gemini LLM batch
+                pending_rows.append((
+                    idx, local_code, local_desc, norm_desc, signed_amount,
+                    None, "PENDING_AI", 0.0, None, [], False, "GEMINI_AI",
+                ))
+                dedup_key = norm_desc or f"__code__{raw_tb.entity_code}::{local_code}"
+                if dedup_key not in seen_norm_descs:
+                    seen_norm_descs.add(dedup_key)
+                    pooled_unmapped.append((raw_tb.entity_code, local_code, local_desc))
+
+            per_tb_pending.append((raw_tb, pending_rows, row_by_idx))
+
+        # Single cross-entity deduplicated Gemini pass
+        ai_by_norm: Dict[str, Dict[str, Any]] = {}
+        if pooled_unmapped and use_ai:
+            raw_ai = self._call_gemini_mapping_batch(pooled_unmapped, client=gemini_client)
+            for ent, code, desc in pooled_unmapped:
+                nkey = self._normalize_desc_key(desc) or f"__code__{ent}::{code}"
+                entry = raw_ai.get(f"{ent}::{code}") or raw_ai.get(code)
+                if entry:
+                    ai_by_norm[nkey] = entry
+
+        # Finalize decisions & StandardizedTrialBalances identically across all entities
+        threshold = config.ai_confidence_threshold
+        outputs: List[Tuple[StandardizedTrialBalance, List[MappingDecision]]] = []
+        for raw_tb, pending_rows, row_by_idx in per_tb_pending:
+            standardized_rows: List[StandardizedRow] = []
+            decisions: List[MappingDecision] = []
+
+            for item in pending_rows:
+                (
+                    idx, local_code, local_desc, norm_desc, signed_amount,
+                    target_item, method, confidence, reasoning, candidates, is_ambiguous, prov_origin,
+                ) = item
+
+                if target_item is None and method == "PENDING_AI":
+                    nkey = norm_desc or f"__code__{raw_tb.entity_code}::{local_code}"
+                    ai_entry = ai_by_norm.get(nkey)
+                    if isinstance(ai_entry, dict):
+                        ai_code = ai_entry.get("group_code")
+                        ai_conf = float(ai_entry.get("confidence", 0.0))
+                        ai_reas = ai_entry.get("reasoning", "")
+                        raw_cands = ai_entry.get("candidates", [])
+                        candidates = [
+                            dict(c) for c in raw_cands
+                            if self.coa.get_item(c.get("group_account_code", "")) and self.coa.get_item(c.get("group_account_code", "")).is_level_0
+                        ]
+                        ai_method = ai_entry.get("method", "GEMINI_AI")
+                        prov_origin = ai_entry.get("provenance_origin", ai_method)
+                        if ai_code and self.coa.get_item(ai_code) and self.coa.get_item(ai_code).is_level_0:
+                            target_item = self.coa.get_item(ai_code)
+                            method = ai_method
+                            confidence = ai_conf
+                            reasoning = ai_reas
+                        elif candidates:
+                            top_cand = candidates[0]
+                            target_item = self.coa.get_item(top_cand["group_account_code"])
+                            method = ai_method
+                            confidence = float(top_cand.get("confidence", 0.90))
+                            reasoning = top_cand.get("reasoning", "Inferred via Gemini LLM judge.")
+                elif target_item is not None and not candidates:
+                    candidates = [{
+                        "group_account_code": target_item.account_code,
+                        "group_account_name": target_item.account_name,
+                        "level_0_account": target_item.level_0_account or target_item.account_name,
+                        "confidence": confidence,
+                        "reasoning": reasoning or f"Matched via {method}",
+                    }]
+
+                if target_item is None:
+                    target_code = "999999"
+                    target_desc = f"Unmapped: {local_desc}"
+                    l0_code = None
+                    l0_name = None
+                    method = "UNMAPPED_EXCEPTION"
+                    prov_origin = "UNMAPPED_EXCEPTION"
+                    confidence = 0.0
+                    reasoning = reasoning or "No candidate match found; flagged for user resolution."
+                    needs_rev = True
+                    is_ambiguous = False
+                else:
+                    target_code = target_item.account_code
+                    target_desc = target_item.account_name
+                    l0_code = target_item.account_code
+                    l0_name = target_item.level_0_account or target_item.account_name
+
+                    if method == "GEMINI_AI" and candidates:
+                        is_ambiguous = False
+                        high_conf_candidates = [c for c in candidates if float(c.get("confidence", 0.0)) >= threshold]
+                        if len(high_conf_candidates) >= 2:
+                            c1 = float(candidates[0].get("confidence", 0.0))
+                            c2 = float(candidates[1].get("confidence", 0.0))
+                            if (c1 - c2) <= 0.08:
+                                is_ambiguous = True
+                        elif len(candidates) >= 2:
+                            c1 = float(candidates[0].get("confidence", 0.0))
+                            c2 = float(candidates[1].get("confidence", 0.0))
+                            if c1 >= threshold and (c1 - c2) <= 0.08 and c2 >= (threshold - 0.05):
+                                is_ambiguous = True
+
+                        if is_ambiguous:
+                            needs_rev = True
+                            reasoning = f"Ambiguous Candidate Match: {len(candidates)} probable options near threshold ({int(threshold*100)}%). Auditor review required."
+                        elif confidence < threshold:
+                            needs_rev = True
+                            reasoning = f"Confidence ({int(confidence*100)}%) is below required threshold ({int(threshold*100)}%)."
+                        else:
+                            needs_rev = False
+                    elif method in ("DIRECT_CODE_MATCH", "EXACT_NAME_MATCH", "HISTORICAL_RULE", "USER_APPROVED_RULE", "ACCOUNTING_SYNONYM"):
+                        needs_rev = False
+                    else:
+                        needs_rev = True
+
+                    # Cache AI decision by normalized description (preserving full candidates & ambiguity)
+                    if method == "GEMINI_AI" and norm_desc and target_item.is_level_0:
+                        with self._cache_lock:
+                            self._global_decision_cache[(self._cache_scope(), "DESC", norm_desc)] = {
+                                "group_code": target_code,
+                                "confidence": confidence,
+                                "method": method,
+                                "provenance_origin": prov_origin,
+                                "reasoning": reasoning,
+                                "candidates": [dict(c) for c in candidates],
+                                "is_ambiguous": is_ambiguous,
+                            }
+
+                decisions.append(MappingDecision(
+                    local_code=local_code,
+                    local_description=local_desc,
+                    group_code=target_code,
+                    group_description=target_desc,
+                    method=method,
+                    provenance_origin=prov_origin,
+                    confidence=confidence,
+                    reasoning=reasoning,
+                    needs_review=needs_rev,
+                    entity_code=raw_tb.entity_code,
+                    currency=raw_tb.currency,
+                    amount=round(signed_amount, 2),
+                    level_0_code=l0_code,
+                    level_0_name=l0_name,
+                    candidates=candidates,
+                    is_ambiguous=is_ambiguous,
+                ))
+
+                src_row = row_by_idx.get(idx)
+                standardized_rows.append(StandardizedRow(
+                    account_code=target_code,
+                    account_description=target_desc,
+                    amount=round(signed_amount, 2),
+                    local_account_code=local_code,
+                    local_description=local_desc,
+                    entity_code=raw_tb.entity_code,
+                    currency=raw_tb.currency,
+                    source_row_index=idx,
+                    ic_flag=(getattr(src_row, "ic_flag", "N") or "N") if src_row else "N",
+                    ic_counterparty=getattr(src_row, "ic_counterparty", None) if src_row else None,
+                    ic_counterparty_code=getattr(src_row, "ic_counterparty_code", None) if src_row else None,
+                ))
+
+            outputs.append((
+                StandardizedTrialBalance(
+                    entity_code=raw_tb.entity_code,
+                    period=raw_tb.period,
+                    currency=raw_tb.currency,
+                    rows=standardized_rows,
+                ),
+                decisions,
+            ))
+
+        return outputs
 
     def standardize_trial_balance(
         self,
@@ -323,201 +763,5 @@ Your role is to act as an expert accounting judge to standardize subsidiary and 
         use_ai: bool = True,
         gemini_client=None
     ) -> Tuple[StandardizedTrialBalance, List[MappingDecision]]:
-        """Converts raw entity TB into standard import format:
-        - Account GL Code, GL Description, Signed Amount (Debits +, Credits -).
-        - Sum = 0.00.
-        Uses cached rules, exact match, synonym heuristics, and batched AI inference.
-        """
-        standardized_rows: List[StandardizedRow] = []
-        decisions: List[MappingDecision] = []
-
-        # Step 1: Pre-classify all rows using fast local heuristics, cache, and rules
-        pending_rows = []
-        unmapped_for_ai = []
-        row_by_idx = {}
-
-        for idx, row in enumerate(raw_tb.rows, start=1):
-            row_by_idx[idx] = row
-            local_code = row.account_code.strip()
-            local_desc = row.account_description.strip()
-
-            if row.amount is not None and (row.debit is None or row.credit is None or row.debit == row.credit):
-                signed_amount = row.amount
-            elif row.debit is not None or row.credit is not None:
-                signed_amount = (row.debit or 0.0) - (row.credit or 0.0)
-            else:
-                signed_amount = row.amount or 0.0
-
-            cache_key = (raw_tb.entity_code, local_code)
-            if cache_key in self._global_decision_cache:
-                t_code, conf, meth, reas = self._global_decision_cache[cache_key]
-                target_item = self.coa.get_item(t_code)
-                if target_item and target_item.is_level_0:
-                    pending_rows.append((idx, local_code, local_desc, signed_amount, target_item, meth, conf, reas))
-                    continue
-                else:
-                    # Stale or non-Level 0 entry, evict from cache
-                    self._global_decision_cache.pop(cache_key, None)
-
-            # 1. Direct code match in Group COA (Level 0 leaf only)
-            if local_code in self.coa.items:
-                target_item = self.coa.get_item(local_code)
-                if target_item and target_item.is_level_0:
-                    pending_rows.append((idx, local_code, local_desc, signed_amount, target_item, "DIRECT_CODE_MATCH", 1.0, "Local GL code directly matches Group COA code."))
-                    continue
-
-            # 2. Exact normalized title match in Group COA (Level 0 leaf only)
-            found = self.coa.find_by_name(local_desc)
-            if found and found.is_level_0:
-                pending_rows.append((idx, local_code, local_desc, signed_amount, found, "EXACT_NAME_MATCH", 1.0, f"Account description matched '{found.account_name}'."))
-                continue
-
-            # 3. Everything else -> Route directly to Gemini LLM as a Judge
-            pending_rows.append((idx, local_code, local_desc, signed_amount, None, "PENDING_AI", 0.0, None))
-            unmapped_for_ai.append((raw_tb.entity_code, local_code, local_desc))
-
-        # Step 2: Batch process any unmapped rows via Gemini AI in a single call
-        ai_results = {}
-        if unmapped_for_ai and use_ai:
-            ai_results = self._call_gemini_mapping_batch(unmapped_for_ai, client=gemini_client)
-
-        # Step 3: Finalize all decisions and standardized rows
-        for item in pending_rows:
-            idx, local_code, local_desc, signed_amount, target_item, method, confidence, reasoning = item
-            candidates: List[Dict[str, Any]] = []
-            is_ambiguous: bool = False
-
-            if target_item is None and method == "PENDING_AI":
-                if local_code in ai_results:
-                    ai_entry = ai_results[local_code]
-                    if isinstance(ai_entry, dict):
-                        ai_code = ai_entry.get("group_code")
-                        ai_conf = float(ai_entry.get("confidence", 0.0))
-                        ai_reas = ai_entry.get("reasoning", "")
-                        raw_cands = ai_entry.get("candidates", [])
-                    elif isinstance(ai_entry, (tuple, list)):
-                        ai_code = ai_entry[0]
-                        ai_conf = float(ai_entry[1]) if len(ai_entry) > 1 else 0.0
-                        ai_reas = str(ai_entry[2]) if len(ai_entry) > 2 else ""
-                        raw_cands = []
-                    else:
-                        ai_code, ai_conf, ai_reas = None, 0.0, ""
-
-                    # Filter candidates strictly to Level 0 leaf accounts
-                    candidates = [
-                        c for c in raw_cands
-                        if self.coa.get_item(c.get("group_account_code", "")) and self.coa.get_item(c.get("group_account_code", "")).is_level_0
-                    ]
-
-                    ai_method = ai_entry.get("method", "GEMINI_AI") if isinstance(ai_entry, dict) else "GEMINI_AI"
-                    if ai_code and self.coa.get_item(ai_code) and self.coa.get_item(ai_code).is_level_0:
-                        target_item = self.coa.get_item(ai_code)
-                        method = ai_method
-                        confidence = ai_conf
-                        reasoning = ai_reas
-                    elif candidates:
-                        top_cand = candidates[0]
-                        target_item = self.coa.get_item(top_cand["group_account_code"])
-                        method = ai_method
-                        confidence = float(top_cand.get("confidence", 0.90))
-                        reasoning = top_cand.get("reasoning", "Inferred via semantic fallback mechanism.")
-            elif target_item is not None:
-                # Deterministic match: populate a single candidate option
-                candidates = [{
-                    "group_account_code": target_item.account_code,
-                    "group_account_name": target_item.account_name,
-                    "level_0_account": target_item.level_0_account or target_item.account_name,
-                    "confidence": confidence,
-                    "reasoning": reasoning or f"Matched via {method}"
-                }]
-
-            if target_item is None:
-                target_code = "999999"
-                target_desc = f"Unmapped: {local_desc}"
-                l0_code = None
-                l0_name = None
-                method = "UNMAPPED_EXCEPTION"
-                confidence = 0.0
-                reasoning = reasoning or "No candidate match found; flagged for user resolution."
-                needs_rev = True
-                is_ambiguous = False
-            else:
-                target_code = target_item.account_code
-                target_desc = target_item.account_name
-                l0_code = target_item.account_code
-                l0_name = target_item.level_0_account or target_item.account_name
-
-                # Check threshold and ambiguity rules
-                threshold = config.ai_confidence_threshold
-                if method == "GEMINI_AI" and candidates:
-                    # Ambiguity rule: only trigger if candidate 1 and candidate 2 are closely tied
-                    high_conf_candidates = [c for c in candidates if float(c.get("confidence", 0.0)) >= threshold]
-                    if len(high_conf_candidates) >= 2:
-                        c1 = float(candidates[0].get("confidence", 0.0))
-                        c2 = float(candidates[1].get("confidence", 0.0))
-                        if (c1 - c2) <= 0.08:
-                            is_ambiguous = True
-                    elif len(candidates) >= 2:
-                        c1 = float(candidates[0].get("confidence", 0.0))
-                        c2 = float(candidates[1].get("confidence", 0.0))
-                        if c1 >= threshold and (c1 - c2) <= 0.08 and c2 >= (threshold - 0.05):
-                            is_ambiguous = True
-
-                    if is_ambiguous:
-                        needs_rev = True
-                        reasoning = f"Ambiguous Candidate Match: {len(candidates)} probable options near threshold ({int(threshold*100)}%). Auditor review required."
-                    elif confidence < threshold:
-                        needs_rev = True
-                        reasoning = f"Confidence ({int(confidence*100)}%) is below required threshold ({int(threshold*100)}%)."
-                    else:
-                        needs_rev = False
-                elif method in ("DIRECT_CODE_MATCH", "EXACT_NAME_MATCH", "HISTORICAL_RULE", "USER_APPROVED_RULE", "ACCOUNTING_SYNONYM"):
-                    needs_rev = False
-                else:
-                    needs_rev = True
-
-                # Cache successful decision (strictly Level 0 leaf accounts)
-                if target_item and target_item.is_level_0:
-                    self._global_decision_cache[(raw_tb.entity_code, local_code)] = (target_code, confidence, method, reasoning)
-
-            decision = MappingDecision(
-                local_code=local_code,
-                local_description=local_desc,
-                group_code=target_code,
-                group_description=target_desc,
-                method=method,
-                confidence=confidence,
-                reasoning=reasoning,
-                needs_review=needs_rev,
-                entity_code=raw_tb.entity_code,
-                currency=raw_tb.currency,
-                amount=round(signed_amount, 2),
-                level_0_code=l0_code,
-                level_0_name=l0_name,
-                candidates=candidates,
-                is_ambiguous=is_ambiguous
-            )
-            decisions.append(decision)
-
-            src_row = row_by_idx.get(idx)
-            standardized_rows.append(StandardizedRow(
-                account_code=target_code,
-                account_description=target_desc,
-                amount=round(signed_amount, 2),
-                local_account_code=local_code,
-                local_description=local_desc,
-                entity_code=raw_tb.entity_code,
-                currency=raw_tb.currency,
-                source_row_index=idx,
-                ic_flag=(getattr(src_row, "ic_flag", "N") or "N") if src_row else "N",
-                ic_counterparty=getattr(src_row, "ic_counterparty", None) if src_row else None,
-                ic_counterparty_code=getattr(src_row, "ic_counterparty_code", None) if src_row else None,
-            ))
-
-        std_tb = StandardizedTrialBalance(
-            entity_code=raw_tb.entity_code,
-            period=raw_tb.period,
-            currency=raw_tb.currency,
-            rows=standardized_rows
-        )
-        return std_tb, decisions
+        """Standardizes a single raw entity TB via the unified deduplicated pipeline."""
+        return self.standardize_all_trial_balances([raw_tb], use_ai=use_ai, gemini_client=gemini_client)[0]

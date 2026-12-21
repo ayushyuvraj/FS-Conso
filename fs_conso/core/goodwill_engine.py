@@ -199,10 +199,37 @@ Return JSON:
         return best_cand[0], best_cand[1], best_cand[2], best_cand[3] if candidates else 0.0, "HITL", True
 
     @classmethod
+    def sync_coa_targets(cls, schedule: GoodwillSchedule, coa: Any) -> GoodwillSchedule:
+        """Resolves and attaches Group COA target accounts for Goodwill, Cap Reserve, NCI, and FCTR."""
+        if not (schedule and coa and getattr(coa, "items", None)):
+            return schedule
+        try:
+            from fs_conso.core.coa_resolver import COATargetResolver
+            t_bundle = COATargetResolver.resolve_consolidation_targets(coa, use_ai=True)
+            schedule.goodwill_l0_code = t_bundle.goodwill.code
+            schedule.goodwill_l0_name = t_bundle.goodwill.name
+            schedule.goodwill_l0_is_synthetic = t_bundle.goodwill.is_synthetic
+            schedule.goodwill_resolution_method = t_bundle.goodwill.resolution_method
+            schedule.capital_reserve_l0_code = t_bundle.capital_reserve.code
+            schedule.capital_reserve_l0_name = t_bundle.capital_reserve.name
+            schedule.capital_reserve_l0_is_synthetic = t_bundle.capital_reserve.is_synthetic
+            schedule.capital_reserve_resolution_method = t_bundle.capital_reserve.resolution_method
+            schedule.nci_equity_l0_code = t_bundle.nci_equity.code
+            schedule.nci_equity_l0_name = t_bundle.nci_equity.name
+            schedule.nci_equity_l0_is_synthetic = t_bundle.nci_equity.is_synthetic
+            schedule.fctr_l0_code = t_bundle.fctr.code
+            schedule.fctr_l0_name = t_bundle.fctr.name
+            schedule.fctr_l0_is_synthetic = t_bundle.fctr.is_synthetic
+        except Exception:
+            pass
+        return schedule
+
+    @classmethod
     def recalculate_schedule(cls, schedule: GoodwillSchedule) -> GoodwillSchedule:
-        """Computes Net Asset at acquisition, Goodwill, and Capital Reserve for each entity."""
+        """Computes Net Assets at acquisition, Parent/NCI ownership split, Goodwill, and Capital Reserve."""
         total_goodwill = 0.0
         total_capital_reserve = 0.0
+        total_nci_equity = 0.0
 
         for ent_code in schedule.entities:
             data = schedule.data_by_entity.get(ent_code)
@@ -222,14 +249,23 @@ Return JSON:
             )
             data.net_assets_at_acquisition = net_assets
 
-            if data.is_parent:
-                # Parent company does not acquire itself; goodwill and capital reserve are 0.0
+            h_raw = getattr(data, "holding_percentage", 1.0)
+            holding_ratio = (float(h_raw) / 100.0) if (h_raw is not None and float(h_raw) > 1.0) else max(0.0, min(1.0, float(h_raw if h_raw is not None else 1.0)))
+            nci_ratio = round(max(0.0, 1.0 - holding_ratio), 4)
+            data.holding_percentage = round(holding_ratio, 4)
+            data.nci_percentage = nci_ratio
+
+            if data.is_parent or ent_code == schedule.parent_entity_code:
+                # Parent company does not acquire itself; goodwill, capital reserve, and NCI are 0.0
                 data.goodwill_amount = 0.0
                 data.capital_reserve_amount = 0.0
+                data.nci_equity_amount = 0.0
                 data.needs_hitl = False
             else:
-                # Diff = Investment by company - Net Assets at acquisition
-                diff = round(data.investment_amount - net_assets, 2)
+                # Diff = Investment by Parent - (Holding % * Net Assets at acquisition)
+                parent_share = round(net_assets * holding_ratio, 2)
+                data.nci_equity_amount = round(net_assets * nci_ratio, 2)
+                diff = round(data.investment_amount - parent_share, 2)
 
                 if diff > 0.001:
                     data.goodwill_amount = diff
@@ -243,9 +279,11 @@ Return JSON:
 
                 total_goodwill += data.goodwill_amount
                 total_capital_reserve += data.capital_reserve_amount
+                total_nci_equity += data.nci_equity_amount
 
         schedule.total_goodwill = round(total_goodwill, 2)
         schedule.total_capital_reserve = round(total_capital_reserve, 2)
+        schedule.total_nci_equity = round(total_nci_equity, 2)
         return schedule
 
     @classmethod
@@ -298,17 +336,21 @@ Return JSON:
             entity_info_map[parent_code] = {
                 "name": p_ent.entity_name if p_ent else (getattr(company_profile, "company_name", parent_code) or parent_code),
                 "is_parent": True,
-                "currency": (p_ent.input_currency if p_ent else None) or rep_curr
+                "currency": (p_ent.input_currency if p_ent else None) or rep_curr,
+                "holding_percentage": 1.0,
             }
 
             # Put subsidiaries next
             for e_code, ent in hierarchy.entities.items():
                 if e_code != parent_code:
+                    h_raw = getattr(ent, "holding_percentage", 1.0)
+                    h_norm = (float(h_raw) / 100.0) if (h_raw is not None and float(h_raw) > 1.0) else max(0.0, min(1.0, float(h_raw if h_raw is not None else 1.0)))
                     entities_list.append(e_code)
                     entity_info_map[e_code] = {
                         "name": ent.entity_name,
                         "is_parent": False,
-                        "currency": ent.input_currency or rep_curr
+                        "currency": ent.input_currency or rep_curr,
+                        "holding_percentage": h_norm,
                     }
         elif state and getattr(state, "raw_tbs", None) and state.raw_tbs:
             # Fallback from raw TBs
@@ -348,14 +390,25 @@ Return JSON:
             ],
             data_by_entity={}
         )
+        try:
+            from fs_conso.core.loader import load_coa_for_company
+            coa = getattr(state, "coa_snapshot", None) if state else None
+            if not (coa and getattr(coa, "items", None)) and company_id:
+                coa = load_coa_for_company(company_id)
+            cls.sync_coa_targets(sched, coa)
+        except Exception:
+            pass
 
         for ent_code in entities_list:
             info = entity_info_map.get(ent_code, {})
+            h_pct = float(info.get("holding_percentage", 1.0))
             ent_data = GoodwillEntityData(
                 entity_code=ent_code,
                 entity_name=info.get("name", ent_code),
                 is_parent=info.get("is_parent", False),
                 currency=info.get("currency", rep_curr),
+                holding_percentage=round(h_pct, 4),
+                nci_percentage=round(max(0.0, 1.0 - h_pct), 4),
                 share_capital_amount=0.0,
                 retained_earnings_amount=0.0,
                 net_assets_at_acquisition=0.0,

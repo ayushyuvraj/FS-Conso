@@ -137,14 +137,31 @@ class TBAggregator:
                     all_accounts[r.account_code] = r.account_description
 
         # 3. Ensure Goodwill, Capital Reserve, NCI, and FCTR standard accounts exist in map
-        if "A110301" not in all_accounts:
-            all_accounts["A110301"] = "Goodwill on Consolidation"
-        if "E210103" not in all_accounts:
-            all_accounts["E210103"] = "Capital Reserve on Consolidation"
-        if "E210301" not in all_accounts:
-            all_accounts["E210301"] = "Non-Controlling Interests (NCI)"
-        if "O620102" not in all_accounts:
-            all_accounts["O620102"] = "Foreign Currency Translation Differences (FCTR)"
+        from fs_conso.core.coa_resolver import COATargetResolver
+        gw_code = "A110301"
+        gw_name = "Goodwill on Consolidation"
+        cr_code = "E210103"
+        cr_name = "Capital Reserve on Consolidation"
+        nci_code = "E210301"
+        nci_name = "Non-Controlling Interests (NCI)"
+        if coa:
+            t_bundle = COATargetResolver.resolve_consolidation_targets(coa, use_ai=True)
+            gw_code, gw_name = t_bundle.goodwill.code, t_bundle.goodwill.name
+            cr_code, cr_name = t_bundle.capital_reserve.code, t_bundle.capital_reserve.name
+            nci_code, nci_name = t_bundle.nci_equity.code, t_bundle.nci_equity.name
+            all_accounts.setdefault(gw_code, gw_name)
+            all_accounts.setdefault(cr_code, cr_name)
+            all_accounts.setdefault(nci_code, nci_name)
+            all_accounts.setdefault(t_bundle.fctr.code, t_bundle.fctr.name)
+        else:
+            if gw_code not in all_accounts:
+                all_accounts[gw_code] = gw_name
+            if cr_code not in all_accounts:
+                all_accounts[cr_code] = cr_name
+            if nci_code not in all_accounts:
+                all_accounts[nci_code] = nci_name
+            if "O620102" not in all_accounts:
+                all_accounts["O620102"] = "Foreign Currency Translation Differences (FCTR)"
 
         # 4. Compute elimination impacts and entity-specific allocations
         elim_map: Dict[str, float] = {}
@@ -194,6 +211,13 @@ class TBAggregator:
                         "goodwill": d.goodwill_amount,
                         "capital_reserve": d.capital_reserve_amount
                     }
+                    gw_target_code = getattr(goodwill_schedule, "goodwill_l0_code", None) or gw_code
+                    cr_target_code = getattr(goodwill_schedule, "capital_reserve_l0_code", None) or cr_code
+                    nci_target_code = getattr(goodwill_schedule, "nci_equity_l0_code", None) or nci_code
+                    all_accounts.setdefault(gw_target_code, getattr(goodwill_schedule, "goodwill_l0_name", gw_name))
+                    all_accounts.setdefault(cr_target_code, getattr(goodwill_schedule, "capital_reserve_l0_name", cr_name))
+                    all_accounts.setdefault(nci_target_code, getattr(goodwill_schedule, "nci_equity_l0_name", nci_name))
+
                     # Double-entry Acquisition Accounting Eliminations under Ind AS 103:
                     # 1. Eliminate Subsidiary Share Capital (Debit adjustment to eliminate standalone credit equity)
                     sc_code = d.share_capital_l0_code or "E210101"
@@ -210,9 +234,14 @@ class TBAggregator:
 
                     # 4. Recognize Goodwill (Debit asset) or Capital Reserve (Credit equity)
                     if d.goodwill_amount > 0:
-                        adj_map["A110301"] = round(adj_map.get("A110301", 0.0) + d.goodwill_amount, 2)
+                        adj_map[gw_target_code] = round(adj_map.get(gw_target_code, 0.0) + d.goodwill_amount, 2)
                     if d.capital_reserve_amount > 0:
-                        adj_map["E210103"] = round(adj_map.get("E210103", 0.0) - d.capital_reserve_amount, 2)
+                        adj_map[cr_target_code] = round(adj_map.get(cr_target_code, 0.0) - d.capital_reserve_amount, 2)
+
+                    # 5. Recognize NCI Share of Pre-Acquisition Net Assets (Credit equity) if partially owned
+                    nci_eq = round(getattr(d, "nci_equity_amount", 0.0) or 0.0, 2)
+                    if abs(nci_eq) >= 0.005:
+                        adj_map[nci_target_code] = round(adj_map.get(nci_target_code, 0.0) - nci_eq, 2)
         elif entity_hierarchy:
             for ent_code in entity_codes:
                 legal_ent = entity_hierarchy.get_entity(ent_code)

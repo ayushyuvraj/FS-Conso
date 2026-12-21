@@ -184,11 +184,14 @@ class FXTranslationEngine:
 
         # If difference exists and foreign currency was translated, plug FCTR
         if not is_identity and abs(subtotal) > 0.001:
+            from fs_conso.core.coa_resolver import COATargetResolver
+            targets = COATargetResolver.resolve_consolidation_targets(self.coa, use_ai=True)
+            fctr_target = targets.fctr
             fctr_plug = -subtotal
             fctr_row = TranslatedRow(
-                account_code="O620102",  # Group COA: Foreign Currency Translation Differences
-                account_description="Foreign Currency Translation Reserve (FCTR Plug)",
-                category="Equity",
+                account_code=fctr_target.code,
+                account_description=fctr_target.name,
+                category=fctr_target.classification or "Equity",
                 source_currency=std_tb.currency,
                 source_amount=0.0,
                 rate_applied=1.0,

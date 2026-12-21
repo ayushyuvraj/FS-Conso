@@ -17,7 +17,7 @@ import re
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -1030,6 +1030,8 @@ async def switch_run_denomination(payload: Dict[str, Any] = Body(...)):
         if session.state:
             session.state.denomination = norm_denom
             session.state.denomination_factor = denom_factor
+            from fs_conso.core.note_tb_linker import hydrate_all_run_notes
+            hydrate_all_run_notes(session.state.company_id, session.state)
         if session.active_company_id and session.active_run_id:
             run_manager.update_run_denomination(session.active_company_id, session.active_run_id, norm_denom)
     return {
@@ -3351,16 +3353,39 @@ async def resolve_hitl_item(req: HITLResolveRequest):
 
     # Also update in-memory mapping engine cache
     from fs_conso.core.mapper import COAMappingEngine
-    COAMappingEngine._global_decision_cache[(req.entity_code, req.local_code)] = (
-        req.group_code, 1.0, "USER_APPROVED_RULE", req.reasoning
-    )
+    comp_scope = (session.active_company_id or "").strip().lower() or "__default__"
+    with COAMappingEngine._cache_lock:
+        COAMappingEngine._global_decision_cache[(comp_scope, "ENTITY", req.entity_code, req.local_code)] = {
+            "group_code": req.group_code,
+            "confidence": 1.0,
+            "method": "USER_APPROVED_RULE",
+            "provenance_origin": "MANUAL",
+            "reasoning": req.reasoning,
+            "candidates": [{
+                "group_account_code": resolved_item.account_code if resolved_item else req.group_code,
+                "group_account_name": resolved_item.account_name if resolved_item else req.group_code,
+                "level_0_account": (resolved_item.level_0_account or resolved_item.account_name) if resolved_item else req.group_code,
+                "confidence": 1.0,
+                "reasoning": req.reasoning,
+            }],
+            "is_ambiguous": False,
+        }
 
+    resolved_prov_origin = "MANUAL"
     async with pipeline_lock:
         if session.state:
             for d in session.state.mapping_decisions:
                 # Match entity_code (case-insensitive) and local_code
                 ent_match = not req.entity_code or not d.entity_code or (d.entity_code.upper() == req.entity_code.upper())
                 if ent_match and d.local_code == req.local_code:
+                    prev_origin = getattr(d, "provenance_origin", None) or d.method
+                    if prev_origin == "UNMAPPED_EXCEPTION" or d.group_code == "999999":
+                        d.provenance_origin = "MANUAL"
+                    elif prev_origin in ("DIRECT_CODE_MATCH", "EXACT_NAME_MATCH", "GEMINI_AI"):
+                        d.provenance_origin = prev_origin
+                    else:
+                        d.provenance_origin = "MANUAL"
+                    resolved_prov_origin = d.provenance_origin
                     d.group_code = req.group_code
                     if resolved_item:
                         d.group_description = resolved_item.account_name
@@ -3408,7 +3433,8 @@ async def resolve_hitl_item(req: HITLResolveRequest):
         "message": f"Mapping for '{req.local_code}' saved to learning memory.",
         "resolved_code": req.group_code,
         "resolved_name": resolved_item.account_name if resolved_item else req.group_code,
-        "level_0_name": (resolved_item.level_0_account or resolved_item.account_name) if resolved_item else req.group_code
+        "level_0_name": (resolved_item.level_0_account or resolved_item.account_name) if resolved_item else req.group_code,
+        "provenance_origin": resolved_prov_origin,
     }
 
 @app.post("/api/hitl/batch-resolve")
@@ -3419,41 +3445,60 @@ async def batch_resolve_hitl(req: HITLBatchResolveRequest):
     resolved_count = 0
 
     from fs_conso.core.mapper import COAMappingEngine
+    comp_scope = (session.active_company_id or "").strip().lower() or "__default__"
 
     async with pipeline_lock:
         if session.state:
             ent_upper = req.entity_code.strip().upper() if req.entity_code else None
+            resolved_keys = set()
             for d in session.state.mapping_decisions:
                 # Filter by entity if provided
                 if ent_upper and d.entity_code and d.entity_code.strip().upper() != ent_upper:
                     continue
                 # Only approve items that have an assigned Level 0 code and are not unmapped exceptions
                 if d.needs_review and d.group_code and d.group_code != "999999":
+                    prev_origin = getattr(d, "provenance_origin", None) or d.method
+                    d.provenance_origin = prev_origin if prev_origin in ("DIRECT_CODE_MATCH", "EXACT_NAME_MATCH", "GEMINI_AI") else "MANUAL"
                     d.needs_review = False
                     d.is_ambiguous = False
-                    d.confidence = max(d.confidence, 0.95)
+                    d.confidence = 1.0
                     d.method = "USER_APPROVED_RULE"
                     d.reasoning = req.reasoning or "Batch approved by auditor"
                     resolved_count += 1
+                    resolved_keys.add(((d.entity_code or "").strip().upper(), str(d.local_code or "").strip()))
+
+                    # Synchronize standardized_tbs
+                    if session.state.standardized_tbs:
+                        for std_tb in session.state.standardized_tbs:
+                            if not d.entity_code or std_tb.entity_code.strip().upper() == d.entity_code.strip().upper():
+                                for row in std_tb.rows:
+                                    if (row.local_account_code or "").strip() == str(d.local_code or "").strip():
+                                        row.account_code = d.group_code
+                                        if d.group_description:
+                                            row.account_description = d.group_description
 
                     if prof and d.entity_code:
                         prof.add_mapping(d.entity_code, d.local_code, d.group_code)
                     if d.entity_code:
-                        COAMappingEngine._global_decision_cache[(d.entity_code, d.local_code)] = (
-                            d.group_code, 1.0, "USER_APPROVED_RULE", d.reasoning
-                        )
+                        with COAMappingEngine._cache_lock:
+                            COAMappingEngine._global_decision_cache[(comp_scope, "ENTITY", d.entity_code, d.local_code)] = {
+                                "group_code": d.group_code,
+                                "confidence": 1.0,
+                                "method": "USER_APPROVED_RULE",
+                                "provenance_origin": d.provenance_origin,
+                                "reasoning": d.reasoning,
+                                "candidates": [dict(c) for c in (d.candidates or [])],
+                                "is_ambiguous": False,
+                            }
 
             if prof and resolved_count > 0:
                 company_manager.save_company(prof)
 
-            # Synchronize hitl_pending_reviews list
-            if ent_upper:
-                session.state.hitl_pending_reviews = [
-                    r for r in session.state.hitl_pending_reviews
-                    if (r.get("entity_code") and r.get("entity_code").strip().upper() != ent_upper)
-                ]
-            else:
-                session.state.hitl_pending_reviews = []
+            # Synchronize hitl_pending_reviews list without dropping unresolved 999999 exceptions
+            session.state.hitl_pending_reviews = [
+                r for r in session.state.hitl_pending_reviews
+                if ((r.get("entity_code") or "").strip().upper(), str(r.get("local_code") or "").strip()) not in resolved_keys
+            ]
 
             # Unblock step 2 if all reviews resolved
             if not any(d.needs_review for d in session.state.mapping_decisions):
@@ -3853,6 +3898,9 @@ async def finalize_pipeline():
                 status_code=400,
                 detail="Cannot finalize consolidation run: All pipeline steps through Consolidation must be completed with generated financial statements before finalizing."
             )
+        from fs_conso.core.note_tb_linker import hydrate_all_run_notes
+        if session.state.company_id:
+            hydrate_all_run_notes(session.state.company_id, session.state)
         session.state.custom_disclosures = _resolve_custom_disclosures_for_export(session.state)
         # Auto-freeze any open Post-Audit Draft version before locking the run
         if getattr(session.state, "current_draft_version", None) is not None:
@@ -3970,6 +4018,11 @@ async def audit_lock_run_endpoint(run_id: str, req: AuditLockRunRequest):
         assert_company_access(ctx, _rec.get("company_id"))
     async with pipeline_lock:
         comp_id = session.active_company_id if session.active_run_id == run_id else None
+        if session.active_run_id == run_id and session.state:
+            from fs_conso.core.note_tb_linker import hydrate_all_run_notes
+            cid_hyd = session.state.company_id or session.active_company_id
+            if cid_hyd:
+                hydrate_all_run_notes(cid_hyd, session.state)
         if session.active_run_id == run_id and session.state and getattr(session.state, "current_draft_version", None) is not None:
             cid = session.state.company_id or session.active_company_id
             JournalEntryEngine.freeze_active_version(
@@ -4748,13 +4801,32 @@ async def get_financial_statements():
     """Returns structured IND AS Consolidated Balance Sheet & P&L matrices, or COA Format Preview before consolidation."""
     if session.state and session.state.consolidated_tb:
         bs, pl = _build_statements_for_state(session.state)
+        base_ctx = resolve_active_step7_baseline(
+            session.state,
+            session.state.company_id,
+            exclude_run_id=session.active_run_id,
+        )
+        baseline_meta = {
+            "has_baseline": bool(base_ctx.get("prior_run_id")),
+            "prior_run_id": base_ctx.get("prior_run_id"),
+            "prior_run_name": base_ctx.get("prior_run_name"),
+            "prior_run_period": base_ctx.get("prior_run_period"),
+            "prior_run_locked": bool(base_ctx.get("prior_run_locked", False)),
+            "explicit_none": bool(getattr(session.state, "step7_baseline_explicit_none", False)),
+        }
         return {
             "success": True,
             "is_format_preview": False,
             "period": session.state.consolidated_tb.period,
             "currency": session.state.consolidated_tb.currency,
             "balance_sheet": bs,
-            "profit_and_loss": pl
+            "profit_and_loss": pl,
+            "prior_baseline": baseline_meta,
+            "baseline_runs": _list_company_baseline_runs(
+                session.state.company_id,
+                exclude_run_id=session.active_run_id,
+                include_non_sealed=True,
+            ),
         }
 
     comp_id = (session.state.company_id if session.state else None) or session.active_company_id
@@ -5026,19 +5098,27 @@ def _compute_note_total(rows: List[List[DisclosureCell]], total_cell_ref: Option
 def _collect_merged_disclosures(state: Optional[ConsolidationState]) -> List[Dict[str, Any]]:
     if not state:
         return []
+    from fs_conso.core.note_tb_linker import hydrate_note_tb_links
     overrides = _get_note_number_overrides(state, state.company_id) if getattr(state, "company_id", None) else None
     merged: List[Dict[str, Any]] = []
     seen = set()
     for tag, run_disc in (state.note_disclosures or {}).items():
         if isinstance(run_disc, dict) and run_disc.get("rows"):
             item = dict(run_disc)
+            parsed = [[DisclosureCell(**c) if isinstance(c, dict) else c for c in r] for r in run_disc["rows"]]
+            hyd, _ = hydrate_note_tb_links(parsed, state)
+            item["rows"] = [[c.model_dump(mode="json") for c in r] for r in evaluate_grid_formulas(hyd)]
             if overrides and tag in overrides:
                 item["note_number"] = overrides[tag]
             merged.append(item)
             seen.add(tag)
     for tpl in disclosure_manager.list_company_disclosures(state.company_id):
         if tpl.line_item_tag not in seen and tpl.rows:
+            cloned = [[c.model_copy(deep=True) for c in r] for r in tpl.rows]
+            hyd_t, _ = hydrate_note_tb_links(cloned, state)
+            hyd_t = evaluate_grid_formulas(hyd_t)
             item = tpl.model_dump(mode="json")
+            item["rows"] = [[c.model_dump(mode="json") for c in r] for r in hyd_t]
             if overrides and tpl.line_item_tag in overrides:
                 item["note_number"] = overrides[tpl.line_item_tag]
             merged.append(item)
@@ -5086,6 +5166,9 @@ def _build_note_response_payload(
         source_filename = run_disc.get("source_filename", tpl.source_filename if tpl else None)
         extraction_method = run_disc.get("extraction_method", tpl.extraction_method if tpl else "MANUAL")
         updated_at = run_disc.get("updated_at")
+        if state is not None:
+            from fs_conso.core.note_tb_linker import hydrate_note_tb_links
+            rows, _ = hydrate_note_tb_links(rows, state)
         rows = evaluate_grid_formulas(rows)
         has_any_number = any(
             c.data_type == "number" or (c.data_type == "formula" and c.computed_value not in (None, 0.0))
@@ -5101,8 +5184,12 @@ def _build_note_response_payload(
         source_filename = tpl.source_filename
         extraction_method = tpl.extraction_method
         updated_at = tpl.updated_at
+        hyd_cnt = 0
+        if state is not None:
+            from fs_conso.core.note_tb_linker import hydrate_note_tb_links
+            rows, hyd_cnt = hydrate_note_tb_links(rows, state)
         rows = evaluate_grid_formulas(rows)
-        status = "TEMPLATE_ATTACHED"
+        status = "FILLED" if hyd_cnt > 0 else "TEMPLATE_ATTACHED"
 
     stmt_map = stmt_values if stmt_values is not None else _extract_statement_values_by_tag(state)
     statement_value = stmt_map.get(tag)
@@ -5142,12 +5229,31 @@ def _build_note_response_payload(
     }
 
 
+def _extract_tb_link_kwargs(c: Dict[str, Any], allow_link: bool = True) -> Dict[str, Any]:
+    if not allow_link or not isinstance(c, dict):
+        return {}
+    st = c.get("source_type")
+    sc = (c.get("source_code") or "").strip() if isinstance(c.get("source_code"), str) else ""
+    if st in ("CTB", "TTB", "RTB") and sc:
+        return {
+            "source_type": st,
+            "source_entity_code": (c.get("source_entity_code") or "").strip() or None,
+            "source_code": sc,
+            "source_label": (c.get("source_label") or "").strip() or None,
+            "source_field": (c.get("source_field") or "").strip() or None,
+            "source_sign": c.get("source_sign") if c.get("source_sign") in ("natural", "negate", "abs") else "natural",
+            "is_overridden": bool(c.get("is_overridden", False)),
+        }
+    return {"is_overridden": bool(c.get("is_overridden", False))}
+
+
 def _parse_grid_payload(rows_raw: List[List[Dict[str, Any]]], merges_raw: List[Dict[str, int]]):
     rows: List[List[DisclosureCell]] = []
     for r in (rows_raw or [])[:250]:
         row_cells: List[DisclosureCell] = []
         for c in (r or [])[:35]:
             val = c.get("value")
+            lk = _extract_tb_link_kwargs(c, allow_link=True)
             if isinstance(val, str):
                 s = val.strip()
                 if s == "":
@@ -5157,6 +5263,7 @@ def _parse_grid_payload(rows_raw: List[List[Dict[str, Any]]], merges_raw: List[D
                         is_total=bool(c.get("is_total", False)),
                         bold=bool(c.get("bold", False)),
                         align=c.get("align") if c.get("align") in ("left", "center", "right") else "left",
+                        **lk,
                     ))
                     continue
                 if s.startswith("="):
@@ -5189,6 +5296,7 @@ def _parse_grid_payload(rows_raw: List[List[Dict[str, Any]]], merges_raw: List[D
                         is_total=bool(c.get("is_total", False)),
                         bold=bool(c.get("bold", False)),
                         align="right",
+                        **lk,
                     ))
                 else:
                     row_cells.append(DisclosureCell(
@@ -5206,6 +5314,7 @@ def _parse_grid_payload(rows_raw: List[List[Dict[str, Any]]], merges_raw: List[D
                     is_total=bool(c.get("is_total", False)),
                     bold=bool(c.get("bold", False)),
                     align="right",
+                    **lk,
                 ))
             else:
                 row_cells.append(DisclosureCell(
@@ -5214,6 +5323,7 @@ def _parse_grid_payload(rows_raw: List[List[Dict[str, Any]]], merges_raw: List[D
                     is_total=bool(c.get("is_total", False)),
                     bold=bool(c.get("bold", False)),
                     align=c.get("align") if c.get("align") in ("left", "center", "right") else "left",
+                    **lk,
                 ))
         rows.append(row_cells)
 
@@ -5469,7 +5579,16 @@ async def save_step7_note(line_item_tag: str, req: SaveNoteDisclosureRequest):
     src_file = req.source_filename or (existing_run or {}).get("source_filename") or (existing_tpl.source_filename if existing_tpl else None)
     ext_method = req.extraction_method or (existing_run or {}).get("extraction_method") or (existing_tpl.extraction_method if existing_tpl else "MANUAL")
 
-    if req.save_to_company_template:
+    has_tb_links = any(
+        getattr(cell, "source_type", None) in ("CTB", "TTB", "RTB") and getattr(cell, "source_code", None)
+        for r in rows for cell in r
+    )
+    if session.state is not None and has_tb_links:
+        from fs_conso.core.note_tb_linker import hydrate_note_tb_links
+        rows, _ = hydrate_note_tb_links(rows, session.state)
+        rows = evaluate_grid_formulas(rows)
+
+    if req.save_to_company_template or has_tb_links:
         tpl = NoteDisclosureTemplate(
             disclosure_id="",
             nomenclature=nomenclature,
@@ -5558,17 +5677,44 @@ async def copy_note_from_company(req: CopyNoteDisclosureRequest):
     return _build_note_response_payload(company_id, req.target_tag, session.state)
 
 
-@app.get("/api/step7/notes/{line_item_tag}/export-xlsx")
-async def export_single_note_xlsx(line_item_tag: str, company_id: Optional[str] = None):
-    """Downloads an individual Note disclosure schedule as a formatted .xlsx with live formulas."""
-    target_company_id = company_id or session.active_company_id or (session.state.company_id if session.state else "company-p")
-    ctx = get_current_auth_ctx_var()
-    if ctx is not None:
-        assert_company_access(ctx, target_company_id)
-    state_for_company = session.state if (session.state and session.state.company_id.lower() == target_company_id.lower() and not company_id) else None
+def _prepare_single_note_export(
+    target_company_id: str,
+    line_item_tag: str,
+    mode: str = "with_numbers",
+    draft_payload: Optional[Dict[str, Any]] = None,
+) -> Tuple[Path, str]:
+    state_for_company = (
+        session.state
+        if (session.state and session.state.company_id.lower() == target_company_id.lower())
+        else None
+    )
     payload = _build_note_response_payload(target_company_id, line_item_tag, state_for_company)
+    if draft_payload and isinstance(draft_payload.get("rows"), list) and draft_payload["rows"]:
+        rows, merges = _parse_grid_payload(draft_payload["rows"], draft_payload.get("merges") or [])
+        if state_for_company is not None:
+            from fs_conso.core.note_tb_linker import hydrate_note_tb_links
+            rows, _ = hydrate_note_tb_links(rows, state_for_company)
+        rows = evaluate_grid_formulas(rows)
+        payload["rows"] = [
+            [c.model_dump(mode="json") if hasattr(c, "model_dump") else c for c in r]
+            for r in rows
+        ]
+        payload["merges"] = [m.model_dump(mode="json") for m in merges]
+        if draft_payload.get("col_widths"):
+            payload["col_widths"] = draft_payload["col_widths"]
+        if draft_payload.get("total_cell_ref") is not None:
+            payload["total_cell_ref"] = draft_payload["total_cell_ref"]
+
     if not payload.get("rows"):
         raise HTTPException(status_code=404, detail="No format or data attached to this Note yet.")
+
+    export_mode = "format_only" if str(mode or "").strip().lower() == "format_only" else "with_numbers"
+    if export_mode == "format_only":
+        from fs_conso.core.disclosure_manager import strip_numeric_data_cells
+        parsed_rows = [[DisclosureCell(**c) if isinstance(c, dict) else c for c in r] for r in payload["rows"]]
+        stripped_rows = strip_numeric_data_cells(parsed_rows)
+        payload = dict(payload)
+        payload["rows"] = [[c.model_dump(mode="json") for c in r] for r in stripped_rows]
 
     from fs_conso.excel.report_writer import ExcelReportWriter
     coa = _resolve_state_coa(state_for_company, target_company_id)
@@ -5586,16 +5732,80 @@ async def export_single_note_xlsx(line_item_tag: str, company_id: Optional[str] 
     )
 
     safe_nomenclature = re.sub(r"[^A-Za-z0-9_.-]+", "_", payload["nomenclature"]).strip("_") or f"Note_{payload['note_number']}"
-    tmp_path = (config.outputs_dir / f"{safe_nomenclature}.xlsx").resolve()
+    suffix = "_Format_Only" if export_mode == "format_only" else "_With_Numbers"
+    fname = f"{safe_nomenclature}{suffix}.xlsx"
+    tmp_path = (config.outputs_dir / fname).resolve()
     if not tmp_path.is_relative_to(config.outputs_dir.resolve()):
         raise HTTPException(status_code=403, detail="Invalid export path.")
 
     writer.write_single_note_workbook(tmp_path, payload)
+    return tmp_path, fname
+
+
+@app.get("/api/step7/notes/{line_item_tag}/export-xlsx")
+async def export_single_note_xlsx(
+    line_item_tag: str,
+    company_id: Optional[str] = None,
+    mode: str = "with_numbers",
+):
+    """Downloads an individual Note disclosure schedule as a formatted .xlsx (with_numbers | format_only)."""
+    target_company_id = company_id or session.active_company_id or (session.state.company_id if session.state else "company-p")
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, target_company_id)
+    tmp_path, fname = _prepare_single_note_export(target_company_id, line_item_tag, mode=mode)
     return FileResponse(
         path=str(tmp_path),
-        filename=f"{safe_nomenclature}.xlsx",
+        filename=fname,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
+
+
+@app.post("/api/step7/notes/{line_item_tag}/export-xlsx")
+async def export_single_note_xlsx_post(
+    line_item_tag: str,
+    payload: Dict[str, Any] = Body(default={}),
+):
+    """Downloads an individual Note disclosure (including unsaved editor edits) in 'with_numbers' or 'format_only' mode."""
+    target_company_id = (
+        payload.get("company_id")
+        or session.active_company_id
+        or (session.state.company_id if session.state else "company-p")
+    )
+    ctx = get_current_auth_ctx_var()
+    if ctx is not None:
+        assert_company_access(ctx, target_company_id)
+    mode = str(payload.get("mode") or "with_numbers")
+    tmp_path, fname = _prepare_single_note_export(target_company_id, line_item_tag, mode=mode, draft_payload=payload)
+    return FileResponse(
+        path=str(tmp_path),
+        filename=fname,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
+
+@app.get("/api/step7/tb-lookup")
+async def step7_tb_lookup(
+    kind: str = "CTB",
+    entity_code: Optional[str] = None,
+    q: str = "",
+):
+    """Searches accounts in Consolidated TB (CTB), Translated TB (TTB), or Step 1 Raw TB (RTB) for Note cell linking."""
+    if not session.state:
+        return {"success": True, "kind": kind.upper(), "entities": [], "items": [], "denomination_factor": 1.0}
+    from fs_conso.core.note_tb_linker import lookup_tb_accounts
+    res = lookup_tb_accounts(session.state, tb_kind=kind, entity_code=entity_code, query=q)
+    return {"success": True, **res}
+
+
+@app.post("/api/step7/notes/{line_item_tag}/refresh-tb")
+async def refresh_step7_note_tb_links(line_item_tag: str):
+    """Re-hydrates TB-linked cells in a Note from the active run's Trial Balances."""
+    company_id = session.active_company_id or (session.state.company_id if session.state else "company-p")
+    if not session.state:
+        raise HTTPException(status_code=400, detail="No active consolidation run loaded.")
+    payload = _build_note_response_payload(company_id, line_item_tag, session.state)
+    return payload
 
 
 @app.get("/api/disclosures/catalog")
@@ -5813,15 +6023,19 @@ class EvaluateCashFlowFormulaRequest(BaseModel):
 
 def _collect_note_grids_map(company_id: str, state: Optional[ConsolidationState]) -> Dict[str, List[List[DisclosureCell]]]:
     """Collects evaluated 2D cell grids for all Step 7 Notes (run data overrides company templates)."""
+    from fs_conso.core.note_tb_linker import hydrate_note_tb_links
     grids: Dict[str, List[List[DisclosureCell]]] = {}
     for tpl in disclosure_manager.list_company_disclosures(company_id):
         if tpl.rows:
-            grids[tpl.line_item_tag] = evaluate_grid_formulas([[c.model_copy(deep=True) for c in r] for r in tpl.rows])
+            cloned = [[c.model_copy(deep=True) for c in r] for r in tpl.rows]
+            hyd, _ = hydrate_note_tb_links(cloned, state)
+            grids[tpl.line_item_tag] = evaluate_grid_formulas(hyd)
     if state and state.note_disclosures:
         for tag, run_d in state.note_disclosures.items():
             if isinstance(run_d, dict) and run_d.get("rows"):
                 parsed_rows = [[DisclosureCell(**c) if isinstance(c, dict) else c for c in r] for r in run_d["rows"]]
-                grids[tag] = evaluate_grid_formulas(parsed_rows)
+                hyd_r, _ = hydrate_note_tb_links(parsed_rows, state)
+                grids[tag] = evaluate_grid_formulas(hyd_r)
     return grids
 
 
@@ -5953,12 +6167,17 @@ def resolve_active_step7_baseline(
     company_id: str,
     exclude_run_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Automatically resolves the Step 7 Prior Baseline (Cash Flow -> SOCIE -> latest Audit-Locked run)."""
+    """Automatically resolves the Step 7 Prior Baseline (Explicit None -> State -> CFS -> SOCIE -> latest Audit-Locked run)."""
     prior_id = None
     if state:
-        cf_raw = getattr(state, "cash_flow_statement", None) or {}
-        if isinstance(cf_raw, dict) and cf_raw.get("prior_run_id"):
-            prior_id = str(cf_raw.get("prior_run_id")).strip()
+        if getattr(state, "step7_baseline_explicit_none", False):
+            return _load_prior_baseline_data(company_id, None)
+        if getattr(state, "step7_prior_run_id", None):
+            prior_id = str(state.step7_prior_run_id).strip()
+        if not prior_id:
+            cf_raw = getattr(state, "cash_flow_statement", None) or {}
+            if isinstance(cf_raw, dict) and cf_raw.get("prior_run_id"):
+                prior_id = str(cf_raw.get("prior_run_id")).strip()
         if not prior_id:
             socie_raw = getattr(state, "equity_changes_statement", None) or {}
             if isinstance(socie_raw, dict) and socie_raw.get("prior_run_id"):
@@ -5972,6 +6191,90 @@ def resolve_active_step7_baseline(
         if locked:
             prior_id = locked[0]["run_id"]
     return _load_prior_baseline_data(company_id, prior_id)
+
+
+def _apply_step7_baseline_sync(state: ConsolidationState, raw_prior_id: Optional[str]) -> Optional[str]:
+    """Syncs Step 7 baseline selection consistently across state, CFS, and SOCIE, honoring explicit '-- None --' clear."""
+    if raw_prior_id is None:
+        return getattr(state, "step7_prior_run_id", None)
+    cleaned = str(raw_prior_id).strip()
+    if cleaned in ("", "__NONE__"):
+        state.step7_prior_run_id = None
+        state.step7_baseline_explicit_none = True
+        if isinstance(getattr(state, "cash_flow_statement", None), dict) and state.cash_flow_statement:
+            state.cash_flow_statement["prior_run_id"] = None
+            state.cash_flow_statement["prior_run_name"] = None
+            state.cash_flow_statement["prior_run_period"] = None
+        if isinstance(getattr(state, "equity_changes_statement", None), dict) and state.equity_changes_statement:
+            state.equity_changes_statement["prior_run_id"] = None
+            state.equity_changes_statement["prior_run_name"] = None
+            state.equity_changes_statement["prior_run_period"] = None
+        return None
+    state.step7_prior_run_id = cleaned
+    state.step7_baseline_explicit_none = False
+    return cleaned
+
+
+@app.get("/api/step7/baseline")
+async def get_step7_baseline():
+    """Returns active Step 7 Baseline metadata and candidate prior runs."""
+    comp_id = (session.state.company_id if session.state else None) or session.active_company_id
+    if not comp_id:
+        return {"success": False, "prior_baseline": {"has_baseline": False}, "baseline_runs": []}
+    ctx = resolve_active_step7_baseline(session.state, comp_id, exclude_run_id=session.active_run_id)
+    return {
+        "success": True,
+        "prior_baseline": {
+            "has_baseline": bool(ctx.get("prior_run_id")),
+            "prior_run_id": ctx.get("prior_run_id"),
+            "prior_run_name": ctx.get("prior_run_name"),
+            "prior_run_period": ctx.get("prior_run_period"),
+            "prior_run_locked": bool(ctx.get("prior_run_locked", False)),
+            "explicit_none": bool(getattr(session.state, "step7_baseline_explicit_none", False)) if session.state else False,
+        },
+        "baseline_runs": _list_company_baseline_runs(
+            comp_id,
+            exclude_run_id=session.active_run_id,
+            include_non_sealed=True,
+        ),
+    }
+
+
+@app.post("/api/step7/baseline")
+async def set_step7_baseline(payload: Dict[str, Any] = Body(...)):
+    """Explicitly sets or clears the Step 7 Prior Baseline run across BS, PL, CFS, SOCIE, and Disclosures."""
+    if not session.state:
+        raise HTTPException(status_code=400, detail="No active consolidation run available.")
+    _assert_audit_version_editable()
+    raw_id = payload.get("prior_run_id")
+    if payload.get("explicit_none") or raw_id is None or raw_id == "":
+        raw_id = "__NONE__"
+    sel_id = _apply_step7_baseline_sync(session.state, str(raw_id))
+    prior_ctx = _load_prior_baseline_data(session.state.company_id, sel_id)
+    if sel_id and prior_ctx.get("error"):
+        raise HTTPException(status_code=400, detail=prior_ctx["error"])
+    # Sync baseline onto initialized CFS / SOCIE states if present
+    for attr in ("cash_flow_statement", "equity_changes_statement"):
+        st_d = getattr(session.state, attr, None)
+        if isinstance(st_d, dict) and st_d:
+            st_d["prior_run_id"] = prior_ctx.get("prior_run_id")
+            st_d["prior_run_name"] = prior_ctx.get("prior_run_name")
+            st_d["prior_run_period"] = prior_ctx.get("prior_run_period")
+            st_d["prior_run_locked"] = bool(prior_ctx.get("prior_run_locked", False))
+    _sync_step7_to_active_draft(session.state)
+    if session.active_run_id:
+        run_manager.save_run_state(session.state.company_id, session.active_run_id, session.state)
+    return {
+        "success": True,
+        "prior_baseline": {
+            "has_baseline": bool(prior_ctx.get("prior_run_id")),
+            "prior_run_id": prior_ctx.get("prior_run_id"),
+            "prior_run_name": prior_ctx.get("prior_run_name"),
+            "prior_run_period": prior_ctx.get("prior_run_period"),
+            "prior_run_locked": bool(prior_ctx.get("prior_run_locked", False)),
+            "explicit_none": bool(session.state.step7_baseline_explicit_none),
+        },
+    }
 
 
 def _extract_live_statement_selector_items(stmt_data: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -6211,7 +6514,12 @@ async def save_step7_cash_flow(req: SaveCashFlowRequest):
         items.append(CashFlowLineItem(**d))
 
     prev_cf = getattr(session.state, "cash_flow_statement", None) or {}
-    selected_prior_id = req.prior_run_id if req.prior_run_id is not None else prev_cf.get("prior_run_id")
+    if req.prior_run_id is not None:
+        selected_prior_id = _apply_step7_baseline_sync(session.state, req.prior_run_id)
+    elif getattr(session.state, "step7_baseline_explicit_none", False):
+        selected_prior_id = None
+    else:
+        selected_prior_id = prev_cf.get("prior_run_id") or getattr(session.state, "step7_prior_run_id", None)
     prior_ctx = _load_prior_baseline_data(session.state.company_id, selected_prior_id)
     if selected_prior_id and prior_ctx["error"]:
         raise HTTPException(status_code=400, detail=prior_ctx["error"])
@@ -7039,7 +7347,12 @@ async def save_step7_equity_changes(req: SaveSocieRequest):
     rows_b, merges_b = _parse_socie_grid_payload(req.part_b.rows, req.part_b.merges)
 
     prev_socie = getattr(session.state, "equity_changes_statement", None) or {}
-    selected_prior_id = req.prior_run_id if req.prior_run_id is not None else prev_socie.get("prior_run_id")
+    if req.prior_run_id is not None:
+        selected_prior_id = _apply_step7_baseline_sync(session.state, req.prior_run_id)
+    elif getattr(session.state, "step7_baseline_explicit_none", False):
+        selected_prior_id = None
+    else:
+        selected_prior_id = prev_socie.get("prior_run_id") or getattr(session.state, "step7_prior_run_id", None)
     prior_ctx = _load_prior_baseline_data(session.state.company_id, selected_prior_id)
     if selected_prior_id and prior_ctx["error"]:
         raise HTTPException(status_code=400, detail=prior_ctx["error"])
@@ -7841,6 +8154,7 @@ def _resolve_custom_disclosure_context(state: Optional[ConsolidationState], comp
         "note_grids": note_grids,
         "prior_ctx": prior_ctx,
         "is_preview": is_preview,
+        "tb_state": state,
     }
 
 
@@ -7872,6 +8186,7 @@ def _resolve_custom_disclosures_for_export(state: ConsolidationState) -> List[Di
         note_grids=ctx["note_grids"],
         is_preview=ctx["is_preview"],
         prior_ctx=ctx["prior_ctx"],
+        tb_state=ctx.get("tb_state"),
     )
     if seq_by_nid:
         for n in resolved:
@@ -7988,6 +8303,7 @@ def _build_custom_disclosures_payload(state: Optional[ConsolidationState], compa
         note_catalog=note_catalog,
         is_preview=ctx["is_preview"],
         prior_ctx=ctx["prior_ctx"],
+        tb_state=ctx.get("tb_state"),
     )
 
     has_company_template = bool(unified_disclosure_registry.load_company_template(company_id))
@@ -8086,6 +8402,52 @@ async def save_step7_custom_disclosure(req: SaveCustomDisclosureRequest):
     resolved_saved = next((n for n in payload["notes"] if n["note_id"] == saved.note_id), saved.model_dump(mode="json"))
     bs_data, pl_data = _build_statements_for_state(session.state) if (session.state and session.state.consolidated_tb) else (None, None)
     return {**payload, "saved_note": resolved_saved, "balance_sheet": bs_data, "profit_and_loss": pl_data}
+
+
+@app.get("/api/step7/custom-disclosures/{note_id}/export-xlsx")
+async def export_custom_disclosure_xlsx(
+    note_id: str,
+    mode: str = "with_numbers",
+):
+    """Exports an individual Custom Narrative Disclosure to standalone .xlsx ('with_numbers' | 'format_only')."""
+    comp_id = (session.state.company_id if session.state else None) or session.active_company_id
+    if not comp_id:
+        raise HTTPException(status_code=400, detail="No active company selected.")
+    payload = _build_custom_disclosures_payload(session.state, comp_id)
+    notes_list = payload.get("notes") or []
+    disc = next((n for n in notes_list if n.get("note_id") == note_id), None)
+    if not disc:
+        raise HTTPException(status_code=404, detail=f"Custom disclosure '{note_id}' not found.")
+
+    export_mode = "format_only" if str(mode or "").strip().lower() == "format_only" else "with_numbers"
+    from fs_conso.excel.report_writer import ExcelReportWriter
+    coa = _resolve_state_coa(session.state, comp_id)
+    hierarchy = load_entity_hierarchy_for_company(comp_id)
+    fx_table = load_fx_rates_for_company(comp_id, session.state.period if session.state else None)
+    prof = company_manager.get_company(comp_id)
+    logo_path = company_manager.get_logo_path(comp_id)
+    writer = ExcelReportWriter(
+        coa,
+        hierarchy,
+        fx_table,
+        company_name=prof.company_name if prof else None,
+        logo_path=logo_path,
+        rollup_total_placement=_resolve_rollup_placement(session.state, comp_id),
+    )
+
+    safe_title = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(disc.get("title_plain") or note_id)).strip("_") or note_id
+    suffix = "_Format_Only" if export_mode == "format_only" else "_With_Numbers"
+    fname = f"Disclosure_{safe_title}{suffix}.xlsx"
+    tmp_path = (config.outputs_dir / fname).resolve()
+    if not tmp_path.is_relative_to(config.outputs_dir.resolve()):
+        raise HTTPException(status_code=403, detail="Invalid export path.")
+
+    writer.write_single_custom_disclosure_workbook(tmp_path, disc, mode=export_mode)
+    return FileResponse(
+        path=str(tmp_path),
+        filename=fname,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
 
 
 @app.delete("/api/step7/custom-disclosures/{note_id}")

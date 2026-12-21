@@ -30,7 +30,7 @@ class LegalEntity(BaseModel):
 
     @property
     def is_parent(self) -> bool:
-        return self.parent_entity_code is None or self.holding_percentage == 1.0 and not self.immediate_parent
+        return self.parent_entity_code is None or str(self.parent_entity_code).strip() == ""
 
 class EntityHierarchy(BaseModel):
     """Complete entity tree for a consolidation run."""

@@ -1169,6 +1169,16 @@ function _renderCustomDisclosureWorkspace(containerEl) {
                         <span class="font-mono font-bold text-amber-700">&#10022;</span>
                         <span>Ask Reasoning Agent</span>
                     </button>
+                    <button type="button" onclick="exportCustomDisclosureXlsx('${escapeHtml(note.note_id)}', 'with_numbers')"
+                        class="h-7 px-2.5 rounded-md bg-white hover:bg-slate-100 text-kpmg-navy border border-slate-200 font-semibold transition cursor-pointer"
+                        title="Download this Disclosure Note with populated numbers">
+                        Download (Numbers)
+                    </button>
+                    <button type="button" onclick="exportCustomDisclosureXlsx('${escapeHtml(note.note_id)}', 'format_only')"
+                        class="h-7 px-2.5 rounded-md bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 font-medium transition cursor-pointer"
+                        title="Download empty format template without populated numbers">
+                        Format Only
+                    </button>
                     ${locked ? "" : `
                         <button type="button" onclick="openSlashPaletteFromToolbar(event)"
                             class="h-7 px-2.5 rounded-md bg-blue-50 hover:bg-blue-100 text-kpmg-blue border border-blue-200 font-semibold transition cursor-pointer flex items-center space-x-1"
@@ -1858,6 +1868,30 @@ function _getFilteredSlashItems() {
             action: () => _switchSlashSubMode("STMT", "NOTE"),
         },
         {
+            id: "TB_CTB",
+            group: "Trial Balances",
+            cmd: "/ctb",
+            label: "Consolidated Trial Balance (CTB)",
+            preview: `${(cat.ctb_items || []).length} rows`,
+            action: () => _switchSlashSubMode("STMT", "CTB"),
+        },
+        {
+            id: "TB_TTB",
+            group: "Trial Balances",
+            cmd: "/ttb",
+            label: "Translated Trial Balance (TTB)",
+            preview: `${(cat.ttb_items || []).length} rows`,
+            action: () => _switchSlashSubMode("STMT", "TTB"),
+        },
+        {
+            id: "TB_RTB",
+            group: "Trial Balances",
+            cmd: "/rtb",
+            label: "Step 1 Raw Trial Balance (RTB)",
+            preview: `${(cat.rtb_items || []).length} rows`,
+            action: () => _switchSlashSubMode("STMT", "RTB"),
+        },
+        {
             id: "SUM_FORMULA",
             group: "Dynamic Calculations",
             cmd: "/sum",
@@ -2008,16 +2042,19 @@ function _buildSlashStmtSubHtml() {
         </div>
     `;
 
-    const tabs = ["BS", "PL", "CFS", "SOCIE", "NOTE"].map(k =>
+    const allTabs = pScope === "PREV"
+        ? ["BS", "PL", "CFS", "SOCIE", "NOTE"]
+        : ["BS", "PL", "CFS", "SOCIE", "NOTE", "CTB", "TTB", "RTB"];
+    const tabs = allTabs.map(k =>
         `<button type="button" onclick="_switchSlashSubMode('STMT', '${k}')"
             class="px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${st === k ? 'bg-kpmg-blue text-white' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'}">${k}</button>`
     ).join("");
 
-    const entSelector = pScope === "CUR" && (st === "BS" || st === "PL") && entities.length ? `
-        <select id="disc-slash-ent-scope" onchange="customDisclosureState.slash.entityScope = this.value"
+    const entSelector = pScope === "CUR" && (st === "BS" || st === "PL" || st === "TTB" || st === "RTB") && entities.length ? `
+        <select id="disc-slash-ent-scope" onchange="customDisclosureState.slash.entityScope = this.value; _renderSlashPaletteContent()"
             class="h-7 px-2 rounded border border-slate-200 bg-white text-[11px] font-medium text-kpmg-navy">
-            <option value="" ${!entScope ? "selected" : ""}>Consolidated Net</option>
-            ${entities.map(ec => `<option value="${escapeHtml(ec)}" ${entScope === ec ? "selected" : ""}>${escapeHtml(ec)} (Entity Net)</option>`).join("")}
+            <option value="" ${!entScope ? "selected" : ""}>${(st === "TTB" || st === "RTB") ? "All Entities" : "Consolidated Net"}</option>
+            ${entities.map(ec => `<option value="${escapeHtml(ec)}" ${entScope === ec ? "selected" : ""}>${escapeHtml(ec)}${(st === "BS" || st === "PL") ? " (Entity Net)" : ""}</option>`).join("")}
         </select>
     ` : "";
 
@@ -2032,6 +2069,9 @@ function _buildSlashStmtSubHtml() {
         else if (st === "CFS") items = cat.cfs_items || [];
         else if (st === "SOCIE") items = cat.socie_cells || [];
         else if (st === "NOTE") items = cat.note_schedules || [];
+        else if (st === "CTB") items = cat.ctb_items || [];
+        else if (st === "TTB") items = (cat.ttb_items || []).filter(it => !entScope || String(it.entity_code || "").toLowerCase() === entScope.toLowerCase());
+        else if (st === "RTB") items = (cat.rtb_items || []).filter(it => !entScope || String(it.entity_code || "").toLowerCase() === entScope.toLowerCase());
     }
 
     const noPriorBanner = (pScope === "PREV" && !priorMeta.has_baseline)
@@ -2041,16 +2081,21 @@ function _buildSlashStmtSubHtml() {
     const itemsHtml = !items.length
         ? `<div class="p-4 text-center text-slate-400 text-[11px]">No items available in ${pScope} ${escapeHtml(st)} yet.</div>`
         : items.map((it, i) => {
-            const pVal = it.preview_value !== null && it.preview_value !== undefined
-                ? _discFormatPreviewNum(it.preview_value)
+            const rawPv = (it.preview_value !== null && it.preview_value !== undefined)
+                ? it.preview_value
+                : it.amount_display;
+            const pVal = (rawPv !== null && rawPv !== undefined)
+                ? _discFormatPreviewNum(rawPv)
                 : (it.total_cell_ref ? `Cell ${it.total_cell_ref}` : "—");
             const prefix = it.note ? `Note ${it.note} &bull; ` : (it.note_number ? `Note ${it.note_number} &bull; ` : "");
+            const dispTitle = it.title || `${it.code || ""} ${it.description || ""}`.trim();
+            const subHint = it.tag || it.rollup_hint || "";
             return `
                 <button type="button" onclick="_selectSlashStmtItem('${st}', ${i}, '${pScope}')"
                     class="w-full px-3 py-2 text-left flex items-center justify-between gap-2 hover:bg-blue-50/70 transition border-b border-slate-100/80 cursor-pointer">
                     <div class="min-w-0">
-                        <div class="text-xs font-medium text-slate-800 truncate">${prefix}${escapeHtml(it.title)}</div>
-                        ${it.tag ? `<div class="text-[10px] font-mono text-slate-400 truncate">${pScope === 'PREV' ? 'PREV &bull; ' : ''}${escapeHtml(it.tag)}</div>` : ""}
+                        <div class="text-xs font-medium text-slate-800 truncate">${prefix}${escapeHtml(dispTitle)}</div>
+                        ${subHint ? `<div class="text-[10px] font-mono text-slate-400 truncate">${pScope === 'PREV' ? 'PREV &bull; ' : ''}${escapeHtml(subHint)}</div>` : ""}
                     </div>
                     <span class="font-mono text-[11px] font-semibold text-kpmg-blue shrink-0">${escapeHtml(pVal)}</span>
                 </button>
@@ -2104,7 +2149,28 @@ function _selectSlashStmtItem(st, idx, periodScope = "CUR") {
 
     const item = list[idx];
     if (!item) return;
-    const entScope = (pScope === "CUR" && (st === "BS" || st === "PL")) ? (customDisclosureState.slash.entityScope || null) : null;
+    const entScope = (pScope === "CUR" && (st === "BS" || st === "PL" || st === "TTB" || st === "RTB")) ? (customDisclosureState.slash.entityScope || null) : null;
+    if (st === "CTB" || st === "TTB" || st === "RTB") {
+        const filteredTb = st === "CTB"
+            ? (cat.ctb_items || [])
+            : ((st === "TTB" ? (cat.ttb_items || []) : (cat.rtb_items || [])).filter(it => !entScope || String(it.entity_code || "").toLowerCase() === entScope.toLowerCase()));
+        const tbItem = filteredTb[idx];
+        if (!tbItem) return;
+        const ecVal = tbItem.entity_code || entScope || null;
+        _insertTokenFromSlash({
+            token_id: _discUid("tok"),
+            kind: "STMT_LINE",
+            label: `${st}: ${tbItem.code} ${tbItem.description || ""}`.trim(),
+            source_type: st,
+            statement_tag: tbItem.code,
+            entity_code: ecVal,
+            period_scope: "CUR",
+            use_denomination: (st !== "RTB"),
+            show_currency: false,
+            decimals: 2,
+        });
+        return;
+    }
 
     if (st === "NOTE") {
         const cellRef = item.total_cell_ref || prompt(`Enter cell coordinate in Note ${item.note_number || item.title} (e.g. D10):`, "D10");
@@ -3013,3 +3079,9 @@ document.addEventListener("click", (ev) => {
         closeTokenChipInspector();
     }
 });
+
+function exportCustomDisclosureXlsx(noteId, mode = "with_numbers") {
+    if (!noteId) return;
+    const exportMode = mode === "format_only" ? "format_only" : "with_numbers";
+    window.location.href = `/api/step7/custom-disclosures/${encodeURIComponent(noteId)}/export-xlsx?mode=${encodeURIComponent(exportMode)}`;
+}

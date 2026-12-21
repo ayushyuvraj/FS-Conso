@@ -1,6 +1,7 @@
 """Tests for Step 4 IC-Flag (Y/N) + Counterparty Eliminations, Base-Currency Comparison, HITL & Exception Report."""
 
 import io
+from unittest.mock import patch
 import openpyxl
 import pytest
 from fastapi.testclient import TestClient
@@ -160,7 +161,8 @@ def test_ambiguous_multi_row_routes_to_hitl_and_resolves_via_api():
             completed_steps=[1, 2, 3],
             translated_tbs=[tb_p, tb_s1],
         )
-        session.state = elimination_node(session.state)
+        with patch("fs_conso.core.elimination_engine.config.gemini_api_key", ""):
+            session.state = elimination_node(session.state)
 
         assert session.state.is_blocked is True
         assert session.state.elimination_result.unresolved_hitl_count == 2

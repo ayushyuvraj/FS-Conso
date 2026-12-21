@@ -22,10 +22,21 @@ def strip_numeric_data_cells(rows: List[List[DisclosureCell]]) -> List[List[Disc
             c_copy = cell.model_copy(deep=True)
             if c_copy.data_type == "formula" or (isinstance(c_copy.value, str) and c_copy.value.strip().startswith("=")):
                 c_copy.computed_value = None
+                c_copy.is_overridden = False
+                c_copy.error = None
+            elif getattr(c_copy, "source_type", None) and getattr(c_copy, "source_code", None):
+                # Preserve TB link metadata across runs while resetting run-specific numeric snapshot
+                c_copy.value = None
+                c_copy.computed_value = None
+                c_copy.data_type = "blank"
+                c_copy.is_overridden = False
+                c_copy.error = None
             elif c_copy.data_type == "number" and not c_copy.is_header and not row_is_header:
                 c_copy.value = None
                 c_copy.computed_value = None
                 c_copy.data_type = "blank"
+                c_copy.is_overridden = False
+                c_copy.error = None
             new_row.append(c_copy)
         cleaned.append(new_row)
     return cleaned

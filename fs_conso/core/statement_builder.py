@@ -351,6 +351,81 @@ class FinancialStatementBuilder:
         return cand
 
     @classmethod
+    def _compute_coa_pat_ownership_vals(
+        cls,
+        conso_tb: ConsolidatedTrialBalance,
+        coa: ChartOfAccounts,
+        entity_hierarchy: Optional[EntityHierarchy] = None,
+    ) -> Tuple[Dict[str, float], Dict[str, float], Dict[str, float]]:
+        """Computes total PAT and splits it cleanly into Owners' share vs NCI share across all columns."""
+        pat_total = cls._compute_coa_pat_vals(conso_tb, coa)
+        entities = conso_tb.entity_codes
+        pat_nci = cls._empty_accum(entities)
+
+        has_partial_nci = False
+        nci_pct_by_ent: Dict[str, float] = {}
+        if entity_hierarchy and getattr(entity_hierarchy, "entities", None):
+            for ec in entities:
+                le = entity_hierarchy.get_entity(ec)
+                if le and not le.is_parent:
+                    pct = float(getattr(le, "nci_percentage", 0.0) or 0.0)
+                    if pct > 1.0:
+                        pct /= 100.0
+                    pct = max(0.0, min(1.0, pct))
+                    if pct > 0.0001:
+                        has_partial_nci = True
+                    nci_pct_by_ent[ec] = pct
+                else:
+                    nci_pct_by_ent[ec] = 0.0
+
+        if has_partial_nci:
+            tot_ent_nci = 0.0
+            tot_elim_nci = 0.0
+            for ec in entities:
+                pct = nci_pct_by_ent.get(ec, 0.0)
+                if pct <= 0.0001:
+                    continue
+                val_ec = round(float(pat_total.get(ec, 0.0) or 0.0) * pct, 2)
+                val_elim = round(float(pat_total.get(f"{ec} Elim", 0.0) or 0.0) * pct, 2)
+                pat_nci[ec] = val_ec
+                pat_nci[f"{ec} Elim"] = val_elim
+                pat_nci[f"{ec}_elim"] = val_elim
+                pat_nci[f"{ec}_net"] = round(val_ec + val_elim, 2)
+                tot_ent_nci += val_ec
+                tot_elim_nci += val_elim
+
+            tot_ent_nci = round(tot_ent_nci, 2)
+            tot_elim_nci = round(tot_elim_nci, 2)
+            conso_nci = round(tot_ent_nci + tot_elim_nci, 2)
+            pat_base_pre = float(pat_total.get("pre_audit_net", 0.0) or 0.0)
+            pat_base_net = float(pat_total.get("consolidated_net", 0.0) or 0.0)
+            trans_diff = round(float(pat_total.get("transactional_adjustments", 0.0) or 0.0), 2)
+            reclass_diff = round(float(pat_total.get("presentational_reclass", 0.0) or 0.0), 2)
+            eff_nci_ratio = (conso_nci / pat_base_pre) if abs(pat_base_pre) > 0.01 else 0.0
+            nci_trans = round(trans_diff * eff_nci_ratio, 2) if abs(trans_diff) > 0.005 else 0.0
+            nci_reclass = round(reclass_diff * eff_nci_ratio, 2) if abs(reclass_diff) > 0.005 else 0.0
+            pat_nci["total_entities"] = tot_ent_nci
+            pat_nci["Total Entities"] = tot_ent_nci
+            pat_nci["total_eliminations"] = tot_elim_nci
+            pat_nci["Total Eliminations"] = tot_elim_nci
+            pat_nci["eliminations"] = tot_elim_nci
+            pat_nci["pre_audit_net"] = conso_nci
+            pat_nci["Pre-Audit"] = conso_nci
+            pat_nci["transactional_adjustments"] = nci_trans
+            pat_nci["Trans. Adj"] = nci_trans
+            pat_nci["presentational_reclass"] = nci_reclass
+            pat_nci["Reclass"] = nci_reclass
+            pat_nci["consolidated_net"] = round(conso_nci + nci_trans + nci_reclass, 2)
+            pat_nci["Consolidated Net"] = pat_nci["consolidated_net"]
+            if abs(pat_base_net) < 0.005 and abs(pat_base_pre) < 0.005:
+                pat_nci = cls._empty_accum(entities)
+
+        pat_owners: Dict[str, float] = {}
+        for k, tot_v in pat_total.items():
+            pat_owners[k] = round(float(tot_v or 0.0) - float(pat_nci.get(k, 0.0) or 0.0), 2)
+        return pat_total, pat_owners, pat_nci
+
+    @classmethod
     def _build_coa_driven_balance_sheet(
         cls,
         conso_tb: ConsolidatedTrialBalance,
@@ -358,6 +433,7 @@ class FinancialStatementBuilder:
         note_number_overrides: Optional[Dict[str, str]] = None,
         legacy_note_mode: bool = False,
         rollup_total_placement: str = "bottom",
+        entity_hierarchy: Optional[EntityHierarchy] = None,
     ) -> Dict[str, Any]:
         """Builds a 100% COA-driven IND AS Consolidated Balance Sheet across arbitrary N hierarchy levels."""
         import copy
@@ -406,11 +482,23 @@ class FinancialStatementBuilder:
             c_key = eff.value if eff else "Equity"
             unassigned_rows.append((code, (row.account_description or "").strip(), c_key))
 
+        def _is_nci_label(text: str) -> bool:
+            tl = (text or "").lower()
+            if "attributable to owners" in tl or "other equity" in tl:
+                return False
+            return (
+                "non-controlling" in tl
+                or "non controlling" in tl
+                or "minority interest" in tl
+                or bool(re.search(r"\bnci\b", tl))
+            )
+
         def _attach_unassigned_bs(code: str, desc: str, cls_key: str) -> None:
             desc_l = desc.lower()
             code_l = code.lower()
+            is_nci_acct = _is_nci_label(desc_l)
             best_target = None
-            best_score = -1
+            best_score = -1000
             for top_nd in bs_tree:
                 top_title_l = top_nd["title"].lower()
                 if top_nd.get("account_type") != cls_key and cls_key.lower() not in top_title_l and not (
@@ -423,6 +511,9 @@ class FinancialStatementBuilder:
                     score = 0
                     xt = x["title"].lower()
                     xc = str(x.get("code") or "").lower()
+                    target_is_nci = _is_nci_label(xt) or _is_nci_label(top_title_l)
+                    if target_is_nci != is_nci_acct:
+                        score -= 100
                     l0s = x.get("direct_l0_codes") or []
                     if any(lc.lower().startswith(code_l) or code_l.startswith(lc.lower()[:5]) for lc in l0s if len(lc) >= 4):
                         score += 10
@@ -430,7 +521,7 @@ class FinancialStatementBuilder:
                         score += 8
                     if desc_l and (desc_l in xt or xt in desc_l or any(w in xt for w in desc_l.split() if len(w) > 3)):
                         score += 6
-                    if any(k in xt for k in ("other reserve", "other non-current", "other current", "other")):
+                    if any(k in xt for k in ("other reserve", "other equity", "other non-current", "other current", "other")):
                         score += 1
                     if score > best_score:
                         best_score = score
@@ -441,7 +532,10 @@ class FinancialStatementBuilder:
         for u_code, u_desc, u_cls in unassigned_rows:
             _attach_unassigned_bs(u_code, u_desc, u_cls)
 
-        pat_vals = cls._compute_coa_pat_vals(conso_tb, coa)
+        pat_vals, pat_owners_vals, pat_nci_vals = cls._compute_coa_pat_ownership_vals(
+            conso_tb, coa, entity_hierarchy=entity_hierarchy
+        )
+        has_nonzero_nci_pat = any(abs(float(v or 0.0)) >= 0.005 for v in pat_nci_vals.values())
         computed_rows: List[Dict[str, Any]] = []
         used_canonical_tags: Set[str] = set()
         used_tags_out: Set[str] = set()
@@ -452,6 +546,7 @@ class FinancialStatementBuilder:
             "Liability": cls._empty_accum(entities),
         }
         pat_injected = False
+        pat_nci_injected = False
         is_top_inline = (rollup_total_placement == "top_inline")
 
         def _classify_bs_node(title: str, cls_str: str, parent_bucket: str, children: List[Dict[str, Any]]) -> str:
@@ -521,10 +616,32 @@ class FinancialStatementBuilder:
                 "tag": "CURRENT_YEAR_PAT",
                 "statement_type": "BS",
                 "section_path": ["Balance Sheet"] + list(section_ancestors),
-                "values": dict(pat_vals),
+                "values": dict(pat_owners_vals),
             })
-            cls._add_accum(target_accum, pat_vals)
-            cls._add_accum(l3_totals_by_type["Equity"], pat_vals)
+            cls._add_accum(target_accum, pat_owners_vals)
+            cls._add_accum(l3_totals_by_type["Equity"], pat_owners_vals)
+
+        def _inject_pat_nci_row(target_accum: Dict[str, float], section_ancestors: List[str]) -> None:
+            nonlocal pat_nci_injected
+            if pat_nci_injected or not has_nonzero_nci_pat:
+                return
+            pat_nci_injected = True
+            computed_rows.append({
+                "title": "Current Year Profit / (Loss) - NCI",
+                "coa_code": "",
+                "l0_codes": [],
+                "is_pat_link": True,
+                "is_header": False,
+                "is_total": False,
+                "note": "",
+                "formula": "=Profit_and_Loss!PAT_NCI",
+                "tag": "CURRENT_YEAR_PAT_NCI",
+                "statement_type": "BS",
+                "section_path": ["Balance Sheet"] + list(section_ancestors),
+                "values": dict(pat_nci_vals),
+            })
+            cls._add_accum(target_accum, pat_nci_vals)
+            cls._add_accum(l3_totals_by_type["Equity"], pat_nci_vals)
 
         def _walk_bs_node(
             node: Dict[str, Any],
@@ -532,10 +649,12 @@ class FinancialStatementBuilder:
             parent_bucket: str,
             path_idx: str,
             is_root: bool = False,
+            in_nci_section: bool = False,
         ) -> Dict[str, float]:
             children = node.get("children") or []
             direct_l0 = node.get("direct_l0_codes") or []
             title = node["title"]
+            title_low = title.lower()
             lvl = int(node.get("level") or 1)
             cls_hint = str(node.get("account_type") or "")
             cur_bucket = _classify_bs_node(title, cls_hint, parent_bucket, children)
@@ -544,6 +663,7 @@ class FinancialStatementBuilder:
                     cls_hint if cls_hint in ("Asset", "Equity", "Liability") else "Asset"
                 )
             )
+            cur_in_nci = in_nci_section or _is_nci_label(title)
 
             if not children:
                 r_dict, vals = _make_leaf_row(node, effective_leaf_cls, ancestors)
@@ -551,7 +671,12 @@ class FinancialStatementBuilder:
                 cls._add_accum(l3_totals_by_type[effective_leaf_cls], vals)
                 acc = cls._empty_accum(entities)
                 cls._add_accum(acc, vals)
-                if effective_leaf_cls == "Equity" and not pat_injected and "retained" in title.lower():
+                if (
+                    effective_leaf_cls == "Equity"
+                    and not cur_in_nci
+                    and not pat_injected
+                    and ("retained" in title_low or "surplus" in title_low or "accumulated profit" in title_low)
+                ):
                     _inject_pat_row(acc, ancestors)
                 return acc
 
@@ -575,7 +700,7 @@ class FinancialStatementBuilder:
                 })
                 node_accum = cls._empty_accum(entities)
                 for c_idx, ch in enumerate(children, start=1):
-                    ch_acc = _walk_bs_node(ch, ancestors + [title], cur_bucket, f"{path_idx}_{c_idx}", is_root=True)
+                    ch_acc = _walk_bs_node(ch, ancestors + [title], cur_bucket, f"{path_idx}_{c_idx}", is_root=True, in_nci_section=cur_in_nci)
                     cls._add_accum(node_accum, ch_acc)
                 return node_accum
 
@@ -645,11 +770,58 @@ class FinancialStatementBuilder:
                 cls._add_accum(node_accum, d_vals)
 
             for c_idx, ch in enumerate(children, start=1):
-                ch_acc = _walk_bs_node(ch, ancestors + [title], cur_bucket, f"{path_idx}_{c_idx}", is_root=False)
+                ch_acc = _walk_bs_node(ch, ancestors + [title], cur_bucket, f"{path_idx}_{c_idx}", is_root=False, in_nci_section=cur_in_nci)
                 cls._add_accum(node_accum, ch_acc)
 
-            if is_top_equity_sec and not pat_injected:
+            if (
+                cur_bucket == "Equity"
+                and not cur_in_nci
+                and not pat_injected
+                and ("other equity" in tl_low or "reserves and surplus" in tl_low or "retained earning" in tl_low)
+            ):
                 _inject_pat_row(node_accum, ancestors + [title])
+
+            if cur_in_nci and not in_nci_section and not pat_nci_injected and has_nonzero_nci_pat:
+                _inject_pat_nci_row(node_accum, ancestors + [title])
+
+            if is_top_equity_sec:
+                if not cur_in_nci and not pat_injected:
+                    _inject_pat_row(node_accum, ancestors + [title])
+                if not pat_nci_injected and has_nonzero_nci_pat:
+                    nci_sec_title = "Non-controlling interests"
+                    nci_sec_path = ["Balance Sheet"] + list(ancestors) + [title]
+                    nci_hdr = {
+                        "title": nci_sec_title,
+                        "level": max(1, (lvl or 2) - 1),
+                        "is_header": True,
+                        "is_total": False,
+                        "note": "",
+                        "formula": "",
+                        "tag": "NCI",
+                        "statement_type": "BS",
+                        "section_path": nci_sec_path,
+                        "values": None,
+                    }
+                    computed_rows.append(nci_hdr)
+                    nci_sub_accum = cls._empty_accum(entities)
+                    _inject_pat_nci_row(nci_sub_accum, list(ancestors) + [title, nci_sec_title])
+                    cls._add_accum(node_accum, nci_sub_accum)
+                    rounded_nci = {k: round(v, 2) for k, v in nci_sub_accum.items()}
+                    if is_top_inline:
+                        nci_hdr["values"] = rounded_nci
+                    else:
+                        computed_rows.append({
+                            "title": f"Total {nci_sec_title}",
+                            "level": max(1, (lvl or 2) - 1),
+                            "is_header": True,
+                            "is_total": True,
+                            "note": "",
+                            "formula": "=SUM(SECTION_ROWS)",
+                            "tag": "TOTAL_NCI",
+                            "statement_type": "BS",
+                            "section_path": nci_sec_path + [nci_sec_title],
+                            "values": rounded_nci,
+                        })
 
             rounded_acc = {k: round(v, 2) for k, v in node_accum.items()}
             if is_top_inline:
@@ -728,6 +900,7 @@ class FinancialStatementBuilder:
                 note_number_overrides=note_number_overrides,
                 legacy_note_mode=legacy_note_mode,
                 rollup_total_placement=rollup_total_placement,
+                entity_hierarchy=entity_hierarchy,
             )
         entities = conso_tb.entity_codes
         elim_cols = [f"{ec} Elim" for ec in entities]

@@ -155,7 +155,7 @@ class _WorkbookFormulaEvaluator:
             cleaned = cleaned[1:-1].replace("''", "'")
         if cleaned in self.sheets:
             return cleaned
-        return self.sheet_lower_map.get(cleaned.lower(), default_sheet)
+        return self.sheet_lower_map.get(cleaned.lower(), "__MISSING_SHEET__")
 
     def get_cell(self, sheet: str, row: int, col: int) -> Any:
         key = (sheet, row, col)
@@ -435,11 +435,15 @@ class _WorkbookFormulaEvaluator:
             if len(args_raw) < 2:
                 return None
             sh, r1, c1, r2, c2 = self._parse_range_Bounds(args_raw[0], current_sheet)
+            if sh == "__MISSING_SHEET__":
+                return None
             row_v = _to_float(self.evaluate_expr(args_raw[1], current_sheet))
             if row_v is None:
                 return None
             row_idx = int(row_v)
             col_idx = int(_to_float(self.evaluate_expr(args_raw[2], current_sheet)) or 1) if len(args_raw) > 2 else 1
+            if row_idx <= 0 or col_idx <= 0:
+                return None
             if r1 == r2 and len(args_raw) == 2:
                 return self.get_cell(sh, r1, c1 + row_idx - 1)
             return self.get_cell(sh, r1 + row_idx - 1, c1 + col_idx - 1)
@@ -578,9 +582,9 @@ class _WorkbookFormulaEvaluator:
         if len(expr_no_funcs) >= 2 and expr_no_funcs[0] == '"' and expr_no_funcs[-1] == '"' and self._is_single_quoted_literal(expr_no_funcs):
             return expr_no_funcs[1:-1].replace('""', '"')
 
-        # Substitute cell references (cross-sheet and local) outside double quotes
+        # Substitute cell references (cross-sheet and local) outside double quotes (skipping scientific literals like 1e5)
         token_re = re.compile(
-            r"""("(?:""|[^"])*")|((?:'(?:[^']|'')+'|[A-Za-z0-9_.-]+)\s*!\s*\$?[A-Za-z]{1,3}\$?\d{1,7})|(\$?[A-Za-z]{1,3}\$?\d{1,7})"""
+            r"""("(?:""|[^"])*")|((?:'(?:[^']|'')+'|[A-Za-z0-9_.-]+)\s*!\s*\$?[A-Za-z]{1,3}\$?\d{1,7}\b)|((?<![A-Za-z0-9_$.])\$?[A-Za-z]{1,3}\$?\d{1,7}\b)"""
         )
 
         def _repl_token(m: re.Match) -> str:
@@ -607,7 +611,7 @@ class _WorkbookFormulaEvaluator:
                 return "1" if val else "0"
             fv = _to_float(val)
             if fv is not None:
-                return repr(fv)
+                return f"({repr(fv)})" if fv < 0 else repr(fv)
             escaped_val = str(val).replace('"', '""')
             return f'"{escaped_val}"'
 

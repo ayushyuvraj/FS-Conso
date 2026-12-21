@@ -189,6 +189,9 @@ def _resolve_statement_operand(
     note_grids: Optional[Dict[str, List[List[DisclosureCell]]]],
     run_factor: float,
     use_denomination: bool,
+    tb_state: Optional[Any] = None,
+    source_field: Optional[str] = None,
+    source_sign: str = "natural",
 ) -> Tuple[Optional[float], Optional[str]]:
     """Resolves a single statement/schedule numeric reference into presentation units."""
     st = (source_type or "BS").upper()
@@ -243,6 +246,23 @@ def _resolve_statement_operand(
         out_val = float(val) if use_denomination else float(val) * run_factor
         return round(out_val, 6), None
 
+    if st in ("CTB", "TTB", "RTB"):
+        if not tag:
+            return None, f"Missing {st} account code."
+        if tb_state is None:
+            return None, f"{st} trial balance unavailable for this run."
+        from fs_conso.core.note_tb_linker import resolve_tb_cell_value
+        return resolve_tb_cell_value(
+            source_type=st,
+            source_code=tag,
+            state=tb_state,
+            source_entity_code=entity_code,
+            source_field=source_field,
+            source_sign=source_sign or "natural",
+            run_factor=run_factor,
+            use_denomination=(bool(use_denomination) and st in ("CTB", "TTB")),
+        )
+
     return None, f"Unsupported source type '{st}'."
 
 
@@ -261,6 +281,9 @@ def _resolve_scoped_statement_operand(
     use_denomination: bool,
     period_scope: str = "CUR",
     prior_ctx: Optional[Dict[str, Any]] = None,
+    tb_state: Optional[Any] = None,
+    source_field: Optional[str] = None,
+    source_sign: str = "natural",
 ) -> Tuple[Optional[float], Optional[str]]:
     if (period_scope or "CUR").upper() == "PREV":
         pctx = prior_ctx or {}
@@ -280,9 +303,12 @@ def _resolve_scoped_statement_operand(
             note_grids=pctx.get("prior_note_grids"),
             run_factor=p_factor if use_denomination else 1.0,
             use_denomination=use_denomination,
+            tb_state=pctx.get("prior_state"),
+            source_field=source_field,
+            source_sign=source_sign,
         )
         # Re-scale into active run's display denomination if use_denomination=True and factors differ
-        if p_err is None and p_val is not None and use_denomination and run_factor and p_factor and abs(run_factor - p_factor) > 1e-6:
+        if p_err is None and p_val is not None and use_denomination and run_factor and p_factor and abs(run_factor - p_factor) > 1e-6 and (source_type or "").upper() != "RTB":
             base_val = p_val * p_factor
             p_val = round(base_val / run_factor, 6)
         return p_val, p_err
@@ -300,6 +326,9 @@ def _resolve_scoped_statement_operand(
         note_grids=note_grids,
         run_factor=run_factor,
         use_denomination=use_denomination,
+        tb_state=tb_state,
+        source_field=source_field,
+        source_sign=source_sign,
     )
 
 
@@ -317,6 +346,7 @@ def resolve_token_spec(
     is_preview: bool = False,
     prior_ctx: Optional[Dict[str, Any]] = None,
     table_cell_map: Optional[Dict[str, float]] = None,
+    tb_state: Optional[Any] = None,
 ) -> Tuple[str, Optional[float], bool, Optional[str]]:
     """Resolves a DisclosureTokenSpec into (resolved_text, resolved_value, is_preview, error)."""
     norm_denom = normalize_denomination(denomination)
@@ -380,7 +410,7 @@ def resolve_token_spec(
 
     if kind == "STMT_LINE":
         p_scope = (getattr(token, "period_scope", "CUR") or "CUR").upper()
-        if is_preview and p_scope == "CUR" and (token.source_type or "BS").upper() in ("BS", "PL", "CFS", "SOCIE"):
+        if is_preview and p_scope == "CUR" and (token.source_type or "BS").upper() in ("BS", "PL", "CFS", "SOCIE", "CTB", "TTB", "RTB"):
             lbl = token.label or token.statement_tag or "Line Item"
             prefix = f"{currency} " if token.show_currency else ""
             return f"{prefix}— ({lbl})", None, True, None
@@ -400,6 +430,9 @@ def resolve_token_spec(
             use_denomination=bool(token.use_denomination),
             period_scope=p_scope,
             prior_ctx=prior_ctx,
+            tb_state=tb_state,
+            source_field=getattr(token, "source_field", None),
+            source_sign=getattr(token, "source_sign", "natural") or "natural",
         )
         if err or val is None:
             return f"[{token.label or token.statement_tag or 'Unresolved'}]", None, is_preview, err
@@ -439,6 +472,9 @@ def resolve_token_spec(
                 use_denomination=bool(token.use_denomination),
                 period_scope=getattr(op, "period_scope", "CUR") or "CUR",
                 prior_ctx=prior_ctx,
+                tb_state=tb_state,
+                source_field=getattr(op, "source_field", None),
+                source_sign=getattr(op, "source_sign", "natural") or "natural",
             )
             if err or op_val is None:
                 errors.append(err or op.statement_tag)
@@ -483,6 +519,9 @@ def resolve_token_spec(
                 use_denomination=bool(token.use_denomination),
                 period_scope=getattr(op, "period_scope", "CUR") or "CUR",
                 prior_ctx=prior_ctx,
+                tb_state=tb_state,
+                source_field=getattr(op, "source_field", None),
+                source_sign=getattr(op, "source_sign", "natural") or "natural",
             )
             if err or op_val is None:
                 errors.append(f"{var_name}: {err or op.statement_tag}")
@@ -562,6 +601,7 @@ def resolve_custom_disclosures(
     note_grids: Optional[Dict[str, List[List[DisclosureCell]]]] = None,
     is_preview: bool = False,
     prior_ctx: Optional[Dict[str, Any]] = None,
+    tb_state: Optional[Any] = None,
 ) -> List[CustomDisclosureNote]:
     """Resolves all tokens in a list of CustomDisclosureNote templates against live run data."""
     ctx = dict(
@@ -576,6 +616,7 @@ def resolve_custom_disclosures(
         note_grids=note_grids,
         is_preview=is_preview,
         prior_ctx=prior_ctx,
+        tb_state=tb_state,
     )
     resolved_notes: List[CustomDisclosureNote] = []
     for note in (notes or []):
@@ -625,6 +666,7 @@ def build_slash_token_catalog(
     note_catalog: List[Dict[str, Any]],
     is_preview: bool = False,
     prior_ctx: Optional[Dict[str, Any]] = None,
+    tb_state: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Builds the searchable Notion-style `/` command catalog for the Step 7 Disclosures editor."""
     norm_denom = normalize_denomination(denomination)
@@ -785,6 +827,15 @@ def build_slash_token_catalog(
 
     prior_bs_items = _extract_prior_stmt(pctx.get("prior_bs_data"), "BS") if prior_baseline_info["has_baseline"] else []
     prior_pl_items = _extract_prior_stmt(pctx.get("prior_pl_data"), "PL") if prior_baseline_info["has_baseline"] else []
+
+    from fs_conso.core.note_tb_linker import lookup_tb_accounts
+    ctb_items: List[Dict[str, Any]] = []
+    ttb_items: List[Dict[str, Any]] = []
+    rtb_items: List[Dict[str, Any]] = []
+    if tb_state is not None and not is_preview:
+        ctb_items = lookup_tb_accounts(tb_state, "CTB", run_factor=run_factor, limit=250).get("items") or []
+        ttb_items = lookup_tb_accounts(tb_state, "TTB", run_factor=run_factor, limit=250).get("items") or []
+        rtb_items = lookup_tb_accounts(tb_state, "RTB", run_factor=run_factor, limit=250).get("items") or []
     p_cf = pctx.get("prior_cf_state")
     prior_cfs_items: List[Dict[str, Any]] = []
     if p_cf and prior_baseline_info["has_baseline"]:
@@ -824,4 +875,7 @@ def build_slash_token_catalog(
         "prior_bs_items": prior_bs_items,
         "prior_pl_items": prior_pl_items,
         "prior_cfs_items": prior_cfs_items,
+        "ctb_items": ctb_items,
+        "ttb_items": ttb_items,
+        "rtb_items": rtb_items,
     }

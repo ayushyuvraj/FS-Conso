@@ -1179,7 +1179,7 @@ async function saveSocieWorkspace(showToastMsg = false) {
             body: JSON.stringify({
                 part_a: st.part_a,
                 part_b: st.part_b,
-                prior_run_id: st.prior_run_id || null,
+                prior_run_id: (st.prior_run_id ? st.prior_run_id : "__NONE__"),
                 checks: st.checks || [],
                 save_as_company_template: true,
             }),
@@ -1211,6 +1211,10 @@ async function saveSocieWorkspace(showToastMsg = false) {
 function onSociePriorBaselineChange(priorRunId) {
     if (!socieWorkspace.state) return;
     socieWorkspace.state.prior_run_id = priorRunId || null;
+    if (typeof syncStep7BaselineIndicatorFromLocal === "function") {
+        const meta = (socieWorkspace.baselineRuns || []).find(r => r.run_id === priorRunId) || null;
+        syncStep7BaselineIndicatorFromLocal(priorRunId || null, meta);
+    }
     saveSocieWorkspace(false);
 }
 
