@@ -6,6 +6,19 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-21 23:59] Ambient AI Header-Bottom Reactive Liquid Wave & Non-Overlapping Voice-Equalizer Companion
+- **Branch**: `feature/ambient-copilot`
+- **Changes**:
+  - **Removed Overhanging Whisper Text & Center Handle (`fs_conso/web/templates/index.html`, `fs_conso/web/static/css/copilot.css`, `fs_conso/web/static/js/copilot.js`)**:
+    - Eliminated the floating `#copilot-host` (`top: 62px`), center `#copilot-seam-handle` (`top: 56px`), and auto-popping `#copilot-whisper-pill` narration banner (`top: 68px`) so zero Ambient AI text or controls ever overlap Steps 1–7, Step 7 sub-tabs, or workspace content beneath `<header>`.
+    - Docked `#copilot-header-trigger` cleanly inside the top-right `<header id="app-top-header">` bar next to `#key-pill` (with responsive compact equalizer-only width on tablet `< 1280px` and full `Companion ⌘J` pill on desktop) and anchored `#copilot-flyout-panel` right-aligned beneath it (`left: 12px; right: 12px; width: auto` at `<= 900px`).
+  - **Magnitude-Reactive Liquid Wave Canvas & Synced 5-Bar Equalizer (`fs_conso/web/static/js/copilot.js`)**:
+    - Replaced text notifications with a DPR-aware 3-layer harmonic sine-wave `<canvas id="copilot-wave-canvas">` strictly bounded inside the bottom `22px` seam of `<header>` (`0px` overhang below `y = 64px`), coupled via spring-damper physics (`EVENT_IMPACTS`: idle `0.10`, hover `0.28`, minor tab/entity/denomination `0.38–0.44`, medium step/screen nav `0.62–0.72`, sustained pipeline/AI stream `0.74–0.82`, and major completion/blocker-cleared/freeze `0.90–1.00`) and synchronized in real time with the 5 GPU-composited `.copilot-eq-bar` voice bars inside `#copilot-header-trigger` (with color shifts for `severity-blocker` and `is-client-safe`, plus `prefers-reduced-motion` and `visibilitychange` safeguards).
+- **Verification**:
+  - `node --check fs_conso/web/static/js/copilot.js`: Passed (`0` errors).
+  - `pytest tests/test_ambient_copilot.py tests/test_ui_pagination_and_templates.py -v`: **11 passed** (`0` failed).
+  - Live Chrome E2E (`http://127.0.0.1:8000` on `Apollo Hospitals · c2_run_125_20250331`): Confirmed `0` occurrences of `#copilot-whisper-pill`, `#copilot-seam-handle`, and `#copilot-host`; verified `#copilot-wave-canvas` strictly inside `#app-top-header` (`bottom = 63 <= 64`, `0px` overhang) and `#copilot-header-trigger` cleanly aligned beside `#key-pill` at both `1440×900` (`html.width = 1425`) and `768×1024` (`html.width = 753`); verified bar excursion scaling across idle (`~2.6–3.7px`), hover (`0` popups), minor tab switch, medium stepper navigation (`#step-btn-5` peak `11.48px`), and major refresh; verified `#copilot-flyout-panel` open/Escape/`Ctrl+J` toggle with symmetric tablet bounds (`left=12px`, `right=756px`), `0` JS console errors, and `0` HTTP 4xx/5xx responses.
+
 ### [2026-12-21 23:35] Step 2-7 Client Refinements: Searchable Popover Focus, AI Mapping Standardization, Goodwill/FCTR COA Resolution, PAT Routing, Dual Disclosure Exports, Persistent Baseline Indicator & Cross-Run TB Links
 - **Branch**: `feature/ambient-copilot`
 - **Changes**:

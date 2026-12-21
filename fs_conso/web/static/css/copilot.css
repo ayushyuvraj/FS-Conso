@@ -1,4 +1,4 @@
-/* Option 4: Living Chromatic Header Seam, Auto-Tucking Whisper Pill & Liquid Glass Companion
+/* Option 4: Header-Bottom Reactive Liquid Wave Seam & In-Header Voice-Equalizer Companion
  * Governed by Emil Kowalski motion physics, Taste anti-boxy discipline,
  * Impeccable Liquid Glass materiality, and UI/UX Pro Max accessibility.
  */
@@ -6,24 +6,33 @@
 :root {
     --copilot-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
     --copilot-ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
-    --copilot-center-x: 50vw;
-    --copilot-max-w: 560px;
+    --copilot-max-w: 540px;
 }
 
-#copilot-host {
+/* ============================================================================
+ * 1. Header-Bottom Reactive Liquid Wave Seam (0px overhang below <header>)
+ * ============================================================================ */
+
+#copilot-wave-host {
     display: none;
-}
-
-/* 0px vertical push: anchored directly onto the bottom seam of <header> (y = 62px) */
-body.copilot-bar-active #copilot-host {
-    display: block;
-    position: fixed;
-    top: 62px;
+    position: absolute;
     left: 0;
     right: 0;
-    height: 0;
-    z-index: 55; /* Above #pipeline-progress (z-50) so chat works mid-run; below drawers (z-62), settings (z-85), fullscreen (z-90) */
+    bottom: 0;
+    height: 22px;
     pointer-events: none;
+    overflow: hidden;
+    z-index: 1;
+}
+
+body.copilot-bar-active #copilot-wave-host {
+    display: block;
+}
+
+#copilot-wave-canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
 }
 
 /* Keep #settings-drawer header & footer locked on short viewports so #copilot-settings-slot scrolls cleanly */
@@ -37,189 +46,130 @@ body.copilot-bar-active #copilot-host {
 }
 
 /* ============================================================================
- * 1. Living Google-Style Chromatic Header Seam
+ * 2. Top-Right Header Voice-Equalizer Companion Trigger (Zero Content Overlap)
  * ============================================================================ */
 
-#copilot-chromatic-seam {
+#copilot-header-trigger {
+    display: none;
     position: relative;
-    width: 100%;
-    height: 3px;
-    pointer-events: none;
-}
-
-.copilot-seam-track {
-    position: relative;
-    width: 100%;
-    height: 2.5px;
-    overflow: hidden;
-    opacity: 0.62;
-    transition: opacity 280ms var(--copilot-ease-out), height 220ms var(--copilot-ease-out);
-}
-
-#copilot-chromatic-seam.is-surging .copilot-seam-track,
-#copilot-chromatic-seam.is-running .copilot-seam-track {
-    height: 3.5px;
-    opacity: 1;
-}
-
-.copilot-seam-gradient {
-    position: absolute;
-    inset: 0;
-    width: 200%;
-    height: 100%;
-    background: linear-gradient(
-        90deg,
-        #4285F4 0%,
-        #00D2FF 18%,
-        #34A853 36%,
-        #FBBC05 54%,
-        #EA4335 72%,
-        #4285F4 90%,
-        #00D2FF 100%
-    );
-    will-change: transform;
-    animation: copilotSeamDrift 11s linear infinite;
-}
-
-#copilot-chromatic-seam.is-surging .copilot-seam-gradient,
-#copilot-chromatic-seam.is-running .copilot-seam-gradient {
-    animation-duration: 2.2s;
-}
-
-#copilot-chromatic-seam.severity-blocker .copilot-seam-gradient {
-    background: linear-gradient(
-        90deg,
-        #EA4335 0%,
-        #FBBC05 28%,
-        #4285F4 52%,
-        #FBBC05 76%,
-        #EA4335 100%
-    );
-    animation-duration: 3.2s;
-}
-
-#copilot-chromatic-seam.is-client-safe .copilot-seam-gradient {
-    background: linear-gradient(
-        90deg,
-        #00338D 0%,
-        #0091DA 30%,
-        #0D9488 60%,
-        #0091DA 85%,
-        #00338D 100%
-    );
-}
-
-/* Soft downward ambient light bloom (non-blocking) */
-.copilot-seam-aura {
-    position: absolute;
-    top: 0;
-    left: 0;
-    width: 200%;
-    height: 12px;
-    background: linear-gradient(
-        90deg,
-        rgba(66, 133, 244, 0.38) 0%,
-        rgba(0, 210, 255, 0.36) 20%,
-        rgba(52, 168, 83, 0.32) 40%,
-        rgba(251, 188, 5, 0.30) 60%,
-        rgba(234, 67, 53, 0.32) 80%,
-        rgba(66, 133, 244, 0.38) 100%
-    );
-    filter: blur(7px);
-    opacity: 0.36;
-    transform: translateZ(0);
-    will-change: transform, opacity;
-    animation: copilotSeamDrift 11s linear infinite;
-    transition: opacity 300ms var(--copilot-ease-out);
-}
-
-#copilot-chromatic-seam.is-surging .copilot-seam-aura,
-#copilot-chromatic-seam.is-running .copilot-seam-aura {
-    opacity: 0.85;
-    animation-duration: 2.2s;
-}
-
-#copilot-chromatic-seam.is-client-safe .copilot-seam-aura {
-    background: linear-gradient(
-        90deg,
-        rgba(0, 51, 141, 0.32) 0%,
-        rgba(0, 145, 218, 0.34) 40%,
-        rgba(13, 148, 136, 0.30) 75%,
-        rgba(0, 51, 141, 0.32) 100%
-    );
-}
-
-@keyframes copilotSeamDrift {
-    0% {
-        transform: translate3d(0, 0, 0);
-    }
-    100% {
-        transform: translate3d(-50%, 0, 0);
-    }
-}
-
-/* ============================================================================
- * 2. Idle Seam Handle & Auto-Tucking Liquid Glass Whisper Pill
- * ============================================================================ */
-
-#copilot-seam-handle {
-    position: fixed;
-    top: 56px; /* Straddles bottom edge of header (y = 56..74px) without colliding with center lockup */
-    left: var(--copilot-center-x);
-    transform: translateX(-50%) scale(1);
-    height: 19px;
-    padding: 0 11px;
+    height: 28px;
+    padding: 0 10px;
     border-radius: 9999px;
-    background: rgba(255, 255, 255, 0.88);
-    backdrop-filter: blur(18px) saturate(180%);
-    -webkit-backdrop-filter: blur(18px) saturate(180%);
-    border: 1px solid rgba(15, 23, 42, 0.10);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 4px 12px rgba(0, 29, 72, 0.10);
-    display: inline-flex;
+    background: rgba(248, 250, 252, 0.92);
+    border: 1px solid rgba(15, 23, 42, 0.11);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 1px 3px rgba(0, 29, 72, 0.06);
     align-items: center;
-    gap: 6px;
-    font-size: 12px;
+    gap: 7px;
+    font-size: 11.5px;
     font-weight: 600;
     color: #001D48;
     cursor: pointer;
-    pointer-events: auto;
-    z-index: 56;
-    opacity: 1;
-    transition: transform 180ms var(--copilot-ease-out), opacity 180ms var(--copilot-ease-out), background-color 150ms ease;
+    flex-shrink: 0;
+    white-space: nowrap;
+    transition:
+        transform 160ms var(--copilot-ease-out),
+        background-color 160ms ease,
+        border-color 160ms ease,
+        box-shadow 180ms ease;
 }
 
-/* Expanded invisible 28px touch/click target without adding visual height */
-#copilot-seam-handle::after {
-    content: "";
-    position: absolute;
-    inset: -5px -6px;
-}
-
-#copilot-seam-handle.is-hidden {
-    opacity: 0;
-    transform: translateX(-50%) scale(0.95);
-    pointer-events: none;
+body.copilot-bar-active #copilot-header-trigger {
+    display: inline-flex;
 }
 
 @media (hover: hover) and (pointer: fine) {
-    #copilot-seam-handle:hover {
-        background: rgba(255, 255, 255, 0.98);
-        transform: translateX(-50%) translateY(1px);
+    #copilot-header-trigger:hover {
+        background: #FFFFFF;
+        border-color: rgba(0, 145, 218, 0.35);
+        box-shadow: 0 3px 10px rgba(0, 51, 141, 0.12);
     }
 }
 
-#copilot-seam-handle:active {
-    transform: translateX(-50%) scale(0.97);
+#copilot-header-trigger:active {
+    transform: scale(0.97);
 }
 
-#copilot-seam-handle:focus-visible,
-#copilot-whisper-pill button:focus-visible,
+#copilot-header-trigger[aria-expanded="true"] {
+    background: #001D48;
+    color: #FFFFFF;
+    border-color: #001D48;
+    box-shadow: 0 4px 12px rgba(0, 29, 72, 0.22);
+}
+
+#copilot-header-trigger.severity-blocker {
+    border-color: rgba(225, 29, 72, 0.38);
+    background: rgba(255, 241, 242, 0.92);
+    color: #9F1239;
+}
+
+#copilot-header-trigger.severity-blocker[aria-expanded="true"] {
+    background: #881337;
+    color: #FFFFFF;
+    border-color: #881337;
+}
+
+#copilot-header-trigger.is-client-safe {
+    border-color: rgba(13, 148, 136, 0.32);
+}
+
+#copilot-header-trigger:focus-visible,
 #copilot-flyout-panel button:focus-visible,
 #copilot-flyout-panel input:focus-visible {
     outline: 2px solid #0091DA;
     outline-offset: 2px;
 }
 
+/* 5-Bar Voice Wave Equalizer */
+.copilot-eq-bars {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    height: 14px;
+    width: 18px;
+    flex-shrink: 0;
+}
+
+.copilot-eq-bar {
+    width: 2px;
+    height: 14px;
+    border-radius: 9999px;
+    background: linear-gradient(180deg, #0091DA 0%, #00338D 100%);
+    transform-origin: center center;
+    transform: scaleY(0.24);
+    will-change: transform;
+    transition: background 180ms ease;
+}
+
+.copilot-eq-bar:nth-child(2) {
+    background: linear-gradient(180deg, #4285F4 0%, #00338D 100%);
+}
+
+.copilot-eq-bar:nth-child(3) {
+    background: linear-gradient(180deg, #00D2FF 0%, #0091DA 100%);
+}
+
+.copilot-eq-bar:nth-child(4) {
+    background: linear-gradient(180deg, #34A853 0%, #0D9488 100%);
+}
+
+.copilot-eq-bar:nth-child(5) {
+    background: linear-gradient(180deg, #0091DA 0%, #001D48 100%);
+}
+
+#copilot-header-trigger[aria-expanded="true"] .copilot-eq-bar {
+    background: linear-gradient(180deg, #ACEAFF 0%, #FFFFFF 100%);
+}
+
+#copilot-header-trigger.severity-blocker .copilot-eq-bar {
+    background: linear-gradient(180deg, #FBBC05 0%, #EA4335 100%);
+}
+
+#copilot-header-trigger.is-client-safe .copilot-eq-bar {
+    background: linear-gradient(180deg, #0D9488 0%, #00338D 100%);
+}
+
+/* Living orb (used inside the expanded Companion sheet header) */
 .copilot-living-orb {
     width: 10px;
     height: 10px;
@@ -265,135 +215,27 @@ body.copilot-bar-active #copilot-host {
     }
 }
 
-/* Auto-Tucking Frosted Whisper Pill */
-#copilot-whisper-pill {
-    position: fixed;
-    top: 68px;
-    left: var(--copilot-center-x);
-    transform: translateX(-50%) translateY(0) scale(1);
-    max-width: min(var(--copilot-max-w, 560px), calc(100vw - 32px));
-    width: max-content;
-    min-width: 260px;
-    height: 36px;
-    padding: 0 12px;
-    border-radius: 9999px;
-    background: linear-gradient(135deg, rgba(255, 255, 255, 0.90), rgba(248, 250, 252, 0.84));
-    backdrop-filter: blur(24px) saturate(180%);
-    -webkit-backdrop-filter: blur(24px) saturate(180%);
-    border: 1px solid rgba(15, 23, 42, 0.10);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.94), 0 12px 30px -8px rgba(0, 29, 72, 0.18);
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    z-index: 57;
-    pointer-events: auto;
-    opacity: 1;
-    transition: opacity 200ms var(--copilot-ease-out), transform 220ms var(--copilot-ease-out), visibility 0s linear 0s;
-}
-
-#copilot-whisper-pill[data-state="tucked"] {
-    opacity: 0;
-    transform: translateX(-50%) translateY(-8px) scale(0.95);
-    visibility: hidden;
-    pointer-events: none;
-    transition: opacity 150ms var(--copilot-ease-out), transform 180ms var(--copilot-ease-out), visibility 0s linear 180ms;
-}
-
-.copilot-whisper-trigger {
-    flex: 1 1 auto;
-    min-width: 0;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    background: transparent;
-    border: none;
-    padding: 4px 2px;
-    cursor: pointer;
-    text-align: left;
-    color: #0F172A;
-}
-
-.copilot-whisper-text {
-    font-size: 12.5px;
-    font-weight: 500;
-    color: #1E293B;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    transition: filter 180ms var(--copilot-ease-out), opacity 180ms var(--copilot-ease-out);
-}
-
 .is-crossfading {
     filter: blur(2px);
     opacity: 0.65;
 }
 
-.copilot-whisper-action {
-    font-size: 12px;
-    font-weight: 600;
-    color: #00338D;
-    background: rgba(0, 51, 141, 0.08);
-    border-radius: 9999px;
-    padding: 4px 10px;
-    min-height: 26px;
-    white-space: nowrap;
-    flex-shrink: 0;
-    cursor: pointer;
-    transition: transform 150ms var(--copilot-ease-out), background-color 150ms ease;
-}
-
-.copilot-whisper-action:active {
-    transform: scale(0.97);
-}
-
-@media (hover: hover) and (pointer: fine) {
-    .copilot-whisper-action:hover {
-        background: rgba(0, 51, 141, 0.14);
-    }
-}
-
-.copilot-whisper-expand {
-    font-size: 12px;
-    font-weight: 600;
-    color: #FFFFFF;
-    background: #001D48;
-    border-radius: 9999px;
-    padding: 4px 10px;
-    min-height: 26px;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    white-space: nowrap;
-    flex-shrink: 0;
-    cursor: pointer;
-    transition: transform 150ms var(--copilot-ease-out), background-color 150ms ease;
-}
-
-.copilot-whisper-expand:active {
-    transform: scale(0.97);
-}
-
-@media (hover: hover) and (pointer: fine) {
-    .copilot-whisper-expand:hover {
-        background: #00338D;
-    }
-}
-
 /* ============================================================================
- * 3. Borderless Liquid Glass Expanded Companion Sheet (z-45, zero nested cards)
+ * 3. Borderless Liquid Glass Expanded Companion Sheet (Right-Anchored)
  * ============================================================================ */
 
 #copilot-flyout-panel {
     position: fixed;
-    top: 66px;
-    left: var(--copilot-center-x);
-    transform: translateX(-50%) scale(1) translateY(0);
-    transform-origin: var(--copilot-origin, top center);
-    width: min(var(--copilot-max-w, 560px), calc(100vw - 24px));
-    max-height: calc(100dvh - 82px);
-    z-index: 58; /* Above #pipeline-progress (z-50) & seam (z-55); below drawers (z-62), settings (z-85), fullscreen (z-90) */
+    top: 68px;
+    right: 16px;
+    left: auto;
+    transform: translateX(0) scale(1) translateY(0);
+    transform-origin: var(--copilot-origin, top right);
+    width: min(var(--copilot-max-w, 540px), calc(100% - 32px));
+    max-height: calc(100dvh - 84px);
+    z-index: 58; /* Above #pipeline-progress (z-50); below drawers (z-62), settings (z-85), fullscreen (z-90) */
     border-radius: 18px;
-    background: rgba(255, 255, 255, 0.87);
+    background: rgba(255, 255, 255, 0.90);
     backdrop-filter: blur(28px) saturate(185%);
     -webkit-backdrop-filter: blur(28px) saturate(185%);
     border: 1px solid rgba(15, 23, 42, 0.09);
@@ -416,13 +258,13 @@ body.copilot-bar-active #copilot-host {
 @starting-style {
     #copilot-flyout-panel[data-state="open"] {
         opacity: 0;
-        transform: translateX(-50%) scale(0.95) translateY(-6px);
+        transform: translateX(0) scale(0.95) translateY(-6px);
     }
 }
 
 #copilot-flyout-panel[data-state="closed"] {
     opacity: 0;
-    transform: translateX(-50%) scale(0.95) translateY(-6px);
+    transform: translateX(0) scale(0.95) translateY(-6px);
     visibility: hidden;
     pointer-events: none;
     transition:
@@ -837,20 +679,15 @@ body.copilot-bar-active #copilot-host {
  * ============================================================================ */
 
 @media (max-width: 900px) {
-    #copilot-whisper-pill {
-        max-width: calc(100vw - 24px);
-        min-width: 220px;
-        padding: 0 10px;
-        gap: 6px;
-    }
-    .copilot-kbd-chip {
-        display: none;
+    #copilot-flyout-panel {
+        left: 12px;
+        right: 12px;
+        width: auto;
     }
 }
 
 @media (prefers-reduced-transparency: reduce) {
-    #copilot-seam-handle,
-    #copilot-whisper-pill,
+    #copilot-header-trigger,
     #copilot-flyout-panel {
         background: #FFFFFF !important;
         backdrop-filter: none !important;
@@ -859,8 +696,6 @@ body.copilot-bar-active #copilot-host {
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .copilot-seam-gradient,
-    .copilot-seam-aura,
     .copilot-living-orb,
     .copilot-living-orb.severity-blocker::after {
         animation: none !important;
@@ -873,8 +708,7 @@ body.copilot-bar-active #copilot-host {
         transform: none !important;
     }
     #copilot-flyout-panel,
-    #copilot-whisper-pill,
-    #copilot-seam-handle {
+    #copilot-header-trigger {
         transition-property: opacity !important;
         transition-duration: 150ms !important;
     }

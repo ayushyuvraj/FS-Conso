@@ -45,7 +45,7 @@
     <link rel="stylesheet" href="/static/css/style.css?v=20261217f">
     <link rel="stylesheet" href="/static/css/multi_period.css?v=20261202">
     <link rel="stylesheet" href="/static/css/dashboards.css?v=20261214b">
-    <link rel="stylesheet" href="/static/css/copilot.css?v=20261215f">
+    <link rel="stylesheet" href="/static/css/copilot.css?v=20261222a">
 </head>
 
 <body class="bg-kpmg-canvas text-kpmg-text font-sans antialiased min-h-screen flex flex-col">
@@ -129,10 +129,10 @@
     </div>
 
     <!-- 1. Luxury High-Finance Navigation Bar (KPMG Clara Executive Frosted Glass) -->
-    <header
+    <header id="app-top-header"
         class="h-16 bg-white border-b border-slate-200/90 shadow-xs px-4 md:px-6 flex items-center justify-between sticky top-0 z-40 relative">
         <!-- Left: Merged KPMG Brand / Sidebar Toggle (Morphs to Hamburger on Hover) & Title -->
-        <div class="flex items-center space-x-2 lg:space-x-3 flex-shrink-0">
+        <div class="relative z-[2] flex items-center space-x-2 lg:space-x-3 flex-shrink-0">
             <!-- Merged KPMG Logo / Hamburger Toggle Button (Morphs to Hamburger on Hover) -->
             <button id="btn-toggle-sidebar" onclick="toggleSidebar()"
                 class="group relative h-10 px-2.5 rounded-lg hover:bg-slate-100 text-kpmg-navy transition-all duration-200 flex items-center justify-center focus:outline-none border border-transparent hover:border-slate-200/80 btn-tactile cursor-pointer"
@@ -189,8 +189,8 @@
             </div>
         </div>
 
-        <!-- Right Actions: HITL Review, Period, API Key -->
-        <div class="flex items-center space-x-2 sm:space-x-3 flex-shrink-0">
+        <!-- Right Actions: HITL Review, Period, Companion Trigger, API Key -->
+        <div class="relative z-[2] flex items-center space-x-2 sm:space-x-3 flex-shrink-0">
             <!-- HITL Review Drawer Trigger -->
             <button id="btn-hitl-trigger" onclick="toggleHITLDrawer()"
                 class="hidden items-center space-x-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 transition shadow-2xs">
@@ -224,6 +224,22 @@
                 </div>
             </div>
 
+            <!-- Ambient AI Voice-Wave Companion Trigger (Docked in Top-Right Header; 0 Overlap) -->
+            <button type="button" id="copilot-header-trigger" onclick="window.__toggleCopilotFlyout && window.__toggleCopilotFlyout(this)"
+                aria-label="Expand AI Companion" aria-expanded="false"
+                title="Ambient AI Companion (Cmd/Ctrl+J)"
+                class="copilot-header-trigger">
+                <span id="copilot-eq-bars" class="copilot-eq-bars" aria-hidden="true">
+                    <span class="copilot-eq-bar"></span>
+                    <span class="copilot-eq-bar"></span>
+                    <span class="copilot-eq-bar"></span>
+                    <span class="copilot-eq-bar"></span>
+                    <span class="copilot-eq-bar"></span>
+                </span>
+                <span id="copilot-handle-label" class="hidden xl:inline">Companion</span>
+                <span class="copilot-kbd-chip hidden xl:inline">⌘J</span>
+            </button>
+
             <!-- Gemini Status Dot (Top Right, passive API configuration indicator) -->
             <div id="key-pill"
                 class="w-7 h-7 rounded-full flex items-center justify-center cursor-default"
@@ -231,6 +247,11 @@
                 <span class="w-2.5 h-2.5 rounded-full bg-emerald-500" id="key-dot"></span>
                 <span id="key-label" class="hidden"></span>
             </div>
+        </div>
+
+        <!-- Ambient AI Header-Bottom Reactive Liquid Wave Seam (0px overhang below header) -->
+        <div id="copilot-wave-host" aria-hidden="true">
+            <canvas id="copilot-wave-canvas"></canvas>
         </div>
     </header>
 
@@ -393,9 +414,6 @@
                 Exit Preview (Return to CFO)
             </button>
         </div>
-
-        <!-- Ambient AI Pulse Strip Mount Host (Purely Additive) -->
-        <div id="copilot-host"></div>
 
         <!-- 2. Pipeline Controls & Stepper Bar -->
         <div id="pipeline-stepper-container">
@@ -2777,7 +2795,7 @@
     <script src="/static/js/custom_disclosures.js?v=20261217f"></script>
     <script src="/static/js/multi_period.js?v=20261215"></script>
     <script src="/static/js/dashboards.js?v=20261215"></script>
-    <script src="/static/js/copilot.js?v=20261215f"></script>
+    <script src="/static/js/copilot.js?v=20261222a"></script>
 </body>
 
 </html>

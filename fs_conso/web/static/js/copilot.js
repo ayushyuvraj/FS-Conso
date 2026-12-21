@@ -1,6 +1,6 @@
 /**
- * Option 4: Living Chromatic Header Seam, Auto-Tucking Whisper Pill & Liquid Glass Companion
- * Purely additive zero-interference overlay layer (0 lines modified in existing JS/CSS/engines).
+ * Option 4: Header-Bottom Reactive Liquid Wave Seam & In-Header Voice-Equalizer Companion
+ * Purely additive zero-interference overlay layer (0 lines hanging below <header>).
  */
 (function () {
     "use strict";
@@ -8,8 +8,27 @@
     const LS_KEY = "fs_conso_copilot_settings_v1";
     const MAX_ARC_ITEMS = 5;
     const MAX_HISTORY_TURNS = 6;
-    const WHISPER_AUTO_TUCK_MS = 5500;
     const BLOCKER_DWELL_MS = 25000;
+
+    const EVENT_IMPACTS = {
+        hover: { mag: 0.28, decay: 2.8 },
+        tab_switch: { mag: 0.38, decay: 1.9 },
+        entity_switch: { mag: 0.40, decay: 1.9 },
+        denomination_change: { mag: 0.42, decay: 1.85 },
+        manual_refresh: { mag: 0.44, decay: 1.8 },
+        subtab_oscillation: { mag: 0.66, decay: 1.4 },
+        step_switch: { mag: 0.62, decay: 1.45 },
+        nav_switch: { mag: 0.64, decay: 1.45 },
+        audit_version_change: { mag: 0.72, decay: 1.35 },
+        settings_saved: { mag: 0.56, decay: 1.55 },
+        ai_ask: { mag: 0.80, decay: 1.2 },
+        pipeline_running: { mag: 0.82, decay: 1.15 },
+        hitl_dismissed: { mag: 0.78, decay: 1.25 },
+        blocker: { mag: 0.90, decay: 1.05 },
+        audit_freeze: { mag: 0.96, decay: 0.95 },
+        blocker_cleared: { mag: 1.00, decay: 0.95 },
+        pipeline_settled: { mag: 1.00, decay: 0.92 },
+    };
 
     let copilotSettings = {
         enabled: true,
@@ -49,11 +68,29 @@
     let hitlOpenPendingCount = null;
 
     let observeTimer = null;
-    let whisperTimer = null;
-    let surgeTimer = null;
     let dwellTimer = null;
-    let whisperHovered = false;
     let trailOpen = false;
+    let lastSeverity = "calm";
+
+    const waveState = {
+        phase: 0,
+        currentAmp: 0.10,
+        velAmp: 0,
+        impulseAmp: 0,
+        sustainedAmp: 0.10,
+        decayRate: 1.5,
+        severity: "calm",
+        clientSafe: false,
+        rafId: null,
+        lastTs: 0,
+        cssW: 0,
+        cssH: 22,
+        dpr: 1,
+        canvas: null,
+        ctx: null,
+        eqBars: null,
+        roInstalled: false,
+    };
 
     let observeSeq = 0;
     let narrateSeq = 0;
@@ -90,23 +127,252 @@
         if (!document.body) return;
         if (copilotSettings.enabled) {
             document.body.classList.add("copilot-bar-active");
+            _startWaveLoop();
         } else {
             document.body.classList.remove("copilot-bar-active");
             closeFlyout({ instant: true });
-            tuckWhisperImmediate();
+            _stopWaveLoop();
             clearDwellTimer();
         }
     }
 
     function updateWorkspaceAnchor() {
-        const main = document.getElementById("main-layout-container");
-        if (!main) return;
-        const rect = main.getBoundingClientRect();
-        if (!rect || rect.width <= 0) return;
-        const centerX = Math.round(rect.left + rect.width / 2);
-        const maxW = Math.min(560, Math.max(260, Math.floor(rect.width - 24)));
-        document.documentElement.style.setProperty("--copilot-center-x", `${centerX}px`);
-        document.documentElement.style.setProperty("--copilot-max-w", `${maxW}px`);
+        const panel = document.getElementById("copilot-flyout-panel");
+        const trig = document.getElementById("copilot-header-trigger");
+        if (panel && trig && flyoutOpen) {
+            _applyOriginFromTrigger(panel, trig);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Magnitude-Reactive Liquid Wave Canvas & 5-Bar Voice Equalizer
+    // ------------------------------------------------------------------
+
+    function _prefersReducedMotion() {
+        return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    }
+
+    function _resizeWaveCanvas() {
+        const host = document.getElementById("copilot-wave-host");
+        const canvas = document.getElementById("copilot-wave-canvas");
+        if (!host || !canvas) return;
+        const rect = host.getBoundingClientRect();
+        if (!rect || rect.width <= 0 || rect.height <= 0) return;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        waveState.cssW = Math.round(rect.width);
+        waveState.cssH = Math.round(rect.height);
+        waveState.dpr = dpr;
+        canvas.width = Math.max(1, Math.round(rect.width * dpr));
+        canvas.height = Math.max(1, Math.round(rect.height * dpr));
+        waveState.canvas = canvas;
+        waveState.ctx = canvas.getContext("2d");
+        waveState.eqBars = Array.from(document.querySelectorAll("#copilot-eq-bars .copilot-eq-bar"));
+        if (_prefersReducedMotion()) {
+            _renderWaveFrame(0.016, true);
+        }
+    }
+
+    function _getWavePalette() {
+        if (waveState.clientSafe) {
+            return {
+                c1: "#00338D",
+                c2: "#0091DA",
+                c3: "#0D9488",
+                fillTop: "rgba(0, 145, 218, 0.20)",
+                fillBot: "rgba(13, 148, 136, 0.03)",
+            };
+        }
+        if (waveState.severity === "blocker") {
+            return {
+                c1: "#EA4335",
+                c2: "#FBBC05",
+                c3: "#0091DA",
+                fillTop: "rgba(234, 67, 53, 0.22)",
+                fillBot: "rgba(251, 188, 5, 0.03)",
+            };
+        }
+        return {
+            c1: "#00338D",
+            c2: "#0091DA",
+            c3: "#4285F4",
+            fillTop: "rgba(0, 145, 218, 0.20)",
+            fillBot: "rgba(66, 133, 244, 0.03)",
+        };
+    }
+
+    function _syncEqualizerBars(amp, phase) {
+        const bars = waveState.eqBars;
+        if (!bars || !bars.length) return;
+        const weights = [0.56, 0.86, 1.0, 0.82, 0.54];
+        const phases = [0.0, 1.15, 2.3, 3.45, 4.6];
+        const staticScale = [0.30, 0.58, 0.84, 0.54, 0.30];
+        const reduced = _prefersReducedMotion();
+        for (let i = 0; i < bars.length; i++) {
+            let sy;
+            if (reduced) {
+                sy = staticScale[i % staticScale.length];
+            } else {
+                const mod = 0.55 + 0.45 * Math.sin(phase * 3.8 + phases[i % phases.length]);
+                const raw = 0.18 + Math.min(1, amp) * weights[i % weights.length] * mod * 0.92;
+                sy = Math.max(0.16, Math.min(1.0, raw));
+            }
+            bars[i].style.transform = `scaleY(${sy.toFixed(3)})`;
+        }
+    }
+
+    function _renderWaveFrame(dt, isStatic = false) {
+        const ctx = waveState.ctx;
+        const w = waveState.cssW;
+        const h = waveState.cssH;
+        const amp = isStatic ? 0.12 : waveState.currentAmp;
+
+        _syncEqualizerBars(amp, waveState.phase);
+        if (!ctx || w <= 0 || h <= 0) return;
+
+        ctx.save();
+        ctx.scale(waveState.dpr, waveState.dpr);
+        ctx.clearRect(0, 0, w, h);
+
+        const pal = _getWavePalette();
+        const baseLine = h - 1.0;
+        const maxHeight = Math.max(2, h - 3.0);
+        const crestH = 1.4 + amp * (maxHeight - 1.4);
+        const steps = Math.max(48, Math.min(180, Math.round(w / 10)));
+
+        const layers = [
+            { freq: 2.2, speed: 1.0, shift: 0.0, scale: 1.0, alpha: 0.85, lw: 1.75, fill: true },
+            { freq: 3.4, speed: -1.35, shift: 1.7, scale: 0.68, alpha: 0.52, lw: 1.25, fill: false },
+            { freq: 4.8, speed: 1.85, shift: 3.1, scale: 0.42, alpha: 0.34, lw: 1.0, fill: false },
+        ];
+
+        const strokeGrad = ctx.createLinearGradient(0, 0, w, 0);
+        strokeGrad.addColorStop(0.0, pal.c1);
+        strokeGrad.addColorStop(0.38, pal.c2);
+        strokeGrad.addColorStop(0.68, pal.c3);
+        strokeGrad.addColorStop(1.0, pal.c1);
+
+        for (let li = 0; li < layers.length; li++) {
+            const L = layers[li];
+            const pts = [];
+            for (let si = 0; si <= steps; si++) {
+                const t = si / steps;
+                const x = t * w;
+                const env = 0.25 + 0.75 * Math.pow(Math.sin(Math.PI * t), 0.75);
+                const carrier = isStatic
+                    ? 0.25
+                    : (0.5 + 0.5 * Math.sin(t * Math.PI * 2 * L.freq + waveState.phase * L.speed + L.shift));
+                const harmonic = isStatic
+                    ? 0.0
+                    : 0.24 * Math.sin(t * Math.PI * 2 * (L.freq * 1.9) - waveState.phase * 1.6 + L.shift);
+                const localCrest = Math.max(0.4, crestH * L.scale * env * Math.max(0.08, carrier + harmonic));
+                const y = Math.max(1.2, baseLine - localCrest);
+                pts.push([x, y]);
+            }
+
+            if (L.fill) {
+                const fillGrad = ctx.createLinearGradient(0, baseLine - crestH, 0, h);
+                fillGrad.addColorStop(0, pal.fillTop);
+                fillGrad.addColorStop(1, pal.fillBot);
+                ctx.beginPath();
+                ctx.moveTo(0, h);
+                for (let pi = 0; pi < pts.length; pi++) {
+                    ctx.lineTo(pts[pi][0], pts[pi][1]);
+                }
+                ctx.lineTo(w, h);
+                ctx.closePath();
+                ctx.fillStyle = fillGrad;
+                ctx.fill();
+            }
+
+            ctx.beginPath();
+            for (let pi = 0; pi < pts.length; pi++) {
+                if (pi === 0) ctx.moveTo(pts[pi][0], pts[pi][1]);
+                else ctx.lineTo(pts[pi][0], pts[pi][1]);
+            }
+            ctx.strokeStyle = strokeGrad;
+            ctx.globalAlpha = L.alpha;
+            ctx.lineWidth = L.lw;
+            ctx.lineCap = "round";
+            ctx.lineJoin = "round";
+            ctx.stroke();
+            ctx.globalAlpha = 1.0;
+        }
+        ctx.restore();
+    }
+
+    function _waveTick(ts) {
+        if (!copilotSettings.enabled || document.hidden || _prefersReducedMotion()) {
+            waveState.rafId = null;
+            return;
+        }
+        const dt = waveState.lastTs ? Math.min(0.05, Math.max(0.004, (ts - waveState.lastTs) / 1000)) : 0.016;
+        waveState.lastTs = ts;
+
+        waveState.impulseAmp *= Math.exp(-dt * waveState.decayRate);
+        if (waveState.impulseAmp < 0.005) waveState.impulseAmp = 0;
+
+        const target = Math.max(waveState.sustainedAmp, waveState.impulseAmp);
+        const stiffness = target > waveState.currentAmp ? 150 : 65;
+        const damping = target > waveState.currentAmp ? 14 : 11;
+        const force = (target - waveState.currentAmp) * stiffness - waveState.velAmp * damping;
+        waveState.velAmp += force * dt;
+        waveState.currentAmp = Math.max(0.06, Math.min(1.05, waveState.currentAmp + waveState.velAmp * dt));
+
+        const phaseSpeed = 1.55 + waveState.currentAmp * 4.4;
+        waveState.phase += dt * phaseSpeed;
+
+        _renderWaveFrame(dt, false);
+        waveState.rafId = requestAnimationFrame(_waveTick);
+    }
+
+    function _startWaveLoop() {
+        if (!copilotSettings.enabled || _prefersReducedMotion() || document.hidden) {
+            if (_prefersReducedMotion()) _resizeWaveCanvas();
+            return;
+        }
+        if (!waveState.canvas || !waveState.ctx) _resizeWaveCanvas();
+        if (!waveState.rafId) {
+            waveState.lastTs = 0;
+            waveState.rafId = requestAnimationFrame(_waveTick);
+        }
+    }
+
+    function _stopWaveLoop() {
+        if (waveState.rafId) {
+            cancelAnimationFrame(waveState.rafId);
+            waveState.rafId = null;
+        }
+    }
+
+    function triggerWaveImpact(kindOrMag, customDecay) {
+        if (!copilotSettings.enabled) return;
+        let mag = 0.45;
+        let decay = 1.6;
+        if (typeof kindOrMag === "number") {
+            mag = Math.max(0.1, Math.min(1.0, kindOrMag));
+            decay = customDecay || 1.5;
+        } else if (kindOrMag && EVENT_IMPACTS[kindOrMag]) {
+            mag = EVENT_IMPACTS[kindOrMag].mag;
+            decay = customDecay || EVENT_IMPACTS[kindOrMag].decay;
+        }
+        waveState.impulseAmp = Math.max(waveState.impulseAmp, mag);
+        waveState.decayRate = Math.min(waveState.decayRate, decay);
+        waveState.velAmp += mag * 2.1;
+        _startWaveLoop();
+    }
+
+    function _syncWaveSustainedContext(data) {
+        const isSafe = Boolean(data && data.effective_client_safe);
+        const sev = (data && data.severity) || "calm";
+        const running = Boolean((data && data.is_running) || isPipelinePolling || askLoading);
+        const pending = Boolean(data && data.ai_status === "PENDING");
+        waveState.clientSafe = isSafe;
+        waveState.severity = sev;
+        if (running) waveState.sustainedAmp = 0.74;
+        else if (pending) waveState.sustainedAmp = 0.40;
+        else if (sev === "blocker") waveState.sustainedAmp = 0.24;
+        else if (sev === "attention") waveState.sustainedAmp = 0.16;
+        else waveState.sustainedAmp = 0.10;
     }
 
     function _getDashContainer() {
@@ -328,83 +594,30 @@
     }
 
     // ------------------------------------------------------------------
-    // DOM Construction: Chromatic Seam + Handle + Whisper + Liquid Glass Sheet
+    // DOM Construction: Header Wave Host, Equalizer Trigger & Glass Sheet
     // ------------------------------------------------------------------
 
     function ensureSeamHost() {
-        const host = document.getElementById("copilot-host");
-        if (!host) return null;
-        updateWorkspaceAnchor();
-
-        if (!document.getElementById("copilot-chromatic-seam")) {
-            host.innerHTML = `
-                <div id="copilot-chromatic-seam" aria-hidden="true">
-                    <div class="copilot-seam-track">
-                        <div class="copilot-seam-gradient"></div>
-                    </div>
-                    <div class="copilot-seam-aura"></div>
-                </div>
-                <button type="button" id="copilot-seam-handle" aria-label="Expand AI Companion" aria-expanded="false">
-                    <span id="copilot-handle-orb" class="copilot-living-orb"></span>
-                    <span id="copilot-handle-label">Companion</span>
-                    <span class="copilot-kbd-chip">⌘J</span>
-                </button>
-                <div id="copilot-whisper-pill" data-state="tucked" role="status" aria-live="polite">
-                    <button type="button" id="copilot-whisper-trigger" class="copilot-whisper-trigger" aria-label="Expand companion insights">
-                        <span id="copilot-whisper-orb" class="copilot-living-orb"></span>
-                        <span id="copilot-whisper-text" class="copilot-whisper-text">Watching your consolidation workspace</span>
-                    </button>
-                    <div id="copilot-whisper-action-slot" class="flex items-center"></div>
-                    <button type="button" id="copilot-whisper-expand-btn" class="copilot-whisper-expand" aria-expanded="false">
-                        <span>Ask</span>
-                        <span class="copilot-kbd-chip">⌘J</span>
-                    </button>
-                </div>
-            `;
-
-            const handle = document.getElementById("copilot-seam-handle");
-            const whisperPill = document.getElementById("copilot-whisper-pill");
-            const whisperTrig = document.getElementById("copilot-whisper-trigger");
-            const expandBtn = document.getElementById("copilot-whisper-expand-btn");
-            const actionSlot = document.getElementById("copilot-whisper-action-slot");
-
-            if (handle) {
-                handle.addEventListener("click", () => openFlyout({ triggerEl: handle }));
-                handle.addEventListener("mouseenter", () => {
-                    if (!flyoutOpen && lastResponse) showWhisper();
-                });
-            }
-            if (whisperTrig) {
-                whisperTrig.addEventListener("click", () => openFlyout({ triggerEl: whisperPill }));
-            }
-            if (expandBtn) {
-                expandBtn.addEventListener("click", () => openFlyout({ triggerEl: expandBtn }));
-            }
-            if (whisperPill) {
-                whisperPill.addEventListener("mouseenter", () => {
-                    whisperHovered = true;
-                    if (whisperTimer) {
-                        clearTimeout(whisperTimer);
-                        whisperTimer = null;
-                    }
-                });
-                whisperPill.addEventListener("mouseleave", () => {
-                    whisperHovered = false;
-                    scheduleWhisperTuck();
-                });
-            }
-            if (actionSlot) {
-                actionSlot.addEventListener("click", (e) => {
-                    const btn = e.target.closest("[data-copilot-action-type]");
-                    if (!btn) return;
-                    executeQuickAction(
-                        btn.getAttribute("data-copilot-action-type"),
-                        btn.getAttribute("data-copilot-action-target")
-                    );
-                });
-            }
+        const host = document.getElementById("copilot-wave-host");
+        const trig = document.getElementById("copilot-header-trigger");
+        if (trig && !trig.dataset.bound) {
+            trig.dataset.bound = "true";
+            trig.addEventListener("mouseenter", () => {
+                triggerWaveImpact("hover");
+            });
         }
-        return host;
+        window.__toggleCopilotFlyout = (el) => toggleFlyout({ triggerEl: el || trig });
+        if (host) {
+            _resizeWaveCanvas();
+            if (!waveState.roInstalled && typeof ResizeObserver === "function") {
+                const hdr = document.getElementById("app-top-header") || host;
+                const ro = new ResizeObserver(() => _resizeWaveCanvas());
+                ro.observe(hdr);
+                waveState.roInstalled = true;
+            }
+            _startWaveLoop();
+        }
+        return host || trig;
     }
 
     function ensureFlyoutPanel() {
@@ -532,66 +745,32 @@
         return panel;
     }
 
-    function triggerSeamSurge(durationMs = 2400) {
-        const seam = document.getElementById("copilot-chromatic-seam");
-        if (!seam) return;
-        seam.classList.add("is-surging");
-        if (surgeTimer) clearTimeout(surgeTimer);
-        surgeTimer = setTimeout(() => {
-            seam.classList.remove("is-surging");
-            surgeTimer = null;
-        }, durationMs);
-    }
-
-    function scheduleWhisperTuck() {
-        if (whisperTimer) clearTimeout(whisperTimer);
-        if (whisperHovered || flyoutOpen) return;
-        whisperTimer = setTimeout(() => {
-            whisperTimer = null;
-            if (!whisperHovered && !flyoutOpen) {
-                tuckWhisperImmediate();
-            }
-        }, WHISPER_AUTO_TUCK_MS);
-    }
-
-    function showWhisper() {
-        if (!copilotSettings.enabled || flyoutOpen) return;
-        const pill = document.getElementById("copilot-whisper-pill");
-        const handle = document.getElementById("copilot-seam-handle");
-        if (pill) pill.setAttribute("data-state", "visible");
-        if (handle) handle.classList.add("is-hidden");
-        scheduleWhisperTuck();
-    }
-
-    function tuckWhisperImmediate() {
-        if (whisperTimer) {
-            clearTimeout(whisperTimer);
-            whisperTimer = null;
-        }
-        const pill = document.getElementById("copilot-whisper-pill");
-        const handle = document.getElementById("copilot-seam-handle");
-        if (pill) pill.setAttribute("data-state", "tucked");
-        if (handle && !flyoutOpen) handle.classList.remove("is-hidden");
+    function triggerSeamSurge(durationMs = 2400, impactKind = null) {
+        const mag = impactKind && EVENT_IMPACTS[impactKind]
+            ? EVENT_IMPACTS[impactKind].mag
+            : (durationMs >= 2600 ? 0.90 : 0.65);
+        triggerWaveImpact(mag);
     }
 
     function _applyOriginFromTrigger(panel, triggerEl) {
         if (!panel) return;
-        if (!triggerEl || typeof triggerEl.getBoundingClientRect !== "function") {
-            panel.style.setProperty("--copilot-origin", "top center");
+        const trig = (triggerEl && typeof triggerEl.getBoundingClientRect === "function")
+            ? triggerEl
+            : document.getElementById("copilot-header-trigger");
+        if (!trig) {
+            panel.style.setProperty("--copilot-origin", "top right");
             return;
         }
-        const tRect = triggerEl.getBoundingClientRect();
+        const tRect = trig.getBoundingClientRect();
         const pRect = panel.getBoundingClientRect();
-        const relX = pRect.width > 0 ? Math.max(24, Math.min(pRect.width - 24, (tRect.left + tRect.width / 2) - pRect.left)) : "50%";
-        panel.style.setProperty("--copilot-origin", typeof relX === "number" ? `${Math.round(relX)}px top` : "top center");
+        const relX = pRect.width > 0 ? Math.max(24, Math.min(pRect.width - 24, (tRect.left + tRect.width / 2) - pRect.left)) : "90%";
+        panel.style.setProperty("--copilot-origin", typeof relX === "number" ? `${Math.round(relX)}px top` : "top right");
     }
 
     function openFlyout(opts = {}) {
         if (!copilotSettings.enabled) return;
         const panel = ensureFlyoutPanel();
         if (!panel) return;
-        updateWorkspaceAnchor();
-        tuckWhisperImmediate();
         flyoutOpen = true;
         clearDwellTimer();
 
@@ -606,11 +785,11 @@
             requestAnimationFrame(() => panel.removeAttribute("data-instant"));
         }
 
-        const handle = document.getElementById("copilot-seam-handle");
-        if (handle) {
-            handle.classList.add("is-hidden");
-            handle.setAttribute("aria-expanded", "true");
+        const trig = document.getElementById("copilot-header-trigger");
+        if (trig) {
+            trig.setAttribute("aria-expanded", "true");
         }
+        triggerWaveImpact("hover");
         renderSessionTrail();
         renderConversationThread();
     }
@@ -626,10 +805,9 @@
                 requestAnimationFrame(() => panel.removeAttribute("data-instant"));
             }
         }
-        const handle = document.getElementById("copilot-seam-handle");
-        if (handle) {
-            handle.classList.remove("is-hidden");
-            handle.setAttribute("aria-expanded", "false");
+        const trig = document.getElementById("copilot-header-trigger");
+        if (trig) {
+            trig.setAttribute("aria-expanded", "false");
         }
         scheduleBlockerDwell();
     }
@@ -652,14 +830,7 @@
         dwellTimer = setTimeout(() => {
             dwellTimer = null;
             if (!copilotSettings.enabled || flyoutOpen || !lastResponse || lastResponse.severity !== "blocker") return;
-            const wText = document.getElementById("copilot-whisper-text");
-            if (wText) {
-                triggerCrossfade(wText, () => {
-                    wText.textContent = "Still checking this blocker? Click to walk through it together.";
-                });
-            }
-            triggerSeamSurge(2000);
-            showWhisper();
+            triggerWaveImpact("blocker");
         }, BLOCKER_DWELL_MS);
     }
 
@@ -741,14 +912,15 @@
         applyEnabledBodyClass();
         updateWorkspaceAnchor();
 
-        const seam = document.getElementById("copilot-chromatic-seam");
-        const handleOrb = document.getElementById("copilot-handle-orb");
-        const whisperOrb = document.getElementById("copilot-whisper-orb");
+        const headerTrig = document.getElementById("copilot-header-trigger");
         const sheetOrb = document.getElementById("copilot-sheet-orb");
         const panel = document.getElementById("copilot-flyout-panel");
 
         const isSafe = Boolean(data.effective_client_safe);
-        [seam, handleOrb, whisperOrb, sheetOrb, panel].forEach((el) => {
+        const prevSev = lastSeverity;
+        lastSeverity = data.severity || "calm";
+
+        [headerTrig, sheetOrb, panel].forEach((el) => {
             if (!el) return;
             el.classList.remove("severity-attention", "severity-blocker", "is-running", "is-client-safe");
             if (data.severity === "attention") el.classList.add("severity-attention");
@@ -762,24 +934,8 @@
             handleLabel.textContent = data.severity === "blocker" ? "Needs review" : (isSafe ? "Brief" : "Companion");
         }
 
-        const wText = document.getElementById("copilot-whisper-text");
-        const nextStrip = data.strip_text || data.ticker_text || data.headline || "";
-        if (wText && wText.textContent !== nextStrip) {
-            triggerCrossfade(wText, () => {
-                wText.textContent = nextStrip;
-            });
-        }
-
         const actions = Array.isArray(data.quick_actions) ? data.quick_actions : [];
-        const wActSlot = document.getElementById("copilot-whisper-action-slot");
-        if (wActSlot) {
-            if (actions.length > 0) {
-                const first = actions[0];
-                wActSlot.innerHTML = `<button type="button" class="copilot-whisper-action" data-copilot-action-type="${escHtml(first.action_type)}" data-copilot-action-target="${escHtml(first.target)}">${escHtml(first.label)}</button>`;
-            } else {
-                wActSlot.innerHTML = "";
-            }
-        }
+        _syncWaveSustainedContext(data);
 
         const sheetLoc = document.getElementById("copilot-sheet-location-text");
         if (sheetLoc) sheetLoc.textContent = data.location_label || "Workspace";
@@ -859,9 +1015,9 @@
 
         renderSessionTrail();
 
-        if (opts.triggerWhisper) {
-            triggerSeamSurge(2400);
-            if (!flyoutOpen) showWhisper();
+        if (opts.triggerWave || opts.triggerWhisper || (data.severity === "blocker" && prevSev !== "blocker")) {
+            const impactKind = opts.impactKind || (data.severity === "blocker" ? "blocker" : "step_switch");
+            triggerWaveImpact(impactKind);
         }
         scheduleBlockerDwell();
     }
@@ -869,7 +1025,7 @@
     function executeQuickAction(actionType, target) {
         if (!actionType) return;
         closeFlyout();
-        tuckWhisperImmediate();
+        triggerWaveImpact("step_switch");
         try {
             if (actionType === "NAVIGATE_STEP" && typeof window.switchStep === "function") {
                 const s = parseInt(target, 10);
@@ -918,11 +1074,29 @@
         }
         lastObserveHash = hashCheck;
 
-        const shouldWhisper = Boolean(
+        const shouldPulse = Boolean(
             forceRefresh
             || ctx.state_delta
-            || (recentEvent && ["step_switch", "denomination_change", "audit_version_change", "pipeline_settled", "pipeline_running", "nav_switch", "hitl_dismissed"].includes(recentEvent))
+            || (recentEvent && [
+                "step_switch",
+                "tab_switch",
+                "entity_switch",
+                "denomination_change",
+                "audit_version_change",
+                "pipeline_settled",
+                "pipeline_running",
+                "nav_switch",
+                "hitl_dismissed",
+                "settings_saved",
+                "manual_refresh",
+            ].includes(recentEvent))
         );
+        const impactKind = ctx.state_delta && ctx.state_delta.kind && EVENT_IMPACTS[ctx.state_delta.kind]
+            ? ctx.state_delta.kind
+            : (recentEvent || "tab_switch");
+        if (shouldPulse) {
+            triggerWaveImpact(impactKind);
+        }
 
         if (observeAbort) observeAbort.abort();
         if (narrateAbort) narrateAbort.abort();
@@ -948,7 +1122,7 @@
                 return;
             }
 
-            renderCopilotResponse(data, { triggerWhisper: shouldWhisper });
+            renderCopilotResponse(data, { triggerWave: shouldPulse, impactKind });
 
             if (data.ai_status === "PENDING") {
                 narrateAbort = new AbortController();
@@ -964,7 +1138,7 @@
                     .then((nData) => {
                         if (!nData || myNarrateSeq !== narrateSeq) return;
                         if (nData.context_signature !== activeContextSignature || nData.context_signature !== expectedSig) return;
-                        renderCopilotResponse(nData, { triggerWhisper: false });
+                        renderCopilotResponse(nData, { triggerWave: false });
                     })
                     .catch(() => { });
             }
@@ -973,6 +1147,12 @@
 
     function scheduleObserve(recentEvent, delayMs = 120) {
         if (!hasCopilotPerm() || !copilotSettings.enabled) return;
+        const immKind = (pendingDelta && pendingDelta.kind && EVENT_IMPACTS[pendingDelta.kind])
+            ? pendingDelta.kind
+            : recentEvent;
+        if (immKind && EVENT_IMPACTS[immKind]) {
+            triggerWaveImpact(immKind);
+        }
         if (observeTimer) clearTimeout(observeTimer);
         observeTimer = setTimeout(() => {
             observeTimer = null;
@@ -991,6 +1171,8 @@
         const myAskSeq = ++askSeq;
         askLoading = true;
         if (submitBtn) submitBtn.disabled = true;
+        _syncWaveSustainedContext(lastResponse);
+        triggerWaveImpact("ai_ask");
 
         const cleanHistory = conversationHistory.slice(-MAX_HISTORY_TURNS).map((t) => ({
             role: t.role,
@@ -1113,6 +1295,8 @@
             thinkingNode.textContent = "Unable to reach companion endpoint right now.";
         } finally {
             askLoading = false;
+            _syncWaveSustainedContext(lastResponse);
+            triggerWaveImpact("manual_refresh");
             if (submitBtn) submitBtn.disabled = false;
         }
     }
@@ -1282,6 +1466,7 @@
         wrapGlobalFn("handleSelectAuditVersion", () => scheduleObserve("audit_version_change", 120));
         wrapGlobalFn("handleFreezeAuditVersion", () => {
             pendingDelta = { kind: "audit_version_changed", summary: "Froze this audit version cleanly." };
+            triggerWaveImpact("audit_freeze");
             scheduleObserve("audit_version_change", 150);
         });
         wrapGlobalFn("handleStartNextAuditVersion", () => {
@@ -1355,9 +1540,15 @@
                 clearInterval(pollWatchTimer);
                 pollWatchTimer = null;
             }
-            if (copilotSettings.enabled) scheduleObserve("pipeline_settled", 100);
+            _syncWaveSustainedContext(lastResponse);
+            if (copilotSettings.enabled) {
+                triggerWaveImpact("pipeline_settled");
+                scheduleObserve("pipeline_settled", 100);
+            }
         }, () => {
             isPipelinePolling = true;
+            _syncWaveSustainedContext(lastResponse);
+            triggerWaveImpact("pipeline_running");
             if (copilotSettings.enabled) {
                 observeAndNarrate("pipeline_running", true);
             }
@@ -1373,7 +1564,11 @@
                     isPipelinePolling = false;
                     clearInterval(pollWatchTimer);
                     pollWatchTimer = null;
-                    if (copilotSettings.enabled) scheduleObserve("pipeline_settled", 120);
+                    _syncWaveSustainedContext(lastResponse);
+                    if (copilotSettings.enabled) {
+                        triggerWaveImpact("pipeline_settled");
+                        scheduleObserve("pipeline_settled", 120);
+                    }
                 }
             }, 650);
         });
@@ -1383,7 +1578,6 @@
             const isOpen = modal && !modal.classList.contains("hidden");
             if (isOpen) {
                 closeFlyout({ instant: true });
-                tuckWhisperImmediate();
                 syncSettingsDrawerControls();
             }
         });
@@ -1455,7 +1649,6 @@
                 if (!copilotSettings.enabled) return;
                 if (id === "dash-fullscreen-host" && !el.classList.contains("hidden")) {
                     closeFlyout({ instant: true });
-                    tuckWhisperImmediate();
                 }
                 if (id === "view-dashboards" || id === "dash-fullscreen-host") {
                     _syncDashClientSafeSignal();
@@ -1493,14 +1686,22 @@
             }
             mainLayout.addEventListener("transitionend", () => updateWorkspaceAnchor());
         }
-        window.addEventListener("resize", () => updateWorkspaceAnchor());
+        window.addEventListener("resize", () => {
+            _resizeWaveCanvas();
+            updateWorkspaceAnchor();
+        });
+
+        document.addEventListener("visibilitychange", () => {
+            if (document.hidden) _stopWaveLoop();
+            else if (copilotSettings.enabled) _startWaveLoop();
+        });
 
         document.addEventListener("click", (e) => {
             if (!flyoutOpen) return;
             const panel = document.getElementById("copilot-flyout-panel");
-            const host = document.getElementById("copilot-host");
+            const trig = document.getElementById("copilot-header-trigger");
             if (panel && panel.contains(e.target)) return;
-            if (host && host.contains(e.target)) return;
+            if (trig && trig.contains(e.target)) return;
             closeFlyout();
         });
 
