@@ -3486,6 +3486,9 @@ function initToolbarDropdowns() {
         if (sealPopover && !sealPopover.contains(e.target) && !(e.target && e.target.closest && e.target.closest("[data-audit-seal-btn='true']"))) {
             closeAuditSealPopover();
         }
+        if (!(e.target && e.target.closest && e.target.closest("[data-audit-version-wrap='true']"))) {
+            closeAuditVersionDropdowns();
+        }
     });
 
     document.addEventListener("keydown", (e) => {
@@ -10446,37 +10449,139 @@ function openStep6JournalEntryComposer() {
     if (sc) renderStep6(sc);
 }
 
+function closeAuditVersionDropdowns() {
+    document.querySelectorAll("[data-audit-version-dropdown='true']").forEach(menu => {
+        menu.classList.add("hidden");
+    });
+    document.querySelectorAll("[data-audit-version-trigger='true']").forEach(btn => {
+        btn.setAttribute("aria-expanded", "false");
+        btn.classList.remove("bg-slate-100", "text-kpmg-navy");
+        const chev = btn.querySelector("[data-audit-ver-chevron='true']");
+        if (chev) chev.style.transform = "";
+    });
+}
+
+function toggleAuditVersionDropdown(e, contextPrefix = "step6") {
+    if (e) e.stopPropagation();
+    if (typeof closeCfsCompanyFormatPopover === "function") closeCfsCompanyFormatPopover();
+    if (typeof closeAuditSealPopover === "function") closeAuditSealPopover();
+    if (typeof closeDisclosuresDropdown === "function") closeDisclosuresDropdown();
+    const menu = document.getElementById(`${contextPrefix}-version-dropdown`);
+    const btn = document.getElementById(`${contextPrefix}-version-switcher`);
+    if (!menu || !btn) return;
+    const willOpen = menu.classList.contains("hidden");
+    closeAuditVersionDropdowns();
+    if (willOpen) {
+        const rect = btn.getBoundingClientRect();
+        if (rect.right < 270) {
+            menu.classList.remove("right-0");
+            menu.classList.add("left-0");
+        } else {
+            menu.classList.remove("left-0");
+            menu.classList.add("right-0");
+        }
+        menu.classList.remove("hidden");
+        btn.setAttribute("aria-expanded", "true");
+        btn.classList.add("bg-slate-100", "text-kpmg-navy");
+        const chev = btn.querySelector("[data-audit-ver-chevron='true']");
+        if (chev) chev.style.transform = "rotate(180deg)";
+    }
+}
+
 function _buildAuditVersionSwitcherHtml(contextPrefix = "step6") {
-    const { versions, activeVer, draftVer } = _getAuditVersionMeta();
+    const { versions, activeVer, draftVer, activeSnap } = _getAuditVersionMeta();
     const isFinalized = isRunFinalized();
     const canManageVersions = (typeof window.hasPerm !== "function") || window.hasPerm("pipeline.step_6.versions");
     const canManageJEs = (typeof window.hasPerm !== "function") || window.hasPerm("pipeline.step_6.journal_entries");
     const hasCtb = Boolean(pipelineData && pipelineData.consolidated_tb && pipelineData.consolidated_tb.rows);
     if (!hasCtb && (!versions || versions.length === 0)) return "";
 
-    if (!versions || versions.length === 0) {
+    const safeCtx = escapeHtml(contextPrefix);
+    const hasVersions = Boolean(versions && versions.length > 0);
+    const postAuditTitle = hasVersions && draftVer !== null
+        ? `Post-Audit Entry — Add/Edit Step 6B Journal Entries in Draft v${Number(draftVer)}.0`
+        : "Post-Audit Entry — Record Step 6B Journal Entries or Reclassifications (creates Post-Audit v1.0)";
+    const postAuditEntryGhostBtn = (!isFinalized && canManageJEs) ? `
+        <button type="button" id="${safeCtx}-post-audit-entry-btn"
+            onclick="closeAuditVersionDropdowns(); openStep6JournalEntryComposer()"
+            class="w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none shrink-0"
+            title="${escapeHtml(postAuditTitle)}"
+            aria-label="Post-Audit Entry">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 13h6m-3-3v6m5 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+            </svg>
+        </button>
+    ` : "";
+
+    if (!hasVersions) {
         return `
-            <div class="flex items-center space-x-1.5">
-                <select id="${escapeHtml(contextPrefix)}-version-switcher" disabled
-                    class="h-7 px-2.5 rounded bg-white text-kpmg-navy text-[11px] font-semibold border border-slate-300 shadow-2xs"
-                    title="Current consolidated baseline (no Post-Audit entries recorded yet)">
-                    <option value="0" selected>Pre-Audit (Active)</option>
-                </select>
-                ${(!isFinalized && canManageJEs) ? `
-                    <button type="button" onclick="openStep6JournalEntryComposer()"
-                        class="h-7 px-2.5 rounded bg-white hover:bg-blue-50 text-kpmg-blue text-[11px] font-semibold border border-blue-200 shadow-2xs transition flex items-center space-x-1 btn-tactile cursor-pointer whitespace-nowrap"
-                        title="Record Step 6B Post-Audit Journal Entries or Reclassifications (creates Post-Audit v1.0)">
-                        <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
-                        <span>Post-Audit Entry</span>
+            <div class="flex items-center space-x-1">
+                <div class="relative inline-flex items-center" data-audit-version-wrap="true" id="${safeCtx}-version-switcher-wrap">
+                    <button type="button" id="${safeCtx}-version-switcher" data-audit-version-trigger="true"
+                        onclick="toggleAuditVersionDropdown(event, '${safeCtx}')"
+                        aria-haspopup="menu" aria-expanded="false"
+                        class="h-8 px-2.5 rounded text-slate-600 hover:text-kpmg-navy hover:bg-slate-100 transition inline-flex items-center space-x-1.5 cursor-pointer btn-tactile select-none whitespace-nowrap text-[11px] font-semibold"
+                        title="Current consolidated baseline (no Post-Audit entries recorded yet)">
+                        <span>Pre-Audit (Active)</span>
+                        <svg data-audit-ver-chevron="true" class="w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-150" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
+                        </svg>
                     </button>
-                ` : ""}
+                    <div id="${safeCtx}-version-dropdown" data-audit-version-dropdown="true" role="menu"
+                        class="hidden absolute right-0 top-full mt-1.5 w-64 popover-menu-spring py-1.5 z-[85] text-xs text-slate-800 select-none">
+                        <div class="px-3 py-1.5 text-[10px] font-bold text-slate-400 uppercase tracking-wider">Audit Baseline &amp; Versions</div>
+                        <div class="space-y-0.5 px-1">
+                            <button type="button" role="menuitem" onclick="closeAuditVersionDropdowns()"
+                                class="w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 bg-blue-50/70 text-kpmg-blue font-semibold cursor-pointer transition">
+                                <div class="min-w-0">
+                                    <div class="text-xs font-semibold truncate">Pre-Audit (Active)</div>
+                                    <div class="text-[10px] text-slate-500 font-normal">Current consolidated baseline</div>
+                                </div>
+                                <svg class="w-3.5 h-3.5 text-kpmg-blue shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
+                                </svg>
+                            </button>
+                            ${(!isFinalized && canManageJEs) ? `
+                                <div class="my-1 border-t border-slate-100"></div>
+                                <button type="button" role="menuitem" onclick="closeAuditVersionDropdowns(); openStep6JournalEntryComposer()"
+                                    class="w-full text-left px-2.5 py-2 rounded-lg flex items-center space-x-2 text-xs font-medium text-kpmg-navy hover:bg-blue-50 hover:text-kpmg-blue transition cursor-pointer">
+                                    <svg class="w-3.5 h-3.5 text-kpmg-blue shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 13h6m-3-3v6m5 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                                    </svg>
+                                    <span>New Post-Audit Entry...</span>
+                                </button>
+                            ` : ""}
+                        </div>
+                    </div>
+                </div>
+                ${postAuditEntryGhostBtn}
             </div>
         `;
     }
 
-    const opts = versions.map(v => {
+    const currentSnap = activeSnap || versions.find(v => Number(v.version_num) === activeVer) || versions[versions.length - 1];
+    const currentStLbl = currentSnap && currentSnap.status === "FROZEN" ? "Locked" : "Draft";
+    const activeLabel = currentSnap ? `${currentSnap.version_label} (${currentStLbl})` : "Pre-Audit";
+    const activeDotHtml = activeVer >= 1
+        ? `<span class="w-1.5 h-1.5 rounded-full ${currentSnap && currentSnap.status === 'FROZEN' ? 'bg-emerald-500' : 'bg-kpmg-blue'} shrink-0"></span>`
+        : "";
+
+    const optsMenuHtml = versions.map(v => {
+        const vNum = Number(v.version_num);
+        const isSel = vNum === activeVer;
         const stLbl = v.status === "FROZEN" ? "Locked" : "Draft";
-        return `<option value="${Number(v.version_num)}" ${Number(v.version_num) === activeVer ? 'selected' : ''}>${escapeHtml(v.version_label)} (${stLbl})</option>`;
+        const stCls = v.status === "FROZEN" ? "bg-teal-50 text-teal-700" : "bg-blue-50 text-kpmg-blue";
+        return `
+            <button type="button" role="menuitem" data-audit-version-option="${vNum}"
+                onclick="closeAuditVersionDropdowns(); handleSelectAuditVersion(${vNum})"
+                class="w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 transition cursor-pointer ${isSel ? 'bg-blue-50/70 text-kpmg-blue font-semibold' : 'text-slate-700 hover:bg-slate-100 hover:text-kpmg-navy font-medium'}">
+                <div class="flex items-center space-x-2 min-w-0">
+                    <span class="truncate text-xs">${escapeHtml(v.version_label)}</span>
+                    <span class="px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${stCls}">${stLbl}</span>
+                </div>
+                ${isSel ? `<svg class="w-3.5 h-3.5 text-kpmg-blue shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" /></svg>` : ''}
+            </button>
+        `;
     }).join("");
 
     let actionBtn = "";
@@ -10496,13 +10601,7 @@ function _buildAuditVersionSwitcherHtml(contextPrefix = "step6") {
                 </button>
             ` : "";
             if (contextPrefix === "step7" && canManageJEs) {
-                actionBtn += `
-                    <button type="button" onclick="openStep6JournalEntryComposer()"
-                        class="h-7 px-2 rounded bg-white hover:bg-blue-50 text-kpmg-blue text-[11px] font-semibold border border-blue-200 transition btn-tactile cursor-pointer whitespace-nowrap"
-                        title="Add/Edit Step 6B Journal Entries in Draft v${Number(draftVer)}.0">
-                        + Entry
-                    </button>
-                `;
+                actionBtn += postAuditEntryGhostBtn;
             }
         } else if (draftVer === null && canManageVersions) {
             const maxNum = versions.reduce((m, v) => Math.max(m, Number(v.version_num || 0)), 0);
@@ -10519,12 +10618,27 @@ function _buildAuditVersionSwitcherHtml(contextPrefix = "step6") {
     }
 
     return `
-        <div class="flex items-center space-x-1.5">
-            <select id="${escapeHtml(contextPrefix)}-version-switcher" onchange="handleSelectAuditVersion(this.value)"
-                class="h-7 px-2.5 rounded bg-white hover:bg-slate-50 text-kpmg-navy text-[11px] font-semibold border border-slate-300 shadow-2xs transition cursor-pointer focus:outline-none focus:ring-1 focus:ring-kpmg-blue"
-                title="Switch between Pre-Audit and Post-Audit Versions">
-                ${opts}
-            </select>
+        <div class="flex items-center space-x-1">
+            <div class="relative inline-flex items-center" data-audit-version-wrap="true" id="${safeCtx}-version-switcher-wrap">
+                <button type="button" id="${safeCtx}-version-switcher" data-audit-version-trigger="true"
+                    onclick="toggleAuditVersionDropdown(event, '${safeCtx}')"
+                    aria-haspopup="menu" aria-expanded="false"
+                    class="h-8 px-2.5 rounded text-slate-600 hover:text-kpmg-navy hover:bg-slate-100 transition inline-flex items-center space-x-1.5 cursor-pointer btn-tactile select-none whitespace-nowrap text-[11px] font-semibold"
+                    title="Switch between Pre-Audit and Post-Audit Versions">
+                    ${activeDotHtml}
+                    <span>${escapeHtml(activeLabel)}</span>
+                    <svg data-audit-ver-chevron="true" class="w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-150" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
+                    </svg>
+                </button>
+                <div id="${safeCtx}-version-dropdown" data-audit-version-dropdown="true" role="menu"
+                    class="hidden absolute right-0 top-full mt-1.5 w-64 popover-menu-spring py-1.5 z-[85] text-xs text-slate-800 select-none">
+                    <div class="px-3 py-1.5 text-[10px] font-bold text-slate-400 uppercase tracking-wider">Audit Baseline &amp; Versions</div>
+                    <div class="space-y-0.5 px-1 max-h-60 overflow-y-auto">
+                        ${optsMenuHtml}
+                    </div>
+                </div>
+            </div>
             ${actionBtn}
         </div>
     `;
@@ -13687,6 +13801,7 @@ function closeCfsCompanyFormatPopover() {
 function toggleCfsCompanyFormatPopover(e) {
     if (e) e.stopPropagation();
     closeAuditSealPopover();
+    closeAuditVersionDropdowns();
     const pop = document.getElementById("cfs-company-format-popover");
     if (!pop) return;
     const willOpen = pop.classList.contains("hidden");
@@ -13709,6 +13824,7 @@ function closeAuditSealPopover() {
 function closeStep7Popovers() {
     closeCfsCompanyFormatPopover();
     closeAuditSealPopover();
+    closeAuditVersionDropdowns();
     if (typeof closeDisclosuresDropdown === 'function') closeDisclosuresDropdown();
     if (typeof closeSlashPalette === 'function') closeSlashPalette();
     if (typeof closeTokenChipInspector === 'function') closeTokenChipInspector();
@@ -13717,6 +13833,7 @@ function closeStep7Popovers() {
 function toggleAuditSealPopover(e, metaKey) {
     if (e) e.stopPropagation();
     closeCfsCompanyFormatPopover();
+    closeAuditVersionDropdowns();
     const meta = _auditSealMetaRegistry[metaKey];
     const btn = e && e.currentTarget ? e.currentTarget : null;
     if (!meta || !btn) return;

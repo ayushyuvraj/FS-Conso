@@ -6,6 +6,17 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-23 00:21] Step 6 & Step 7 Ghost Audit Controls (Pre-Audit Ghost Dropdown & Post-Audit Entry Ghost Icon)
+- **Branch**: `feature/ambient-copilot` (strictly scoped to Step 6 & Step 7 audit version switcher and Post-Audit Entry controls)
+- **Changes**:
+  - **`fs_conso/web/static/js/app.js`**: Replaced the bordered `<select>` (`#${contextPrefix}-version-switcher`) in `_buildAuditVersionSwitcherHtml()` with a borderless ghost dropdown trigger (`h-8 px-2.5 rounded text-slate-600 hover:text-kpmg-navy hover:bg-slate-100`) and `.popover-menu-spring` dropdown (`#${contextPrefix}-version-dropdown`) managed by `toggleAuditVersionDropdown()` and `closeAuditVersionDropdowns()` (integrated with `closeStep7Popovers()`, `initToolbarDropdowns()`, and sibling Step 7 popovers, with automatic left/right viewport edge alignment); converted both the `Post-Audit Entry` button and the Step 7 Draft `+ Entry` button into a unified `w-8 h-8` ghost icon button (`#${contextPrefix}-post-audit-entry-btn`, document-plus SVG) matching the Step 7 ghost icon rail.
+  - **`fs_conso/web/static/js/custom_disclosures.js`**: Closed open audit version dropdowns inside `toggleDisclosuresDropdown()` for popover mutual exclusion.
+  - **`fs_conso/web/templates/index.html`**: Bumped cache-buster query params for `app.js?v=20261223a` and `custom_disclosures.js?v=20261223a`.
+- **Verification**:
+  - `node --check fs_conso\web\static\js\app.js fs_conso\web\static\js\custom_disclosures.js`: Passed (`0` syntax errors).
+  - `pytest tests/test_finalize_lock.py tests/test_step6_journal_entries_and_versioning.py -q`: **10 passed** (`0` failed).
+  - Live Chrome E2E (`http://127.0.0.1:8000` on `mhel` / `mhel_run_7_20250331`): Verified on both Step 6 and Step 7 that `#step6-version-switcher` and `#step7-version-switcher` render as ghost `<button>` elements with dropdown chevrons (`Pre-Audit (Active)`), `#step6-version-dropdown` and `#step7-version-dropdown` open cleanly (`256×127 px`) and dismiss on `Escape` / outside click, and `#step6-post-audit-entry-btn` / `#step7-post-audit-entry-btn` render as `32×32 px` (`w-8 h-8`) ghost icon buttons that navigate cleanly to Step 6B Journal Entries; verified Desktop (`1440×900`) and Tablet (`768×900`) layouts with zero overlap, `0` JS console errors, and `0` unexpected HTTP `4xx/5xx` responses.
+
 ### [2026-12-22 21:25] Cross-Run Mapping Persistence & Deterministic AI Caching (Steps 2 & 5)
 - **Branch**: `feature/ambient-copilot` (strictly scoped to Step 2 COA Mapping & Step 5 Goodwill cross-run persistence and contender stability)
 - **Changes**:

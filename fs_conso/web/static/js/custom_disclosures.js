@@ -488,6 +488,7 @@ async function toggleDisclosuresDropdown(e) {
     if (e) e.stopPropagation();
     if (typeof closeCfsCompanyFormatPopover === "function") closeCfsCompanyFormatPopover();
     if (typeof closeAuditSealPopover === "function") closeAuditSealPopover();
+    if (typeof closeAuditVersionDropdowns === "function") closeAuditVersionDropdowns();
 
     const menu = document.getElementById("step7-disclosures-dropdown");
     if (!menu) return;
