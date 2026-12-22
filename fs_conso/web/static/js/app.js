@@ -7488,12 +7488,24 @@ async function renderStep5(el) {
     let reCells = entities.map(ent => {
         const d = dataByEnt[ent] || {};
         const val = d.retained_earnings_amount != null ? d.retained_earnings_amount : 0.0;
+        const reCode = d.retained_earnings_l0_code || sched.retained_earnings_l0_code || '';
+        const reName = d.retained_earnings_l0_name || sched.retained_earnings_l0_name || '';
+        const isReSyn = Boolean(sched.retained_earnings_l0_is_synthetic && (!d.retained_earnings_l0_code || d.retained_earnings_l0_code === sched.retained_earnings_l0_code));
         return `
-            <td class="py-1.5 px-2 text-xs align-middle border-r border-slate-100 min-w-[160px]">
-                <input type="number" step="any" ${isFinalized ? 'disabled' : ''}
-                    value="${val}"
-                    oninput="onGoodwillRetainedEarningsInput('${escapeHtml(ent)}', this.value)"
-                    class="num-cell h-7 px-2 text-xs font-mono font-semibold text-slate-800 bg-slate-50 border border-slate-200 rounded focus:bg-white focus:outline-none focus:ring-1 focus:ring-kpmg-blue w-full text-right disabled:opacity-60 disabled:cursor-not-allowed" />
+            <td class="py-1.5 px-2 text-xs align-top border-r border-slate-100 min-w-[160px]">
+                <div class="space-y-1">
+                    <input type="number" step="any" ${isFinalized ? 'disabled' : ''}
+                        value="${val}"
+                        oninput="onGoodwillRetainedEarningsInput('${escapeHtml(ent)}', this.value)"
+                        class="num-cell h-7 px-2 text-xs font-mono font-semibold text-slate-800 bg-slate-50 border border-slate-200 rounded focus:bg-white focus:outline-none focus:ring-1 focus:ring-kpmg-blue w-full text-right disabled:opacity-60 disabled:cursor-not-allowed" />
+                    <button type="button" ${isFinalized ? 'disabled' : ''}
+                        onclick="openGoodwillL0Dropdown(event, '${escapeHtml(ent)}', 'retained_earnings')"
+                        class="w-full max-w-[145px] ml-auto h-6 px-2 text-left text-[11px] font-mono rounded border ${reCode ? (isReSyn ? 'border-amber-300 bg-amber-50/70 hover:bg-amber-50 text-amber-900 font-semibold' : 'border-slate-200 bg-white hover:bg-slate-50 text-kpmg-blue font-semibold') : 'border-amber-300 bg-amber-50 text-amber-900 font-semibold'} flex items-center justify-between transition cursor-pointer shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
+                        title="${escapeHtml(isFinalized ? 'Run is finalized and locked' : (reCode ? `${reCode} - ${reName}${isReSyn ? ' (Dynamically Configured if used)' : ''}` : 'Select Group Retained Earnings L0 Code'))}">
+                        <span class="truncate font-mono">${escapeHtml(reCode || 'Select RE L0')}${isReSyn ? ' · Dyn' : ''}</span>
+                        <svg class="w-3 h-3 text-slate-400 shrink-0 ml-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" /></svg>
+                    </button>
+                </div>
             </td>
         `;
     }).join("");
@@ -7698,7 +7710,7 @@ async function renderStep5(el) {
 // Global Level 0 Floating Dropdown Popover for Step 5 Goodwill
 let goodwillL0HighlightIdx = 0;
 
-function openGoodwillL0Dropdown(event, entityCode) {
+function openGoodwillL0Dropdown(event, entityCode, field = 'share_capital') {
     event.stopPropagation();
     if (isRunFinalized()) return;
     const btn = event.currentTarget;
@@ -7721,7 +7733,7 @@ function openGoodwillL0Dropdown(event, entityCode) {
         });
     }
 
-    currentGoodwillL0Target = { entityCode };
+    currentGoodwillL0Target = { entityCode, field };
     goodwillL0HighlightIdx = 0;
     const estHeight = 320;
     let top = rect.bottom + 4;
@@ -7732,9 +7744,10 @@ function openGoodwillL0Dropdown(event, entityCode) {
     popover.style.top = `${Math.max(10, Math.round(top))}px`;
     popover.style.left = `${Math.max(10, Math.round(left))}px`;
 
+    const hdrTitle = field === 'retained_earnings' ? 'Select Retained Earnings L0 Account' : 'Select Level 0 Account';
     popover.innerHTML = `
         <div class="p-2 border-b border-slate-100 bg-slate-50 flex items-center justify-between">
-            <span class="font-bold text-xs text-kpmg-navy">Select Level 0 Account</span>
+            <span class="font-bold text-xs text-kpmg-navy">${hdrTitle}</span>
             <span id="goodwill-l0-popover-count" class="text-[10px] font-mono text-slate-500"></span>
         </div>
         <div class="p-2 border-b border-slate-100">
@@ -7819,12 +7832,14 @@ function renderGoodwillL0PopoverContent(query, entityCode, restoreSelected = fal
         )
         : choices;
 
-    const d = (goodwillScheduleData && goodwillScheduleData.schedule && goodwillScheduleData.schedule.data_by_entity)
-        ? goodwillScheduleData.schedule.data_by_entity[entityCode]
-        : null;
-    const activeScCode = (d && d.share_capital_l0_code) ? String(d.share_capital_l0_code) : '';
+    const schedObj = (goodwillScheduleData && goodwillScheduleData.schedule) ? goodwillScheduleData.schedule : null;
+    const d = (schedObj && schedObj.data_by_entity) ? schedObj.data_by_entity[entityCode] : null;
+    const field = (currentGoodwillL0Target && currentGoodwillL0Target.field) || 'share_capital';
+    const activeScCode = field === 'retained_earnings'
+        ? ((d && d.retained_earnings_l0_code) || (schedObj && schedObj.retained_earnings_l0_code) || '')
+        : ((d && d.share_capital_l0_code) ? String(d.share_capital_l0_code) : '');
     if (restoreSelected && activeScCode) {
-        const selIdx = filtered.findIndex(c => String(c.account_code) === activeScCode);
+        const selIdx = filtered.findIndex(c => String(c.account_code) === String(activeScCode));
         goodwillL0HighlightIdx = selIdx >= 0 ? selIdx : 0;
     }
 
@@ -7856,12 +7871,20 @@ function renderGoodwillL0PopoverContent(query, entityCode, restoreSelected = fal
 }
 
 async function selectGoodwillL0(entityCode, l0Code) {
+    const field = (currentGoodwillL0Target && currentGoodwillL0Target.field) || 'share_capital';
     const p = document.getElementById("step5-goodwill-l0-popover");
     if (p) p.classList.add("hidden");
+    currentGoodwillL0Target = null;
 
     if (goodwillScheduleData && goodwillScheduleData.schedule) {
         const d = (goodwillScheduleData.schedule.data_by_entity || {})[entityCode];
-        if (d) {
+        if (d && field === 'retained_earnings') {
+            d.retained_earnings_l0_code = l0Code;
+            const choices = (pipelineData && pipelineData.level_0_choices) ? pipelineData.level_0_choices : [];
+            const matchChoice = choices.find(c => String(c.account_code) === String(l0Code));
+            d.retained_earnings_l0_name = matchChoice ? (matchChoice.level_0_account || matchChoice.account_name || l0Code) : l0Code;
+            recalcGoodwillClientSide();
+        } else if (d) {
             d.share_capital_l0_code = l0Code;
             // Compute immediate client-side Share Capital amount from translated TBs before server save completes
             const normEnt = String(entityCode || "").trim().toUpperCase();
@@ -7891,7 +7914,11 @@ async function selectGoodwillL0(entityCode, l0Code) {
     const saved = await saveGoodwillScheduleManual(true);
     if (saved) {
         renderStep5(document.getElementById("step-content"));
-        showToast("Share Capital Updated", `Level 0 ${l0Code} mapped for ${entityCode}.`, "success");
+        showToast(
+            field === 'retained_earnings' ? "Retained Earnings Target Updated" : "Share Capital Updated",
+            `Level 0 ${l0Code} mapped for ${entityCode}.`,
+            "success"
+        );
     }
 }
 
@@ -8196,6 +8223,7 @@ async function saveGoodwillScheduleManual(silent = false) {
 
     const payload = {
         share_capital_l0_codes: {},
+        retained_earnings_l0_codes: {},
         retained_earnings: {},
         retained_earnings_remarks: {},
         investments: {},
@@ -8210,6 +8238,7 @@ async function saveGoodwillScheduleManual(silent = false) {
     sched.entities.forEach(ent => {
         const d = sched.data_by_entity[ent] || {};
         if (d.share_capital_l0_code) payload.share_capital_l0_codes[ent] = d.share_capital_l0_code;
+        if (d.retained_earnings_l0_code) payload.retained_earnings_l0_codes[ent] = d.retained_earnings_l0_code;
         payload.retained_earnings[ent] = d.retained_earnings_amount || 0.0;
         payload.retained_earnings_remarks[ent] = d.retained_earnings_remarks || "";
         payload.investments[ent] = d.investment_amount || 0.0;
@@ -8718,8 +8747,9 @@ function renderStep6(el, opts = {}) {
         filteredRows = filteredRows.filter(r => {
             const hasEntBal = Object.values(r.entity_balances || {}).some(v => Math.abs(v) > 0.001);
             const hasElim = Object.values(r.entity_eliminations || {}).some(v => Math.abs(v) > 0.001) || Math.abs(r.eliminations || 0) > 0.001;
+            const hasAdj = Math.abs(r.adjustments || 0) > 0.001 || Object.values(r.entity_adjustments || {}).some(v => Math.abs(v) > 0.001);
             const hasConso = Math.abs(r.consolidated_total || 0) > 0.001;
-            return hasEntBal || hasElim || hasConso;
+            return hasEntBal || hasElim || hasAdj || hasConso;
         });
     }
 
@@ -8736,20 +8766,23 @@ function renderStep6(el, opts = {}) {
         entities: {},
         total_entities: 0.0,
         eliminations: {},
+        entity_acq: {},
         entity_je: {},
         total_eliminations: 0.0,
+        total_adjustments: 0.0,
         pre_audit_total: 0.0,
         transactional_adjustments: 0.0,
         presentational_reclass: 0.0,
         consolidated_total: 0.0,
         compare_delta: 0.0
     };
-    standaloneEnts.forEach(e => { colTotals.entities[e] = 0.0; colTotals.entity_je[e] = 0.0; });
+    standaloneEnts.forEach(e => { colTotals.entities[e] = 0.0; colTotals.entity_acq[e] = 0.0; colTotals.entity_je[e] = 0.0; });
     elimEnts.forEach(e => { colTotals.eliminations[e] = 0.0; });
 
     allRows.forEach(r => {
         standaloneEnts.forEach(e => {
             colTotals.entities[e] += (r.entity_balances && r.entity_balances[e]) || 0.0;
+            colTotals.entity_acq[e] += (r.entity_adjustments && r.entity_adjustments[e]) || 0.0;
             colTotals.entity_je[e] += (r.entity_journal_adjustments && r.entity_journal_adjustments[e]) || 0.0;
         });
         colTotals.total_entities += (r.total_entities || 0.0);
@@ -8757,6 +8790,7 @@ function renderStep6(el, opts = {}) {
             colTotals.eliminations[e] += (r.entity_eliminations && r.entity_eliminations[e]) || 0.0;
         });
         colTotals.total_eliminations += (r.eliminations || 0.0);
+        colTotals.total_adjustments += (r.adjustments || 0.0);
         const preVal = (r.pre_audit_consolidated_total != null) ? r.pre_audit_consolidated_total : (r.consolidated_total || 0.0);
         colTotals.pre_audit_total += preVal;
         colTotals.transactional_adjustments += (r.transactional_adjustments || 0.0);
@@ -8811,6 +8845,21 @@ function renderStep6(el, opts = {}) {
     let rowsHtml = "";
     let footersHtml = "";
 
+    const _renderStep6ProvPill = (r) => {
+        const pType = String(r.provenance_type || '');
+        const srcStep = r.source_step;
+        const isDyn = Boolean(r.is_dynamically_configured);
+        if (srcStep === 5 || pType.startsWith('STEP5')) {
+            const lbl = isDyn ? 'Dynamic · Step 5' : 'Step 5 · Goodwill';
+            return `<button type="button" onclick="event.stopPropagation(); switchStep(5)" title="Originates from Step 5 (Goodwill & Acquisition Matrix) — click to open Step 5" class="ml-1.5 px-1.5 py-0.2 rounded text-[9px] font-semibold border ${isDyn ? 'bg-amber-50 text-amber-900 border-amber-300' : 'bg-blue-50 text-kpmg-blue border-blue-200'} hover:underline shrink-0 cursor-pointer">${lbl}</button>`;
+        }
+        if (srcStep === 3 || pType.startsWith('STEP3')) {
+            const lbl = isDyn ? 'Dynamic · Step 3 FX' : 'Step 3 · FX';
+            return `<button type="button" onclick="event.stopPropagation(); switchStep(3)" title="Originates from Step 3 (FX Translation Plug) — click to open Step 3" class="ml-1.5 px-1.5 py-0.2 rounded text-[9px] font-semibold border bg-slate-100 text-slate-700 border-slate-300 hover:underline shrink-0 cursor-pointer">${lbl}</button>`;
+        }
+        return '';
+    };
+
     if (isSingleEntityView) {
         const singleJeColHdr = isPostAuditView ? `
                 <th class="num-cell min-w-[130px] px-3 py-2 bg-blue-50 text-kpmg-blue font-bold border-r border-blue-200">
@@ -8834,6 +8883,10 @@ function renderStep6(el, opts = {}) {
                     <div>${escapeHtml(selEnt)} Eliminations</div>
                     ${getDenominationHeaderSuffix()}
                 </th>
+                <th class="num-cell min-w-[140px] px-3 py-2 bg-indigo-50/80 text-kpmg-navy font-bold border-r border-indigo-200">
+                    <div>${escapeHtml(selEnt)} Acq / GW Adj</div>
+                    ${getDenominationHeaderSuffix()}
+                </th>
                 ${singleJeColHdr}
                 <th class="num-cell min-w-[140px] px-3 py-2 bg-slate-900 text-[#ACEAFF] font-bold">
                     <div>${escapeHtml(selEnt)} Net Total</div>
@@ -8845,7 +8898,7 @@ function renderStep6(el, opts = {}) {
         rowsHtml = displayRows.length === 0
             ? `
                 <tr>
-                    <td colspan="${isPostAuditView ? 6 : 5}" class="p-8 text-center text-slate-400 text-xs">
+                    <td colspan="${isPostAuditView ? 7 : 6}" class="p-8 text-center text-slate-400 text-xs">
                         No Level 0 accounts match query for ${escapeHtml(selEnt)}.
                         <button onclick="clearStep6Search()" class="ml-2 font-bold text-kpmg-blue hover:underline cursor-pointer">Clear Search</button>
                     </td>
@@ -8854,10 +8907,12 @@ function renderStep6(el, opts = {}) {
             : displayRows.map(r => {
                 const valEnt = (r.entity_balances && r.entity_balances[selEnt] != null) ? r.entity_balances[selEnt] : 0.0;
                 const valElim = (r.entity_eliminations && r.entity_eliminations[selEnt] != null) ? r.entity_eliminations[selEnt] : 0.0;
+                const valAcq = (r.entity_adjustments && r.entity_adjustments[selEnt] != null) ? Number(r.entity_adjustments[selEnt]) : 0.0;
                 const valJe = (r.entity_journal_adjustments && r.entity_journal_adjustments[selEnt] != null) ? Number(r.entity_journal_adjustments[selEnt]) : 0.0;
-                const valNet = valEnt + valElim + valJe;
+                const valNet = valEnt + valElim + valAcq + valJe;
                 const isNonZeroEnt = Math.abs(valEnt) > 0.001;
                 const isNonZeroElim = Math.abs(valElim) > 0.001;
+                const isNonZeroAcq = Math.abs(valAcq) > 0.001;
                 const isNonZeroJe = Math.abs(valJe) > 0.001;
 
                 const singleJeCell = isPostAuditView ? `
@@ -8872,20 +8927,28 @@ function renderStep6(el, opts = {}) {
                         <td class="col-account-code font-mono font-bold text-xs py-2 px-3 text-kpmg-navy bg-white" style="position: sticky; left: 0px; width: 120px; min-width: 120px; max-width: 120px;">
                             ${escapeHtml(r.account_code)}
                         </td>
-                        <td class="col-account-desc py-2 px-3 text-xs text-gray-800 truncate bg-white" style="position: sticky; left: 120px; width: 260px; min-width: 260px; max-width: 260px;" title="${escapeHtml(r.account_description)}">
-                            ${escapeHtml(r.account_description)}
+                        <td class="col-account-desc py-2 px-3 text-xs text-gray-800 bg-white" style="position: sticky; left: 120px; width: 260px; min-width: 260px; max-width: 260px;" title="${escapeHtml(r.account_description)}">
+                            <div class="flex items-center justify-between gap-1 min-w-0">
+                                <span class="truncate">${escapeHtml(r.account_description)}</span>
+                                ${_renderStep6ProvPill(r)}
+                            </div>
                         </td>
                         <td class="num-cell py-2 px-3 text-xs font-mono border-r border-slate-100 ${isNonZeroEnt ? 'text-slate-900 font-semibold' : 'text-slate-300'} formula-interactive"
-                            data-formula-expr="=Translated_TB!${escapeHtml(selEnt)}" data-formula-title="${escapeHtml(selEnt)} Standalone Balance">
+                            data-formula-expr="${r.source_step === 5 && !isNonZeroEnt ? `=Goodwill_and_NCI!${escapeHtml(selEnt)} (Step 5 line)` : `=Translated_TB!${escapeHtml(selEnt)}`}"
+                            data-formula-title="${escapeHtml(selEnt)} Standalone Balance">
                             ${formatNum(valEnt)}
                         </td>
                         <td class="num-cell py-2 px-3 text-xs font-mono border-r border-amber-100 ${isNonZeroElim ? 'text-amber-900 font-bold bg-amber-50/60' : 'text-slate-300'} formula-interactive"
                             data-formula-expr="=Elimination for ${escapeHtml(selEnt)}" data-formula-title="${escapeHtml(selEnt)} Elimination">
                             ${formatNum(valElim)}
                         </td>
+                        <td class="num-cell py-2 px-3 text-xs font-mono border-r border-indigo-100 ${isNonZeroAcq ? 'text-kpmg-navy font-bold bg-indigo-50/50' : 'text-slate-300'} formula-interactive"
+                            data-formula-expr="=Goodwill_and_NCI!${escapeHtml(selEnt)} (${escapeHtml(r.account_code)})" data-formula-title="Step 5 Acq / GW Adj: ${escapeHtml(selEnt)}">
+                            ${formatNum(valAcq)}
+                        </td>
                         ${singleJeCell}
                         <td class="num-cell py-2 px-3 text-xs font-mono font-bold text-kpmg-blue bg-blue-50/20 formula-interactive"
-                            data-formula-expr="=${escapeHtml(selEnt)}_Standalone + ${escapeHtml(selEnt)}_Elim${isPostAuditView ? ` + ${escapeHtml(selEnt)}_AuditJEs` : ''}" data-formula-title="${escapeHtml(selEnt)} Net Total">
+                            data-formula-expr="=${escapeHtml(selEnt)}_Standalone + ${escapeHtml(selEnt)}_Elim + ${escapeHtml(selEnt)}_AcqAdj${isPostAuditView ? ` + ${escapeHtml(selEnt)}_AuditJEs` : ''}" data-formula-title="${escapeHtml(selEnt)} Net Total">
                             ${formatNum(valNet)}
                         </td>
                     </tr>
@@ -8894,6 +8957,7 @@ function renderStep6(el, opts = {}) {
 
         const totSingleEnt = colTotals.entities[selEnt] || 0.0;
         const totSingleElim = colTotals.eliminations[selEnt] || 0.0;
+        const totSingleAcq = colTotals.entity_acq[selEnt] || 0.0;
         const totSingleJe = colTotals.entity_je[selEnt] || 0.0;
         const singleJeFooter = isPostAuditView ? `
                     <td class="num-cell py-2.5 px-3 font-mono font-bold text-kpmg-blue bg-blue-50/70 border-r border-blue-200">
@@ -8916,9 +8980,12 @@ function renderStep6(el, opts = {}) {
                     <td class="num-cell py-2.5 px-3 font-mono font-bold text-amber-900 border-r border-amber-300">
                         ${formatNum(totSingleElim)}
                     </td>
+                    <td class="num-cell py-2.5 px-3 font-mono font-bold text-kpmg-navy border-r border-indigo-200">
+                        ${formatNum(totSingleAcq)}
+                    </td>
                     ${singleJeFooter}
                     <td class="num-cell py-2.5 px-3 font-mono font-bold bg-slate-900 text-[#ACEAFF]">
-                        ${formatNum(totSingleEnt + totSingleElim + totSingleJe)}
+                        ${formatNum(totSingleEnt + totSingleElim + totSingleAcq + totSingleJe)}
                     </td>
                 </tr>
             </tfoot>
@@ -8963,6 +9030,10 @@ function renderStep6(el, opts = {}) {
                     <div>Total Eliminations</div>
                     ${getDenominationHeaderSuffix()}
                 </th>
+                <th class="num-cell min-w-[125px] px-3 py-2 bg-indigo-50/80 text-kpmg-navy font-bold border-l border-r border-indigo-200">
+                    <div>Acq / GW Adj</div>
+                    ${getDenominationHeaderSuffix()}
+                </th>
                 ${postAuditHeaderCols}
                 <th class="num-cell min-w-[130px] px-3 py-2 bg-slate-900 text-[#ACEAFF] font-bold">
                     <div>${isPostAuditView ? `Post-Audit v${activeVer}.0` : 'Consolidated Total'}</div>
@@ -8975,7 +9046,7 @@ function renderStep6(el, opts = {}) {
         rowsHtml = displayRows.length === 0
             ? `
                 <tr>
-                    <td colspan="${(isPostAuditView ? 7 : 4) + (isComparing ? 1 : 0) + standaloneEnts.length + elimEnts.length}" class="p-8 text-center text-slate-400 text-xs">
+                    <td colspan="${(isPostAuditView ? 8 : 5) + (isComparing ? 1 : 0) + standaloneEnts.length + elimEnts.length}" class="p-8 text-center text-slate-400 text-xs">
                         ${step6ChangesOnly ? 'No accounts modified by Step 6B adjustments.' : `No Level 0 accounts match search "${escapeHtml(step6SearchQuery)}".`}
                         <button onclick="step6ChangesOnly = false; clearStep6Search()" class="ml-2 font-bold text-kpmg-blue hover:underline cursor-pointer">Reset Filters</button>
                     </td>
@@ -8983,13 +9054,22 @@ function renderStep6(el, opts = {}) {
             `
             : displayRows.map(r => {
                 // Standalone Entity Cells
+                const entAdjs = r.entity_adjustments || {};
                 const entCells = standaloneEnts.map(e => {
                     const val = (r.entity_balances && r.entity_balances[e] != null) ? r.entity_balances[e] : 0.0;
+                    const acqE = entAdjs[e] != null ? Number(entAdjs[e]) : 0.0;
                     const isNonZero = Math.abs(val) > 0.001;
+                    const hasEntAcq = Math.abs(acqE) > 0.001;
+                    const fExpr = (r.source_step === 5 && !isNonZero && hasEntAcq)
+                        ? `=Goodwill_and_NCI!${e} (${formatNum(acqE)})`
+                        : (r.source_step === 3 && isNonZero ? `=Translated_TB!FCTR_Plug (${e})` : `=SUMIFS(Translated_TB!$G:$G, Translated_TB!$A:$A, '${escapeHtml(e)}', Translated_TB!$B:$B, '${escapeHtml(r.account_code)}')`);
+                    const fTitle = (r.source_step === 5 && !isNonZero && hasEntAcq)
+                        ? `${escapeHtml(e)} Step 5 Acq/GW Contribution`
+                        : (r.source_step === 3 && isNonZero ? `${escapeHtml(e)} Step 3 FX Translation Plug` : `${escapeHtml(e)} Standalone Translated Balance`);
                     return `
                         <td class="num-cell py-2 px-3 text-xs font-mono border-r border-slate-100 ${isNonZero ? 'text-slate-900 font-semibold' : 'text-slate-300 font-normal'} formula-interactive"
-                            data-formula-expr="=SUMIFS(Translated_TB!$G:$G, Translated_TB!$A:$A, '${escapeHtml(e)}', Translated_TB!$B:$B, '${escapeHtml(r.account_code)}')"
-                            data-formula-title="${escapeHtml(e)} Standalone Translated Balance">
+                            data-formula-expr="${fExpr}"
+                            data-formula-title="${fTitle}">
                             ${formatNum(val)}
                         </td>
                     `;
@@ -9012,7 +9092,14 @@ function renderStep6(el, opts = {}) {
 
                 const totElim = (r.eliminations != null) ? r.eliminations : 0.0;
                 const hasTotElim = Math.abs(totElim) > 0.001;
-                const hasAdj = Math.abs(r.adjustments || 0.0) > 0.001;
+                const adjVal = Number(r.adjustments || 0.0);
+                const hasAdj = Math.abs(adjVal) > 0.001;
+                const entAcqParts = standaloneEnts
+                    .filter(e => Math.abs(entAdjs[e] || 0) > 0.001)
+                    .map(e => `${e}: ${formatNum(entAdjs[e])}`);
+                const acqFormulaExpr = entAcqParts.length > 0
+                    ? `=Goodwill_and_NCI! [${entAcqParts.join(" + ")}]`
+                    : `=SUMIFS(Goodwill_and_NCI!$D:$D, Goodwill_and_NCI!$A:$A, '${escapeHtml(r.account_code)}')`;
                 const preVal = (r.pre_audit_consolidated_total != null) ? r.pre_audit_consolidated_total : (r.consolidated_total || 0.0);
                 const transAdj = Number(r.transactional_adjustments || 0.0);
                 const reclassAdj = Number(r.presentational_reclass || 0.0);
@@ -9054,8 +9141,11 @@ function renderStep6(el, opts = {}) {
                         <td class="col-account-code font-mono font-bold text-xs py-2 px-3 text-kpmg-navy ${stickyBgCls}" style="position: sticky; left: 0px; width: 120px; min-width: 120px; max-width: 120px;">
                             ${escapeHtml(r.account_code)}
                         </td>
-                        <td class="col-account-desc py-2 px-3 text-xs text-gray-800 truncate ${stickyBgCls}" style="position: sticky; left: 120px; width: 260px; min-width: 260px; max-width: 260px;" title="${escapeHtml(r.account_description)}">
-                            ${escapeHtml(r.account_description)}
+                        <td class="col-account-desc py-2 px-3 text-xs text-gray-800 ${stickyBgCls}" style="position: sticky; left: 120px; width: 260px; min-width: 260px; max-width: 260px;" title="${escapeHtml(r.account_description)}">
+                            <div class="flex items-center justify-between gap-1 min-w-0">
+                                <span class="truncate">${escapeHtml(r.account_description)}</span>
+                                ${_renderStep6ProvPill(r)}
+                            </div>
                         </td>
                         ${entCells}
                         <td class="num-cell py-2 px-3 text-xs font-mono font-bold bg-blue-50/30 text-kpmg-navy border-l border-r border-slate-200 formula-interactive"
@@ -9067,9 +9157,13 @@ function renderStep6(el, opts = {}) {
                             data-formula-expr="=${escapeHtml(elimEnts.map(e => e + " Elim").join(" + "))}" data-formula-title="Total Intercompany Eliminations (Sum of 1 Parent + ${subCodes.length} Sub Eliminations)">
                             ${formatNum(totElim)}
                         </td>
+                        <td class="num-cell py-2 px-3 text-xs font-mono font-bold border-l border-r border-indigo-200 ${hasAdj ? 'text-kpmg-navy bg-indigo-50/50' : 'text-slate-300'} formula-interactive"
+                            data-formula-expr="${escapeHtml(acqFormulaExpr)}" data-formula-title="Step 5 Acquisition / Goodwill Adjustment">
+                            ${formatNum(adjVal)}
+                        </td>
                         ${postAuditCellsHtml}
                         <td class="num-cell py-2 px-3 text-xs font-mono font-bold text-kpmg-blue ${isJeModified ? 'bg-blue-100/70' : 'bg-blue-50/20'} formula-interactive"
-                            data-formula-expr="=${isPostAuditView ? 'Pre_Audit + Trans_Adj + Reclass' : 'Total_Entities + Total_Eliminations' + (hasAdj ? ' + Adjustments' : '')}"
+                            data-formula-expr="=${isPostAuditView ? 'Pre_Audit + Trans_Adj + Reclass' : 'Total_Entities + Total_Eliminations' + (hasAdj ? ' + Acq_GW_Adj' : '')}"
                             data-formula-title="${isPostAuditView ? `Post-Audit v${activeVer}.0 Final Balance` : 'Consolidated Final Balance'}">
                             ${formatNum(r.consolidated_total)}
                         </td>
@@ -9125,6 +9219,9 @@ function renderStep6(el, opts = {}) {
                     ${elimFooters}
                     <td class="num-cell py-2.5 px-3 font-mono font-bold bg-amber-200/80 text-amber-950 border-l border-r border-amber-300">
                         ${formatNum(colTotals.total_eliminations)}
+                    </td>
+                    <td class="num-cell py-2.5 px-3 font-mono font-bold bg-indigo-100/80 text-kpmg-navy border-l border-r border-indigo-200">
+                        ${formatNum(colTotals.total_adjustments)}
                     </td>
                     ${postAuditFooterCols}
                     <td class="num-cell py-2.5 px-3 font-mono font-bold bg-slate-900 text-[#ACEAFF]">
@@ -10904,6 +11001,82 @@ async function openStep6RowLineageDrawer(accountCode) {
             </tr>
         `).join("") || `<tr><td colspan="5" class="py-3 text-center text-slate-400">No Step 6B journal entries affecting this account.</td></tr>`;
 
+        const s5Items = Array.isArray(d.step5_breakdown) ? d.step5_breakdown : [];
+        const fctrRows = Array.isArray(d.fctr_plug_rows) ? d.fctr_plug_rows : [];
+        const isStep5Orig = (d.source_step === 5 || String(d.provenance_type || '').startsWith('STEP5') || s5Items.length > 0);
+        const isStep3Orig = (d.source_step === 3 || String(d.provenance_type || '').startsWith('STEP3') || fctrRows.length > 0);
+
+        let originBannerHtml = '';
+        if (isStep5Orig) {
+            const dynNote = d.is_dynamically_configured
+                ? 'This line item was <strong>Dynamically Configured</strong> because no matching Level 0 line existed in the Group COA.'
+                : 'Mapped to the Group COA account with values generated from Step 5 Ind AS 103 acquisition accounting.';
+            originBannerHtml += `
+                <div class="rounded-lg border ${d.is_dynamically_configured ? 'border-amber-300 bg-amber-50/70' : 'border-blue-200 bg-blue-50/60'} p-3 flex flex-wrap items-center justify-between gap-2">
+                    <div class="text-xs text-slate-800">
+                        <div class="font-bold text-kpmg-navy">Provenance: Step 5 · Goodwill &amp; Acquisition Matrix${d.is_dynamically_configured ? ' (Dynamically Configured)' : ''}</div>
+                        <div class="text-[11px] text-slate-600 mt-0.5">${dynNote}</div>
+                    </div>
+                    <button type="button" onclick="closeStep6RowLineageDrawer(); switchStep(5);"
+                        class="h-7 px-2.5 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition cursor-pointer shrink-0">
+                        Open Step 5 (Goodwill) &rarr;
+                    </button>
+                </div>
+            `;
+        }
+        if (isStep3Orig) {
+            originBannerHtml += `
+                <div class="rounded-lg border border-slate-200 bg-slate-50 p-3 flex flex-wrap items-center justify-between gap-2">
+                    <div class="text-xs text-slate-800">
+                        <div class="font-bold text-kpmg-navy">Provenance: Step 3 · Ind AS 21 FX Translation (FCTR Plug)${d.is_dynamically_configured ? ' (Dynamically Configured)' : ''}</div>
+                        <div class="text-[11px] text-slate-600 mt-0.5">Generated automatically from functional-to-presentation currency translation differences.</div>
+                    </div>
+                    <button type="button" onclick="closeStep6RowLineageDrawer(); switchStep(3);"
+                        class="h-7 px-2.5 rounded bg-white hover:bg-slate-100 text-kpmg-navy border border-slate-300 text-[11px] font-semibold transition cursor-pointer shrink-0">
+                        Open Step 3 (FX) &rarr;
+                    </button>
+                </div>
+            `;
+        }
+
+        const step5RowsHtml = s5Items.map(it => `
+            <tr class="border-b border-slate-100">
+                <td class="py-1.5 px-2 font-semibold text-kpmg-navy">${escapeHtml(it.entity_code)}</td>
+                <td class="py-1.5 px-2 text-slate-500">${escapeHtml(it.role || '')}</td>
+                <td class="py-1.5 px-2">${escapeHtml(it.component || '')}</td>
+                <td class="py-1.5 px-2 text-right font-mono font-semibold">${_formatDrCrAmount(it.amount)}</td>
+            </tr>
+        `).join("");
+
+        const step5SectionHtml = s5Items.length > 0 ? `
+            <div class="bg-white rounded-lg border border-slate-200 overflow-hidden">
+                <div class="px-3 py-2 bg-slate-50 border-b border-slate-200 font-bold text-kpmg-navy text-[11px] uppercase flex items-center justify-between">
+                    <span>Step 5 Entity-Level Acquisition Breakdown (${s5Items.length})</span>
+                    <button type="button" onclick="closeStep6RowLineageDrawer(); switchStep(5);" class="text-[10px] text-kpmg-blue hover:underline font-semibold cursor-pointer">View in Goodwill Matrix &rarr;</button>
+                </div>
+                <div class="overflow-x-auto"><table class="w-full text-[11px]"><thead class="bg-slate-50 text-slate-500"><tr><th class="text-left p-2">Entity</th><th class="text-left p-2">Role</th><th class="text-left p-2">Component</th><th class="text-right p-2">Amount</th></tr></thead><tbody>${step5RowsHtml}</tbody></table></div>
+            </div>
+        ` : '';
+
+        const fctrRowsHtml = fctrRows.map(t => `
+            <tr class="border-b border-slate-100">
+                <td class="py-1.5 px-2 font-semibold text-kpmg-navy">${escapeHtml(t.entity_code)}</td>
+                <td class="py-1.5 px-2 font-mono text-slate-500">${escapeHtml(t.source_currency || '')}</td>
+                <td class="py-1.5 px-2">${escapeHtml(t.rate_type || 'FCTR_Plug')}</td>
+                <td class="py-1.5 px-2 text-right font-mono font-semibold">${_formatDrCrAmount(t.translated_amount)}</td>
+            </tr>
+        `).join("");
+
+        const fctrSectionHtml = fctrRows.length > 0 ? `
+            <div class="bg-white rounded-lg border border-slate-200 overflow-hidden">
+                <div class="px-3 py-2 bg-slate-50 border-b border-slate-200 font-bold text-kpmg-navy text-[11px] uppercase flex items-center justify-between">
+                    <span>Step 3 FX Translation FCTR Plug (${fctrRows.length})</span>
+                    <button type="button" onclick="closeStep6RowLineageDrawer(); switchStep(3);" class="text-[10px] text-kpmg-blue hover:underline font-semibold cursor-pointer">View in FX Translation &rarr;</button>
+                </div>
+                <div class="overflow-x-auto"><table class="w-full text-[11px]"><thead class="bg-slate-50 text-slate-500"><tr><th class="text-left p-2">Entity</th><th class="text-left p-2">Ccy</th><th class="text-left p-2">Basis</th><th class="text-right p-2">Plug Amount</th></tr></thead><tbody>${fctrRowsHtml}</tbody></table></div>
+            </div>
+        ` : '';
+
         const preAuditVal = d.pre_audit_total != null ? d.pre_audit_total : (d.pre_audit_consolidated_total != null ? d.pre_audit_consolidated_total : 0.0);
         const bridgeItems = [
             ["Total Entities (Translated)", d.total_entities],
@@ -10915,6 +11088,7 @@ async function openStep6RowLineageDrawer(accountCode) {
             ["Active Consolidated Net", d.consolidated_total],
         ];
         body.innerHTML = `
+            ${originBannerHtml}
             <div class="bg-white rounded-lg border border-slate-200 p-3 space-y-1.5">
                 <div class="text-[11px] font-bold text-kpmg-navy uppercase tracking-wider mb-1">Consolidation Rollup Bridge</div>
                 ${bridgeItems.map(([lbl, val], idx) => `
@@ -10924,10 +11098,13 @@ async function openStep6RowLineageDrawer(accountCode) {
                     </div>
                 `).join("")}
             </div>
+            ${step5SectionHtml}
+            ${fctrSectionHtml}
+            ${(rawGls.length > 0 || (!isStep5Orig && !isStep3Orig)) ? `
             <div class="bg-white rounded-lg border border-slate-200 overflow-hidden">
                 <div class="px-3 py-2 bg-slate-50 border-b border-slate-200 font-bold text-kpmg-navy text-[11px] uppercase">Mapped Local Entity GL Accounts (${rawGls.length})</div>
                 <div class="overflow-x-auto"><table class="w-full text-[11px]"><thead class="bg-slate-50 text-slate-500"><tr><th class="text-left p-2">Entity</th><th class="text-left p-2">Local Code</th><th class="text-left p-2">Title</th><th class="text-left p-2">Ccy</th><th class="text-right p-2">Amount</th></tr></thead><tbody>${localRows}</tbody></table></div>
-            </div>
+            </div>` : ''}
             <div class="bg-white rounded-lg border border-slate-200 overflow-hidden">
                 <div class="px-3 py-2 bg-slate-50 border-b border-slate-200 font-bold text-kpmg-navy text-[11px] uppercase">Step 6B Journal &amp; Reclass Entries (${(d.journal_entries || []).length})</div>
                 <div class="overflow-x-auto"><table class="w-full text-[11px]"><thead class="bg-slate-50 text-slate-500"><tr><th class="text-left p-2">ID</th><th class="text-left p-2">Type</th><th class="text-left p-2">Scope</th><th class="text-right p-2">Impact</th><th class="text-left p-2">Rationale</th></tr></thead><tbody>${jeRows}</tbody></table></div>

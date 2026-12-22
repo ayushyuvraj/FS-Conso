@@ -47,6 +47,7 @@ class ResolvedCOATargets(BaseModel):
 
     goodwill: ResolvedCOATarget
     capital_reserve: ResolvedCOATarget
+    retained_earnings: Optional[ResolvedCOATarget] = None
     nci_equity: ResolvedCOATarget
     fctr: ResolvedCOATarget
     fctr_oci: Optional[ResolvedCOATarget] = None
@@ -56,6 +57,7 @@ class ResolvedCOATargets(BaseModel):
         return {
             "goodwill": self.goodwill.model_dump(mode="json"),
             "capital_reserve": self.capital_reserve.model_dump(mode="json"),
+            "retained_earnings": self.retained_earnings.model_dump(mode="json") if self.retained_earnings else None,
             "nci_equity": self.nci_equity.model_dump(mode="json"),
             "fctr": self.fctr.model_dump(mode="json"),
             "fctr_oci": self.fctr_oci.model_dump(mode="json") if self.fctr_oci else None,
@@ -75,31 +77,38 @@ class COATargetResolver:
     SYNTHETIC_SPECS: Dict[str, Tuple[List[str], str, str, str, str]] = {
         "goodwill": (
             ["A110301", "A110299", "A119901", "SYN_GW_01"],
-            "Goodwill on Consolidation",
+            "Goodwill on Consolidation (Dynamically Configured — Step 5)",
             "Asset",
             "BS",
-            "BS › Non-Current Assets › Goodwill on Consolidation",
+            "BS › Non-Current Assets › Goodwill on Consolidation (Dynamically Configured — Step 5)",
         ),
         "capital_reserve": (
             ["E210103", "E210399", "E219901", "SYN_CR_01"],
-            "Capital Reserve on Consolidation",
+            "Capital Reserve on Consolidation (Dynamically Configured — Step 5)",
             "Equity",
             "BS",
-            "BS › Equity › Other Equity › Capital Reserve on Consolidation",
+            "BS › Equity › Other Equity › Capital Reserve on Consolidation (Dynamically Configured — Step 5)",
+        ),
+        "retained_earnings": (
+            ["E210102", "E210299", "E219904", "SYN_RE_01"],
+            "Pre-Acquisition Retained Earnings (Dynamically Configured — Step 5)",
+            "Equity",
+            "BS",
+            "BS › Equity › Other Equity › Pre-Acquisition Retained Earnings (Dynamically Configured — Step 5)",
         ),
         "nci_equity": (
             ["E210301", "E219902", "SYN_NCI_01"],
-            "Non-Controlling Interests (NCI)",
+            "Non-Controlling Interests (NCI) (Dynamically Configured — Step 5)",
             "Equity",
             "BS",
-            "BS › Equity › Non-Controlling Interests (NCI)",
+            "BS › Equity › Non-Controlling Interests (NCI) (Dynamically Configured — Step 5)",
         ),
         "fctr": (
             ["O620102", "E219903", "SYN_FCTR_01"],
-            "Foreign Currency Translation Reserve (FCTR)",
+            "Foreign Currency Translation Reserve (FCTR) (Dynamically Configured — Step 3 FX)",
             "Equity",
             "BS",
-            "BS › Equity › Other Equity › Foreign Currency Translation Reserve (FCTR)",
+            "BS › Equity › Other Equity › Foreign Currency Translation Reserve (FCTR) (Dynamically Configured — Step 3 FX)",
         ),
     }
 
@@ -212,6 +221,15 @@ class COATargetResolver:
                 return False
             return True
 
+        if concept == "retained_earnings":
+            if cls_str != "equity" or stmt != "BS":
+                return False
+            if cand.get("is_oci"):
+                return False
+            if any(b in name_norm for b in ("non controlling", "minority interest", " nci ", "share capital", "capital reserve", "securities premium", "fctr", "translation", "hedge reserve", "esop", "employee stock")):
+                return False
+            return True
+
         if concept == "nci_equity":
             if cls_str != "equity" or stmt != "BS":
                 return False
@@ -273,6 +291,26 @@ class COATargetResolver:
                     score += 50
                 elif "bargain purchase" in n:
                     score += 45
+
+            elif concept == "retained_earnings":
+                if "retained earning" in n or "retained earnings" in n:
+                    score = 130
+                    if "acquisition" in n:
+                        score += 40
+                    elif "opening" in n or "accumulated" in n or "surplus" in n:
+                        score += 20
+                    elif "closing" in n:
+                        score += 10
+                elif "surplus in statement of profit" in n or "accumulated surplus" in n or "accumulated profit" in n:
+                    score = 125
+                elif "profit" in n and ("attributable to owners" in n or "owners" in n or "for the year" in n):
+                    score = 115
+                elif "general reserve" in n or "reserves and surplus" in n:
+                    score = 95
+                elif "retained" in p:
+                    score = 90
+                else:
+                    continue
 
             elif concept == "nci_equity":
                 has_nci_token = (
@@ -420,13 +458,14 @@ class COATargetResolver:
         prompt = (
             "You are an IFRS / Ind AS consolidation accounting specialist.\n"
             "Identify whether any EXISTING Group Chart of Accounts line items correspond to the requested consolidation concepts.\n"
-            "Account names may be abbreviated (e.g., FCTA, FX Translation Res, GW, Cap Res, MI, NCI).\n"
+            "Account names may be abbreviated (e.g., FCTA, FX Translation Res, GW, Cap Res, MI, NCI, Ret Earn).\n"
             "STRICT RULES:\n"
             "1. Only select an account_code that literally exists in the respective concept's candidate list below.\n"
             "2. NEVER pick Goodwill Impairment or Amortisation as Goodwill.\n"
             "3. For FCTR, strongly prefer a Balance Sheet Equity reserve line over P&L/OCI if one exists.\n"
-            "4. If NO candidate genuinely represents the concept, return null for that concept (do NOT force a wrong match).\n"
-            "Respond strictly with JSON object keyed by concept name (`goodwill`, `capital_reserve`, `nci_equity`, `fctr`), "
+            "4. For retained_earnings, pick Retained Earnings on Acquisition, Opening/Closing Retained Earnings, or Reserves/Surplus attributable to owners.\n"
+            "5. If NO candidate genuinely represents the concept, return null for that concept (do NOT force a wrong match).\n"
+            "Respond strictly with JSON object keyed by concept name (`goodwill`, `capital_reserve`, `retained_earnings`, `nci_equity`, `fctr`), "
             "each value either null or {\"account_code\": \"...\", \"confidence\": 0.0..1.0, \"reasoning\": \"...\"}.\n\n"
             + "\n".join(lines)
         )
@@ -496,7 +535,7 @@ class COATargetResolver:
         fctr_oci_target: Optional[ResolvedCOATarget] = None
         missing: List[str] = []
 
-        for concept in ("goodwill", "capital_reserve", "nci_equity", "fctr"):
+        for concept in ("goodwill", "capital_reserve", "retained_earnings", "nci_equity", "fctr"):
             det, oci_alt = cls._deterministic_match(concept, candidates)
             if concept == "fctr" and oci_alt is not None:
                 fctr_oci_target = oci_alt
@@ -510,13 +549,14 @@ class COATargetResolver:
             for concept, target in ai_hits.items():
                 resolved_map[concept] = target
 
-        for concept in ("goodwill", "capital_reserve", "nci_equity", "fctr"):
+        for concept in ("goodwill", "capital_reserve", "retained_earnings", "nci_equity", "fctr"):
             if concept not in resolved_map:
                 resolved_map[concept] = cls._build_synthetic_target(concept, existing_codes)
 
         bundle = ResolvedCOATargets(
             goodwill=resolved_map["goodwill"],
             capital_reserve=resolved_map["capital_reserve"],
+            retained_earnings=resolved_map["retained_earnings"],
             nci_equity=resolved_map["nci_equity"],
             fctr=resolved_map["fctr"],
             fctr_oci=fctr_oci_target,

@@ -14,7 +14,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from fs_conso.config import config
-from fs_conso.core.aggregator import ConsolidatedTrialBalance
+from fs_conso.core.aggregator import ConsolidatedTBRow, ConsolidatedTrialBalance
 from fs_conso.core.elimination_engine import EliminationResult
 from fs_conso.core.translator import TranslatedTrialBalance
 from fs_conso.models.coa import AccountClassification, ChartOfAccounts
@@ -121,10 +121,12 @@ class ExcelReportWriter:
         wb.remove(wb.active)  # Remove default blank sheet
 
         self._precomputed_bs = precomputed_bs
+        self._precomputed_bs_from_caller = precomputed_bs is not None
         self._precomputed_pl = precomputed_pl
 
         self._tb_sheet_map = self._assign_tb_sheet_names(raw_tbs or [])
         self._ctb_headers_row_cache: Optional[Dict[str, str]] = None
+        self._effective_consolidated_tb: Optional[ConsolidatedTrialBalance] = None
         self._je_tot_row = 4
         self._ctb_tot_row = 4
         self._ctb_net_letter = "E"
@@ -230,7 +232,7 @@ class ExcelReportWriter:
                 wb,
                 auto_notes,
                 note_sheet_map,
-                consolidated_tb=consolidated_tb,
+                consolidated_tb=(getattr(self, "_effective_consolidated_tb", None) or consolidated_tb),
                 bs_row_map=bs_row_map,
                 bs_net_col=bs_net_col,
                 pl_row_map=pl_row_map,
@@ -786,7 +788,16 @@ class ExcelReportWriter:
 
         # Retained Earnings at Acquisition
         re_row = curr_row
+        _gw_get = (lambda k, dft: (goodwill_schedule.get(k) if isinstance(goodwill_schedule, dict) else getattr(goodwill_schedule, k, None)) or dft)
+        _gw_bool = (lambda k: bool(goodwill_schedule.get(k) if isinstance(goodwill_schedule, dict) else getattr(goodwill_schedule, k, False)))
+        re_default_code = str(_gw_get("retained_earnings_l0_code", "E210102"))
+        re_is_syn = _gw_bool("retained_earnings_l0_is_synthetic")
         ws.cell(row=re_row, column=1, value="Pre-Acquisition Retained Earnings & Additions").font = self.font_regular
+        ws.cell(
+            row=re_row,
+            column=len(entities) + 2,
+            value=f"[Dynamically Configured — Step 5: {re_default_code}]" if re_is_syn else f"[Group COA: {re_default_code}]",
+        ).font = self.font_regular
         for idx, ent in enumerate(entities):
             d = data_by_ent.get(ent) or {}
             c = ws.cell(row=re_row, column=2 + idx, value=float(d.get("retained_earnings_amount", 0.0) or 0.0))
@@ -848,8 +859,20 @@ class ExcelReportWriter:
         curr_row += 1
 
         # Goodwill & Capital Reserve
+        gw_target_code = str(_gw_get("goodwill_l0_code", "A110301"))
+        gw_is_syn = _gw_bool("goodwill_l0_is_synthetic")
+        cr_target_code = str(_gw_get("capital_reserve_l0_code", "E210103"))
+        cr_is_syn = _gw_bool("capital_reserve_l0_is_synthetic")
+        nci_target_code = str(_gw_get("nci_equity_l0_code", "E210301"))
+        nci_is_syn = _gw_bool("nci_equity_l0_is_synthetic")
+
         gw_row = curr_row
         ws.cell(row=gw_row, column=1, value="Goodwill on Consolidation").font = self.font_bold
+        ws.cell(
+            row=gw_row,
+            column=len(entities) + 2,
+            value=f"[Dynamically Configured — Step 5: {gw_target_code}]" if gw_is_syn else f"[Group COA: {gw_target_code}]",
+        ).font = self.font_regular
         for idx, ent in enumerate(entities):
             d = data_by_ent.get(ent) or {}
             is_p = bool(d.get("is_parent")) or ent == parent_code
@@ -861,6 +884,11 @@ class ExcelReportWriter:
 
         cr_row = curr_row
         ws.cell(row=cr_row, column=1, value="Capital Reserve (Bargain Purchase Gain)").font = self.font_bold
+        ws.cell(
+            row=cr_row,
+            column=len(entities) + 2,
+            value=f"[Dynamically Configured — Step 5: {cr_target_code}]" if cr_is_syn else f"[Group COA: {cr_target_code}]",
+        ).font = self.font_regular
         for idx, ent in enumerate(entities):
             d = data_by_ent.get(ent) or {}
             is_p = bool(d.get("is_parent")) or ent == parent_code
@@ -885,6 +913,11 @@ class ExcelReportWriter:
 
         nci_eq_row = curr_row
         ws.cell(row=nci_eq_row, column=1, value="NCI Share of Net Assets").font = self.font_bold
+        ws.cell(
+            row=nci_eq_row,
+            column=len(entities) + 2,
+            value=f"[Dynamically Configured — Step 5: {nci_target_code}]" if nci_is_syn else f"[Group COA: {nci_target_code}]",
+        ).font = self.font_regular
         for idx, ent in enumerate(entities):
             d = data_by_ent.get(ent) or {}
             is_p = bool(d.get("is_parent")) or ent == parent_code
@@ -899,20 +932,21 @@ class ExcelReportWriter:
 
         # Ind AS 103 Acquisition Elimination Entries (referenced by Consolidated_TB Acq / GW Adj column)
         curr_row += 2
-        ws.merge_cells(f"A{curr_row}:D{curr_row}")
+        ws.merge_cells(f"A{curr_row}:E{curr_row}")
         hdr = ws.cell(row=curr_row, column=1, value="Ind AS 103 Consolidation Elimination Entries (Linked to Consolidated_TB)")
         hdr.font = self.font_header
         hdr.fill = self.fill_navy
         curr_row += 1
 
-        for ci, h in enumerate(["Account Code", "Account Description", "Entity", "Adjustment Amount"], start=1):
+        for ci, h in enumerate(["Account Code", "Account Description", "Entity", "Adjustment Amount", "Provenance / Configuration Source"], start=1):
             c = ws.cell(row=curr_row, column=ci, value=h)
             c.font = self.font_header
             c.fill = self.fill_blue
-            c.alignment = Alignment(horizontal="center" if ci != 2 else "left")
+            c.alignment = Alignment(horizontal="center" if ci not in (2, 5) else "left")
         curr_row += 1
 
         adj_tbl_start = curr_row
+        expected_nonzero: Dict[str, Tuple[str, bool]] = {}
         for idx, ent in enumerate(entities):
             d = data_by_ent.get(ent) or {}
             is_p = bool(d.get("is_parent")) or ent == parent_code
@@ -922,34 +956,73 @@ class ExcelReportWriter:
             sc_code = d.get("share_capital_l0_code") or "E210101"
             inv_code = d.get("investment_account_code") or "A110502"
 
-            _gw_get = (lambda k, dft: (goodwill_schedule.get(k) if isinstance(goodwill_schedule, dict) else getattr(goodwill_schedule, k, None)) or dft)
-            gw_target_code = str(_gw_get("goodwill_l0_code", "A110301"))
-            cr_target_code = str(_gw_get("capital_reserve_l0_code", "E210103"))
-            nci_target_code = str(_gw_get("nci_equity_l0_code", "E210301"))
+            sc_val = 0.0
+            for r in consolidated_tb.rows:
+                if r.account_code == sc_code:
+                    sc_val = abs(float((r.entity_balances or {}).get(ent, 0.0) or 0.0))
+                    break
+            if sc_val == 0.0:
+                sc_val = abs(float(d.get("share_capital_amount", 0.0) or 0.0))
+            adj_val = sum(float(((adj.get("amounts_by_entity") or {}).get(ent, 0.0)) or 0.0) for adj in adjs)
+            re_val = float(d.get("retained_earnings_amount", 0.0) or 0.0)
+            net_val = sc_val + adj_val + re_val
+            inv_val = float(d.get("investment_amount", 0.0) or 0.0)
+            if self.hierarchy and ent in self.hierarchy.entities:
+                hold_pct = float(self.hierarchy.entities[ent].holding_percentage)
+            else:
+                hold_pct = float(d.get("holding_percentage", 1.0) or 1.0)
+            nci_pct = max(0.0, 1.0 - hold_pct)
+            par_share_val = net_val * hold_pct
+            gw_val = max(0.0, inv_val - par_share_val)
+            cr_val = max(0.0, par_share_val - inv_val)
+            nci_val = net_val * nci_pct
+
+            if abs(gw_val) > 0.005:
+                gw_name = str(_gw_get("goodwill_l0_name", "")) or ("Goodwill on Consolidation (Dynamically Configured — Step 5)" if gw_is_syn else "Goodwill on Consolidation")
+                expected_nonzero[gw_target_code] = (gw_name, gw_is_syn)
+            if abs(cr_val) > 0.005:
+                cr_name = str(_gw_get("capital_reserve_l0_name", "")) or ("Capital Reserve (Dynamically Configured — Step 5)" if cr_is_syn else "Capital Reserve")
+                expected_nonzero[cr_target_code] = (cr_name, cr_is_syn)
+            if abs(nci_val) > 0.005:
+                nci_name = str(_gw_get("nci_equity_l0_name", "")) or ("Non-Controlling Interest (NCI) Equity (Dynamically Configured — Step 5)" if nci_is_syn else "Non-Controlling Interest (NCI) Equity")
+                expected_nonzero[nci_target_code] = (nci_name, nci_is_syn)
+            if abs(re_val) > 0.005:
+                re_code_sub = d.get("retained_earnings_l0_code") or re_default_code
+                re_name = str(d.get("retained_earnings_l0_name") or _gw_get("retained_earnings_l0_name", "") or "Retained Earnings")
+                expected_nonzero[re_code_sub] = (re_name, bool(re_is_syn and re_code_sub == re_default_code))
+
+            gw_prov = f"Dynamically Configured — Step 5 (Goodwill_and_NCI!{col_l}{gw_row})" if gw_is_syn else f"Step 5 Goodwill -> Group COA ({gw_target_code})"
+            cr_prov = f"Dynamically Configured — Step 5 (Goodwill_and_NCI!{col_l}{cr_row})" if cr_is_syn else f"Step 5 Capital Reserve -> Group COA ({cr_target_code})"
+            nci_prov = f"Dynamically Configured — Step 5 (Goodwill_and_NCI!{col_l}{nci_eq_row})" if nci_is_syn else f"Step 5 NCI -> Group COA ({nci_target_code})"
+
             entries_for_sub = [
-                (sc_code, f"Eliminate {ent} Share Capital", ent, f"={col_l}{sc_row}"),
-                (inv_code, f"Eliminate Parent Investment in {ent}", parent_code, f"=-{col_l}{inv_row}"),
-                (gw_target_code, f"Goodwill on Acquisition of {ent}", ent, f"={col_l}{gw_row}"),
-                (cr_target_code, f"Capital Reserve on Acquisition of {ent}", ent, f"=-{col_l}{cr_row}"),
-                (nci_target_code, f"Recognize NCI Share of Net Assets ({ent})", ent, f"=-{col_l}{nci_eq_row}"),
+                (sc_code, f"Eliminate {ent} Share Capital", ent, f"={col_l}{sc_row}", f"Step 5 Share Capital -> Group COA ({sc_code})"),
+                (inv_code, f"Eliminate Parent Investment in {ent}", parent_code, f"=-{col_l}{inv_row}", f"Step 5 Parent Investment -> Group COA ({inv_code})"),
+                (gw_target_code, f"Goodwill on Acquisition of {ent}", ent, f"={col_l}{gw_row}", gw_prov),
+                (cr_target_code, f"Capital Reserve on Acquisition of {ent}", ent, f"=-{col_l}{cr_row}", cr_prov),
+                (nci_target_code, f"Recognize NCI Share of Net Assets ({ent})", ent, f"=-{col_l}{nci_eq_row}", nci_prov),
             ]
             if float(d.get("retained_earnings_amount", 0.0) or 0.0) != 0.0:
-                re_code = d.get("retained_earnings_l0_code") or "E210102"
-                entries_for_sub.append((re_code, f"Eliminate {ent} Pre-Acq Retained Earnings", ent, f"={col_l}{re_row}"))
+                re_code = d.get("retained_earnings_l0_code") or re_default_code
+                re_prov = f"Dynamically Configured — Step 5 (Goodwill_and_NCI!{col_l}{re_row})" if (re_is_syn and re_code == re_default_code) else f"Step 5 Retained Earnings -> Group COA ({re_code})"
+                entries_for_sub.append((re_code, f"Eliminate {ent} Pre-Acq Retained Earnings", ent, f"={col_l}{re_row}", re_prov))
 
-            for acode, adesc, aent, aform in entries_for_sub:
+            for acode, adesc, aent, aform, aprov in entries_for_sub:
                 ws.cell(row=curr_row, column=1, value=escape_csv_formula_injection(str(acode))).alignment = Alignment(horizontal="center")
                 ws.cell(row=curr_row, column=2, value=escape_csv_formula_injection(str(adesc)))
                 ws.cell(row=curr_row, column=3, value=escape_csv_formula_injection(str(aent))).alignment = Alignment(horizontal="center")
                 vc = ws.cell(row=curr_row, column=4, value=aform)
                 vc.number_format = "#,##0.00"
                 vc.font = self.font_formula
-                for ci in range(1, 5):
+                pc = ws.cell(row=curr_row, column=5, value=escape_csv_formula_injection(str(aprov)))
+                pc.font = self.font_regular
+                for ci in range(1, 6):
                     ws.cell(row=curr_row, column=ci).border = self.thin_border
                 curr_row += 1
 
         adj_tbl_end = max(adj_tbl_start, curr_row - 1)
         self._gw_adj_range = (adj_tbl_start, adj_tbl_end)
+        self._gw_expected_nonzero_targets = expected_nonzero
         self._auto_fit_columns(ws)
         return True
 
@@ -981,15 +1054,21 @@ class ExcelReportWriter:
         n_ents: int,
         n_elims: int,
         has_acq_col: bool,
+        entity_display: Optional[List[str]] = None,
+        has_provenance_col: bool = False,
     ) -> Dict[str, Any]:
         """Computes unified column indices for Consolidated_TB, BS, PL, and Auto-Notes."""
         has_je_cols = "Journal_Entries" in wb.sheetnames
-        ent_start_col = 3
+        prov_col = 3 if has_provenance_col else None
+        ent_start_col = 4 if has_provenance_col else 3
         ent_end_col = ent_start_col + n_ents - 1
         elim_start_col = ent_end_col + 1
         elim_end_col = elim_start_col + n_elims - 1
         elim_tot_col = elim_end_col + 1
-        acq_col = (elim_tot_col + 1) if has_acq_col else None
+        acq_ent_list = list(entity_display or []) if has_acq_col else []
+        acq_ent_start_col = (elim_tot_col + 1) if (has_acq_col and acq_ent_list) else None
+        acq_ent_end_col = (acq_ent_start_col + len(acq_ent_list) - 1) if acq_ent_start_col else None
+        acq_col = ((acq_ent_end_col + 1) if acq_ent_end_col else (elim_tot_col + 1)) if has_acq_col else None
         after_acq = (acq_col + 1) if acq_col else (elim_tot_col + 1)
         pre_audit_col = after_acq if has_je_cols else None
         trans_col = (after_acq + 1) if has_je_cols else None
@@ -1000,6 +1079,8 @@ class ExcelReportWriter:
 
         tail_headers = ["Elim Total"]
         if has_acq_col:
+            for e in acq_ent_list:
+                tail_headers.append(f"{e} Acq Adj")
             tail_headers.append("Acq / GW Adj")
         if has_je_cols:
             tail_headers.extend(["Pre-Audit", "Trans. Adj", "Reclass"])
@@ -1007,11 +1088,14 @@ class ExcelReportWriter:
 
         return {
             "has_je_cols": has_je_cols,
+            "prov_col": prov_col,
             "ent_start_col": ent_start_col,
             "ent_end_col": ent_end_col,
             "elim_start_col": elim_start_col,
             "elim_end_col": elim_end_col,
             "elim_tot_col": elim_tot_col,
+            "acq_ent_start_col": acq_ent_start_col,
+            "acq_ent_end_col": acq_ent_end_col,
             "acq_col": acq_col,
             "pre_audit_col": pre_audit_col,
             "trans_col": trans_col,
@@ -1187,7 +1271,9 @@ class ExcelReportWriter:
         n_ents = len(entity_display)
         n_elims = len(elim_display)
         has_acq_col = has_goodwill_sheet and hasattr(self, "_gw_adj_range")
-        layout = self._resolve_ctb_post_audit_cols(wb, n_ents, n_elims, has_acq_col)
+        layout = self._resolve_ctb_post_audit_cols(
+            wb, n_ents, n_elims, has_acq_col, entity_display=entity_display, has_provenance_col=True
+        )
         has_je_cols = layout["has_je_cols"]
         total_cols = layout["total_cols"]
         last_col_letter = get_column_letter(total_cols)
@@ -1201,7 +1287,7 @@ class ExcelReportWriter:
         )
 
         headers = (
-            ["Account Code", "Account Description"]
+            ["Account Code", "Account Description", "Provenance / Source"]
             + entity_display
             + [f"{e} Elim" for e in elim_display]
             + layout["tail_headers"]
@@ -1215,11 +1301,14 @@ class ExcelReportWriter:
         ws.row_dimensions[3].height = 24
 
         curr_row = 4
+        prov_col = layout["prov_col"]
         ent_start_col = layout["ent_start_col"]
         ent_end_col = layout["ent_end_col"]
         elim_start_col = layout["elim_start_col"]
         elim_end_col = layout["elim_end_col"]
         elim_tot_col = layout["elim_tot_col"]
+        acq_ent_start_col = layout["acq_ent_start_col"]
+        acq_ent_end_col = layout["acq_ent_end_col"]
         acq_col = layout["acq_col"]
         pre_audit_col = layout["pre_audit_col"]
         trans_col = layout["trans_col"]
@@ -1232,6 +1321,8 @@ class ExcelReportWriter:
         first_elim_letter = get_column_letter(elim_start_col)
         last_elim_letter = get_column_letter(elim_end_col)
         elim_tot_letter = get_column_letter(elim_tot_col)
+        first_acq_ent_letter = get_column_letter(acq_ent_start_col) if acq_ent_start_col else None
+        last_acq_ent_letter = get_column_letter(acq_ent_end_col) if acq_ent_end_col else None
         acq_letter = get_column_letter(acq_col) if acq_col else None
         pre_audit_letter = get_column_letter(pre_audit_col) if pre_audit_col else None
         trans_letter = get_column_letter(trans_col) if trans_col else None
@@ -1242,12 +1333,62 @@ class ExcelReportWriter:
             ws.column_dimensions.group(first_ent_letter, last_ent_letter, outline_level=1, hidden=False)
         if n_elims > 2:
             ws.column_dimensions.group(first_elim_letter, last_elim_letter, outline_level=1, hidden=False)
+        if first_acq_ent_letter and last_acq_ent_letter and n_ents > 1:
+            ws.column_dimensions.group(first_acq_ent_letter, last_acq_ent_letter, outline_level=1, hidden=False)
 
         gw_r1, gw_r2 = getattr(self, "_gw_adj_range", (0, 0))
+        ctb_rows = list(consolidated_tb.rows)
+        if has_acq_col:
+            existing_ctb_codes = {str(r.account_code or "").strip() for r in ctb_rows}
+            for tgt_code, (tgt_desc, tgt_is_syn) in (getattr(self, "_gw_expected_nonzero_targets", {}) or {}).items():
+                if tgt_code and tgt_code not in existing_ctb_codes:
+                    coa_item = self.coa.items.get(tgt_code) if (self.coa and self.coa.items) else None
+                    resolved_desc = (coa_item.account_name if coa_item else tgt_desc)
+                    if tgt_is_syn and "Dynamically Configured" not in resolved_desc:
+                        resolved_desc = f"{resolved_desc} (Dynamically Configured — Step 5)"
+                    ctb_rows.append(
+                        ConsolidatedTBRow(
+                            account_code=tgt_code,
+                            account_description=resolved_desc,
+                            provenance_type="STEP5_DYNAMIC" if tgt_is_syn else "STEP5_COA",
+                            source_step=5,
+                            is_dynamically_configured=tgt_is_syn,
+                        )
+                    )
+                    existing_ctb_codes.add(tgt_code)
+        if len(ctb_rows) > len(consolidated_tb.rows) and not getattr(self, "_precomputed_bs_from_caller", False):
+            self._precomputed_bs = None
+        import copy as _copy_mod
+        _eff_ctb = _copy_mod.copy(consolidated_tb)
+        _eff_ctb.rows = ctb_rows
+        self._effective_consolidated_tb = _eff_ctb
 
-        for row in consolidated_tb.rows:
+        for row in ctb_rows:
             ws.cell(row=curr_row, column=1, value=escape_csv_formula_injection(str(row.account_code or ""))).alignment = Alignment(horizontal="center")
             ws.cell(row=curr_row, column=2, value=escape_csv_formula_injection(str(row.account_description or "")))
+
+            if prov_col is not None:
+                p_type = str(getattr(row, "provenance_type", "TRIAL_BALANCE") or "TRIAL_BALANCE")
+                src_step = getattr(row, "source_step", None)
+                is_dyn = bool(getattr(row, "is_dynamically_configured", False))
+                has_s5_adj = bool(getattr(row, "step5_breakdown", None)) or abs(float(getattr(row, "adjustments", 0.0) or 0.0)) >= 0.005
+                if src_step == 5 or p_type.startswith("STEP5"):
+                    prov_label = "Step 5: Goodwill_and_NCI (Dynamically Configured)" if is_dyn else "Step 5: Goodwill_and_NCI (Group COA)"
+                elif src_step == 3 or p_type.startswith("STEP3"):
+                    prov_label = "Step 3: Translated_TB (FCTR Plug - Dynamic)" if is_dyn else "Step 3: Translated_TB (FCTR Plug)"
+                elif has_s5_adj:
+                    prov_label = "Step 2/3 TB + Step 5: Goodwill_and_NCI"
+                else:
+                    prov_label = "Step 2/3: Mapped & Translated TB"
+                p_cell = ws.cell(row=curr_row, column=prov_col, value=escape_csv_formula_injection(prov_label))
+                if (src_step == 5 or has_s5_adj) and has_goodwill_sheet:
+                    p_cell.hyperlink = f"#'Goodwill_and_NCI'!A{max(4, gw_r1)}"
+                    p_cell.font = Font(name="Calibri", size=10, color=self.kpmg_blue, underline="single")
+                elif src_step == 3 and "Translated_TB" in wb.sheetnames:
+                    p_cell.hyperlink = "#'Translated_TB'!A3"
+                    p_cell.font = Font(name="Calibri", size=10, color=self.kpmg_blue, underline="single")
+                else:
+                    p_cell.font = self.font_regular
 
             # Entity Columns: live SUMIFS into Translated_TB
             for e_idx, ent in enumerate(entity_display):
@@ -1277,14 +1418,24 @@ class ExcelReportWriter:
             tot_elim_cell.number_format = "#,##0.00"
             tot_elim_cell.font = self.font_formula
 
-            # Acq / GW Adj: live SUMIFS into Goodwill_and_NCI entries
+            # Per-entity Acq / GW Adj columns + Acq / GW Adj total: live SUMIFS into Goodwill_and_NCI entries
             base_terms = f"SUM({first_ent_letter}{curr_row}:{last_ent_letter}{curr_row})+{elim_tot_letter}{curr_row}"
             if has_acq_col and acq_col is not None:
-                acq_cell = ws.cell(
-                    row=curr_row,
-                    column=acq_col,
-                    value=f"=SUMIFS('Goodwill_and_NCI'!$D${gw_r1}:$D${gw_r2}, 'Goodwill_and_NCI'!$A${gw_r1}:$A${gw_r2}, $A{curr_row})",
-                )
+                if acq_ent_start_col is not None and first_acq_ent_letter and last_acq_ent_letter:
+                    for e_idx, ent in enumerate(entity_display):
+                        col_i = acq_ent_start_col + e_idx
+                        safe_ent = str(ent).replace('"', '')
+                        e_acq_cell = ws.cell(
+                            row=curr_row,
+                            column=col_i,
+                            value=f'=SUMIFS(\'Goodwill_and_NCI\'!$D${gw_r1}:$D${gw_r2}, \'Goodwill_and_NCI\'!$A${gw_r1}:$A${gw_r2}, $A{curr_row}, \'Goodwill_and_NCI\'!$C${gw_r1}:$C${gw_r2}, "{safe_ent}")',
+                        )
+                        e_acq_cell.number_format = "#,##0.00"
+                        e_acq_cell.font = self.font_formula
+                    acq_formula = f"=SUM({first_acq_ent_letter}{curr_row}:{last_acq_ent_letter}{curr_row})"
+                else:
+                    acq_formula = f"=SUMIFS('Goodwill_and_NCI'!$D${gw_r1}:$D${gw_r2}, 'Goodwill_and_NCI'!$A${gw_r1}:$A${gw_r2}, $A{curr_row})"
+                acq_cell = ws.cell(row=curr_row, column=acq_col, value=acq_formula)
                 acq_cell.number_format = "#,##0.00"
                 acq_cell.font = self.font_formula
                 base_terms = f"{base_terms}+{acq_letter}{curr_row}"
@@ -1512,13 +1663,16 @@ class ExcelReportWriter:
         has_acq_col = "Consolidated_TB" in wb.sheetnames and hasattr(self, "_gw_adj_range") and any(
             getattr(r, "adjustments", 0.0) != 0.0 for r in (consolidated_tb.rows or [])
         ) or ("Goodwill_and_NCI" in wb.sheetnames and hasattr(self, "_gw_adj_range"))
+        ctb_offset = 0
         if "Consolidated_TB" in wb.sheetnames:
             ctb_ws = wb["Consolidated_TB"]
+            if str(ctb_ws.cell(row=3, column=3).value or "").strip() == "Provenance / Source":
+                ctb_offset = 1
             has_acq_col = any(
                 str(ctb_ws.cell(row=3, column=ci).value or "").strip() == "Acq / GW Adj"
                 for ci in range(1, ctb_ws.max_column + 1)
             )
-        layout = self._resolve_ctb_post_audit_cols(wb, n_ents, n_elims, has_acq_col)
+        layout = self._resolve_ctb_post_audit_cols(wb, n_ents, n_elims, has_acq_col, entity_display=entity_display)
         has_je_cols = layout["has_je_cols"]
         total_cols = layout["total_cols"]
         last_col_letter = get_column_letter(total_cols)
@@ -1552,6 +1706,8 @@ class ExcelReportWriter:
         elim_start_col = layout["elim_start_col"]
         elim_end_col = layout["elim_end_col"]
         elim_tot_col = layout["elim_tot_col"]
+        acq_ent_start_col = layout["acq_ent_start_col"]
+        acq_ent_end_col = layout["acq_ent_end_col"]
         acq_col = layout["acq_col"]
         pre_audit_col = layout["pre_audit_col"]
         trans_col = layout["trans_col"]
@@ -1564,6 +1720,8 @@ class ExcelReportWriter:
         first_elim_letter = get_column_letter(elim_start_col)
         last_elim_letter = get_column_letter(elim_end_col)
         elim_tot_letter = get_column_letter(elim_tot_col)
+        first_acq_ent_letter = get_column_letter(acq_ent_start_col) if acq_ent_start_col else None
+        last_acq_ent_letter = get_column_letter(acq_ent_end_col) if acq_ent_end_col else None
         acq_letter = get_column_letter(acq_col) if acq_col else None
         pre_audit_letter = get_column_letter(pre_audit_col) if pre_audit_col else None
         trans_letter = get_column_letter(trans_col) if trans_col else None
@@ -1575,6 +1733,8 @@ class ExcelReportWriter:
             ws.column_dimensions.group(first_ent_letter, last_ent_letter, outline_level=1, hidden=False)
         if n_elims > 2:
             ws.column_dimensions.group(first_elim_letter, last_elim_letter, outline_level=1, hidden=False)
+        if first_acq_ent_letter and last_acq_ent_letter and n_ents > 1:
+            ws.column_dimensions.group(first_acq_ent_letter, last_acq_ent_letter, outline_level=1, hidden=False)
 
         note_map = note_sheet_map or {}
         bs_row_map: Dict[str, int] = {}
@@ -1586,8 +1746,9 @@ class ExcelReportWriter:
             placement_mode = getattr(self, "rollup_total_placement", "bottom")
             bs_data = getattr(self, "_precomputed_bs", None)
             if bs_data is None or placement_mode != "bottom":
+                effective_ctb = getattr(self, "_effective_consolidated_tb", None) or consolidated_tb
                 bs_data = FinancialStatementBuilder.build_balance_sheet(
-                    consolidated_tb,
+                    effective_ctb,
                     coa=self.coa,
                     entity_hierarchy=self.hierarchy,
                     note_number_overrides=getattr(self, "_note_number_overrides", None),
@@ -1721,6 +1882,8 @@ class ExcelReportWriter:
                         cell.value = f"=Profit_and_Loss!{col_letter}{tgt_r}" if tgt_r else "=0.00"
                     elif col_idx == elim_tot_col:
                         cell.value = f"=SUM({first_elim_letter}{curr_row}:{last_elim_letter}{curr_row})"
+                    elif has_acq_col and acq_col is not None and col_idx == acq_col and first_acq_ent_letter and last_acq_ent_letter:
+                        cell.value = f"=SUM({first_acq_ent_letter}{curr_row}:{last_acq_ent_letter}{curr_row})"
                     elif col_idx == conso_col:
                         if has_je_cols and pre_audit_letter and trans_letter and reclass_letter:
                             cell.value = f"={pre_audit_letter}{curr_row}+{trans_letter}{curr_row}+{reclass_letter}{curr_row}"
@@ -1734,7 +1897,8 @@ class ExcelReportWriter:
                     elif col_idx < input_cols_end:
                         l0_codes = list(r_meta.get("l0_codes") or [])
                         negate = bool(r_meta.get("negate_presentation", False))
-                        cell.value = self._sum_codes_formula(col_letter, l0_codes, negate=negate, use_scale=has_scale)
+                        ctb_col_l = get_column_letter(col_idx + ctb_offset)
+                        cell.value = self._sum_codes_formula(ctb_col_l, l0_codes, negate=negate, use_scale=has_scale)
 
                 curr_row += 1
 
@@ -1885,6 +2049,8 @@ class ExcelReportWriter:
                         cell.value = f"={col_letter}26+{col_letter}37"
                     elif col_idx == elim_tot_col:
                         cell.value = f"=SUM({first_elim_letter}{curr_row}:{last_elim_letter}{curr_row})"
+                    elif has_acq_col and acq_col is not None and col_idx == acq_col and first_acq_ent_letter and last_acq_ent_letter:
+                        cell.value = f"=SUM({first_acq_ent_letter}{curr_row}:{last_acq_ent_letter}{curr_row})"
                     elif col_idx == conso_col:
                         if has_je_cols and pre_audit_letter and trans_letter and reclass_letter:
                             cell.value = f"={pre_audit_letter}{curr_row}+{trans_letter}{curr_row}+{reclass_letter}{curr_row}"
@@ -1894,12 +2060,13 @@ class ExcelReportWriter:
                     elif col_idx == net_col:
                         cell.value = f"={conso_letter}{curr_row}"
                     elif col_idx < input_cols_end:
+                        ctb_col_l = get_column_letter(col_idx + ctb_offset)
                         if matched_codes:
-                            cell.value = self._sum_codes_formula(col_letter, matched_codes, use_scale=has_scale, use_abs=True)
+                            cell.value = self._sum_codes_formula(ctb_col_l, matched_codes, use_scale=has_scale, use_abs=True)
                         else:
                             words = re.sub(r"[^A-Za-z0-9 ]+", "", title).strip().split()
                             clean_kw = words[0] if words else "ACCOUNT"
-                            expr = f'ABS(SUMIFS(Consolidated_TB!{col_letter}:{col_letter}, Consolidated_TB!$B:$B, "*{clean_kw}*"))'
+                            expr = f'ABS(SUMIFS(Consolidated_TB!{ctb_col_l}:{ctb_col_l}, Consolidated_TB!$B:$B, "*{clean_kw}*"))'
                             cell.value = f"={expr}/Entity_Structure!$G$4" if has_scale else f"={expr}"
 
             curr_row += 1
@@ -1935,13 +2102,16 @@ class ExcelReportWriter:
         n_ents = len(entity_display)
         n_elims = len(elim_display)
         has_acq_col = False
+        ctb_offset = 0
         if "Consolidated_TB" in wb.sheetnames:
             ctb_ws = wb["Consolidated_TB"]
+            if str(ctb_ws.cell(row=3, column=3).value or "").strip() == "Provenance / Source":
+                ctb_offset = 1
             has_acq_col = any(
                 str(ctb_ws.cell(row=3, column=ci).value or "").strip() == "Acq / GW Adj"
                 for ci in range(1, ctb_ws.max_column + 1)
             )
-        layout = self._resolve_ctb_post_audit_cols(wb, n_ents, n_elims, has_acq_col)
+        layout = self._resolve_ctb_post_audit_cols(wb, n_ents, n_elims, has_acq_col, entity_display=entity_display)
         has_je_cols = layout["has_je_cols"]
         total_cols = layout["total_cols"]
         last_col_letter = get_column_letter(total_cols)
@@ -1975,6 +2145,8 @@ class ExcelReportWriter:
         elim_start_col = layout["elim_start_col"]
         elim_end_col = layout["elim_end_col"]
         elim_tot_col = layout["elim_tot_col"]
+        acq_ent_start_col = layout["acq_ent_start_col"]
+        acq_ent_end_col = layout["acq_ent_end_col"]
         acq_col = layout["acq_col"]
         pre_audit_col = layout["pre_audit_col"]
         trans_col = layout["trans_col"]
@@ -1987,6 +2159,8 @@ class ExcelReportWriter:
         first_elim_letter = get_column_letter(elim_start_col)
         last_elim_letter = get_column_letter(elim_end_col)
         elim_tot_letter = get_column_letter(elim_tot_col)
+        first_acq_ent_letter = get_column_letter(acq_ent_start_col) if acq_ent_start_col else None
+        last_acq_ent_letter = get_column_letter(acq_ent_end_col) if acq_ent_end_col else None
         acq_letter = get_column_letter(acq_col) if acq_col else None
         pre_audit_letter = get_column_letter(pre_audit_col) if pre_audit_col else None
         trans_letter = get_column_letter(trans_col) if trans_col else None
@@ -1998,6 +2172,8 @@ class ExcelReportWriter:
             ws.column_dimensions.group(first_ent_letter, last_ent_letter, outline_level=1, hidden=False)
         if n_elims > 2:
             ws.column_dimensions.group(first_elim_letter, last_elim_letter, outline_level=1, hidden=False)
+        if first_acq_ent_letter and last_acq_ent_letter and n_ents > 1:
+            ws.column_dimensions.group(first_acq_ent_letter, last_acq_ent_letter, outline_level=1, hidden=False)
 
         note_map = note_sheet_map or {}
         pl_row_map: Dict[str, int] = {}
@@ -2273,6 +2449,8 @@ class ExcelReportWriter:
                         cell.value = f"={col_letter}{pat_r}-{col_letter}{nci_r}" if (pat_r and nci_r) else "=0.00"
                     elif col_idx == elim_tot_col:
                         cell.value = f"=SUM({first_elim_letter}{curr_row}:{last_elim_letter}{curr_row})"
+                    elif has_acq_col and acq_col is not None and col_idx == acq_col and first_acq_ent_letter and last_acq_ent_letter:
+                        cell.value = f"=SUM({first_acq_ent_letter}{curr_row}:{last_acq_ent_letter}{curr_row})"
                     elif col_idx == conso_col:
                         if has_je_cols and pre_audit_letter and trans_letter and reclass_letter:
                             cell.value = f"={pre_audit_letter}{curr_row}+{trans_letter}{curr_row}+{reclass_letter}{curr_row}"
@@ -2286,7 +2464,8 @@ class ExcelReportWriter:
                     elif col_idx < input_cols_end:
                         l0_codes = list(r_meta.get("l0_codes") or [])
                         negate = bool(r_meta.get("negate_presentation", False))
-                        cell.value = self._sum_codes_formula(col_letter, l0_codes, negate=negate, use_scale=has_scale)
+                        ctb_col_l = get_column_letter(col_idx + ctb_offset)
+                        cell.value = self._sum_codes_formula(ctb_col_l, l0_codes, negate=negate, use_scale=has_scale)
 
                 curr_row += 1
 
@@ -2378,6 +2557,8 @@ class ExcelReportWriter:
                         cell.value = f"={col_letter}13-{col_letter}14"
                     elif col_idx == elim_tot_col:
                         cell.value = f"=SUM({first_elim_letter}{curr_row}:{last_elim_letter}{curr_row})"
+                    elif has_acq_col and acq_col is not None and col_idx == acq_col and first_acq_ent_letter and last_acq_ent_letter:
+                        cell.value = f"=SUM({first_acq_ent_letter}{curr_row}:{last_acq_ent_letter}{curr_row})"
                     elif col_idx == conso_col:
                         if has_je_cols and pre_audit_letter and trans_letter and reclass_letter:
                             cell.value = f"={pre_audit_letter}{curr_row}+{trans_letter}{curr_row}+{reclass_letter}{curr_row}"
@@ -2387,12 +2568,13 @@ class ExcelReportWriter:
                     elif col_idx == net_col:
                         cell.value = f"={conso_letter}{curr_row}"
                     elif col_idx < input_cols_end:
+                        ctb_col_l = get_column_letter(col_idx + ctb_offset)
                         if matched_codes:
-                            cell.value = self._sum_codes_formula(col_letter, matched_codes, use_scale=has_scale, use_abs=True)
+                            cell.value = self._sum_codes_formula(ctb_col_l, matched_codes, use_scale=has_scale, use_abs=True)
                         else:
                             words = re.sub(r"^(?:[IVX]+|\d+)\.\s*", "", title).strip().split()
                             clean_kw = words[0] if words else "ACCOUNT"
-                            expr = f'ABS(SUMIFS(Consolidated_TB!{col_letter}:{col_letter}, Consolidated_TB!$B:$B, "*{clean_kw}*"))'
+                            expr = f'ABS(SUMIFS(Consolidated_TB!{ctb_col_l}:{ctb_col_l}, Consolidated_TB!$B:$B, "*{clean_kw}*"))'
                             cell.value = f"={expr}/Entity_Structure!$G$4" if has_scale else f"={expr}"
 
             curr_row += 1
@@ -3669,13 +3851,16 @@ class ExcelReportWriter:
         n_ents = len(entity_display)
         n_elims = len(elim_display)
         has_acq_col = False
+        ctb_offset = 0
         if "Consolidated_TB" in wb.sheetnames:
             ctb_ws = wb["Consolidated_TB"]
+            if str(ctb_ws.cell(row=3, column=3).value or "").strip() == "Provenance / Source":
+                ctb_offset = 1
             has_acq_col = any(
                 str(ctb_ws.cell(row=3, column=ci).value or "").strip() == "Acq / GW Adj"
                 for ci in range(1, ctb_ws.max_column + 1)
             )
-        layout = self._resolve_ctb_post_audit_cols(wb, n_ents, n_elims, has_acq_col)
+        layout = self._resolve_ctb_post_audit_cols(wb, n_ents, n_elims, has_acq_col, entity_display=entity_display)
         has_je_cols = layout["has_je_cols"]
         total_cols = layout["total_cols"]
         last_col_letter = get_column_letter(total_cols)
@@ -3686,6 +3871,8 @@ class ExcelReportWriter:
         elim_start_col = layout["elim_start_col"]
         elim_end_col = layout["elim_end_col"]
         elim_tot_col = layout["elim_tot_col"]
+        acq_ent_start_col = layout["acq_ent_start_col"]
+        acq_ent_end_col = layout["acq_ent_end_col"]
         acq_col = layout["acq_col"]
         pre_audit_col = layout["pre_audit_col"]
         trans_col = layout["trans_col"]
@@ -3698,6 +3885,8 @@ class ExcelReportWriter:
         first_elim_letter = get_column_letter(elim_start_col)
         last_elim_letter = get_column_letter(elim_end_col)
         elim_tot_letter = get_column_letter(elim_tot_col)
+        first_acq_ent_letter = get_column_letter(acq_ent_start_col) if acq_ent_start_col else None
+        last_acq_ent_letter = get_column_letter(acq_ent_end_col) if acq_ent_end_col else None
         acq_letter = get_column_letter(acq_col) if acq_col else None
         pre_audit_letter = get_column_letter(pre_audit_col) if pre_audit_col else None
         trans_letter = get_column_letter(trans_col) if trans_col else None
@@ -3769,6 +3958,8 @@ class ExcelReportWriter:
                     cell.font = self.font_formula
                     if ci == elim_tot_col:
                         cell.value = f"=SUM({first_elim_letter}{curr_row}:{last_elim_letter}{curr_row})"
+                    elif has_acq_col and acq_col is not None and ci == acq_col and first_acq_ent_letter and last_acq_ent_letter:
+                        cell.value = f"=SUM({first_acq_ent_letter}{curr_row}:{last_acq_ent_letter}{curr_row})"
                     elif ci == conso_col:
                         if has_je_cols and pre_audit_letter and trans_letter and reclass_letter:
                             cell.value = f"={pre_audit_letter}{curr_row}+{trans_letter}{curr_row}+{reclass_letter}{curr_row}"
@@ -3780,7 +3971,8 @@ class ExcelReportWriter:
                     elif ci == net_col:
                         cell.value = f"={conso_letter}{curr_row}"
                     elif ci < input_cols_end:
-                        cell.value = self._sum_codes_formula(col_l, [code], negate=negate, use_scale=has_scale)
+                        ctb_col_l = get_column_letter(ci + ctb_offset)
+                        cell.value = self._sum_codes_formula(ctb_col_l, [code], negate=negate, use_scale=has_scale)
 
                 for ci in range(1, total_cols + 1):
                     ws.cell(row=curr_row, column=ci).border = self.thin_border

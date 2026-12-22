@@ -178,3 +178,125 @@ def test_partial_ownership_goodwill_and_excel_formulas_balance(tmp_path: Path):
     sc_total_formula = str(ws_gw.cell(row=4, column=4).value or "")
     assert "SUM(" in sc_total_formula
     assert "ABS(SUMIFS(Translated_TB))" not in sc_total_formula
+
+
+def test_retained_earnings_and_capital_reserve_coa_first_and_dynamic_fallback(tmp_path):
+    """Verify COA-first RE/CR resolution, zero synthetic omission, and dynamic Excel sync."""
+    from pathlib import Path
+    import openpyxl
+    from fs_conso.core.aggregator import TBAggregator
+    from fs_conso.core.coa_resolver import COATargetResolver
+    from fs_conso.core.goodwill_engine import GoodwillEngine
+    from fs_conso.core.loader import load_coa_for_company
+    from fs_conso.core.translator import TranslatedRow, TranslatedTrialBalance
+    from fs_conso.excel.report_writer import ExcelReportWriter
+    from fs_conso.models.coa import AccountClassification, COAItem, ChartOfAccounts
+    from fs_conso.models.entity import EntityHierarchy, LegalEntity
+    from fs_conso.models.fx import FXRateEntry, FXRateTable
+    from fs_conso.models.goodwill import GoodwillEntityData, GoodwillSchedule
+    from fs_conso.models.trial_balance import RawTBRow, RawTrialBalance
+
+    # 1. Real MHEL & C2 COA target checks when workspace files exist
+    for cid, expected in [
+        ("mhel", {"re": "E21000205", "cr": "E21000204", "gw": "A11000401"}),
+        ("c2", {"re": "E210201", "cr": "E210302", "gw": "A110201"}),
+    ]:
+        coa_real = load_coa_for_company(cid)
+        if coa_real and coa_real.items:
+            res = COATargetResolver.resolve_consolidation_targets(coa_real, use_ai=False)
+            assert res.retained_earnings.code == expected["re"]
+            assert res.capital_reserve.code == expected["cr"]
+            assert res.goodwill.code == expected["gw"]
+            assert res.retained_earnings.is_synthetic is False
+            assert res.capital_reserve.is_synthetic is False
+            assert res.goodwill.is_synthetic is False
+
+    # 2. Minimal COA lacking Goodwill/CR/RE: zero synthetics omitted, non-zero labeled Dynamically Configured
+    min_coa = ChartOfAccounts(items={
+        "A120401": COAItem(account_code="A120401", account_name="Cash", level_0_account="Cash", account_type=AccountClassification.ASSET, fs_statement="BS"),
+        "A110502": COAItem(account_code="A110502", account_name="Investment in Sub", level_0_account="Investment in Sub", account_type=AccountClassification.ASSET, fs_statement="BS"),
+        "E210101": COAItem(account_code="E210101", account_name="Equity Share Capital", level_0_account="Equity Share Capital", account_type=AccountClassification.EQUITY, fs_statement="BS"),
+    })
+    hier = EntityHierarchy(parent_code="P", reporting_currency="INR", entities={
+        "P": LegalEntity(entity_code="P", entity_name="Parent", input_currency="INR", holding_percentage=1.0),
+        "S1": LegalEntity(entity_code="S1", entity_name="Sub 1", input_currency="INR", parent_entity_code="P", holding_percentage=1.0),
+    })
+    tr_p = TranslatedTrialBalance(entity_code="P", period="2025-03-31", reporting_currency="INR", rows=[
+        TranslatedRow(account_code="A120401", account_description="Cash", source_currency="INR", source_amount=500.0, rate_applied=1.0, rate_type="Identity", translated_amount=500.0),
+        TranslatedRow(account_code="A110502", account_description="Investment in Sub", source_currency="INR", source_amount=1500.0, rate_applied=1.0, rate_type="Identity", translated_amount=1500.0),
+        TranslatedRow(account_code="E210101", account_description="Equity Share Capital", source_currency="INR", source_amount=-2000.0, rate_applied=1.0, rate_type="Identity", translated_amount=-2000.0),
+    ])
+    tr_s = TranslatedTrialBalance(entity_code="S1", period="2025-03-31", reporting_currency="INR", rows=[
+        TranslatedRow(account_code="A120401", account_description="Cash", source_currency="INR", source_amount=1000.0, rate_applied=1.0, rate_type="Identity", translated_amount=1000.0),
+        TranslatedRow(account_code="E210101", account_description="Equity Share Capital", source_currency="INR", source_amount=-1000.0, rate_applied=1.0, rate_type="Identity", translated_amount=-1000.0),
+    ])
+
+    sched = GoodwillSchedule(
+        company_id="dyn_test",
+        period="2025-03-31",
+        parent_entity_code="P",
+        entities=["P", "S1"],
+        data_by_entity={
+            "P": GoodwillEntityData(entity_code="P", entity_name="Parent", is_parent=True, share_capital_l0_code="E210101", share_capital_amount=2000.0),
+            "S1": GoodwillEntityData(
+                entity_code="S1", entity_name="Sub 1", is_parent=False,
+                holding_percentage=1.0, share_capital_l0_code="E210101", share_capital_amount=1000.0,
+                retained_earnings_amount=0.0, investment_account_code="A110502", investment_amount=1500.0,
+            ),
+        },
+    )
+    GoodwillEngine.sync_coa_targets(sched, min_coa)
+    GoodwillEngine.recalculate_schedule(sched)
+
+    ctb = TBAggregator.aggregate(coa=min_coa, translated_tbs=[tr_p, tr_s], period="2025-03-31", currency="INR", entity_hierarchy=hier, goodwill_schedule=sched)
+    by_code = {r.account_code: r for r in ctb.rows}
+    # Unused zero Capital Reserve and Retained Earnings synthetic rows must be omitted
+    assert sched.capital_reserve_l0_code not in by_code
+    assert sched.retained_earnings_l0_code not in by_code
+    # Non-zero synthetic Goodwill must exist and carry Dynamically Configured label + entity adjustment
+    gw_row = by_code[sched.goodwill_l0_code]
+    assert "Dynamically Configured — Step 5" in gw_row.account_description
+    assert gw_row.is_dynamically_configured is True
+    assert gw_row.source_step == 5
+    assert gw_row.entity_adjustments.get("S1") == 500.0
+    assert gw_row.adjustments == 500.0
+    assert abs(ctb.total_consolidated) < 0.01
+
+    # Export Excel and verify live SUMIFS Acq Adj per-entity columns, Provenance col 3, and Net Total at max_column
+    raw_p = RawTrialBalance(entity_code="P", period="2025-03-31", currency="INR", rows=[
+        RawTBRow(account_code="A120401", account_description="Cash", debit=500.0, credit=0.0, amount=500.0),
+        RawTBRow(account_code="A110502", account_description="Investment in Sub", debit=1500.0, credit=0.0, amount=1500.0),
+        RawTBRow(account_code="E210101", account_description="Equity Share Capital", debit=0.0, credit=2000.0, amount=-2000.0),
+    ])
+    raw_s = RawTrialBalance(entity_code="S1", period="2025-03-31", currency="INR", rows=[
+        RawTBRow(account_code="A120401", account_description="Cash", debit=1000.0, credit=0.0, amount=1000.0),
+        RawTBRow(account_code="E210101", account_description="Equity Share Capital", debit=0.0, credit=1000.0, amount=-1000.0),
+    ])
+    out_xlsx = Path(tmp_path) / "step5_dyn_prov.xlsx"
+    writer = ExcelReportWriter(min_coa, hier, FXRateTable(reporting_currency="INR"), company_name="Dyn Co")
+    writer.write_workbook(
+        output_path=out_xlsx,
+        raw_tbs=[raw_p, raw_s],
+        translated_tbs=[tr_p, tr_s],
+        elimination_result=None,
+        consolidated_tb=ctb,
+        goodwill_schedule=sched,
+    )
+    wb_f = openpyxl.load_workbook(out_xlsx, data_only=False)
+    wb_v = openpyxl.load_workbook(out_xlsx, data_only=True)
+    ctb_ws_f = wb_f["Consolidated_TB"]
+    ctb_ws_v = wb_v["Consolidated_TB"]
+    hdrs = [ctb_ws_v.cell(3, c).value for c in range(1, ctb_ws_v.max_column + 1)]
+    assert hdrs[2] == "Provenance / Source"
+    assert hdrs[-1] == "Net Total"
+    assert "S1 Acq Adj" in hdrs and "P Acq Adj" in hdrs and "Acq / GW Adj" in hdrs
+    s1_acq_col = hdrs.index("S1 Acq Adj") + 1
+    gw_xl_row = next(r for r in range(4, ctb_ws_v.max_row) if ctb_ws_v.cell(r, 1).value == sched.goodwill_l0_code)
+    assert "SUMIFS" in str(ctb_ws_f.cell(gw_xl_row, s1_acq_col).value)
+    assert ctb_ws_v.cell(gw_xl_row, s1_acq_col).value == 500.0
+    assert "Dynamically Configured" in str(ctb_ws_v.cell(gw_xl_row, 3).value)
+    assert abs(float(ctb_ws_v.cell(ctb_ws_v.max_row, ctb_ws_v.max_column).value)) < 0.01
+    gws_v = wb_v["Goodwill_and_NCI"]
+    assert gws_v.cell(15, 5).value == "Provenance / Configuration Source"
+    wb_f.close()
+    wb_v.close()

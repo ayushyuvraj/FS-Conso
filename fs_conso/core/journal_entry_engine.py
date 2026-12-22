@@ -2143,7 +2143,12 @@ class JournalEntryEngine:
         mapped_local_keys = set()
         dec_by_ent_code: Dict[Tuple[str, str], Any] = {}
         for d in (getattr(state, "mapping_decisions", None) or []):
-            tgt = str(getattr(d, "target_account_code", "") or getattr(d, "mapped_account_code", "") or "").strip()
+            tgt = str(
+                getattr(d, "group_code", "")
+                or getattr(d, "target_account_code", "")
+                or getattr(d, "mapped_account_code", "")
+                or ""
+            ).strip()
             if tgt != code:
                 continue
             ent = str(getattr(d, "entity_code", "") or "").strip()
@@ -2167,27 +2172,34 @@ class JournalEntryEngine:
                         "local_description": str(getattr(r, "account_description", "") or ""),
                         "local_currency": rtb.currency,
                         "local_amount": round(amt, 2),
-                        "mapping_source": getattr(dec, "mapping_source", None) or getattr(dec, "decision_source", None) or "MAPPED",
+                        "mapping_source": getattr(dec, "method", None) or getattr(dec, "provenance_origin", None) or getattr(dec, "mapping_source", None) or "MAPPED",
                         "confidence": getattr(dec, "confidence", None),
                     })
 
         translated_rows: List[Dict[str, Any]] = []
+        fctr_plug_rows: List[Dict[str, Any]] = []
         for ttb in (getattr(state, "translated_tbs", None) or []):
             ec = str(ttb.entity_code or "").strip()
             for tr in (ttb.rows or []):
                 if str(tr.account_code or "").strip() == code:
-                    translated_rows.append({
+                    tr_entry = {
                         "entity_code": ec,
                         "source_currency": tr.source_currency,
                         "source_amount": round(float(tr.source_amount or 0.0), 2),
                         "rate_type": tr.rate_type,
                         "rate_applied": tr.rate_applied,
                         "translated_amount": round(float(tr.translated_amount or 0.0), 2),
-                    })
+                        "is_fctr_plug": bool(getattr(tr, "is_fctr_plug", False)),
+                    }
+                    translated_rows.append(tr_entry)
+                    if tr_entry["is_fctr_plug"]:
+                        fctr_plug_rows.append(tr_entry)
 
-        # Fallback if mapping_decisions used direct match without entity_code populated
+        # Fallback if mapping_decisions used direct match without entity_code populated (exclude synthetic FCTR plugs)
         if not local_gls and translated_rows:
             for tr in translated_rows:
+                if tr.get("is_fctr_plug"):
+                    continue
                 local_gls.append({
                     "entity_code": tr["entity_code"],
                     "local_code": code,
@@ -2220,12 +2232,64 @@ class JournalEntryEngine:
         coa_opts = JournalEntryEngine.build_coa_account_options(coa, ctb)
         opt = next((o for o in coa_opts if o["account_code"] == code), None)
 
+        ent_adjs = dict(getattr(ctb_row, "entity_adjustments", None) or {}) if ctb_row else {}
+        s5_breakdown = list(getattr(ctb_row, "step5_breakdown", None) or []) if ctb_row else []
+        prov_type = getattr(ctb_row, "provenance_type", "TRIAL_BALANCE") if ctb_row else "TRIAL_BALANCE"
+        src_step = getattr(ctb_row, "source_step", None) if ctb_row else None
+        is_dyn = bool(getattr(ctb_row, "is_dynamically_configured", False)) if ctb_row else False
+
+        # Reconstruct Step 5 breakdown dynamically from state.goodwill_schedule if not cached on ctb_row
+        gw_sched = getattr(state, "goodwill_schedule", None)
+        if not s5_breakdown and gw_sched and getattr(gw_sched, "data_by_entity", None):
+            gw_c = str(getattr(gw_sched, "goodwill_l0_code", "A110301") or "").strip()
+            cr_c = str(getattr(gw_sched, "capital_reserve_l0_code", "E210103") or "").strip()
+            nci_c = str(getattr(gw_sched, "nci_equity_l0_code", "E210301") or "").strip()
+            re_def = str(getattr(gw_sched, "retained_earnings_l0_code", "E210102") or "").strip()
+            parent_ent = getattr(gw_sched, "parent_entity_code", None) or "Parent"
+            for ent_c, d in gw_sched.data_by_entity.items():
+                if getattr(d, "is_parent", False):
+                    continue
+                if code == (d.share_capital_l0_code or "E210101") and abs(float(d.share_capital_amount or 0.0)) >= 0.005:
+                    s5_breakdown.append({"entity_code": ent_c, "role": "Subsidiary", "component": f"Eliminate {ent_c} Share Capital", "amount": round(float(d.share_capital_amount), 2)})
+                if code == (getattr(d, "retained_earnings_l0_code", None) or re_def) and abs(float(getattr(d, "retained_earnings_amount", 0.0) or 0.0)) >= 0.005:
+                    s5_breakdown.append({"entity_code": ent_c, "role": "Subsidiary", "component": f"Eliminate {ent_c} Pre-Acq Retained Earnings", "amount": round(float(d.retained_earnings_amount), 2)})
+                if code == (d.investment_account_code or "A110502") and abs(float(d.investment_amount or 0.0)) >= 0.005:
+                    s5_breakdown.append({"entity_code": parent_ent, "role": "Parent", "component": f"Eliminate Parent Investment in {ent_c}", "amount": round(-float(d.investment_amount), 2)})
+                if code == gw_c and float(d.goodwill_amount or 0.0) > 0:
+                    s5_breakdown.append({"entity_code": ent_c, "role": "Subsidiary", "component": f"Goodwill on Acquisition of {ent_c}", "amount": round(float(d.goodwill_amount), 2)})
+                if code == cr_c and float(d.capital_reserve_amount or 0.0) > 0:
+                    s5_breakdown.append({"entity_code": ent_c, "role": "Subsidiary", "component": f"Capital Reserve on Acquisition of {ent_c}", "amount": round(-float(d.capital_reserve_amount), 2)})
+                if code == nci_c and abs(float(getattr(d, "nci_equity_amount", 0.0) or 0.0)) >= 0.005:
+                    s5_breakdown.append({"entity_code": ent_c, "role": "Subsidiary", "component": f"NCI Share of Pre-Acq Net Assets ({ent_c})", "amount": round(-float(d.nci_equity_amount), 2)})
+            if s5_breakdown and not ent_adjs:
+                for it_s5 in s5_breakdown:
+                    ec_s5 = it_s5["entity_code"]
+                    ent_adjs[ec_s5] = round(ent_adjs.get(ec_s5, 0.0) + it_s5["amount"], 2)
+
+        if src_step is None:
+            if s5_breakdown and not local_gls:
+                src_step = 5
+                prov_type = "STEP5_DYNAMIC" if (not (coa and coa.get_item(code))) else "STEP5_GOODWILL"
+            elif fctr_plug_rows and not local_gls:
+                src_step = 3
+                prov_type = "STEP3_FCTR_DYNAMIC" if (not (coa and coa.get_item(code))) else "STEP3_FCTR"
+            elif s5_breakdown:
+                src_step = 5
+                prov_type = "STEP5_GOODWILL"
+            elif fctr_plug_rows:
+                src_step = 3
+                prov_type = "STEP3_FCTR"
+
+        if not is_dyn and not (coa and coa.get_item(code)) and src_step in (3, 5):
+            is_dyn = True
+
         return {
             "account_code": code,
             "account_description": (ctb_row.account_description if ctb_row else (opt["account_name"] if opt else code)),
             "rollup_path": opt["rollup_path"] if opt else code,
             "rollup_prefix": opt["rollup_prefix"] if opt else "",
             "entity_balances": dict(ctb_row.entity_balances) if ctb_row else {},
+            "entity_adjustments": ent_adjs,
             "total_entities": float(ctb_row.total_entities) if ctb_row else 0.0,
             "eliminations": float(ctb_row.eliminations) if ctb_row else 0.0,
             "adjustments": float(ctb_row.adjustments) if ctb_row else 0.0,
@@ -2237,6 +2301,11 @@ class JournalEntryEngine:
             "transactional_adjustments": float(ctb_row.transactional_adjustments) if ctb_row else 0.0,
             "presentational_reclass": float(ctb_row.presentational_reclass) if ctb_row else 0.0,
             "consolidated_total": float(ctb_row.consolidated_total) if ctb_row else 0.0,
+            "provenance_type": prov_type,
+            "source_step": src_step,
+            "is_dynamically_configured": is_dyn,
+            "step5_breakdown": s5_breakdown,
+            "fctr_plug_rows": fctr_plug_rows,
             "local_gls": local_gls,
             "translated_rows": translated_rows,
             "ic_eliminations": ic_elims,

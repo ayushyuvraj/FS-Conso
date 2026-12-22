@@ -17,10 +17,17 @@ class ConsolidatedTBRow(BaseModel):
     entity_balances: Dict[str, float] = Field(default_factory=dict)
     # Individual entity elimination allocations: { "Company_S1": -100000.0, "Company_S2": 100000.0 }
     entity_eliminations: Dict[str, float] = Field(default_factory=dict)
+    # Individual entity Step 5 Acquisition / Goodwill adjustments: { "MHPL": 3500.0, "MHEL": -8451.4 }
+    entity_adjustments: Dict[str, float] = Field(default_factory=dict)
     total_entities: float = 0.0
     eliminations: float = 0.0
     adjustments: float = 0.0
     consolidated_total: float = 0.0
+    # Provenance metadata for Step 6 Matrix & Lineage Drawer
+    provenance_type: str = "TRIAL_BALANCE"
+    source_step: Optional[int] = None
+    is_dynamically_configured: bool = False
+    step5_breakdown: List[Dict[str, Any]] = Field(default_factory=list)
     # Additive Post-Audit Step 6B fields (unused/zero in Pre-Audit baseline)
     pre_audit_consolidated_total: Optional[float] = None
     transactional_adjustments: float = 0.0
@@ -130,38 +137,57 @@ class TBAggregator:
             for it in coa.get_level_0_items():
                 all_accounts[it.account_code] = it.level_0_account or it.account_name
 
-        # 2. Also ensure any accounts appearing in translated TBs are preserved
+        # 2. Also ensure any accounts appearing in translated TBs are preserved and detect FCTR plug codes
+        fctr_plug_codes: set = set()
+        non_fctr_tb_codes: set = set()
         for tb in translated_tbs:
             for r in tb.rows:
+                if getattr(r, "is_fctr_plug", False):
+                    fctr_plug_codes.add(r.account_code)
+                else:
+                    non_fctr_tb_codes.add(r.account_code)
                 if r.account_code not in all_accounts:
                     all_accounts[r.account_code] = r.account_description
 
-        # 3. Ensure Goodwill, Capital Reserve, NCI, and FCTR standard accounts exist in map
+        # 3. Resolve Goodwill, Capital Reserve, Retained Earnings, NCI, and FCTR against Group COA
+        #    (Only register synthetic lines dynamically if they are actually needed by non-zero entries)
         from fs_conso.core.coa_resolver import COATargetResolver
-        gw_code = "A110301"
-        gw_name = "Goodwill on Consolidation"
-        cr_code = "E210103"
-        cr_name = "Capital Reserve on Consolidation"
-        nci_code = "E210301"
-        nci_name = "Non-Controlling Interests (NCI)"
-        if coa:
+        gw_code, gw_name, gw_syn = "A110301", "Goodwill on Consolidation (Dynamically Configured — Step 5)", True
+        cr_code, cr_name, cr_syn = "E210103", "Capital Reserve on Consolidation (Dynamically Configured — Step 5)", True
+        re_default_code, re_default_name, re_syn = "E210102", "Pre-Acquisition Retained Earnings (Dynamically Configured — Step 5)", True
+        nci_code, nci_name, nci_syn = "E210301", "Non-Controlling Interests (NCI) (Dynamically Configured — Step 5)", True
+        fctr_code, fctr_name, fctr_syn = "O620102", "Foreign Currency Translation Reserve (FCTR) (Dynamically Configured — Step 3 FX)", True
+
+        synthetic_meta: Dict[str, Tuple[str, int]] = {}
+        t_bundle = None
+        if coa and getattr(coa, "items", None):
             t_bundle = COATargetResolver.resolve_consolidation_targets(coa, use_ai=True)
-            gw_code, gw_name = t_bundle.goodwill.code, t_bundle.goodwill.name
-            cr_code, cr_name = t_bundle.capital_reserve.code, t_bundle.capital_reserve.name
-            nci_code, nci_name = t_bundle.nci_equity.code, t_bundle.nci_equity.name
-            all_accounts.setdefault(gw_code, gw_name)
-            all_accounts.setdefault(cr_code, cr_name)
-            all_accounts.setdefault(nci_code, nci_name)
-            all_accounts.setdefault(t_bundle.fctr.code, t_bundle.fctr.name)
+            gw_code, gw_name, gw_syn = t_bundle.goodwill.code, t_bundle.goodwill.name, t_bundle.goodwill.is_synthetic
+            cr_code, cr_name, cr_syn = t_bundle.capital_reserve.code, t_bundle.capital_reserve.name, t_bundle.capital_reserve.is_synthetic
+            if t_bundle.retained_earnings is not None:
+                re_default_code, re_default_name, re_syn = (
+                    t_bundle.retained_earnings.code,
+                    t_bundle.retained_earnings.name,
+                    t_bundle.retained_earnings.is_synthetic,
+                )
+            nci_code, nci_name, nci_syn = t_bundle.nci_equity.code, t_bundle.nci_equity.name, t_bundle.nci_equity.is_synthetic
+            fctr_code, fctr_name, fctr_syn = t_bundle.fctr.code, t_bundle.fctr.name, t_bundle.fctr.is_synthetic
+
+            # Only pre-add non-synthetic COA accounts; synthetic ones are added conditionally when non-zero
+            for tgt in (t_bundle.goodwill, t_bundle.capital_reserve, t_bundle.retained_earnings, t_bundle.nci_equity, t_bundle.fctr):
+                if tgt is None:
+                    continue
+                if not tgt.is_synthetic:
+                    all_accounts.setdefault(tgt.code, tgt.name)
+                else:
+                    step_num = 3 if tgt.code == fctr_code else 5
+                    synthetic_meta[tgt.code] = (tgt.name, step_num)
         else:
-            if gw_code not in all_accounts:
-                all_accounts[gw_code] = gw_name
-            if cr_code not in all_accounts:
-                all_accounts[cr_code] = cr_name
-            if nci_code not in all_accounts:
-                all_accounts[nci_code] = nci_name
-            if "O620102" not in all_accounts:
-                all_accounts["O620102"] = "Foreign Currency Translation Differences (FCTR)"
+            synthetic_meta[gw_code] = (gw_name, 5)
+            synthetic_meta[cr_code] = (cr_name, 5)
+            synthetic_meta[re_default_code] = (re_default_name, 5)
+            synthetic_meta[nci_code] = (nci_name, 5)
+            synthetic_meta[fctr_code] = (fctr_name, 3)
 
         # 4. Compute elimination impacts and entity-specific allocations
         elim_map: Dict[str, float] = {}
@@ -195,13 +221,64 @@ class TBAggregator:
                         entity_elim_map[v.credit_account].get(v.entity_code, 0.0) - v.eliminated_amount, 2
                     )
 
-        # 3. Ind AS 103 Acquisition Accounting (Goodwill, Capital Reserve, NCI)
+        # 3. Ind AS 103 Acquisition Accounting (Goodwill, Capital Reserve, NCI, Pre-Acq Retained Earnings)
         acq_result = AcquisitionAccountingResult()
         adj_map: Dict[str, float] = {}
+        entity_adj_map: Dict[str, Dict[str, float]] = {}
+        step5_breakdown_map: Dict[str, List[Dict[str, Any]]] = {}
+        step5_primary_codes: set = set()
+
+        def _record_step5_adj(acc_code: str, ent: str, amt_val: float, component: str, role: str, desc_hint: Optional[str] = None) -> None:
+            amt_r = round(float(amt_val or 0.0), 2)
+            adj_map[acc_code] = round(adj_map.get(acc_code, 0.0) + amt_r, 2)
+            if abs(amt_r) >= 0.005 or acc_code in all_accounts:
+                ent_map = entity_adj_map.setdefault(acc_code, {})
+                ent_map[ent] = round(ent_map.get(ent, 0.0) + amt_r, 2)
+                step5_breakdown_map.setdefault(acc_code, []).append({
+                    "entity_code": ent,
+                    "role": role,
+                    "component": component,
+                    "amount": amt_r,
+                })
+                if acc_code not in all_accounts:
+                    if acc_code in synthetic_meta:
+                        all_accounts[acc_code] = synthetic_meta[acc_code][0]
+                    elif desc_hint:
+                        all_accounts[acc_code] = desc_hint
+
+        def _resolve_target_code(sched_code: Optional[str], resolved_code: str, stale_placeholders: Tuple[str, ...]) -> str:
+            sc_c = (sched_code or "").strip()
+            if not sc_c:
+                return resolved_code
+            if coa and getattr(coa, "items", None) and sc_c in stale_placeholders and not coa.get_item(sc_c):
+                return resolved_code
+            return sc_c
 
         if goodwill_schedule:
             acq_result.goodwill_total = goodwill_schedule.total_goodwill
             acq_result.capital_reserve_total = goodwill_schedule.total_capital_reserve
+            gw_parent_code = getattr(goodwill_schedule, "parent_entity_code", None) or parent_code or (entity_codes[0] if entity_codes else "Parent")
+            gw_target_code = _resolve_target_code(getattr(goodwill_schedule, "goodwill_l0_code", None), gw_code, ("A110301", "SYN_GW_01"))
+            cr_target_code = _resolve_target_code(getattr(goodwill_schedule, "capital_reserve_l0_code", None), cr_code, ("E210103", "SYN_CR_01"))
+            nci_target_code = _resolve_target_code(getattr(goodwill_schedule, "nci_equity_l0_code", None), nci_code, ("E210301", "SYN_NCI_01"))
+            sched_re_default = _resolve_target_code(getattr(goodwill_schedule, "retained_earnings_l0_code", None), re_default_code, ("E210102", "SYN_RE_01"))
+            step5_primary_codes.update({gw_target_code, cr_target_code, nci_target_code})
+
+            # Sync resolved targets back onto schedule when schedule held stale non-COA placeholders
+            if coa and getattr(coa, "items", None) and t_bundle is not None:
+                goodwill_schedule.goodwill_l0_code = gw_target_code
+                goodwill_schedule.goodwill_l0_name = gw_name if gw_target_code == gw_code else getattr(goodwill_schedule, "goodwill_l0_name", gw_name)
+                goodwill_schedule.goodwill_l0_is_synthetic = gw_syn if gw_target_code == gw_code else False
+                goodwill_schedule.capital_reserve_l0_code = cr_target_code
+                goodwill_schedule.capital_reserve_l0_name = cr_name if cr_target_code == cr_code else getattr(goodwill_schedule, "capital_reserve_l0_name", cr_name)
+                goodwill_schedule.capital_reserve_l0_is_synthetic = cr_syn if cr_target_code == cr_code else False
+                goodwill_schedule.nci_equity_l0_code = nci_target_code
+                goodwill_schedule.nci_equity_l0_name = nci_name if nci_target_code == nci_code else getattr(goodwill_schedule, "nci_equity_l0_name", nci_name)
+                goodwill_schedule.nci_equity_l0_is_synthetic = nci_syn if nci_target_code == nci_code else False
+                goodwill_schedule.retained_earnings_l0_code = sched_re_default
+                goodwill_schedule.retained_earnings_l0_name = re_default_name if sched_re_default == re_default_code else getattr(goodwill_schedule, "retained_earnings_l0_name", re_default_name)
+                goodwill_schedule.retained_earnings_l0_is_synthetic = re_syn if sched_re_default == re_default_code else False
+
             for ent_code, d in goodwill_schedule.data_by_entity.items():
                 if not d.is_parent:
                     acq_result.details_by_sub[ent_code] = {
@@ -211,37 +288,47 @@ class TBAggregator:
                         "goodwill": d.goodwill_amount,
                         "capital_reserve": d.capital_reserve_amount
                     }
-                    gw_target_code = getattr(goodwill_schedule, "goodwill_l0_code", None) or gw_code
-                    cr_target_code = getattr(goodwill_schedule, "capital_reserve_l0_code", None) or cr_code
-                    nci_target_code = getattr(goodwill_schedule, "nci_equity_l0_code", None) or nci_code
-                    all_accounts.setdefault(gw_target_code, getattr(goodwill_schedule, "goodwill_l0_name", gw_name))
-                    all_accounts.setdefault(cr_target_code, getattr(goodwill_schedule, "capital_reserve_l0_name", cr_name))
-                    all_accounts.setdefault(nci_target_code, getattr(goodwill_schedule, "nci_equity_l0_name", nci_name))
 
                     # Double-entry Acquisition Accounting Eliminations under Ind AS 103:
                     # 1. Eliminate Subsidiary Share Capital (Debit adjustment to eliminate standalone credit equity)
                     sc_code = d.share_capital_l0_code or "E210101"
-                    adj_map[sc_code] = round(adj_map.get(sc_code, 0.0) + d.share_capital_amount, 2)
+                    if abs(d.share_capital_amount) >= 0.005 or sc_code in all_accounts:
+                        _record_step5_adj(sc_code, ent_code, d.share_capital_amount, f"Eliminate {ent_code} Share Capital", "Subsidiary")
 
                     # 2. Eliminate Subsidiary Pre-Acquisition Retained Earnings if specified
-                    if getattr(d, "retained_earnings_amount", 0.0):
-                        re_code = getattr(d, "retained_earnings_l0_code", None) or "E210102"
-                        adj_map[re_code] = round(adj_map.get(re_code, 0.0) + d.retained_earnings_amount, 2)
+                    re_amt = float(getattr(d, "retained_earnings_amount", 0.0) or 0.0)
+                    if abs(re_amt) >= 0.005:
+                        re_code = _resolve_target_code(getattr(d, "retained_earnings_l0_code", None), sched_re_default, ("E210102", "SYN_RE_01"))
+                        if re_code == sched_re_default and getattr(d, "retained_earnings_l0_code", None) != sched_re_default:
+                            d.retained_earnings_l0_code = sched_re_default
+                            d.retained_earnings_l0_name = getattr(goodwill_schedule, "retained_earnings_l0_name", re_default_name)
+                        if re_code == re_default_code and re_syn:
+                            synthetic_meta.setdefault(re_code, (re_default_name, 5))
+                            step5_primary_codes.add(re_code)
+                        _record_step5_adj(
+                            re_code,
+                            ent_code,
+                            re_amt,
+                            f"Eliminate {ent_code} Pre-Acq Retained Earnings",
+                            "Subsidiary",
+                            desc_hint=re_default_name,
+                        )
 
                     # 3. Eliminate Parent Investment in Subsidiary (Credit adjustment to eliminate standalone debit asset)
                     inv_code = d.investment_account_code or "A110502"
-                    adj_map[inv_code] = round(adj_map.get(inv_code, 0.0) - d.investment_amount, 2)
+                    if abs(d.investment_amount) >= 0.005 or inv_code in all_accounts:
+                        _record_step5_adj(inv_code, gw_parent_code, -d.investment_amount, f"Eliminate Parent Investment in {ent_code}", "Parent")
 
                     # 4. Recognize Goodwill (Debit asset) or Capital Reserve (Credit equity)
                     if d.goodwill_amount > 0:
-                        adj_map[gw_target_code] = round(adj_map.get(gw_target_code, 0.0) + d.goodwill_amount, 2)
+                        _record_step5_adj(gw_target_code, ent_code, d.goodwill_amount, f"Goodwill on Acquisition of {ent_code}", "Subsidiary", desc_hint=gw_name)
                     if d.capital_reserve_amount > 0:
-                        adj_map[cr_target_code] = round(adj_map.get(cr_target_code, 0.0) - d.capital_reserve_amount, 2)
+                        _record_step5_adj(cr_target_code, ent_code, -d.capital_reserve_amount, f"Capital Reserve on Acquisition of {ent_code}", "Subsidiary", desc_hint=cr_name)
 
                     # 5. Recognize NCI Share of Pre-Acquisition Net Assets (Credit equity) if partially owned
                     nci_eq = round(getattr(d, "nci_equity_amount", 0.0) or 0.0, 2)
                     if abs(nci_eq) >= 0.005:
-                        adj_map[nci_target_code] = round(adj_map.get(nci_target_code, 0.0) - nci_eq, 2)
+                        _record_step5_adj(nci_target_code, ent_code, -nci_eq, f"NCI Share of Pre-Acq Net Assets ({ent_code})", "Subsidiary", desc_hint=nci_name)
         elif entity_hierarchy:
             for ent_code in entity_codes:
                 legal_ent = entity_hierarchy.get_entity(ent_code)
@@ -265,11 +352,23 @@ class TBAggregator:
                             "nci_equity": nci_val
                         }
 
-        # Ensure all adjustment accounts are registered in all_accounts
-        for adj_code in adj_map:
+        # Ensure all non-zero adjustment accounts are registered in all_accounts
+        for adj_code, adj_val in adj_map.items():
             if adj_code not in all_accounts:
+                if abs(adj_val) < 0.005 and adj_code in synthetic_meta:
+                    continue
                 item = coa.get_item(adj_code) if coa else None
-                all_accounts[adj_code] = (item.level_0_account or item.account_name) if item else adj_code
+                if item:
+                    all_accounts[adj_code] = item.level_0_account or item.account_name
+                elif adj_code in synthetic_meta:
+                    all_accounts[adj_code] = synthetic_meta[adj_code][0]
+                else:
+                    all_accounts[adj_code] = f"{adj_code} (Dynamically Configured — Step 5)"
+
+        # If a translated TB used a dynamically configured FCTR code, label it cleanly
+        for fc in fctr_plug_codes:
+            if fc in synthetic_meta and fc in all_accounts:
+                all_accounts[fc] = synthetic_meta[fc][0]
 
         # 4. Build Consolidated Rows in sorted Group COA order
         def _coa_sort_key(c: str) -> Tuple[str, str]:
@@ -297,21 +396,44 @@ class TBAggregator:
 
             tot_ent = round(sum(ent_bals.values()), 2)
             elim = round(elim_map.get(code, 0.0), 2)
-            adj = adj_map.get(code, 0.0)
+            adj = round(adj_map.get(code, 0.0), 2)
             conso_tot = round(tot_ent + elim + adj, 2)
 
-            # Build individual entity elimination allocations for this account
+            # Build individual entity elimination allocations & Step 5 entity adjustments
             ent_elims = {ent: entity_elim_map.get(code, {}).get(ent, 0.0) for ent in entity_codes}
+            ent_adjs = {ent: round(entity_adj_map.get(code, {}).get(ent, 0.0), 2) for ent in entity_codes}
+            s5_items = list(step5_breakdown_map.get(code, []))
+            is_dyn = (code in synthetic_meta) and not (coa and coa.get_item(code))
+
+            prov_type = "TRIAL_BALANCE"
+            src_step: Optional[int] = None
+            if code in step5_primary_codes or (s5_items and abs(tot_ent) < 0.005):
+                src_step = 5
+                prov_type = "STEP5_DYNAMIC" if is_dyn else "STEP5_GOODWILL"
+            elif code in fctr_plug_codes and code not in non_fctr_tb_codes:
+                src_step = 3
+                prov_type = "STEP3_FCTR_DYNAMIC" if is_dyn else "STEP3_FCTR"
+            elif s5_items:
+                src_step = 5
+                prov_type = "STEP5_GOODWILL"
+            elif code in fctr_plug_codes:
+                src_step = 3
+                prov_type = "STEP3_FCTR"
 
             rows.append(ConsolidatedTBRow(
                 account_code=code,
                 account_description=desc,
                 entity_balances=ent_bals,
                 entity_eliminations=ent_elims,
+                entity_adjustments=ent_adjs,
                 total_entities=tot_ent,
                 eliminations=elim,
                 adjustments=adj,
-                consolidated_total=conso_tot
+                consolidated_total=conso_tot,
+                provenance_type=prov_type,
+                source_step=src_step,
+                is_dynamically_configured=is_dyn,
+                step5_breakdown=s5_items,
             ))
 
         return ConsolidatedTrialBalance(

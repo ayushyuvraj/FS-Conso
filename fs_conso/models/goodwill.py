@@ -25,7 +25,8 @@ class GoodwillEntityData(BaseModel):
     share_capital_amount: float = Field(0.0, description="Sum of mapped TB balances in reporting currency")
 
     # Row 3: Retained earnings and addition
-    retained_earnings_l0_code: str = Field("E210102", description="Level 0 code for Pre-Acquisition Retained Earnings")
+    retained_earnings_l0_code: Optional[str] = Field(None, description="Level 0 code for Pre-Acquisition Retained Earnings")
+    retained_earnings_l0_name: Optional[str] = Field(None, description="Level 0 account name for Pre-Acquisition Retained Earnings")
     retained_earnings_amount: float = Field(0.0, description="Manual retained earnings at acquisition input")
     retained_earnings_remarks: str = Field("", description="Remarks for retained earnings")
 
@@ -77,9 +78,15 @@ class GoodwillSchedule(BaseModel):
     capital_reserve_l0_name: str = Field("Capital Reserve on Consolidation", description="Resolved Group COA name for Capital Reserve")
     capital_reserve_l0_is_synthetic: bool = Field(False, description="True if Capital Reserve line was synthesized")
     capital_reserve_resolution_method: str = Field("DETERMINISTIC", description="DETERMINISTIC, AI_AGENT, or SYNTHETIC")
+    retained_earnings_l0_code: str = Field("E210102", description="Resolved Group COA code for Pre-Acquisition Retained Earnings")
+    retained_earnings_l0_name: str = Field("Pre-Acquisition Retained Earnings", description="Resolved Group COA name for Pre-Acquisition Retained Earnings")
+    retained_earnings_l0_is_synthetic: bool = Field(False, description="True if Retained Earnings line was synthesized")
+    retained_earnings_resolution_method: str = Field("DETERMINISTIC", description="DETERMINISTIC, AI_AGENT, or SYNTHETIC")
     nci_equity_l0_code: str = Field("E210301", description="Resolved Group COA code for NCI Equity")
     nci_equity_l0_name: str = Field("Non-Controlling Interests (NCI)", description="Resolved Group COA name for NCI Equity")
     nci_equity_l0_is_synthetic: bool = Field(False, description="True if NCI Equity line was synthesized")
+    nci_equity_resolution_method: str = Field("DETERMINISTIC", description="DETERMINISTIC, AI_AGENT, or SYNTHETIC")
     fctr_l0_code: str = Field("O620102", description="Resolved Group COA code for FCTR")
     fctr_l0_name: str = Field("Foreign Currency Translation Reserve (FCTR)", description="Resolved Group COA name for FCTR")
     fctr_l0_is_synthetic: bool = Field(False, description="True if FCTR line was synthesized")
+    fctr_resolution_method: str = Field("DETERMINISTIC", description="DETERMINISTIC, AI_AGENT, or SYNTHETIC")

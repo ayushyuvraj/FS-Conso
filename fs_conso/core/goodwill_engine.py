@@ -248,9 +248,25 @@ Return JSON:
             schedule.nci_equity_l0_code = t_bundle.nci_equity.code
             schedule.nci_equity_l0_name = t_bundle.nci_equity.name
             schedule.nci_equity_l0_is_synthetic = t_bundle.nci_equity.is_synthetic
+            schedule.nci_equity_resolution_method = t_bundle.nci_equity.resolution_method
             schedule.fctr_l0_code = t_bundle.fctr.code
             schedule.fctr_l0_name = t_bundle.fctr.name
             schedule.fctr_l0_is_synthetic = t_bundle.fctr.is_synthetic
+            schedule.fctr_resolution_method = t_bundle.fctr.resolution_method
+            if t_bundle.retained_earnings is not None:
+                schedule.retained_earnings_l0_code = t_bundle.retained_earnings.code
+                schedule.retained_earnings_l0_name = t_bundle.retained_earnings.name
+                schedule.retained_earnings_l0_is_synthetic = t_bundle.retained_earnings.is_synthetic
+                schedule.retained_earnings_resolution_method = t_bundle.retained_earnings.resolution_method
+                for ed in (schedule.data_by_entity or {}).values():
+                    cur_re = (getattr(ed, "retained_earnings_l0_code", None) or "").strip()
+                    if not cur_re or (cur_re == "E210102" and not coa.get_item(cur_re)):
+                        ed.retained_earnings_l0_code = t_bundle.retained_earnings.code
+                        ed.retained_earnings_l0_name = t_bundle.retained_earnings.name
+                    elif not getattr(ed, "retained_earnings_l0_name", None):
+                        it_re = coa.get_item(cur_re)
+                        if it_re:
+                            ed.retained_earnings_l0_name = it_re.level_0_account or it_re.account_name
         except Exception:
             pass
         return schedule
@@ -461,6 +477,8 @@ Return JSON:
                 holding_percentage=round(h_pct, 4),
                 nci_percentage=round(max(0.0, 1.0 - h_pct), 4),
                 share_capital_amount=0.0,
+                retained_earnings_l0_code=getattr(sched, "retained_earnings_l0_code", None),
+                retained_earnings_l0_name=getattr(sched, "retained_earnings_l0_name", None),
                 retained_earnings_amount=0.0,
                 net_assets_at_acquisition=0.0,
                 investment_amount=0.0

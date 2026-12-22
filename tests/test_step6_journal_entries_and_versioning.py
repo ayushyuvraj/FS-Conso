@@ -691,3 +691,90 @@ def test_subsidiary_pl_je_nci_attribution_and_audit_summary_excel(tmp_path: Path
     ws_sum["B1"] = "=SUM('My-Hyphen-Sheet'!A1:A2)"
     ev = _WorkbookFormulaEvaluator(wb_h)
     assert abs(ev.get_cell("Summary", 1, 2) - 31.0) < 0.001
+
+
+def test_step6_lineage_step5_goodwill_step3_fctr_and_group_code_lookup():
+    """Verify build_row_lineage_breakdown handles Step 5 entity breakdown, Step 3 FCTR, and d.group_code."""
+    from fs_conso.core.aggregator import TBAggregator
+    from fs_conso.core.goodwill_engine import GoodwillEngine
+    from fs_conso.core.translator import TranslatedRow, TranslatedTrialBalance
+    from fs_conso.models.entity import EntityHierarchy, LegalEntity
+    from fs_conso.models.goodwill import GoodwillEntityData, GoodwillSchedule
+    from fs_conso.core.mapper import MappingDecision
+    from fs_conso.models.trial_balance import RawTBRow, RawTrialBalance
+
+    coa, state = _build_sample_coa_and_tb()
+    coa.items["A110201"] = COAItem(account_code="A110201", account_name="Goodwill", level_0_account="Goodwill", account_type=AccountClassification.ASSET, fs_statement="BS")
+    coa.items["E210201"] = COAItem(account_code="E210201", account_name="Retained Earnings", level_0_account="Retained Earnings", account_type=AccountClassification.EQUITY, fs_statement="BS")
+    coa.items["E210301"] = COAItem(account_code="E210301", account_name="FCTR", level_0_account="FCTR", account_type=AccountClassification.EQUITY, fs_statement="BS")
+
+    hier = EntityHierarchy(parent_code="P", reporting_currency="INR", entities={
+        "P": LegalEntity(entity_code="P", entity_name="Parent", input_currency="INR", holding_percentage=1.0),
+        "S_FX": LegalEntity(entity_code="S_FX", entity_name="FX Sub", input_currency="USD", parent_entity_code="P", holding_percentage=1.0),
+    })
+    tr_p = TranslatedTrialBalance(entity_code="P", period="2025-03-31", reporting_currency="INR", rows=[
+        TranslatedRow(account_code="A120301", account_description="Cash", source_currency="INR", source_amount=1200.0, rate_applied=1.0, rate_type="Identity", translated_amount=1200.0, local_account_code="LOC_CASH_P"),
+        TranslatedRow(account_code="A110501", account_description="Inv", source_currency="INR", source_amount=900.0, rate_applied=1.0, rate_type="Identity", translated_amount=900.0, local_account_code="A110501"),
+        TranslatedRow(account_code="E210101", account_description="SC", source_currency="INR", source_amount=-2100.0, rate_applied=1.0, rate_type="Identity", translated_amount=-2100.0, local_account_code="E210101"),
+    ])
+    tr_s = TranslatedTrialBalance(entity_code="S_FX", period="2025-03-31", reporting_currency="INR", rows=[
+        TranslatedRow(account_code="A120301", account_description="Cash", source_currency="USD", source_amount=10.0, rate_applied=80.0, rate_type="Closing", translated_amount=800.0, local_account_code="LOC_CASH_S"),
+        TranslatedRow(account_code="E210101", account_description="SC", source_currency="USD", source_amount=-7.0, rate_applied=70.0, rate_type="Historical", translated_amount=-490.0, local_account_code="E210101"),
+        TranslatedRow(account_code="E210201", account_description="RE", source_currency="USD", source_amount=-3.0, rate_applied=70.0, rate_type="Historical", translated_amount=-210.0, local_account_code="E210201"),
+        TranslatedRow(account_code="E210301", account_description="FCTR Plug", source_currency="USD", source_amount=0.0, rate_applied=1.0, rate_type="FCTR_Plug", translated_amount=-100.0, is_fctr_plug=True),
+    ])
+    sched = GoodwillSchedule(
+        company_id="lineage_test", period="2025-03-31", parent_entity_code="P", entities=["P", "S_FX"],
+        data_by_entity={
+            "P": GoodwillEntityData(entity_code="P", entity_name="Parent", is_parent=True, share_capital_l0_code="E210101", share_capital_amount=2100.0),
+            "S_FX": GoodwillEntityData(
+                entity_code="S_FX", entity_name="FX Sub", is_parent=False, holding_percentage=1.0,
+                share_capital_l0_code="E210101", share_capital_amount=490.0,
+                retained_earnings_l0_code="E210201", retained_earnings_l0_name="Retained Earnings", retained_earnings_amount=210.0,
+                investment_account_code="A110501", investment_amount=900.0,
+            ),
+        },
+    )
+    GoodwillEngine.sync_coa_targets(sched, coa)
+    GoodwillEngine.recalculate_schedule(sched)
+    ctb = TBAggregator.aggregate(coa=coa, translated_tbs=[tr_p, tr_s], period="2025-03-31", currency="INR", entity_hierarchy=hier, goodwill_schedule=sched)
+
+    state.raw_tbs = [
+        RawTrialBalance(entity_code="P", period="2025-03-31", currency="INR", rows=[
+            RawTBRow(account_code="LOC_CASH_P", account_description="Operating Cash", debit=1200.0, credit=0.0, amount=1200.0),
+            RawTBRow(account_code="A110501", account_description="Inv", debit=900.0, credit=0.0, amount=900.0),
+            RawTBRow(account_code="E210101", account_description="SC", debit=0.0, credit=2100.0, amount=-2100.0),
+        ]),
+        RawTrialBalance(entity_code="S_FX", period="2025-03-31", currency="USD", rows=[
+            RawTBRow(account_code="LOC_CASH_S", account_description="USD Bank", debit=10.0, credit=0.0, amount=10.0),
+            RawTBRow(account_code="E210101", account_description="SC", debit=0.0, credit=7.0, amount=-7.0),
+            RawTBRow(account_code="E210201", account_description="RE", debit=0.0, credit=3.0, amount=-3.0),
+        ]),
+    ]
+    state.translated_tbs = [tr_p, tr_s]
+    state.goodwill_schedule = sched
+    state.consolidated_tb = ctb
+    state.mapping_decisions = [
+        MappingDecision(entity_code="P", local_code="LOC_CASH_P", local_description="Operating Cash", group_code="A120301", group_description="Cash", method="DIRECT_CODE_MATCH", provenance_origin="DETERMINISTIC", confidence=1.0),
+        MappingDecision(entity_code="S_FX", local_code="LOC_CASH_S", local_description="USD Bank", group_code="A120301", group_description="Cash", method="GEMINI_AI", provenance_origin="AI_AGENT", confidence=0.95),
+    ]
+
+    gw_lin = JournalEntryEngine.build_row_lineage_breakdown(state, coa, "A110201")
+    assert gw_lin["source_step"] == 5
+    assert gw_lin["entity_adjustments"].get("S_FX") == 200.0
+    assert len(gw_lin["step5_breakdown"]) == 1
+    assert gw_lin["step5_breakdown"][0]["component"] == "Goodwill on Acquisition of S_FX"
+
+    re_lin = JournalEntryEngine.build_row_lineage_breakdown(state, coa, "E210201")
+    assert any("Retained Earnings" in b["component"] and b["amount"] == 210.0 for b in re_lin["step5_breakdown"])
+
+    fctr_lin = JournalEntryEngine.build_row_lineage_breakdown(state, coa, "E210301")
+    assert fctr_lin["source_step"] == 3
+    assert len(fctr_lin["fctr_plug_rows"]) == 1
+    assert fctr_lin["fctr_plug_rows"][0]["translated_amount"] == -100.0
+    assert fctr_lin["local_gls"] == []
+
+    cash_lin = JournalEntryEngine.build_row_lineage_breakdown(state, coa, "A120301")
+    assert len(cash_lin["local_gls"]) == 2
+    assert {g["mapping_source"] for g in cash_lin["local_gls"]} == {"DIRECT_CODE_MATCH", "GEMINI_AI"}
+

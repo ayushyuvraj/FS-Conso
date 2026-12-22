@@ -4398,6 +4398,7 @@ async def get_pipeline_data():
 
 class GoodwillUpdatePayload(BaseModel):
     share_capital_l0_codes: Dict[str, str] = Field(default_factory=dict)
+    retained_earnings_l0_codes: Dict[str, str] = Field(default_factory=dict)
     retained_earnings: Dict[str, float] = Field(default_factory=dict)
     retained_earnings_remarks: Dict[str, str] = Field(default_factory=dict)
     investments: Dict[str, float] = Field(default_factory=dict)
@@ -4436,6 +4437,9 @@ async def get_goodwill_schedule():
             if session.active_company_id and session.active_run_id:
                 run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
         else:
+            coa_gw = _resolve_state_coa(session.state, session.active_company_id)
+            if coa_gw:
+                GoodwillEngine.sync_coa_targets(session.state.goodwill_schedule, coa_gw)
             session.state.goodwill_schedule = GoodwillEngine.recalculate_schedule(session.state.goodwill_schedule)
 
     sched = session.state.goodwill_schedule
@@ -4537,6 +4541,15 @@ async def update_goodwill_schedule(payload: GoodwillUpdatePayload):
                 d.share_capital_l0_name = name
 
         # 2. Update Retained Earnings
+        coa_gw = _resolve_state_coa(session.state, session.active_company_id)
+        for ent_code, re_l0 in payload.retained_earnings_l0_codes.items():
+            if ent_code in sched.data_by_entity and re_l0:
+                re_code_clean = str(re_l0).strip()
+                sched.data_by_entity[ent_code].retained_earnings_l0_code = re_code_clean
+                it_re = coa_gw.get_item(re_code_clean) if coa_gw else None
+                sched.data_by_entity[ent_code].retained_earnings_l0_name = (
+                    (it_re.level_0_account or it_re.account_name) if it_re else re_code_clean
+                )
         for ent_code, amt in payload.retained_earnings.items():
             if ent_code in sched.data_by_entity:
                 sched.data_by_entity[ent_code].retained_earnings_amount = float(amt or 0.0)
@@ -4663,6 +4676,9 @@ async def confirm_goodwill_schedule():
             )
 
         sched = session.state.goodwill_schedule
+        coa_gw = _resolve_state_coa(session.state, session.active_company_id)
+        if coa_gw:
+            GoodwillEngine.sync_coa_targets(sched, coa_gw)
         sched = GoodwillEngine.recalculate_schedule(sched)
         sched.is_completed = True
         for d in sched.data_by_entity.values():

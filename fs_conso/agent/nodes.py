@@ -695,6 +695,13 @@ def goodwill_node(state: ConsolidationState) -> ConsolidationState:
             if not getattr(d, "is_parent", False)
         )
     ):
+        from fs_conso.core.goodwill_engine import GoodwillEngine
+        coa_gw = (
+            state.coa_snapshot
+            if (getattr(state, "coa_snapshot", None) and getattr(state.coa_snapshot, "items", None))
+            else load_coa_for_company(state.company_id)
+        )
+        GoodwillEngine.sync_coa_targets(state.goodwill_schedule, coa_gw)
         state.is_blocked = False
         state.error_message = ""
         state.current_step = max(state.current_step, 6)
