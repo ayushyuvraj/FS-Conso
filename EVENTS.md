@@ -2348,3 +2348,14 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 - **Verification**:
   - `node --check fs_conso/web/static/js/app.js`: **0 syntax errors**.
   - Live Chrome E2E (`http://127.0.0.1:8000` at `1440x900` and `768x1024`): Verified both Create and Edit Profile (`MHEL`) modals render strictly `Default Chart of Accounts`, both ghost icons (`32x32` side-by-side), `#btn-toggle-coa-preview` open/close toggle, animated 2-item dropdown (`Existing COA` disabled on Create / enabled on Edit + `Template` download `Base_Chart_of_Accounts_Template.xlsx`), side-by-side dropzones on the same `y` row across `1440px` and `768px` with zero horizontal overflow, **0 JS console errors**, and **0 HTTP 4xx/5xx responses**.
+
+---
+
+### [2026-12-22 22:54] Milestone: Collapsible Subsidiary Details Accordion & Renamed COA/Reference Dropzones
+- **Scope**:
+  - Updated Section 2 (`2. Subsidiary Details`) in [index.html](fs_conso/web/templates/index.html), [style.css](fs_conso/web/static/css/style.css), and [app.js](fs_conso/web/static/js/app.js) with `.sub-accordion-collapse` section-wide collapse/expand (`toggleSubsidiariesSection`), `Expand All` / `Collapse All` (`toggleAllSubsidiaryCards`), and individual per-subsidiary card accordions (`toggleSubsidiaryCard`).
+  - Defaults to **expanded** when creating a company (`openCreateProfileModal` / adding rows via count input) and **collapsed** when editing an existing company (`openEditProfileModal`) so Section 3 is immediately accessible, while automatically expanding any subsidiary card with validation errors on save.
+  - Renamed the two single-row dropzones to **`Upload Chart of Accounts`** (`*` required on Create) and **`Upload Reference Files`** and hid all sublabel boilerplate text (`#coa-file-sublabel`, `#format-file-sublabel`).
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js`: **0 syntax errors**.
+  - Live Chrome E2E (`http://127.0.0.1:8000` at `1440x900` and `768x1024`): Verified both dropzone titles with hidden/empty sublabels, Create modal auto-expand & `Collapse All`/`Expand All`/individual card toggling, Edit Profile (`MHEL`, 4 subsidiaries) starting collapsed with dropzones immediately visible side-by-side (`y=543.5`), per-card and section toggling, zero page overflow at `768px`, **0 JS console errors**, and **0 HTTP 4xx/5xx responses**.

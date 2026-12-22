@@ -704,6 +704,7 @@ function handleSubsidiaryCountChange(rawValue) {
     clearFieldError(countInput);
     captureSubsidiaryDraftsFromDOM();
 
+    const prevLen = subsidiaryDrafts.length;
     while (subsidiaryDrafts.length < count) {
         subsidiaryDrafts.push({
             entity_code: "",
@@ -717,7 +718,82 @@ function handleSubsidiaryCountChange(rawValue) {
         });
     }
     subsidiaryDrafts = subsidiaryDrafts.slice(0, count);
+    if (count > 0) {
+        subsidiariesSectionExpanded = true;
+        for (let i = prevLen; i < count; i++) expandedSubsidiaryIndices.add(i);
+    }
+    Array.from(expandedSubsidiaryIndices).forEach(i => {
+        if (i >= count) expandedSubsidiaryIndices.delete(i);
+    });
     renderSubsidiaryRows(count);
+}
+
+let subsidiariesSectionExpanded = true;
+let expandedSubsidiaryIndices = new Set();
+
+function syncSubsidiariesSectionUI() {
+    const collapse = document.getElementById("subsidiaries-section-collapse");
+    const chevron = document.getElementById("subsidiaries-section-chevron");
+    const toggleBtn = document.getElementById("btn-toggle-subsidiaries-section");
+    const allLbl = document.getElementById("btn-toggle-all-subsidiaries-label");
+    if (collapse) {
+        collapse.classList.toggle("is-open", Boolean(subsidiariesSectionExpanded));
+        collapse.setAttribute("aria-hidden", String(!subsidiariesSectionExpanded));
+    }
+    if (chevron) chevron.classList.toggle("is-open", Boolean(subsidiariesSectionExpanded));
+    if (toggleBtn) toggleBtn.setAttribute("aria-expanded", String(Boolean(subsidiariesSectionExpanded)));
+
+    const total = subsidiaryDrafts.length;
+    const allExpanded = subsidiariesSectionExpanded && total > 0 && subsidiaryDrafts.every((_, i) => expandedSubsidiaryIndices.has(i));
+    if (allLbl) allLbl.textContent = allExpanded ? "Collapse All" : "Expand All";
+}
+
+function toggleSubsidiariesSection() {
+    subsidiariesSectionExpanded = !subsidiariesSectionExpanded;
+    syncSubsidiariesSectionUI();
+}
+
+function syncSingleSubsidiaryCardUI(card, idx) {
+    if (!card) return;
+    const isOpen = expandedSubsidiaryIndices.has(idx);
+    const body = card.querySelector(".sub-card-collapse");
+    const chev = card.querySelector(".sub-card-chevron");
+    const btn = card.querySelector(".btn-toggle-sub-card");
+    if (body) {
+        body.classList.toggle("is-open", isOpen);
+        body.setAttribute("aria-hidden", String(!isOpen));
+    }
+    if (chev) chev.classList.toggle("is-open", isOpen);
+    if (btn) btn.setAttribute("aria-expanded", String(isOpen));
+}
+
+function toggleSubsidiaryCard(idx) {
+    if (expandedSubsidiaryIndices.has(idx)) {
+        expandedSubsidiaryIndices.delete(idx);
+    } else {
+        expandedSubsidiaryIndices.add(idx);
+        subsidiariesSectionExpanded = true;
+    }
+    const card = document.querySelector(`#subsidiaries-container .subsidiary-card[data-sub-index="${idx}"]`);
+    syncSingleSubsidiaryCardUI(card, idx);
+    syncSubsidiariesSectionUI();
+}
+
+function toggleAllSubsidiaryCards() {
+    const total = subsidiaryDrafts.length;
+    if (total <= 0) return;
+    const allExpanded = subsidiariesSectionExpanded && subsidiaryDrafts.every((_, i) => expandedSubsidiaryIndices.has(i));
+    if (allExpanded) {
+        expandedSubsidiaryIndices.clear();
+        subsidiariesSectionExpanded = false;
+    } else {
+        subsidiariesSectionExpanded = true;
+        for (let i = 0; i < total; i++) expandedSubsidiaryIndices.add(i);
+    }
+    document.querySelectorAll("#subsidiaries-container .subsidiary-card").forEach((card, i) => {
+        syncSingleSubsidiaryCardUI(card, i);
+    });
+    syncSubsidiariesSectionUI();
 }
 
 function renderSubsidiaryRows(count) {
@@ -730,23 +806,41 @@ function renderSubsidiaryRows(count) {
         section.classList.add("hidden");
         container.innerHTML = "";
         if (badge) badge.textContent = "0 Entities";
+        syncSubsidiariesSectionUI();
         return;
     }
 
     section.classList.remove("hidden");
     if (badge) badge.textContent = `${count} ${count === 1 ? 'Subsidiary' : 'Subsidiaries'}`;
 
-    container.innerHTML = subsidiaryDrafts.map((sub, idx) => `
-        <div class="subsidiary-card rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3" data-sub-index="${idx}" data-entity-code="${escapeHtml(sub.entity_code || '')}">
-            <div class="flex items-center justify-between">
-                <div class="flex items-center space-x-2">
-                    <span class="w-5 h-5 rounded-full bg-kpmg-blue text-white text-[10px] font-bold flex items-center justify-center">${idx + 1}</span>
-                    <span class="font-bold text-xs text-kpmg-navy">Subsidiary #${idx + 1}</span>
-                    ${sub.entity_code ? `<span class="font-mono text-[10px] px-2 py-0.5 rounded bg-slate-200/80 text-slate-700">${escapeHtml(sub.entity_code)}</span>` : ''}
+    container.innerHTML = subsidiaryDrafts.map((sub, idx) => {
+        const isOpen = expandedSubsidiaryIndices.has(idx);
+        const subTitle = (sub.entity_name || "").trim() ? escapeHtml(sub.entity_name.trim()) : `Subsidiary #${idx + 1}`;
+        const subMetaParts = [];
+        if ((sub.input_currency || "").trim()) subMetaParts.push(escapeHtml(sub.input_currency.trim()));
+        if (sub.ownership_pct !== "" && sub.ownership_pct !== undefined && sub.ownership_pct !== null) subMetaParts.push(`${escapeHtml(String(sub.ownership_pct))}%`);
+        const subMetaHtml = subMetaParts.length ? `<span class="text-[10.5px] font-mono text-slate-500 hidden sm:inline">${subMetaParts.join(" &bull; ")}</span>` : "";
+        return `
+        <div class="subsidiary-card rounded-xl border border-slate-200 bg-slate-50/70 p-3.5" data-sub-index="${idx}" data-entity-code="${escapeHtml(sub.entity_code || '')}">
+            <button type="button" onclick="toggleSubsidiaryCard(${idx})"
+                aria-expanded="${isOpen}"
+                class="btn-toggle-sub-card w-full flex items-center justify-between gap-2 text-left cursor-pointer focus:outline-none">
+                <div class="flex items-center space-x-2 min-w-0">
+                    <span class="w-5 h-5 rounded-full bg-kpmg-blue text-white text-[10px] font-bold flex items-center justify-center flex-shrink-0">${idx + 1}</span>
+                    <span class="font-bold text-xs text-kpmg-navy truncate">${subTitle}</span>
+                    ${sub.entity_code ? `<span class="font-mono text-[10px] px-2 py-0.5 rounded bg-slate-200/80 text-slate-700 flex-shrink-0">${escapeHtml(sub.entity_code)}</span>` : ''}
+                    ${subMetaHtml}
                 </div>
-                <span class="text-[10px] text-slate-500">Fields marked <span class="text-rose-600 font-bold">*</span> are mandatory</span>
-            </div>
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div class="flex items-center gap-2 flex-shrink-0">
+                    <span class="hidden md:inline text-[10px] text-slate-400">Fields marked <span class="text-rose-600 font-bold">*</span> mandatory</span>
+                    <svg class="sub-card-chevron sub-chevron w-4 h-4 text-slate-500 ${isOpen ? 'is-open' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
+                    </svg>
+                </div>
+            </button>
+            <div class="sub-card-collapse sub-accordion-collapse ${isOpen ? 'is-open' : ''}" aria-hidden="${!isOpen}">
+                <div class="sub-accordion-inner">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-3 mt-2.5 border-t border-slate-200/80">
                 <div class="lg:col-span-2">
                     <label class="font-semibold text-slate-700 block mb-1">Entity Name <span class="text-rose-600">*</span></label>
                     <input type="text" data-role="sub-entity-name" value="${escapeHtml(sub.entity_name)}"
@@ -800,9 +894,13 @@ function renderSubsidiaryRows(count) {
                         class="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white font-mono text-xs text-slate-900 focus:ring-2 focus:ring-kpmg-electric focus:border-kpmg-blue focus:outline-none transition">
                     <div class="field-error-hint hidden"></div>
                 </div>
+                    </div>
+                </div>
             </div>
         </div>
-    `).join("");
+    `;
+    }).join("");
+    syncSubsidiariesSectionUI();
 }
 
 function resetCOAError() {
@@ -924,11 +1022,14 @@ function updateFormatDropZoneLabel(existingFiles = null) {
     const label = document.getElementById("format-file-label");
     const sublabel = document.getElementById("format-file-sublabel");
     const chipsEl = document.getElementById("format-selected-chips");
-    if (!label || !sublabel) return;
+    if (!label) return;
+    if (sublabel) {
+        sublabel.textContent = "";
+        sublabel.classList.add("hidden");
+    }
 
     if (selectedFormatFiles.length > 0) {
-        label.innerHTML = `<span class="text-emerald-700">✓ Selected Reference Format:</span> ${selectedFormatFiles.length} file(s)`;
-        sublabel.textContent = "Click or drop additional Images / PDF / Word (.docx) files to append.";
+        label.innerHTML = `<span class="text-emerald-700">&#10003; Upload Reference Files</span> <span class="text-slate-500 font-normal">(${selectedFormatFiles.length})</span>`;
         if (chipsEl) {
             chipsEl.classList.remove("hidden");
             chipsEl.innerHTML = selectedFormatFiles.map((f, idx) => `
@@ -939,8 +1040,7 @@ function updateFormatDropZoneLabel(existingFiles = null) {
             `).join("");
         }
     } else if (existingFiles && existingFiles.length > 0) {
-        label.innerHTML = `<span class="text-kpmg-blue">Current Format Blueprint:</span> ${existingFiles.length} file(s)`;
-        sublabel.textContent = "Upload new Images, PDF, or Word (.docx) only to replace the statement presentation format.";
+        label.innerHTML = `Upload Reference Files <span class="text-kpmg-blue font-normal">(${existingFiles.length} saved)</span>`;
         if (chipsEl) {
             chipsEl.classList.remove("hidden");
             chipsEl.innerHTML = existingFiles.map(fn => `
@@ -948,8 +1048,7 @@ function updateFormatDropZoneLabel(existingFiles = null) {
             `).join("");
         }
     } else {
-        label.innerHTML = `Reference FS Format (.png, .jpg, .pdf, .docx)`;
-        sublabel.textContent = "Optional multi-file BS & P&L template. Replicates exact sequence, bolds, colors & indentation.";
+        label.textContent = "Upload Reference Files";
         if (chipsEl) {
             chipsEl.classList.add("hidden");
             chipsEl.innerHTML = "";
@@ -1573,17 +1672,18 @@ async function loadExistingCompanyCOAPreview(companyId) {
 function updateCOADropZoneLabel(existingFilename = null, existingCount = 0) {
     const label = document.getElementById("coa-file-label");
     const sublabel = document.getElementById("coa-file-sublabel");
-    if (!label || !sublabel) return;
+    if (!label) return;
+    if (sublabel) {
+        sublabel.textContent = "";
+        sublabel.classList.add("hidden");
+    }
 
     if (selectedCOAFile) {
-        label.innerHTML = `<span class="text-emerald-700">✓ Selected Base COA:</span> <span class="font-mono text-kpmg-navy">${escapeHtml(selectedCOAFile.name)}</span> (${(selectedCOAFile.size / 1024).toFixed(1)} KB)`;
-        sublabel.textContent = "Click or drop another .xlsx, .xls, or .csv file to replace.";
+        label.innerHTML = `<span class="text-emerald-700">&#10003; Upload Chart of Accounts:</span> <span class="font-mono text-kpmg-navy">${escapeHtml(selectedCOAFile.name)}</span>`;
     } else if (existingFilename) {
-        label.innerHTML = `<span class="text-kpmg-blue">Current Base COA:</span> <span class="font-mono text-kpmg-navy">${escapeHtml(existingFilename)}</span> (${existingCount} accounts)`;
-        sublabel.textContent = "Upload a new .xlsx, .xls, or .csv file only if you want to replace the Chart of Accounts for future runs.";
+        label.innerHTML = `Upload Chart of Accounts <span class="font-mono text-kpmg-blue font-normal">(${escapeHtml(existingFilename)} &bull; ${existingCount})</span>`;
     } else {
-        label.innerHTML = `Upload Base Chart of Accounts (.xlsx, .xls, .csv) <span class="text-rose-600">*</span>`;
-        sublabel.textContent = "This Chart of Accounts acts as the foundational ledger structure for all future consolidation runs of this company.";
+        label.innerHTML = `Upload Chart of Accounts <span class="text-rose-600">*</span>`;
     }
 }
 
@@ -1862,6 +1962,8 @@ function openCreateProfileModal() {
     populateProfileCurrencySelects();
     document.getElementById("profile-subsidiary-count").value = "0";
     subsidiaryDrafts = [];
+    subsidiariesSectionExpanded = true;
+    expandedSubsidiaryIndices = new Set();
     renderSubsidiaryRows(0);
 
     selectedCOAFile = null;
@@ -1932,6 +2034,8 @@ function openEditProfileModal(companyId) {
         ownership_pct: s.ownership_pct !== undefined && s.ownership_pct !== null ? Number(s.ownership_pct).toFixed(2) : "",
         acquisition_date: s.acquisition_date || ""
     }));
+    subsidiariesSectionExpanded = false;
+    expandedSubsidiaryIndices = new Set();
     renderSubsidiaryRows(subs.length);
 
     selectedCOAFile = null;
@@ -1961,7 +2065,7 @@ function openEditProfileModal(companyId) {
     if (coaInput) coaInput.value = "";
     const fmtInput = document.getElementById("profile-format-input");
     if (fmtInput) fmtInput.value = "";
-    updateCOADropZoneLabel(comp.coa_filename || "Base Chart of Accounts", comp.coa_account_count || 0);
+    updateCOADropZoneLabel((comp.coa_account_count || 0) > 0 ? (comp.coa_filename || "Chart of Accounts") : null, comp.coa_account_count || 0);
     updateFormatDropZoneLabel(comp.format_source_files || []);
     resetCOAError();
     hideCOAPreviewPanel();
@@ -2003,7 +2107,7 @@ async function submitCompanyProfile(e) {
     const cards = Array.from(document.querySelectorAll("#subsidiaries-container .subsidiary-card"));
     const subsidiariesPayload = [];
 
-    cards.forEach((card) => {
+    cards.forEach((card, idx) => {
         const entNameEl = card.querySelector('[data-role="sub-entity-name"]');
         const regEl = card.querySelector('[data-role="sub-reg-no"]');
         const countryEl = card.querySelector('[data-role="sub-country"]');
@@ -2012,10 +2116,17 @@ async function submitCompanyProfile(e) {
         const ownEl = card.querySelector('[data-role="sub-ownership"]');
         const acqEl = card.querySelector('[data-role="sub-acq-date"]');
 
-        if (!validateFieldOnBlur(entNameEl)) recordInvalid(entNameEl);
-        if (!validateFieldOnBlur(subCurrEl)) recordInvalid(subCurrEl);
-        if (!validateFieldOnBlur(ownEl)) recordInvalid(ownEl);
-        if (!validateFieldOnBlur(acqEl)) recordInvalid(acqEl);
+        let cardInvalid = false;
+        if (!validateFieldOnBlur(entNameEl)) { recordInvalid(entNameEl); cardInvalid = true; }
+        if (!validateFieldOnBlur(subCurrEl)) { recordInvalid(subCurrEl); cardInvalid = true; }
+        if (!validateFieldOnBlur(ownEl)) { recordInvalid(ownEl); cardInvalid = true; }
+        if (!validateFieldOnBlur(acqEl)) { recordInvalid(acqEl); cardInvalid = true; }
+        if (cardInvalid) {
+            subsidiariesSectionExpanded = true;
+            expandedSubsidiaryIndices.add(idx);
+            syncSingleSubsidiaryCardUI(card, idx);
+            syncSubsidiariesSectionUI();
+        }
 
         const ownCheck = validateOwnershipValue(ownEl?.value);
         subsidiariesPayload.push({

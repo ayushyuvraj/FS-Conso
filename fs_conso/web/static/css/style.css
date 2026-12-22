@@ -1930,6 +1930,32 @@ body.modal-resizing * {
     pointer-events: none;
 }
 
+/* Collapsible Subsidiary Details & Per-Card Accordion */
+.sub-accordion-collapse {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    pointer-events: none;
+    transition:
+        grid-template-rows 0.28s cubic-bezier(0.16, 1, 0.3, 1),
+        opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.sub-accordion-collapse.is-open {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    pointer-events: auto;
+}
+.sub-accordion-inner {
+    overflow: hidden;
+    min-height: 0;
+}
+.sub-chevron {
+    transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.sub-chevron.is-open {
+    transform: rotate(180deg);
+}
+
 .btn-coa-preview-toggle {
     display: inline-flex;
     align-items: center;
