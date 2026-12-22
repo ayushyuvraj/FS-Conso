@@ -17604,6 +17604,7 @@ let noteWsState = {
     isFinalized: false,
     entryId: null,
     statementType: null,
+    preferredTitle: null,
     isEmbeddedLocked: false,
     selectedCell: { r: 0, c: 0 },
     editingCell: null,
@@ -17895,6 +17896,7 @@ function restoreNoteWorkspaceToModal() {
     noteWsState.targetContainerId = null;
     noteWsState.entryId = null;
     noteWsState.statementType = null;
+    noteWsState.preferredTitle = null;
     noteWsState.isEmbeddedLocked = false;
 }
 
@@ -17956,6 +17958,7 @@ async function openNoteWorkspace(lineItemTag, noteNumber, lineItemTitle, options
     noteWsState.targetContainerId = targetEl ? targetContainerId : null;
     noteWsState.entryId = options.entryId || null;
     noteWsState.statementType = options.statementType || null;
+    noteWsState.preferredTitle = options.preferredTitle || null;
     noteWsState.isEmbeddedLocked = Boolean(options.isLocked);
     noteWsState.lineItemTag = lineItemTag;
     noteWsState.noteNumber = noteNumber || "";
@@ -18084,7 +18087,9 @@ function _hydrateNoteWorkspaceState(data) {
         inlineNumInput.dataset.prevNum = inlineNumInput.value;
         inlineNumInput.disabled = Boolean(noteWsState.isFinalized || noteWsState.isEmbeddedLocked);
     }
-    document.getElementById("note-ws-title").textContent = noteWsState.lineItemTitle || noteWsState.lineItemTag;
+    document.getElementById("note-ws-title").textContent = (noteWsState.targetContainerId && noteWsState.preferredTitle)
+        ? noteWsState.preferredTitle
+        : (noteWsState.lineItemTitle || noteWsState.lineItemTag);
     document.getElementById("note-ws-nomenclature").textContent = noteWsState.nomenclature || "—";
     document.getElementById("note-ws-company-lbl").textContent = noteWsState.companyCode || "Company Profile";
 
@@ -18875,7 +18880,7 @@ function _updateNoteReconciliationBanner() {
     if (noteVal === null || isNaN(noteVal)) {
         if (noteEl) noteEl.textContent = "—";
         if (diffBadge) {
-            diffBadge.className = "px-1.5 py-0.5 rounded font-mono font-semibold text-[10px] bg-slate-100 text-slate-600";
+            diffBadge.className = "note-reconcile-badge is-pending";
             diffBadge.textContent = "Select Total";
         }
         return;
@@ -18888,12 +18893,12 @@ function _updateNoteReconciliationBanner() {
 
     if (bestDiff < 0.05) {
         if (diffBadge) {
-            diffBadge.className = "px-1.5 py-0.5 rounded font-mono font-semibold text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200";
+            diffBadge.className = "note-reconcile-badge is-reconciled";
             diffBadge.textContent = "Reconciled";
         }
     } else {
         if (diffBadge) {
-            diffBadge.className = "px-1.5 py-0.5 rounded font-mono font-semibold text-[10px] bg-amber-50 text-amber-800 border border-amber-200";
+            diffBadge.className = "note-reconcile-badge is-diff";
             diffBadge.textContent = `Diff: ${bestDiff.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
         }
     }

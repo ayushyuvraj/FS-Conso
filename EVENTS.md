@@ -2481,4 +2481,16 @@ This document tracks all autonomous verification runs, edge-case hardening audit
   - `node --check fs_conso/web/static/js/app.js` and `node --check fs_conso/web/static/js/custom_disclosures.js`: **0 syntax errors**.
   - Live Chrome E2E (`http://127.0.0.1:8000` on `mhel_run_7_20250331` Step 7 at `1440x900` & `768x900`): Verified embedded `# 3 Property, plant and equipment` renders without duplicate outer bar or dark header (`49px` header + single-line ghost toolbar), `(i)` info popover and Download `.xlsx` popover open and dismiss via `Escape`, segmented switching (`Spreadsheet` / `Ingest File` / `Copy From`) toggles `#note-grid-toolbar-controls`, `View on Balance Sheet ->` switches to BS, standalone modal mode (`#modal-note-workspace`) works cleanly with `×` & `Close`, zero horizontal overflow across desktop/tablet, **0 JS console errors**, and **0 HTTP 4xx/5xx responses**.
 
+---
+
+### [2026-12-23 01:42] Milestone: Excel Disclosure Single-Line Toolbar, Title Sync & High-Contrast Reconciliation Badges
+- **Scope**:
+  - **[index.html](fs_conso/web/templates/index.html)**: Tightened segmented tabs (`Grid` | `Ingest` | `Copy`) and compact ghost controls (`+ Row`, `+ Col`, `- Row`, `Header`, `Total`, `Σ Sum`, `Set Total`, `TB`, Download icon, `Save`) so the embedded toolbar stays on a single horizontal line (`45px` height) without wrapping.
+  - **[style.css](fs_conso/web/static/css/style.css), [app.js](fs_conso/web/static/js/app.js)**: Added dedicated `.note-reconcile-badge` contrast classes (`.is-reconciled`, `.is-diff`, `.is-pending`) so `Reconciled` / `Diff` badges render crisply regardless of purged Tailwind classes, and added `preferredTitle` support in `openNoteWorkspace` / `_hydrateNoteWorkspaceState` so embedded note titles stay synced with the active BS/P&L sequence entry (eliminating stale template titles like `Financial assets - Investments`).
+  - **[custom_disclosures.js](fs_conso/web/static/js/custom_disclosures.js)**: Passed `preferredTitle: activeEntry.title` when embedding statement notes.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js` and `node --check fs_conso/web/static/js/custom_disclosures.js`: **0 syntax errors**.
+  - Live Chrome E2E (`http://127.0.0.1:8000` on `mhel_run_7_20250331` Step 7 at `1440x900` & `768x900`): Verified `# 8 Investment in equity accounted investees` renders a single `#note-ws-header` strip with title `"Investment in equity accounted investees"`, crisp `"Reconciled"` badge, and single-line `45px` toolbar (`Grid` `y=265`, `Save` `y=264`); verified `# 3 Property, plant and equipment` renders single-line `45px` toolbar with crisp `"Diff: 35,219.32"` badge; zero horizontal overflow on tablet (`768x900`), **0 JS console errors**, and **0 HTTP 4xx/5xx responses**.
+
+
 

@@ -1172,6 +1172,7 @@ function _renderCustomDisclosureWorkspace(containerEl) {
                     targetContainerId: "step7-disc-inline-note-slot",
                     entryId: activeEntry.entry_id,
                     statementType: activeEntry.statement_type,
+                    preferredTitle: activeEntry.title,
                     isLocked: locked,
                 }
             );

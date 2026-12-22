@@ -7,7 +7,7 @@
     <title>Enterprise Financial Consolidation Portal | Luxury Edition</title>
     <link rel="stylesheet" href="/static/css/tailwind.generated.css?v=20261222b">
     <link rel="icon" href="/static/img/kpmg-logo.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="/static/css/style.css?v=20261223h">
+    <link rel="stylesheet" href="/static/css/style.css?v=20261223i">
     <link rel="stylesheet" href="/static/css/multi_period.css?v=20261222b">
     <link rel="stylesheet" href="/static/css/dashboards.css?v=20261222b">
     <link rel="stylesheet" href="/static/css/copilot.css?v=20261222b">
@@ -1180,43 +1180,46 @@
                 <!-- Segmented Panel Switcher -->
                 <div class="inline-flex items-center p-0.5 bg-slate-100 rounded-lg border border-slate-200/70 shrink-0">
                     <button type="button" onclick="switchNoteWorkspacePanel('GRID')" id="btn-note-panel-grid"
-                        class="note-ws-tab is-active" title="Spreadsheet View">
+                        class="note-ws-tab is-active" title="Spreadsheet Grid View">
                         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M3 14h18m-9-4v8m-7 0h14a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
                         </svg>
-                        <span>Spreadsheet</span>
+                        <span>Grid</span>
                     </button>
                     <button type="button" onclick="switchNoteWorkspacePanel('INGEST')" id="btn-note-panel-ingest"
                         class="note-ws-tab" title="Ingest Excel, CSV, PDF, or Image">
                         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
                         </svg>
-                        <span>Ingest File</span>
+                        <span>Ingest</span>
                     </button>
                     <button type="button" onclick="switchNoteWorkspacePanel('COPY')" id="btn-note-panel-copy"
                         class="note-ws-tab" title="Copy Saved Disclosure Format From Another Company">
                         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7v8a2 2 0 002 2h6M8 7V5a2 2 0 012-2h4.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V15a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2v-2" />
                         </svg>
-                        <span>Copy From</span>
+                        <span>Copy</span>
                     </button>
                 </div>
 
                 <!-- Right Ghost Actions + Download Popover + Primary Save -->
                 <div class="flex flex-wrap items-center gap-1">
                     <div id="note-grid-toolbar-controls" class="flex flex-wrap items-center gap-0.5">
-                        <button type="button" onclick="noteGridAddRow()" class="h-7 px-2 rounded text-[11px] font-medium text-slate-600 hover:text-kpmg-navy hover:bg-slate-100 transition cursor-pointer btn-tactile">+ Row</button>
-                        <button type="button" onclick="noteGridAddCol()" class="h-7 px-2 rounded text-[11px] font-medium text-slate-600 hover:text-kpmg-navy hover:bg-slate-100 transition cursor-pointer btn-tactile">+ Col</button>
-                        <button type="button" onclick="noteGridDeleteSelectedRow()" class="h-7 px-2 rounded text-[11px] font-medium text-slate-500 hover:text-rose-700 hover:bg-rose-50 transition cursor-pointer btn-tactile">- Row</button>
+                        <button type="button" onclick="noteGridAddRow()" class="h-7 px-1.5 rounded text-[11px] font-medium text-slate-600 hover:text-kpmg-navy hover:bg-slate-100 transition cursor-pointer btn-tactile whitespace-nowrap">+ Row</button>
+                        <button type="button" onclick="noteGridAddCol()" class="h-7 px-1.5 rounded text-[11px] font-medium text-slate-600 hover:text-kpmg-navy hover:bg-slate-100 transition cursor-pointer btn-tactile whitespace-nowrap">+ Col</button>
+                        <button type="button" onclick="noteGridDeleteSelectedRow()" class="h-7 px-1.5 rounded text-[11px] font-medium text-slate-500 hover:text-rose-700 hover:bg-rose-50 transition cursor-pointer btn-tactile whitespace-nowrap">- Row</button>
                         <div class="h-4 w-px bg-slate-200 mx-0.5"></div>
-                        <button type="button" onclick="noteGridToggleSelectedStyle('header')" class="h-7 px-2 rounded text-[11px] font-medium text-slate-600 hover:text-kpmg-navy hover:bg-slate-100 transition cursor-pointer btn-tactile" title="Toggle Header Style on Selected Row">Header</button>
-                        <button type="button" onclick="noteGridToggleSelectedStyle('total')" class="h-7 px-2 rounded text-[11px] font-medium text-slate-600 hover:text-kpmg-navy hover:bg-slate-100 transition cursor-pointer btn-tactile" title="Toggle Total Style on Selected Row">Total</button>
+                        <button type="button" onclick="noteGridToggleSelectedStyle('header')" class="h-7 px-1.5 rounded text-[11px] font-medium text-slate-600 hover:text-kpmg-navy hover:bg-slate-100 transition cursor-pointer btn-tactile whitespace-nowrap" title="Toggle Header Style on Selected Row">Header</button>
+                        <button type="button" onclick="noteGridToggleSelectedStyle('total')" class="h-7 px-1.5 rounded text-[11px] font-medium text-slate-600 hover:text-kpmg-navy hover:bg-slate-100 transition cursor-pointer btn-tactile whitespace-nowrap" title="Toggle Total Style on Selected Row">Total</button>
                         <div class="h-4 w-px bg-slate-200 mx-0.5"></div>
-                        <button type="button" onclick="ExcelGridEngine.autoSum('NOTE_GRID')" class="h-7 px-2 rounded text-[11px] font-semibold text-kpmg-blue hover:bg-blue-50 transition cursor-pointer btn-tactile" title="AutoSum contiguous cells (Alt+=)">&Sigma; AutoSum</button>
-                        <button type="button" onclick="noteGridSetReconcileCell()" class="h-7 px-2 rounded text-[11px] font-medium text-teal-700 hover:bg-teal-50 transition cursor-pointer btn-tactile" title="Designate selected cell as the Note's total for BS/P&amp;L reconciliation">Set Total</button>
+                        <button type="button" onclick="ExcelGridEngine.autoSum('NOTE_GRID')" class="h-7 px-1.5 rounded text-[11px] font-semibold text-kpmg-blue hover:bg-blue-50 transition cursor-pointer btn-tactile whitespace-nowrap" title="AutoSum contiguous cells (Alt+=)">&Sigma; Sum</button>
+                        <button type="button" onclick="noteGridSetReconcileCell()" class="h-7 px-1.5 rounded text-[11px] font-medium text-teal-700 hover:bg-teal-50 transition cursor-pointer btn-tactile whitespace-nowrap" title="Designate selected cell as the Note's total for BS/P&amp;L reconciliation">Set Total</button>
                         <button type="button" onclick="refreshNoteTbLinks()" title="Re-fetch live Trial Balance amounts for all TB-linked cells"
-                            class="h-7 px-2 rounded text-[11px] font-medium text-slate-600 hover:text-teal-700 hover:bg-teal-50 transition cursor-pointer btn-tactile inline-flex items-center space-x-1">
-                            <span>Refresh TB</span>
+                            class="h-7 px-1.5 rounded text-[11px] font-medium text-slate-600 hover:text-teal-700 hover:bg-teal-50 transition cursor-pointer btn-tactile inline-flex items-center space-x-1 whitespace-nowrap">
+                            <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                            </svg>
+                            <span>TB</span>
                         </button>
                     </div>
 
@@ -2890,9 +2893,9 @@
     <script src="/static/js/reference_data.js?v=20261222b"></script>
     <script src="/static/js/rbac.js?v=20261222b"></script>
     <script src="/static/js/excel_grid_engine.js?v=20261222b"></script>
-    <script src="/static/js/app.js?v=20261223h"></script>
+    <script src="/static/js/app.js?v=20261223i"></script>
     <script src="/static/js/socie.js?v=20261223a"></script>
-    <script src="/static/js/custom_disclosures.js?v=20261223e"></script>
+    <script src="/static/js/custom_disclosures.js?v=20261223f"></script>
     <script src="/static/js/multi_period.js?v=20261222b"></script>
     <script src="/static/js/dashboards.js?v=20261222c"></script>
     <script src="/static/js/copilot.js?v=20261222b"></script>
