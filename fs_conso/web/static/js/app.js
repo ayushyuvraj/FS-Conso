@@ -12987,11 +12987,13 @@ async function onStep6CompareChange(val) {
 async function openStep6RowLineageDrawer(accountCode) {
     const drawer = document.getElementById("step6-lineage-drawer");
     const body = document.getElementById("s6-lineage-body");
+    const backdrop = document.getElementById("drawer-backdrop");
     if (!drawer || !body || !accountCode) return;
     document.getElementById("s6-lineage-title").textContent = `Account ${accountCode} — Full Consolidation Lineage`;
     document.getElementById("s6-lineage-subtitle").textContent = "Step 2 Local GLs -> Step 3 FX -> Step 4 Elims -> Step 5 Goodwill -> Step 6B JEs";
     body.innerHTML = `<div class="p-8 text-center text-slate-500">Loading lineage breakdown...</div>`;
     drawer.classList.remove("translate-x-full");
+    if (backdrop) backdrop.classList.remove("hidden");
     try {
         const res = await fetch(`/api/step6/row-lineage/${encodeURIComponent(accountCode)}`);
         const d = await res.json();
@@ -13191,6 +13193,10 @@ async function openStep6RowLineageDrawer(accountCode) {
 function closeStep6RowLineageDrawer() {
     const drawer = document.getElementById("step6-lineage-drawer");
     if (drawer) drawer.classList.add("translate-x-full");
+    const backdrop = document.getElementById("drawer-backdrop");
+    if (backdrop && !document.querySelector('#hitl-drawer:not(.translate-x-full), #telemetry-drawer:not(.translate-x-full), #company-disclosures-drawer:not(.translate-x-full), #run-comments-drawer:not(.translate-x-full)')) {
+        backdrop.classList.add("hidden");
+    }
 }
 
 async function handleStartNextAuditVersion() {
@@ -17217,6 +17223,7 @@ function closeAllDrawers() {
     const tDrawer = document.getElementById("telemetry-drawer");
     const dDrawer = document.getElementById("company-disclosures-drawer");
     const cDrawer = document.getElementById("run-comments-drawer");
+    const s6Drawer = document.getElementById("step6-lineage-drawer");
     const backdrop = document.getElementById("drawer-backdrop");
     if (sModal) sModal.classList.add("hidden");
     if (typeof window.closeProfilePopover === "function") window.closeProfilePopover();
@@ -17224,6 +17231,7 @@ function closeAllDrawers() {
     if (tDrawer) tDrawer.classList.add("translate-x-full");
     if (dDrawer) dDrawer.classList.add("translate-x-full");
     if (cDrawer) cDrawer.classList.add("translate-x-full");
+    if (s6Drawer) s6Drawer.classList.add("translate-x-full");
     activeCommentsRunId = null;
     if (typeof closeStep7Popovers === "function") closeStep7Popovers();
     if (backdrop) backdrop.classList.add("hidden");
@@ -19176,6 +19184,10 @@ document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") {
         closeNoteWsDownloadPopover();
         closeNoteWsInfoPopover();
+        const s6Drawer = document.getElementById("step6-lineage-drawer");
+        if (s6Drawer && !s6Drawer.classList.contains("translate-x-full")) {
+            closeStep6RowLineageDrawer();
+        }
     }
 });
 

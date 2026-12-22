@@ -2502,6 +2502,16 @@ This document tracks all autonomous verification runs, edge-case hardening audit
   - `node --check fs_conso/web/static/js/app.js` and `node --check fs_conso/web/static/js/custom_disclosures.js`: **0 syntax errors**.
   - Live Chrome E2E (`http://127.0.0.1:8000` on `mhel_run_7_20250331`): Verified `# 3` PPE (`31` rows) -> Step `6 Consolidation` -> Step `7 Statements` -> `# 8 Investment in equity accounted investees` (`9` rows) & `# 3` PPE (`31` rows), Text `# 1` -> Excel `# 8` -> top dropdown `# 3`, Balance Sheet Note pill `3` modal open/close, and `Audit` sidebar -> Pipeline -> Step 7 -> `# 8`, all rendering `#note-ws-card` and `#excel-grid-container` cleanly with **0 JS console errors** and **0 HTTP 4xx/5xx responses**.
 
+---
+
+### [2026-12-23 01:55] Milestone: Step 6 Lineage Drawer Backdrop Blur & Outside-Click Close
+- **Scope**:
+  - **[app.js](fs_conso/web/static/js/app.js), [index.html](fs_conso/web/templates/index.html)**: Wired `#drawer-backdrop` (`z-[60]`, `backdrop-filter: blur(8px)`) into `openStep6RowLineageDrawer()` (`?v=20261223k`), updated `closeStep6RowLineageDrawer()` to hide `#drawer-backdrop` when no other drawer remains open, included `#step6-lineage-drawer` in `closeAllDrawers()` (triggered by clicking anywhere outside on `#drawer-backdrop`), and added `Escape` key dismissal for `#step6-lineage-drawer`.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js`: **0 syntax errors**.
+  - Live Chrome E2E (`http://127.0.0.1:8000` on `mhel_run_7_20250331`, Step 6): Clicked cell `525.20` (`A11000101 · Land`) -> confirmed `#step6-lineage-drawer` slid open with `#drawer-backdrop` (`1265x800`, `backdrop-filter: blur(8px)`) blurring the entire background; clicked outside (`200, 300`) and verified both drawer and backdrop closed cleanly; re-opened on `A11000102 · Buildings` and verified `Escape` key closed both cleanly; **0 JS console errors** and **0 HTTP 4xx/5xx responses**.
+
+
 
 
 
