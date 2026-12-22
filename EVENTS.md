@@ -2329,3 +2329,12 @@ This document tracks all autonomous verification runs, edge-case hardening audit
   - Full suite `pytest -q`: **299 passed, 1 skipped, 3 pre-existing failures** (`test_formula_integrity.py`, `test_step7_note_disclosures.py::test_excel_report_writer_note_tabs_hyperlinks_and_auditor` caused by pre-existing `Consolidated_TB` provenance column strings, and `test_step2_llm_mapping.py::test_hitl_resolve_rejects_non_level_0_rollup_header` cross-test state contamination — passes standalone 21/21).
   - `node --check fs_conso/web/static/js/app.js`: **0 syntax errors**.
   - Live Chrome E2E verification (`http://127.0.0.1:8000`) across `1440x900` and `768x1024`: Verified dual upload (`sample_base_coa.xlsx` + `sample_client_format.docx`), 3-tab preview & Hierarchy Matrix drag/insert/undo, persistence across reload, Audit Ledger plain-text progress column + `format_diff` Telemetry Drawer, Step 7 statements & HTTP 200 Excel export, cleanup delete, `0` JS console errors, and `0` unexpected HTTP 4xx/5xx responses.
+
+---
+
+### [2026-12-22 22:40] Milestone: Remove Redundant `Totals` / `Rollup Totals` UI Dropdowns
+- **Scope**: Removed `#profile-rollup-placement` from the Company Profile modal and `#company-stmt-rollup-placement` from the Statement Format Viewer modal ([index.html](fs_conso/web/templates/index.html)), along with their event handlers and DOM lookups ([app.js](fs_conso/web/static/js/app.js)), defaulting Excel-only preview/save requests to `"bottom"` while preserving backend `rollup_total_placement` compatibility for existing companies, runs, and regression tests.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js`: **0 syntax errors**.
+  - `pytest tests/test_coa_levels_ingestion_and_dates.py tests/test_format_blueprint_and_reconciler.py -v`: **13/13 PASSED**.
+  - Live Chrome E2E (`http://127.0.0.1:8000` across `1440x900` & `768x1024`): Verified both dropdowns are absent, Create modal dual dropzones & Statement Formats modal tabs (`Consolidated Balance Sheet`, `Statement of Profit and Loss`, `Cash Flow Statement`, `Statement of Changes in Equity`) render cleanly with zero page horizontal overflow, `0` JS console errors, and `0` unexpected HTTP 4xx/5xx responses.

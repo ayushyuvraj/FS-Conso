@@ -983,17 +983,6 @@ function initFormatDropZone() {
     });
 }
 
-function onProfileRollupPlacementChange() {
-    if (selectedCOAFile || selectedFormatFiles.length > 0) {
-        previewSelectedCOAFile(selectedCOAFile);
-        return;
-    }
-    const editId = (document.getElementById("profile-edit-company-id")?.value || "").trim();
-    if (editId && (editingProfileHasExistingCOA || editingProfileHasExistingFormat)) {
-        loadExistingCompanyCOAPreview(editId);
-    }
-}
-
 function syncCOAPreviewToggleButton() {
     const btn = document.getElementById("btn-toggle-coa-preview");
     const lbl = document.getElementById("coa-preview-btn-label");
@@ -1064,11 +1053,10 @@ async function mutatePreviewMatrix(action, payload) {
         return;
     }
     try {
-        const placement = (document.getElementById("profile-rollup-placement")?.value || "bottom").trim();
         const res = await fetch(`/api/companies/coa/preview/${encodeURIComponent(selectedCOAPreviewId)}/mutate`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action, rollup_total_placement: placement, ...(payload || {}) }),
+            body: JSON.stringify({ action, rollup_total_placement: "bottom", ...(payload || {}) }),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.success) {
@@ -1514,8 +1502,7 @@ async function previewSelectedCOAFile(file) {
         selectedFormatFiles.forEach(ff => fd.append("format_files", ff));
         const editId = (document.getElementById("profile-edit-company-id")?.value || "").trim();
         if (editId) fd.append("company_id", editId);
-        const placement = (document.getElementById("profile-rollup-placement")?.value || "bottom").trim();
-        fd.append("rollup_total_placement", placement);
+        fd.append("rollup_total_placement", "bottom");
         const res = await fetch("/api/companies/coa/preview", { method: "POST", body: fd, signal: ctrl.signal });
         const data = await res.json().catch(() => ({}));
         if (ctrl.signal.aborted) return;
@@ -1543,9 +1530,7 @@ async function previewSelectedCOAFile(file) {
 async function loadExistingCompanyCOAPreview(companyId) {
     if (!companyId) return;
     try {
-        const placement = (document.getElementById("profile-rollup-placement")?.value || "").trim();
-        const q = placement ? `?rollup_total_placement=${encodeURIComponent(placement)}` : "";
-        const res = await fetch(`/api/companies/${encodeURIComponent(companyId)}/coa/preview${q}`);
+        const res = await fetch(`/api/companies/${encodeURIComponent(companyId)}/coa/preview`);
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.success && ((data.balance_sheet_format?.rows?.length || 0) > 0 || (data.profit_and_loss_format?.rows?.length || 0) > 0)) {
             selectedCOAPreviewId = data.preview_id || null;
@@ -1858,8 +1843,6 @@ function openCreateProfileModal() {
     activeCOAPreviewTab = "BS";
     editingProfileHasExistingCOA = false;
     editingProfileHasExistingFormat = false;
-    const placeSel = document.getElementById("profile-rollup-placement");
-    if (placeSel) placeSel.value = "bottom";
     const dlCurrBtn = document.getElementById("btn-download-current-coa");
     if (dlCurrBtn) {
         dlCurrBtn.classList.add("hidden");
@@ -1927,8 +1910,6 @@ function openEditProfileModal(companyId) {
     activeCOAPreviewTab = "BS";
     editingProfileHasExistingCOA = (comp.coa_account_count || 0) > 0;
     editingProfileHasExistingFormat = Boolean(comp.has_format_blueprint);
-    const placeSel = document.getElementById("profile-rollup-placement");
-    if (placeSel) placeSel.value = (comp.rollup_total_placement === "top_inline") ? "top_inline" : "bottom";
     const dlCurrBtn = document.getElementById("btn-download-current-coa");
     if (dlCurrBtn) {
         if (editingProfileHasExistingCOA) {
@@ -2026,7 +2007,6 @@ async function submitCompanyProfile(e) {
 
     const domEl = document.getElementById("profile-company-domain");
     const autoFetchEl = document.getElementById("profile-logo-autofetch");
-    const placeEl = document.getElementById("profile-rollup-placement");
 
     const payload = {
         company_name: nameEl.value.trim(),
@@ -2038,7 +2018,7 @@ async function submitCompanyProfile(e) {
         auto_fetch_logo: autoFetchEl ? Boolean(autoFetchEl.checked) : true,
         remove_logo: Boolean(removeExistingLogo),
         logo_data_url: selectedLogoDataUrl || null,
-        rollup_total_placement: placeEl ? (placeEl.value || "bottom") : "bottom"
+        rollup_total_placement: "bottom"
     };
 
     const formData = new FormData();
@@ -20150,37 +20130,9 @@ async function openCompanyStatementFormatsModal(companyId, initialTab = "BS") {
             const cfsStatus = data.has_cash_flow_template ? "Cash Flow Format Saved" : "Cash Flow Unconfigured";
             subEl.textContent = `${data.reporting_currency || "INR"} • ${coaStatus} • ${cfsStatus}`;
         }
-        const rollupSel = document.getElementById("company-stmt-rollup-placement");
-        if (rollupSel) {
-            rollupSel.value = (data.rollup_total_placement === "top_inline") ? "top_inline" : "bottom";
-        }
-
         switchCompanyStatementFormatTab(companyStmtFormatsState.activeTab);
     } catch (err) {
         bodyEl.innerHTML = `<div class="p-6 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">${escapeHtml(err.message || String(err))}</div>`;
-    }
-}
-
-async function onChangeCompanyStmtRollupPlacement(val) {
-    const cid = companyStmtFormatsState.companyId;
-    if (!cid) return;
-    try {
-        const res = await fetch(`/api/companies/${encodeURIComponent(cid)}/statement-formats/rollup-placement`, {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ rollup_total_placement: val === "top_inline" ? "top_inline" : "bottom" })
-        });
-        const data = await res.json();
-        if (!res.ok || !data.success) {
-            showToast("Update Failed", data.detail || "Could not update rollup total placement.", "error");
-            return;
-        }
-        companyStmtFormatsState.data = data;
-        switchCompanyStatementFormatTab(companyStmtFormatsState.activeTab);
-        showToast("Rollup Format Saved", `New runs will place subtotals as ${val === "top_inline" ? "Top Header Inline Rollup" : "Bottom Total Row"}.`, "success");
-        if (typeof fetchCompanies === "function") fetchCompanies();
-    } catch (err) {
-        showToast("Network Error", err?.message || "Failed to save rollup placement.", "error");
     }
 }
 

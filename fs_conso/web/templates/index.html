@@ -1539,14 +1539,6 @@
                     </button>
                 </div>
                 <div class="flex flex-wrap items-center gap-3">
-                    <label class="inline-flex items-center space-x-1.5 text-[11px] text-slate-600">
-                        <span class="font-semibold text-kpmg-navy">Rollup Totals:</span>
-                        <select id="company-stmt-rollup-placement" onchange="onChangeCompanyStmtRollupPlacement(this.value)"
-                            class="h-7 px-2 rounded border border-slate-300 bg-white text-[11px] font-medium text-slate-800 focus:ring-1 focus:ring-kpmg-blue focus:outline-none cursor-pointer">
-                            <option value="bottom">Bottom Total Row</option>
-                            <option value="top_inline">Top Header Inline Rollup</option>
-                        </select>
-                    </label>
                     <span id="company-stmt-fmt-meta" class="text-[11px] font-mono text-slate-500">Format View Only &mdash; Run-level numbers populate during consolidation</span>
                 </div>
             </div>
@@ -2587,14 +2579,6 @@
                                 <p class="text-[10.5px] text-slate-500 mt-0.5">Standard 2-sheet Excel (<span class="font-semibold text-slate-700">Balance Sheet</span> &amp; <span class="font-semibold text-slate-700">Profit and Loss</span>) supporting <span class="font-semibold text-slate-700">Level 0..N</span> columns. Custom layouts auto-route to the COA AI Agent.</p>
                             </div>
                             <div class="flex flex-wrap items-center gap-1.5 flex-shrink-0">
-                                <label class="inline-flex items-center space-x-1 text-[11px] text-slate-600 mr-1" title="Choose whether section rollup totals display as a Bottom Total Row or Top Header Inline Rollup">
-                                    <span class="font-medium text-slate-600">Totals:</span>
-                                    <select id="profile-rollup-placement" onchange="onProfileRollupPlacementChange()"
-                                        class="h-7 px-2 rounded-md border border-slate-300 bg-white text-[11px] font-medium text-slate-800 focus:ring-1 focus:ring-kpmg-blue focus:outline-none cursor-pointer">
-                                        <option value="bottom">Bottom Total Row</option>
-                                        <option value="top_inline">Top Header Inline</option>
-                                    </select>
-                                </label>
                                 <a id="btn-download-current-coa" href="#" download
                                     title="Download Existing Saved COA for Edit & Re-Upload"
                                     aria-label="Download Current COA"
