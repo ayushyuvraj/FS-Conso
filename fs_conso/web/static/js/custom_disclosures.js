@@ -1155,35 +1155,12 @@ function _renderCustomDisclosureWorkspace(containerEl) {
         </aside>
     `;
 
-    // Statement Note selected inline inside Disclosures
+    // Statement Note selected inline inside Disclosures (unified sleek header embedded inside #note-ws-card)
     if (activeEntry && activeEntry.item_kind === "STATEMENT_NOTE") {
-        const stLabel = activeEntry.statement_type === "PL" ? "Statement of Profit and Loss" : "Consolidated Balance Sheet";
-        const stTab = activeEntry.statement_type === "PL" ? "PL" : "BS";
         containerEl.innerHTML = `
             <div class="flex flex-col lg:flex-row gap-4 items-start">
                 ${railHtml}
-                <div class="flex-1 min-w-0 w-full space-y-2.5">
-                    <div class="bg-white rounded-xl border border-kpmg-border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
-                        <div class="flex items-center space-x-2.5 min-w-0">
-                            <div class="inline-flex items-center space-x-1 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1">
-                                <span class="text-[11px] font-bold text-slate-400">#</span>
-                                <input id="disc-stmt-note-num-input" type="text" value="${escapeHtml(activeEntry.note_number || "")}"
-                                    data-prev-num="${escapeHtml(activeEntry.note_number || "")}"
-                                    ${locked ? "disabled" : ""}
-                                    onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}else if(event.key==='Escape'){this.value=this.dataset.prevNum;this.blur();}"
-                                    onchange="handleUnifiedSeqNumInputChange(this, '${escapeHtml(activeEntry.entry_id)}')"
-                                    class="w-12 text-xs font-mono font-bold text-kpmg-navy bg-transparent focus:outline-none text-center" />
-                            </div>
-                            <span class="text-xs font-bold text-kpmg-navy truncate">${escapeHtml(activeEntry.title || activeEntry.line_item_tag)}</span>
-                            <span class="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-kpmg-blue font-mono text-[10px] font-semibold">${escapeHtml(stLabel)}</span>
-                        </div>
-                        <button type="button" onclick="switchStatementTab('${stTab}')"
-                            class="h-7 px-2.5 rounded-md bg-white hover:bg-slate-50 border border-slate-200 text-[11px] font-semibold text-kpmg-navy cursor-pointer transition">
-                            View on ${activeEntry.statement_type === "PL" ? "P&amp;L" : "Balance Sheet"} &rarr;
-                        </button>
-                    </div>
-                    <div id="step7-disc-inline-note-slot" class="w-full min-h-[680px]"></div>
-                </div>
+                <div id="step7-disc-inline-note-slot" class="flex-1 min-w-0 w-full min-h-[680px]"></div>
             </div>
         `;
         if (typeof openNoteWorkspace === "function") {
@@ -1191,7 +1168,12 @@ function _renderCustomDisclosureWorkspace(containerEl) {
                 activeEntry.line_item_tag,
                 activeEntry.note_number,
                 activeEntry.title,
-                { targetContainerId: "step7-disc-inline-note-slot" }
+                {
+                    targetContainerId: "step7-disc-inline-note-slot",
+                    entryId: activeEntry.entry_id,
+                    statementType: activeEntry.statement_type,
+                    isLocked: locked,
+                }
             );
         }
         return;

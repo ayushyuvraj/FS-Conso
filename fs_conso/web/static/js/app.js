@@ -17602,6 +17602,9 @@ let noteWsState = {
     extractionMethod: "MANUAL",
     copiedFrom: null,
     isFinalized: false,
+    entryId: null,
+    statementType: null,
+    isEmbeddedLocked: false,
     selectedCell: { r: 0, c: 0 },
     editingCell: null,
     dirty: false,
@@ -17857,6 +17860,8 @@ function syncStatementsFromUnifiedApi(data) {
 function restoreNoteWorkspaceToModal() {
     const modal = document.getElementById("modal-note-workspace");
     const card = document.getElementById("note-ws-card");
+    const hdr = document.getElementById("note-ws-header");
+    const ftr = document.getElementById("note-ws-footer");
     if (modal && card && card.parentElement !== modal) {
         modal.appendChild(card);
     }
@@ -17864,11 +17869,33 @@ function restoreNoteWorkspaceToModal() {
         card.classList.add("max-w-[1320px]", "h-[90vh]", "rounded-2xl");
         card.classList.remove("rounded-xl", "h-[680px]");
     }
+    if (hdr) {
+        hdr.classList.add("rounded-t-2xl");
+        hdr.classList.remove("rounded-t-xl");
+    }
+    if (ftr) {
+        ftr.classList.add("rounded-b-2xl");
+        ftr.classList.remove("rounded-b-xl");
+    }
+    const inlineWrap = document.getElementById("note-ws-inline-num-wrap");
+    const modalBadge = document.getElementById("note-ws-badge");
+    const viewStmtBtn = document.getElementById("btn-note-ws-view-stmt");
     const hc = document.getElementById("btn-note-ws-header-close");
     const fc = document.getElementById("btn-note-ws-footer-close");
+    if (inlineWrap) {
+        inlineWrap.classList.add("hidden");
+        inlineWrap.classList.remove("inline-flex");
+    }
+    if (modalBadge) modalBadge.classList.remove("hidden");
+    if (viewStmtBtn) viewStmtBtn.classList.add("hidden");
     if (hc) hc.classList.remove("hidden");
     if (fc) fc.classList.remove("hidden");
+    closeNoteWsDownloadPopover();
+    closeNoteWsInfoPopover();
     noteWsState.targetContainerId = null;
+    noteWsState.entryId = null;
+    noteWsState.statementType = null;
+    noteWsState.isEmbeddedLocked = false;
 }
 
 async function openNoteWorkspace(lineItemTag, noteNumber, lineItemTitle, options = {}) {
@@ -17887,10 +17914,39 @@ async function openNoteWorkspace(lineItemTag, noteNumber, lineItemTitle, options
         targetEl.appendChild(card);
         card.classList.remove("max-w-[1320px]", "h-[90vh]", "rounded-2xl");
         card.classList.add("rounded-xl", "h-[680px]");
+        const hdr = document.getElementById("note-ws-header");
+        const ftr = document.getElementById("note-ws-footer");
+        if (hdr) {
+            hdr.classList.remove("rounded-t-2xl");
+            hdr.classList.add("rounded-t-xl");
+        }
+        if (ftr) {
+            ftr.classList.remove("rounded-b-2xl");
+            ftr.classList.add("rounded-b-xl");
+        }
+        const inlineWrap = document.getElementById("note-ws-inline-num-wrap");
+        const modalBadge = document.getElementById("note-ws-badge");
+        const viewStmtBtn = document.getElementById("btn-note-ws-view-stmt");
         const hc = document.getElementById("btn-note-ws-header-close");
         const fc = document.getElementById("btn-note-ws-footer-close");
+        if (inlineWrap) {
+            const showInlineNum = Boolean(options.entryId);
+            inlineWrap.classList.toggle("hidden", !showInlineNum);
+            inlineWrap.classList.toggle("inline-flex", showInlineNum);
+        }
+        if (modalBadge) modalBadge.classList.toggle("hidden", Boolean(options.entryId));
+        if (viewStmtBtn) {
+            if (options.statementType) {
+                viewStmtBtn.textContent = options.statementType === "PL" ? "View on P&L \u2192" : "View on Balance Sheet \u2192";
+                viewStmtBtn.classList.remove("hidden");
+            } else {
+                viewStmtBtn.classList.add("hidden");
+            }
+        }
         if (hc) hc.classList.add("hidden");
         if (fc) fc.classList.add("hidden");
+        closeNoteWsDownloadPopover();
+        closeNoteWsInfoPopover();
     } else {
         restoreNoteWorkspaceToModal();
     }
@@ -17898,6 +17954,9 @@ async function openNoteWorkspace(lineItemTag, noteNumber, lineItemTitle, options
     noteWsState.contextMode = contextMode;
     noteWsState.companyId = companyId;
     noteWsState.targetContainerId = targetEl ? targetContainerId : null;
+    noteWsState.entryId = options.entryId || null;
+    noteWsState.statementType = options.statementType || null;
+    noteWsState.isEmbeddedLocked = Boolean(options.isLocked);
     noteWsState.lineItemTag = lineItemTag;
     noteWsState.noteNumber = noteNumber || "";
     noteWsState.lineItemTitle = lineItemTitle || "";
@@ -18019,9 +18078,25 @@ function _hydrateNoteWorkspaceState(data) {
     }
 
     document.getElementById("note-ws-badge").textContent = noteWsState.noteNumber ? String(noteWsState.noteNumber) : "—";
+    const inlineNumInput = document.getElementById("disc-stmt-note-num-input");
+    if (inlineNumInput) {
+        inlineNumInput.value = noteWsState.noteNumber ? String(noteWsState.noteNumber) : "";
+        inlineNumInput.dataset.prevNum = inlineNumInput.value;
+        inlineNumInput.disabled = Boolean(noteWsState.isFinalized || noteWsState.isEmbeddedLocked);
+    }
     document.getElementById("note-ws-title").textContent = noteWsState.lineItemTitle || noteWsState.lineItemTag;
     document.getElementById("note-ws-nomenclature").textContent = noteWsState.nomenclature || "—";
     document.getElementById("note-ws-company-lbl").textContent = noteWsState.companyCode || "Company Profile";
+
+    const stmtBadge = document.getElementById("note-ws-stmt-badge");
+    if (stmtBadge) {
+        if (noteWsState.statementType) {
+            stmtBadge.textContent = noteWsState.statementType === "PL" ? "Statement of Profit and Loss" : "Consolidated Balance Sheet";
+            stmtBadge.classList.remove("hidden");
+        } else {
+            stmtBadge.classList.add("hidden");
+        }
+    }
 
     const methodPill = document.getElementById("note-ws-method-pill");
     if (noteWsState.rows.length > 0) {
@@ -18044,11 +18119,11 @@ function _hydrateNoteWorkspaceState(data) {
         if (noteWsState.isFinalized) {
             saveBtn.disabled = true;
             saveBtn.classList.add("opacity-50", "cursor-not-allowed");
-            saveLbl.textContent = "Run Finalized (Locked)";
+            saveLbl.textContent = "Locked";
         } else {
             saveBtn.disabled = false;
             saveBtn.classList.remove("opacity-50", "cursor-not-allowed");
-            saveLbl.textContent = noteWsState.contextMode === "COMPANY_TEMPLATE" ? "Save Format Template" : "Save Note & Format";
+            saveLbl.textContent = noteWsState.contextMode === "COMPANY_TEMPLATE" ? "Save Format" : "Save";
         }
     }
 
@@ -18800,8 +18875,8 @@ function _updateNoteReconciliationBanner() {
     if (noteVal === null || isNaN(noteVal)) {
         if (noteEl) noteEl.textContent = "—";
         if (diffBadge) {
-            diffBadge.className = "px-2 py-0.5 rounded-md font-mono font-bold text-[10px] bg-white/15 text-blue-100";
-            diffBadge.textContent = "Select Total Cell";
+            diffBadge.className = "px-1.5 py-0.5 rounded font-mono font-semibold text-[10px] bg-slate-100 text-slate-600";
+            diffBadge.textContent = "Select Total";
         }
         return;
     }
@@ -18813,12 +18888,12 @@ function _updateNoteReconciliationBanner() {
 
     if (bestDiff < 0.05) {
         if (diffBadge) {
-            diffBadge.className = "px-2 py-0.5 rounded-md font-mono font-bold text-[10px] bg-emerald-500/25 text-emerald-200 border border-emerald-400/40";
+            diffBadge.className = "px-1.5 py-0.5 rounded font-mono font-semibold text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200";
             diffBadge.textContent = "Reconciled";
         }
     } else {
         if (diffBadge) {
-            diffBadge.className = "px-2 py-0.5 rounded-md font-mono font-bold text-[10px] bg-amber-500/25 text-amber-200 border border-amber-400/40";
+            diffBadge.className = "px-1.5 py-0.5 rounded font-mono font-semibold text-[10px] bg-amber-50 text-amber-800 border border-amber-200";
             diffBadge.textContent = `Diff: ${bestDiff.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
         }
     }
@@ -18999,6 +19074,71 @@ function syncStep7BaselineIndicatorFromLocal(priorRunId, runMeta) {
     }
     _syncStep7BaselineIndicator();
 }
+
+function closeNoteWsDownloadPopover() {
+    const pop = document.getElementById("note-ws-download-popover");
+    const btn = document.getElementById("btn-note-ws-download-menu");
+    if (pop) pop.classList.add("hidden");
+    if (btn) {
+        btn.setAttribute("aria-expanded", "false");
+        btn.classList.remove("bg-slate-100", "text-kpmg-blue");
+    }
+}
+
+function toggleNoteWsDownloadPopover(e) {
+    if (e) e.stopPropagation();
+    closeNoteWsInfoPopover();
+    const pop = document.getElementById("note-ws-download-popover");
+    const btn = document.getElementById("btn-note-ws-download-menu");
+    if (!pop || !btn) return;
+    const willOpen = pop.classList.contains("hidden");
+    if (willOpen) {
+        pop.classList.remove("hidden");
+        btn.setAttribute("aria-expanded", "true");
+        btn.classList.add("bg-slate-100", "text-kpmg-blue");
+    } else {
+        closeNoteWsDownloadPopover();
+    }
+}
+
+function closeNoteWsInfoPopover() {
+    const pop = document.getElementById("note-ws-info-popover");
+    const btn = document.getElementById("btn-note-ws-info");
+    if (pop) pop.classList.add("hidden");
+    if (btn) {
+        btn.setAttribute("aria-expanded", "false");
+        btn.classList.remove("bg-slate-200/70", "text-kpmg-blue");
+    }
+}
+
+function toggleNoteWsInfoPopover(e) {
+    if (e) e.stopPropagation();
+    closeNoteWsDownloadPopover();
+    const pop = document.getElementById("note-ws-info-popover");
+    const btn = document.getElementById("btn-note-ws-info");
+    if (!pop || !btn) return;
+    const willOpen = pop.classList.contains("hidden");
+    if (willOpen) {
+        pop.classList.remove("hidden");
+        btn.setAttribute("aria-expanded", "true");
+        btn.classList.add("bg-slate-200/70", "text-kpmg-blue");
+    } else {
+        closeNoteWsInfoPopover();
+    }
+}
+
+document.addEventListener("click", (ev) => {
+    const dlWrap = document.getElementById("note-ws-download-menu-wrap");
+    if (dlWrap && !dlWrap.contains(ev.target)) closeNoteWsDownloadPopover();
+    const infoWrap = document.getElementById("note-ws-info-wrap");
+    if (infoWrap && !infoWrap.contains(ev.target)) closeNoteWsInfoPopover();
+});
+document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+        closeNoteWsDownloadPopover();
+        closeNoteWsInfoPopover();
+    }
+});
 
 async function refreshNoteTbLinks() {
     if (!noteWsState.lineItemTag || noteWsState.contextMode === "COMPANY_TEMPLATE") return;

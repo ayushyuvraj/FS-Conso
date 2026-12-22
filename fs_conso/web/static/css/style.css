@@ -1197,43 +1197,42 @@ body.modal-resizing * {
     opacity: 0.85;
 }
 
-/* Note Workspace Segmented Tab Buttons (High-Contrast Apple Craft) */
+/* Note Workspace Segmented Tab Buttons (Compact Institutional Ghost Track) */
 .note-ws-tab {
-    height: 32px;
-    padding: 0 12px;
-    border-radius: 8px;
-    font-size: 12px;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 6px;
+    font-size: 11px;
     font-weight: 600;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     cursor: pointer;
     user-select: none;
-    background-color: #FFFFFF;
-    color: var(--kpmg-navy);
-    border: 1px solid #E2E8F0;
-    transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    background-color: transparent;
+    color: #475569;
+    border: 1px solid transparent;
+    transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 .note-ws-tab:hover:not(.is-active) {
-    background-color: #F1F5F9;
-    border-color: #CBD5E1;
+    color: var(--kpmg-navy);
+    background-color: rgba(255, 255, 255, 0.65);
 }
 .note-ws-tab:active {
     transform: scale(0.97);
 }
 .note-ws-tab.is-active {
-    background-color: var(--kpmg-blue);
-    border-color: var(--kpmg-blue);
-    color: #FFFFFF;
-    box-shadow: 0 2px 8px rgba(0, 51, 141, 0.22);
+    background-color: #FFFFFF;
+    border-color: rgba(226, 232, 240, 0.9);
+    color: var(--kpmg-navy);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
 }
 .note-ws-tab.is-active:hover {
-    background-color: var(--kpmg-navy);
-    border-color: var(--kpmg-navy);
-    color: #FFFFFF;
+    background-color: #FFFFFF;
+    color: var(--kpmg-blue);
 }
 .note-ws-tab.is-active svg {
-    color: #ACEAFF !important;
+    color: var(--kpmg-blue) !important;
 }
 
 /* Prevent off-screen slide-over drawers from bleeding shadow onto viewport right edge */
