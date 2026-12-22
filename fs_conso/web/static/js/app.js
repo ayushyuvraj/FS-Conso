@@ -1148,12 +1148,69 @@ function toggleCOADownloadDropdown(ev) {
 function hideCOAPreviewPanel() {
     isCOAPreviewExpanded = false;
     isCOAPreviewLoading = false;
+    if (typeof toggleCOAPreviewFullscreen === "function") toggleCOAPreviewFullscreen(false);
     if (typeof scheduleCloseCOAPreviewInfoPopover === "function") scheduleCloseCOAPreviewInfoPopover(0);
     const loading = document.getElementById("coa-preview-loading");
     const body = document.getElementById("coa-preview-body");
     if (loading) loading.classList.add("hidden");
     if (body) body.classList.add("hidden");
     syncCOAPreviewToggleButton();
+}
+
+let isCOAPreviewFullscreen = false;
+let _coaPreviewFsEscListenerAttached = false;
+function toggleCOAPreviewFullscreen(forceState = null) {
+    const panel = document.getElementById("coa-format-preview-panel");
+    const anchor = document.getElementById("coa-preview-panel-anchor");
+    const btn = document.getElementById("btn-coa-preview-fullscreen");
+    const iconExp = document.getElementById("coa-preview-fullscreen-icon-expand");
+    const iconCmp = document.getElementById("coa-preview-fullscreen-icon-compress");
+    if (!panel) return;
+
+    const target = typeof forceState === "boolean" ? forceState : !isCOAPreviewFullscreen;
+    if (target === isCOAPreviewFullscreen) return;
+
+    isCOAPreviewFullscreen = target;
+    if (typeof _hideCOAPreviewInfoPopoverImmediate === "function") _hideCOAPreviewInfoPopoverImmediate();
+
+    let backdrop = document.getElementById("coa-preview-fullscreen-backdrop");
+    if (target) {
+        if (!backdrop) {
+            backdrop = document.createElement("div");
+            backdrop.id = "coa-preview-fullscreen-backdrop";
+            backdrop.className = "coa-fullscreen-backdrop hidden";
+            backdrop.addEventListener("click", () => toggleCOAPreviewFullscreen(false));
+            document.body.appendChild(backdrop);
+        }
+        backdrop.classList.remove("hidden");
+        document.body.appendChild(panel);
+        panel.classList.add("is-fullscreen");
+    } else {
+        if (backdrop) backdrop.classList.add("hidden");
+        panel.classList.remove("is-fullscreen");
+        if (anchor && anchor.parentNode) {
+            anchor.parentNode.insertBefore(panel, anchor.nextSibling);
+        }
+    }
+
+    if (btn) {
+        btn.classList.toggle("is-open", target);
+        btn.setAttribute("aria-pressed", String(target));
+        btn.setAttribute("aria-label", target ? "Exit Full Screen Preview" : "Expand Preview to Full Screen");
+        btn.title = target ? "Exit Full Screen (Esc)" : "Expand Preview to Full Screen";
+    }
+    if (iconExp) iconExp.classList.toggle("hidden", target);
+    if (iconCmp) iconCmp.classList.toggle("hidden", !target);
+
+    if (target && !_coaPreviewFsEscListenerAttached) {
+        _coaPreviewFsEscListenerAttached = true;
+        document.addEventListener("keydown", (e) => {
+            if (e.key === "Escape" && isCOAPreviewFullscreen) {
+                e.stopPropagation();
+                toggleCOAPreviewFullscreen(false);
+            }
+        });
+    }
 }
 
 function toggleCOAPreviewPanel() {
@@ -2308,6 +2365,7 @@ function openEditProfileModal(companyId) {
 }
 
 function closeCompanyProfileModal() {
+    if (typeof toggleCOAPreviewFullscreen === "function") toggleCOAPreviewFullscreen(false);
     if (typeof scheduleCloseCOAPreviewInfoPopover === "function") scheduleCloseCOAPreviewInfoPopover(0);
     if (typeof closeCOADownloadDropdown === "function") closeCOADownloadDropdown();
     const modal = document.getElementById("modal-company-profile");

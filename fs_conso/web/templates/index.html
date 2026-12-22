@@ -2691,6 +2691,7 @@
                         <!-- Collapsible Live Balance Sheet & P&L Format Preview (toggled by Preview button) -->
                         <div id="coa-format-preview-collapse" class="coa-preview-collapse" aria-hidden="true">
                             <div class="coa-preview-collapse-inner">
+                                <span id="coa-preview-panel-anchor" class="hidden" aria-hidden="true"></span>
                                 <div id="coa-format-preview-panel" class="coa-preview-panel">
                                     <div id="coa-preview-loading" class="hidden p-5 flex items-center justify-center gap-3 text-xs text-slate-600 bg-slate-50">
                                         <svg class="w-4 h-4 animate-spin text-kpmg-blue" fill="none" viewBox="0 0 24 24">
@@ -2705,7 +2706,7 @@
                                                 <span id="coa-preview-provenance-badge" class="coa-provenance-badge deterministic">Deterministic Match</span>
                                                 <span id="coa-preview-gate-msg" class="text-[11px] font-medium text-slate-600 truncate max-w-[260px]"></span>
                                             </div>
-                                            <div class="flex items-center gap-2.5 flex-shrink-0">
+                                            <div class="flex items-center gap-2 flex-shrink-0">
                                                 <div id="coa-preview-metrics" class="flex flex-wrap items-center gap-2.5 text-[11px] text-slate-700 coa-mono"></div>
                                                 <button type="button" id="btn-coa-preview-info"
                                                     onmouseenter="openCOAPreviewInfoPopover(event)"
@@ -2719,6 +2720,21 @@
                                                             d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                                                     </svg>
                                                     <span id="coa-preview-info-dot" class="hidden coa-info-dot"></span>
+                                                </button>
+                                                <button type="button" id="btn-coa-preview-fullscreen"
+                                                    onclick="toggleCOAPreviewFullscreen()"
+                                                    aria-label="Expand Preview to Full Screen"
+                                                    aria-pressed="false"
+                                                    title="Expand Preview to Full Screen"
+                                                    class="coa-info-trigger">
+                                                    <svg id="coa-preview-fullscreen-icon-expand" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                            d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4" />
+                                                    </svg>
+                                                    <svg id="coa-preview-fullscreen-icon-compress" class="w-3.5 h-3.5 hidden" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                            d="M9 4v4H5M15 4v4h4M9 20v-4H5M15 20v-4h4" />
+                                                    </svg>
                                                 </button>
                                             </div>
                                         </div>

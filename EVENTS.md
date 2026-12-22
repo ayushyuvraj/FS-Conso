@@ -2369,3 +2369,13 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 - **Verification**:
   - `node --check fs_conso/web/static/js/app.js`: **0 syntax errors**.
   - Live Chrome E2E (`http://127.0.0.1:8000` across `1440x900` & `768x1024` for `MHEL` and `APOLLO`): Verified `.coa-preview-header` stays single-line (`46.19px` on desktop), `#coa-preview-warnings` remains hidden, `#coa-preview-info-popover` renders at `310px` width inside viewport bounds with concise **Action Needed** & **Summary** bullets, hover/click/pin/`Escape`/outside-click dismiss work cleanly, zero horizontal page overflow at `768px`, **0 JS console errors**, and **0 HTTP 4xx/5xx responses**.
+
+---
+
+### [2026-12-22 23:33] Milestone: Full-Screen Toggle for Company Profile COA & Format Preview
+- **Scope**:
+  - Added `#btn-coa-preview-fullscreen` alongside `(i)` in `.coa-preview-header` ([index.html](fs_conso/web/templates/index.html)), `.coa-fullscreen-backdrop` / `.coa-preview-panel.is-fullscreen` flex viewport-expansion CSS ([style.css](fs_conso/web/static/css/style.css)), and `toggleCOAPreviewFullscreen` ([app.js](fs_conso/web/static/js/app.js)).
+  - Temporarily lifts `#coa-format-preview-panel` out of transformed modal ancestors onto `document.body` (above a frosted backdrop at `z-[80]`) and restores it into `#coa-preview-panel-anchor` on exit (`Escape`, backdrop click, toggle click, or modal close), keeping `(i)` popover cleanly above at `z-[90]`.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js`: **0 syntax errors**.
+  - Live Chrome E2E (`http://127.0.0.1:8000` at `1440x900` & `768x1024` on `MHEL`): Verified expand to `1412×872` (`1440x900`) and `740×996` (`768x1024`), tab switching across all 3 views (`Balance Sheet Format`, `Profit & Loss Format`, `Hierarchy & Mapping Editor`), `(i)` popover rendering above fullscreen, `Escape` and button-click restoration back to inline preview while keeping Edit Profile open, zero horizontal overflow, **0 JS console errors**, and **0 HTTP 4xx/5xx responses**.
