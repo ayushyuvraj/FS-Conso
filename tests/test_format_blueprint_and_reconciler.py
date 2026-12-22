@@ -290,24 +290,60 @@ def test_statement_builder_and_excel_writer_styles_and_formulas(tmp_path: Path):
     hier.add_entity(LegalEntity(entity_code="PARENT", entity_name="Parent", entity_short_name="P", input_currency="INR", holding_percentage=1.0, consolidation_method="Parent"))
     hier.add_entity(LegalEntity(entity_code="SUB1", entity_name="Sub 1", entity_short_name="S1", input_currency="INR", parent_entity_code="PARENT", holding_percentage=1.0, consolidation_method="Full Consolidation"))
 
-    bs = FinancialStatementBuilder.build_balance_sheet(ctb, coa=synced_coa, entity_hierarchy=hier, format_blueprint=bp)
-    pl = FinancialStatementBuilder.build_profit_and_loss(ctb, coa=synced_coa, entity_hierarchy=hier, format_blueprint=bp)
+    note_overrides = {
+        "PPE": "3",
+        "GOODWILL": "4",
+        "CASH": "5",
+        "REV_OPS": "18",
+        "EMP_EXP": "21",
+    }
+    bs = FinancialStatementBuilder.build_balance_sheet(
+        ctb, coa=synced_coa, entity_hierarchy=hier, note_number_overrides=note_overrides, format_blueprint=bp
+    )
+    pl = FinancialStatementBuilder.build_profit_and_loss(
+        ctb, coa=synced_coa, entity_hierarchy=hier, note_number_overrides=note_overrides, format_blueprint=bp
+    )
     assert bs["is_blueprint_driven"] is True
     assert any("Goodwill & Intangibles" in r["title"] and r["values"]["consolidated_net"] == 0.0 for r in bs["rows"])
     assert any(r["is_spacer"] for r in bs["rows"])
+    # Blueprint rows preserve COA note numbers & tags
+    ppe_row = next(r for r in bs["rows"] if "Property" in r["title"])
+    assert ppe_row["note"] == "3"
+    assert ppe_row["tag"]
     emp = next(r for r in pl["rows"] if "Employee" in r["title"])
     assert emp["sign_presentation"] == "parentheses"
     assert emp["values"]["consolidated_net"] == -400.0
+    assert emp["note"] == "21"
+    assert emp["tag"]
 
-    # Export Excel and inspect openpyxl formulas, styles, fills, double borders, and indent
+    # Export Excel and inspect openpyxl formulas, styles, fills, double borders, notes, and indent
     out_xlsx = tmp_path / "test_bp.xlsx"
-    writer = ExcelReportWriter(synced_coa, hier, FXRateTable(), company_name="TestCo", format_blueprint=bp)
-    writer.write_workbook(output_path=out_xlsx, raw_tbs=[], translated_tbs=[], elimination_result=None, consolidated_tb=ctb, audit_log=[])
+    writer = ExcelReportWriter(
+        synced_coa,
+        hier,
+        FXRateTable(),
+        company_name="TestCo",
+        format_blueprint=bp,
+    )
+    writer.write_workbook(
+        output_path=out_xlsx,
+        raw_tbs=[],
+        translated_tbs=[],
+        elimination_result=None,
+        consolidated_tb=ctb,
+        audit_log=[],
+        note_number_overrides=note_overrides,
+    )
     wb = openpyxl.load_workbook(out_xlsx, data_only=False)
     bs_ws = wb["Balance_Sheet"]
     assets_cell = next(bs_ws.cell(r, 1) for r in range(4, 20) if bs_ws.cell(r, 1).value == "I. ASSETS")
     assert assets_cell.font.bold is True
     assert assets_cell.fill.start_color.rgb.endswith("EEF2F6")
+    ppe_excel_r = next(r for r in range(4, 20) if "Property" in str(bs_ws.cell(r, 1).value or ""))
+    assert bs_ws.cell(ppe_excel_r, 2).value == 3
+    pl_ws = wb["Profit_and_Loss"]
+    emp_excel_r = next(r for r in range(4, 20) if "Employee" in str(pl_ws.cell(r, 1).value or ""))
+    assert pl_ws.cell(emp_excel_r, 2).value == 21
     # Unlabeled total row has formula and double bottom border
     unlabeled_r = next(r for r in range(4, 20) if bs_ws.cell(r, 1).value in (None, "") and str(bs_ws.cell(r, 3).value or "").startswith("="))
     assert bs_ws.cell(unlabeled_r, 3).border.bottom.style == "double"

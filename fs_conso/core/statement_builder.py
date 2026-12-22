@@ -1000,6 +1000,8 @@ class FinancialStatementBuilder:
                 format_blueprint,
                 stmt_type="BS",
                 entity_hierarchy=entity_hierarchy,
+                note_number_overrides=note_number_overrides,
+                legacy_note_mode=legacy_note_mode,
             )
         tree = coa.get_hierarchy_tree() if coa is not None else {}
         if coa is not None and tree.get("has_bs_hierarchy"):
@@ -1996,6 +1998,7 @@ class FinancialStatementBuilder:
                 format_blueprint,
                 stmt_type="PL",
                 entity_hierarchy=entity_hierarchy,
+                note_number_overrides=note_number_overrides,
             )
         tree = coa.get_hierarchy_tree() if coa is not None else {}
         if coa is not None and tree.get("has_pl_hierarchy"):
@@ -2191,8 +2194,12 @@ class FinancialStatementBuilder:
         if format_blueprint is not None and (
             getattr(format_blueprint, "bs_rows", None) or getattr(format_blueprint, "pl_rows", None)
         ):
-            bs_fmt = cls._build_blueprint_format_preview(format_blueprint, "BS", coa=coa)
-            pl_fmt = cls._build_blueprint_format_preview(format_blueprint, "PL", coa=coa)
+            bs_fmt = cls._build_blueprint_format_preview(
+                format_blueprint, "BS", coa=coa, note_number_overrides=note_number_overrides
+            )
+            pl_fmt = cls._build_blueprint_format_preview(
+                format_blueprint, "PL", coa=coa, note_number_overrides=note_number_overrides
+            )
             warnings: List[str] = []
             if not bs_fmt["rows"]:
                 warnings.append("No Balance Sheet lines detected in Reference Statement Format.")
@@ -2396,16 +2403,113 @@ class FinancialStatementBuilder:
         }
 
     @classmethod
+    def _resolve_blueprint_line_item_meta(
+        cls,
+        coa: Optional[ChartOfAccounts],
+        blueprint: StatementFormatBlueprint,
+        stmt_type: str,
+        note_number_overrides: Optional[Dict[str, str]] = None,
+        legacy_note_mode: bool = False,
+    ) -> Dict[str, Tuple[str, str, str, str]]:
+        """Resolves `(tag_out, canonical_tag, coa_code, note_num)` for every blueprint line_item row,
+        staying 1:1 aligned with `build_coa_note_catalog(coa)` and `unified_note_sequence`."""
+        bp_rows = list(blueprint.get_rows("BS" if stmt_type == "BS" else "PL"))
+        coa_rows: List[Dict[str, Any]] = []
+        if coa is not None and getattr(coa, "items", None):
+            tree = coa.get_hierarchy_tree()
+            has_stmt_tree = bool(tree.get("has_bs_hierarchy") if stmt_type == "BS" else tree.get("has_pl_hierarchy"))
+            if has_stmt_tree:
+                coa_fmts = cls.build_coa_statement_formats(coa, note_number_overrides=None, format_blueprint=None)
+                fmt_key = "balance_sheet" if stmt_type == "BS" else "profit_and_loss"
+                coa_rows = [
+                    r for r in ((coa_fmts.get(fmt_key) or {}).get("rows") or [])
+                    if not r.get("is_header") and not r.get("is_total") and not r.get("is_pat_link")
+                ]
+
+        by_fmt_code: Dict[str, int] = {}
+        by_path_title: Dict[Tuple[Tuple[str, ...], str], List[int]] = {}
+        by_title: Dict[str, List[int]] = {}
+        for idx, cr in enumerate(coa_rows):
+            cc = str(cr.get("coa_code") or "").strip()
+            if cc:
+                by_fmt_code.setdefault(cc, idx)
+            t_low = str(cr.get("title") or "").strip().lower()
+            sec_t = tuple(str(s or "").strip().lower() for s in (cr.get("section_path") or []))
+            if t_low:
+                by_path_title.setdefault((sec_t, t_low), []).append(idx)
+                by_title.setdefault(t_low, []).append(idx)
+
+        used_coa_indices: Set[int] = set()
+        used_canonical_tags: Set[str] = set()
+        used_tags_out: Set[str] = set()
+        tag_counter: List[int] = [0]
+        resolved: Dict[str, Tuple[str, str, str, str]] = {}
+        unmatched_rows: List[FormatRowSpec] = []
+
+        for r in bp_rows:
+            if r.row_kind != "line_item":
+                continue
+            matched_idx: Optional[int] = None
+            fmt_code = f"FMT_{r.row_id}"
+            if fmt_code in by_fmt_code and by_fmt_code[fmt_code] not in used_coa_indices:
+                matched_idx = by_fmt_code[fmt_code]
+            else:
+                t_low = str(r.title or "").strip().lower()
+                sec_t = tuple(str(s or "").strip().lower() for s in (r.section_path or []))
+                for candidate_idx in by_path_title.get((sec_t, t_low), []):
+                    if candidate_idx not in used_coa_indices:
+                        matched_idx = candidate_idx
+                        break
+                if matched_idx is None:
+                    for candidate_idx in by_title.get(t_low, []):
+                        if candidate_idx not in used_coa_indices:
+                            matched_idx = candidate_idx
+                            break
+
+            if matched_idx is not None:
+                used_coa_indices.add(matched_idx)
+                cr = coa_rows[matched_idx]
+                tag_out = str(cr.get("tag") or r.row_id)
+                can_tag = str(cr.get("canonical_tag") or tag_out)
+                row_coa_code = str(cr.get("coa_code") or "")
+                default_note = str(cr.get("note") or "")
+                used_canonical_tags.add(can_tag)
+                used_tags_out.add(tag_out)
+                note_num = cls._resolve_note_number(tag_out, row_coa_code, default_note, note_number_overrides)
+                resolved[r.row_id] = (tag_out, can_tag, row_coa_code, note_num)
+            else:
+                unmatched_rows.append(r)
+
+        for r in unmatched_rows:
+            sec = list(r.section_path or [])
+            l3_title = sec[0] if sec else r.title
+            l2_title = sec[-1] if len(sec) >= 2 else (sec[0] if len(sec) == 1 else "")
+            bp_code = "" if r.l0_codes else f"FMT_{r.row_id}"
+            can_tag, default_note = cls._match_coa_l1_to_canonical(
+                r.title, bp_code, l2_title, l3_title, stmt_type, legacy_note_mode=legacy_note_mode
+            )
+            tag_out = cls._unique_row_tag(can_tag, bp_code, used_canonical_tags, used_tags_out, tag_counter)
+            note_num = cls._resolve_note_number(tag_out, bp_code, default_note, note_number_overrides)
+            resolved[r.row_id] = (tag_out, can_tag, bp_code, note_num)
+
+        return resolved
+
+    @classmethod
     def _build_blueprint_format_preview(
         cls,
         blueprint: StatementFormatBlueprint,
         stmt_type: str,
         coa: Optional[ChartOfAccounts] = None,
+        note_number_overrides: Optional[Dict[str, str]] = None,
+        legacy_note_mode: bool = False,
     ) -> Dict[str, Any]:
         """Formats a StatementFormatBlueprint for live Company Profile & Pre-Run Preview with exact styling."""
         bp_rows = blueprint.get_rows("BS" if stmt_type == "BS" else "PL")
         coa_items = coa.items if coa else {}
         l0_prov = (blueprint.reconciliation_summary or {}).get("l0_provenance") or {}
+        line_meta_map = cls._resolve_blueprint_line_item_meta(
+            coa, blueprint, stmt_type, note_number_overrides=note_number_overrides, legacy_note_mode=legacy_note_mode
+        )
         rows_out: List[Dict[str, Any]] = []
         level_counts: Dict[int, int] = {}
         l0_seen: Set[str] = set()
@@ -2429,20 +2533,28 @@ class FinancialStatementBuilder:
                     "provenance": l0_prov.get(lc, "USER_EDITED"),
                 })
 
+            if r.row_kind == "line_item" and r.row_id in line_meta_map:
+                tag_out, can_tag, row_coa_code, note_num = line_meta_map[r.row_id]
+            else:
+                tag_out = r.pat_role or r.row_id
+                can_tag = r.pat_role or r.row_id
+                row_coa_code = ""
+                note_num = ""
+
             rows_out.append({
                 "row_id": r.row_id,
                 "row_kind": r.row_kind,
                 "is_spacer": r.row_kind == "spacer",
                 "title": r.title,
-                "coa_code": "",
+                "coa_code": row_coa_code,
                 "level": lvl,
                 "is_header": is_hdr,
                 "is_total": is_tot,
                 "is_inline_total": is_inline,
                 "is_statement_title": r.row_kind == "statement_title",
-                "note": "",
-                "tag": r.row_id,
-                "canonical_tag": r.pat_role or r.row_id,
+                "note": note_num,
+                "tag": tag_out,
+                "canonical_tag": can_tag,
                 "statement_type": stmt_type,
                 "section_path": list(r.section_path or []),
                 "account_nature": r.account_nature,
@@ -2475,6 +2587,8 @@ class FinancialStatementBuilder:
         blueprint: StatementFormatBlueprint,
         stmt_type: str,
         entity_hierarchy: Optional[EntityHierarchy] = None,
+        note_number_overrides: Optional[Dict[str, str]] = None,
+        legacy_note_mode: bool = False,
     ) -> Dict[str, Any]:
         """Computes Balance Sheet or P&L strictly in the exact order, rollup semantics, signs, and visual styles of the company's StatementFormatBlueprint."""
         entities = conso_tb.entity_codes
@@ -2488,6 +2602,9 @@ class FinancialStatementBuilder:
         bp_rows = list(blueprint.get_rows("BS" if stmt_type == "BS" else "PL"))
         row_index = cls._build_tb_row_index(conso_tb)
         eff_coa = coa or ChartOfAccounts()
+        line_meta_map = cls._resolve_blueprint_line_item_meta(
+            coa, blueprint, stmt_type, note_number_overrides=note_number_overrides, legacy_note_mode=legacy_note_mode
+        )
 
         # Precompute PAT ownership values when needed for BS pat_link or PL PAT/NCI/Owners
         pat_total, pat_owners, pat_nci = cls._compute_coa_pat_ownership_vals(
@@ -2610,12 +2727,20 @@ class FinancialStatementBuilder:
                     total_eq_liab_val = float(vals.get("consolidated_net", 0.0) or 0.0)
 
             negate_pres = _row_negate_flag(r) if r.row_kind == "line_item" else False
+            if r.row_kind == "line_item" and r.row_id in line_meta_map:
+                tag_out, can_tag, row_coa_code, note_num = line_meta_map[r.row_id]
+            else:
+                tag_out = r.pat_role or r.row_id
+                can_tag = r.pat_role or r.row_id
+                row_coa_code = ""
+                note_num = ""
+
             out_rows.append({
                 "row_id": r.row_id,
                 "row_kind": r.row_kind,
                 "is_spacer": r.row_kind == "spacer",
                 "title": r.title,
-                "coa_code": "",
+                "coa_code": row_coa_code,
                 "level": int(r.level or 1),
                 "l0_codes": list(r.l0_codes or []),
                 "negate_presentation": negate_pres,
@@ -2625,10 +2750,10 @@ class FinancialStatementBuilder:
                 "is_statement_title": r.row_kind == "statement_title",
                 "is_pat_link": r.row_kind == "pat_link",
                 "pat_role": r.pat_role,
-                "note": "",
+                "note": note_num,
                 "formula": "=SUM(BLUEPRINT_COMPONENTS)" if (is_tot or is_inline) else ("=SUMIFS(Consolidated_TB!{col}, ...)" if r.row_kind == "line_item" else None),
-                "tag": r.pat_role or r.row_id,
-                "canonical_tag": r.pat_role or r.row_id,
+                "tag": tag_out,
+                "canonical_tag": can_tag,
                 "statement_type": stmt_type,
                 "section_path": list(r.section_path or []),
                 "account_nature": r.account_nature,

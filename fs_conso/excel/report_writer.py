@@ -1832,6 +1832,7 @@ class ExcelReportWriter:
                 effective_ctb,
                 coa=self.coa,
                 entity_hierarchy=self.hierarchy,
+                note_number_overrides=getattr(self, "_note_number_overrides", None),
                 format_blueprint=self.format_blueprint,
             )
             bs_row_map, _ = self._write_blueprint_sheet_rows(
@@ -1846,6 +1847,7 @@ class ExcelReportWriter:
                 pl_pat_row=pl_pat_row,
                 pl_pat_owners_row=pl_pat_owners_row,
                 pl_pat_nci_row=pl_pat_nci_row,
+                note_sheet_map=note_map,
             )
             self._custom_disc_ctx["bs_entity_cols"] = {
                 ec: (get_column_letter(ent_start_col + i), get_column_letter(elim_start_col + i))
@@ -2300,6 +2302,7 @@ class ExcelReportWriter:
                 effective_ctb,
                 coa=self.coa,
                 entity_hierarchy=self.hierarchy,
+                note_number_overrides=getattr(self, "_note_number_overrides", None),
                 format_blueprint=self.format_blueprint,
             )
             pl_row_map, _ = self._write_blueprint_sheet_rows(
@@ -2311,6 +2314,7 @@ class ExcelReportWriter:
                 ctb_offset=ctb_offset,
                 has_scale=has_scale,
                 has_acq_col=has_acq_col,
+                note_sheet_map=note_map,
             )
             self._custom_disc_ctx["pl_entity_cols"] = {
                 ec: (get_column_letter(ent_start_col + i), get_column_letter(elim_start_col + i))
@@ -4937,6 +4941,7 @@ class ExcelReportWriter:
         pl_pat_row: Optional[int] = None,
         pl_pat_owners_row: Optional[int] = None,
         pl_pat_nci_row: Optional[int] = None,
+        note_sheet_map: Optional[Dict[str, str]] = None,
     ) -> Tuple[Dict[str, int], int]:
         """Writes Balance_Sheet or Profit_and_Loss rows in 1:1 Reference Format Blueprint order with live formulas & exact visual styling."""
         total_cols = int(layout["total_cols"])
@@ -5006,6 +5011,7 @@ class ExcelReportWriter:
             return font_obj, fill_obj, border_obj
 
         row_map: Dict[str, int] = {}
+        note_map = note_sheet_map or {}
         rid_to_excel_row: Dict[str, int] = {}
         formula_rows_pending: List[Tuple[int, Dict[str, Any], Font, Optional[PatternFill], Border]] = []
 
@@ -5048,7 +5054,20 @@ class ExcelReportWriter:
             if border_obj is not None:
                 c1.border = border_obj
 
-            c2 = ws.cell(row=curr_row, column=2, value="")
+            note_num = str(r_meta.get("note") or "").strip()
+            if note_num:
+                c2 = ws.cell(row=curr_row, column=2, value=int(note_num) if note_num.isdigit() else note_num)
+                c2.alignment = Alignment(horizontal="center", vertical="center")
+                target_sheet = note_map.get(tag) or note_map.get(can_tag)
+                if not target_sheet and can_tag == "GOODWILL":
+                    target_sheet = note_map.get("INTANGIBLE")
+                if target_sheet:
+                    c2.hyperlink = f"#'{target_sheet}'!A1"
+                    c2.font = Font(name="Calibri", size=11, bold=True, color=self.kpmg_blue, underline="single")
+                else:
+                    c2.font = font_obj
+            else:
+                c2 = ws.cell(row=curr_row, column=2, value="")
             if fill_obj is not None:
                 c2.fill = fill_obj
             if border_obj is not None:
