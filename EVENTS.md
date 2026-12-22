@@ -2492,5 +2492,16 @@ This document tracks all autonomous verification runs, edge-case hardening audit
   - `node --check fs_conso/web/static/js/app.js` and `node --check fs_conso/web/static/js/custom_disclosures.js`: **0 syntax errors**.
   - Live Chrome E2E (`http://127.0.0.1:8000` on `mhel_run_7_20250331` Step 7 at `1440x900` & `768x900`): Verified `# 8 Investment in equity accounted investees` renders a single `#note-ws-header` strip with title `"Investment in equity accounted investees"`, crisp `"Reconciled"` badge, and single-line `45px` toolbar (`Grid` `y=265`, `Save` `y=264`); verified `# 3 Property, plant and equipment` renders single-line `45px` toolbar with crisp `"Diff: 35,219.32"` badge; zero horizontal overflow on tablet (`768x900`), **0 JS console errors**, and **0 HTTP 4xx/5xx responses**.
 
+---
+
+### [2026-12-23 01:49] Milestone: Fix NoteWorkspace DOM Destruction Across Step/View Transitions
+- **Root Cause**: When an Excel disclosure (`STATEMENT_NOTE`) was embedded inline inside `#step7-disc-inline-note-slot` within Step 7 Disclosures, `#note-ws-card` was physically moved inside `#step-content`. Subsequent `innerHTML` wipes in `renderActiveStepContent()`, `renderStep7()` (including `isDISCLOSURES` and `step7ShellSig` rebuilds), and `switchNavSection()` destroyed `#note-ws-card` from the DOM, causing all Excel disclosures and BS/P&L note modals to stop rendering (`openNoteWorkspace` returned early on `!card`).
+- **Scope**:
+  - **[app.js](fs_conso/web/static/js/app.js), [index.html](fs_conso/web/templates/index.html)**: Added `restoreNoteWorkspaceToModal()` guards before `switchNavSection()`, `renderActiveStepContent()`, `renderStep7()` (top, shell rebuild, and unconditionally before body render regardless of `isDISCLOSURES`), and captured `_noteWsCardTemplateHtml` on DOM ready so `restoreNoteWorkspaceToModal()` / `openNoteWorkspace()` automatically reconstructs `#note-ws-card` if ever detached (`?v=20261223j`).
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js` and `node --check fs_conso/web/static/js/custom_disclosures.js`: **0 syntax errors**.
+  - Live Chrome E2E (`http://127.0.0.1:8000` on `mhel_run_7_20250331`): Verified `# 3` PPE (`31` rows) -> Step `6 Consolidation` -> Step `7 Statements` -> `# 8 Investment in equity accounted investees` (`9` rows) & `# 3` PPE (`31` rows), Text `# 1` -> Excel `# 8` -> top dropdown `# 3`, Balance Sheet Note pill `3` modal open/close, and `Audit` sidebar -> Pipeline -> Step 7 -> `# 8`, all rendering `#note-ws-card` and `#excel-grid-container` cleanly with **0 JS console errors** and **0 HTTP 4xx/5xx responses**.
+
+
 
 

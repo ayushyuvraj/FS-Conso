@@ -3321,6 +3321,9 @@ function renderHITLBadge() {
 
 function switchNavSection(section) {
     if (typeof hideFormula === 'function') hideFormula();
+    if (section !== 'PIPELINE' && typeof restoreNoteWorkspaceToModal === 'function') {
+        restoreNoteWorkspaceToModal();
+    }
     if (typeof window.hasPerm === "function") {
         const navPermMap = {
             DASHBOARDS: "dashboards.view",
@@ -4427,6 +4430,9 @@ function switchStep(step) {
 function renderActiveStepContent(morphFromStep = null) {
     const container = document.getElementById("step-content");
     if (!container) return;
+    if (typeof restoreNoteWorkspaceToModal === "function") {
+        restoreNoteWorkspaceToModal();
+    }
 
     if (activeStep === 1) renderStep1(container);
     else if (activeStep === 2) renderStep2(container);
@@ -14344,6 +14350,9 @@ function _buildStep7MoreMenuHtml({
 }
 
 async function renderStep7(el, renderOpts = {}) {
+    if (typeof restoreNoteWorkspaceToModal === "function") {
+        restoreNoteWorkspaceToModal();
+    }
     if (typeof window.hasPerm === "function" && !window.hasPerm("pipeline.step_7.view")) {
         el.innerHTML = `<div class="p-10 text-center rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-500">Financial Statements &amp; Deliverables viewing is restricted for your active persona.</div>`;
         return;
@@ -14493,6 +14502,9 @@ async function renderStep7(el, renderOpts = {}) {
 
     let shell = el.querySelector("#step7-persistent-shell");
     if (!shell || step7ShellSig !== shellSig) {
+        if (typeof restoreNoteWorkspaceToModal === "function") {
+            restoreNoteWorkspaceToModal();
+        }
         el.innerHTML = `
             <div id="step7-persistent-shell" class="space-y-3 w-full min-w-0">
                 <div id="step7-banner-slot">${previewBannerHtml}</div>
@@ -14565,7 +14577,7 @@ async function renderStep7(el, renderOpts = {}) {
         }
     }
 
-    if (!isDISCLOSURES && typeof restoreNoteWorkspaceToModal === "function") {
+    if (typeof restoreNoteWorkspaceToModal === "function") {
         restoreNoteWorkspaceToModal();
     }
     if (isCFS) {
@@ -17858,9 +17870,26 @@ function syncStatementsFromUnifiedApi(data) {
     }
 }
 
-function restoreNoteWorkspaceToModal() {
-    const modal = document.getElementById("modal-note-workspace");
+let _noteWsCardTemplateHtml = null;
+
+function _ensureNoteWsCardTemplateCaptured() {
+    if (_noteWsCardTemplateHtml) return;
     const card = document.getElementById("note-ws-card");
+    if (card) {
+        _noteWsCardTemplateHtml = card.outerHTML;
+    }
+}
+
+document.addEventListener("DOMContentLoaded", _ensureNoteWsCardTemplateCaptured);
+
+function restoreNoteWorkspaceToModal() {
+    _ensureNoteWsCardTemplateCaptured();
+    const modal = document.getElementById("modal-note-workspace");
+    let card = document.getElementById("note-ws-card");
+    if (!card && modal && _noteWsCardTemplateHtml) {
+        modal.insertAdjacentHTML("beforeend", _noteWsCardTemplateHtml);
+        card = document.getElementById("note-ws-card");
+    }
     const hdr = document.getElementById("note-ws-header");
     const ftr = document.getElementById("note-ws-footer");
     if (modal && card && card.parentElement !== modal) {
@@ -17901,8 +17930,13 @@ function restoreNoteWorkspaceToModal() {
 }
 
 async function openNoteWorkspace(lineItemTag, noteNumber, lineItemTitle, options = {}) {
+    _ensureNoteWsCardTemplateCaptured();
     const modal = document.getElementById("modal-note-workspace");
-    const card = document.getElementById("note-ws-card");
+    let card = document.getElementById("note-ws-card");
+    if (!card && modal) {
+        restoreNoteWorkspaceToModal();
+        card = document.getElementById("note-ws-card");
+    }
     if (!modal || !card) return;
 
     const contextMode = options.contextMode || "RUN";
