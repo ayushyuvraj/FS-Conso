@@ -2063,7 +2063,7 @@ function _buildCOAPreviewInsights(data) {
 
     // 1. Actionable: Unmapped L0 accounts
     if (unmapped.length > 0) {
-        actionable.push(`Map ${unmapped.length} unmapped L0 GL${unmapped.length === 1 ? "" : "s"} in Hierarchy & Mapping Editor.`);
+        actionable.push(`Map ${unmapped.length} unmapped L0 GL${unmapped.length === 1 ? "" : "s"} in Hierarchy Editor.`);
     }
 
     // 2. Group & deduplicate sheet warnings cleanly

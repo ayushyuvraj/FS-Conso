@@ -2515,3 +2515,12 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 
 
+---
+
+### [2026-12-23 02:02] Milestone: Rename Hierarchy & Mapping Editor Tab to Hierarchy Editor
+- **Scope**:
+  - **[index.html](fs_conso/web/templates/index.html)**: Renamed `#coa-tab-matrix` from `Hierarchy & Mapping Editor` with the `L0..LN` pill (`#coa-matrix-count`) to `Hierarchy Editor`.
+  - **[app.js](fs_conso/web/static/js/app.js)**: Updated the unmapped L0 actionable insight message in `_buildCOAPreviewInsights` to reference `Hierarchy Editor`.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js`: **0 syntax errors**.
+  - Live Chrome E2E (`http://127.0.0.1:8000` on `APOLLO` Company Profile COA Preview at `1440x900` & `768x1024`): Verified `#coa-tab-matrix` renders strictly `"Hierarchy Editor"` without `L0..LN`, tested tab switching across `Balance Sheet Format`, `Profit & Loss Format`, and `Hierarchy Editor`, verified zero horizontal page overflow across desktop and tablet viewports, **0 JS console errors**, and **0 HTTP 4xx/5xx responses**.
