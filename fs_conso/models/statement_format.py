@@ -62,6 +62,7 @@ RowKindLiteral = Literal[
     "line_item",
     "subtotal",
     "grand_total",
+    "calculated",
     "spacer",
     "pat_link",
     "attribution_header",
@@ -85,6 +86,7 @@ class FormatRowSpec(BaseModel):
     l0_codes: List[str] = Field(default_factory=list)
     rollup_children_ids: List[str] = Field(default_factory=list)
     formula_components: List[FormatRowFormulaComponent] = Field(default_factory=list)
+    formula_expression: Optional[str] = None
     sign_presentation: Literal["positive", "parentheses", "negated"] = "positive"
     number_format: str = '#,##0.00;(#,##0.00);"-"'
     style: FormatRowStyle = Field(default_factory=FormatRowStyle)

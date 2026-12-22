@@ -7,6 +7,7 @@ Computes multi-entity comparative matrices with 100% active formula references.
 from typing import Any, Dict, List, Optional, Set, Tuple
 import re
 from fs_conso.core.aggregator import ConsolidatedTrialBalance
+from fs_conso.core.statement_formula import StatementFormulaEngine
 from fs_conso.models.coa import AccountClassification, ChartOfAccounts, COAItem
 from fs_conso.models.entity import EntityHierarchy
 from fs_conso.models.statement_format import FormatRowSpec, StatementFormatBlueprint
@@ -2373,6 +2374,11 @@ class FinancialStatementBuilder:
             for r_idx, root_nd in enumerate(nlevel_trees[stmt], start=1):
                 _walk_fmt(root_nd, [], str(r_idx), is_root=True)
 
+            for r_pos, row_d in enumerate(rows, start=1):
+                row_d["row_ref"] = f"R{r_pos}"
+                row_d.setdefault("sign_presentation", "positive")
+                row_d.setdefault("is_calculated", False)
+
             levels_present = sorted(level_counts.keys(), reverse=True)
             max_lvl = max(levels_present) if levels_present else 0
             return {
@@ -2515,13 +2521,18 @@ class FinancialStatementBuilder:
         l0_seen: Set[str] = set()
         max_lvl = max(3, blueprint.max_level())
 
-        for r in bp_rows:
+        for idx, r in enumerate(bp_rows):
             lvl = int(r.level or 1)
             if r.row_kind != "spacer":
                 level_counts[lvl] = level_counts.get(lvl, 0) + 1
             is_hdr = r.row_kind in ("statement_title", "section_header", "inline_rollup_header", "subtotal", "grand_total", "attribution_header")
             is_tot = r.row_kind in ("subtotal", "grand_total")
             is_inline = r.row_kind == "inline_rollup_header"
+            is_calc = r.row_kind == "calculated"
+            disp_formula = ""
+            formula_err: Optional[str] = None
+            if r.formula_expression or r.formula_components or r.rollup_children_ids or is_tot or is_inline or is_calc:
+                disp_formula, formula_err = StatementFormulaEngine.format_display_formula(r, bp_rows)
             l0_details = []
             for lc in (r.l0_codes or []):
                 l0_seen.add(lc)
@@ -2543,6 +2554,7 @@ class FinancialStatementBuilder:
 
             rows_out.append({
                 "row_id": r.row_id,
+                "row_ref": f"R{idx + 1}",
                 "row_kind": r.row_kind,
                 "is_spacer": r.row_kind == "spacer",
                 "title": r.title,
@@ -2551,6 +2563,7 @@ class FinancialStatementBuilder:
                 "is_header": is_hdr,
                 "is_total": is_tot,
                 "is_inline_total": is_inline,
+                "is_calculated": is_calc,
                 "is_statement_title": r.row_kind == "statement_title",
                 "note": note_num,
                 "tag": tag_out,
@@ -2561,6 +2574,10 @@ class FinancialStatementBuilder:
                 "l0_codes": list(r.l0_codes or []),
                 "l0_details": l0_details,
                 "l0_count": len(r.l0_codes or []),
+                "display_formula": disp_formula,
+                "formula_expression": r.formula_expression,
+                "formula_error": formula_err,
+                "has_formula": bool(disp_formula),
                 "sign_presentation": r.sign_presentation,
                 "number_format": r.number_format,
                 "style": r.style.model_dump(mode="json"),
@@ -2660,7 +2677,18 @@ class FinancialStatementBuilder:
 
             evaluating.add(rid)
             acc = cls._empty_accum(entities)
-            if r.formula_components:
+            if r.formula_expression:
+                deps = StatementFormulaEngine.extract_dependencies(r, ordered_rows=bp_rows)
+                dep_vals = {cid: _eval_row(cid) for cid in deps if cid != r.row_id}
+                for ck in list(acc.keys()):
+                    acc[ck] = StatementFormulaEngine.eval_python(
+                        r,
+                        bp_rows,
+                        lambda cid, _ck=ck: float(dep_vals.get(cid, {}).get(_ck, 0.0) or 0.0),
+                        row_by_id=row_by_id,
+                        stmt_type=stmt_type,
+                    )
+            elif r.formula_components:
                 for fc in r.formula_components:
                     c_row = row_by_id.get(fc.row_id)
                     if c_row is None:
@@ -2709,8 +2737,9 @@ class FinancialStatementBuilder:
             is_hdr = r.row_kind in ("statement_title", "section_header", "inline_rollup_header", "subtotal", "grand_total", "attribution_header")
             is_tot = r.row_kind in ("subtotal", "grand_total")
             is_inline = r.row_kind == "inline_rollup_header"
+            is_calc = r.row_kind == "calculated"
             vals: Dict[str, float] = {}
-            if r.row_kind in ("line_item", "inline_rollup_header", "subtotal", "grand_total", "pat_link", "attribution_row"):
+            if r.row_kind in ("line_item", "inline_rollup_header", "subtotal", "grand_total", "calculated", "pat_link", "attribution_row"):
                 vals = dict(_eval_row(r.row_id))
 
             tl_low = (r.title or "").strip().lower()
@@ -2747,11 +2776,12 @@ class FinancialStatementBuilder:
                 "is_header": is_hdr,
                 "is_total": is_tot,
                 "is_inline_total": is_inline,
+                "is_calculated": is_calc,
                 "is_statement_title": r.row_kind == "statement_title",
                 "is_pat_link": r.row_kind == "pat_link",
                 "pat_role": r.pat_role,
                 "note": note_num,
-                "formula": "=SUM(BLUEPRINT_COMPONENTS)" if (is_tot or is_inline) else ("=SUMIFS(Consolidated_TB!{col}, ...)" if r.row_kind == "line_item" else None),
+                "formula": "=SUM(BLUEPRINT_COMPONENTS)" if (is_tot or is_inline or is_calc) else ("=SUMIFS(Consolidated_TB!{col}, ...)" if r.row_kind == "line_item" else None),
                 "tag": tag_out,
                 "canonical_tag": can_tag,
                 "statement_type": stmt_type,
@@ -2759,6 +2789,7 @@ class FinancialStatementBuilder:
                 "account_nature": r.account_nature,
                 "rollup_children_ids": list(r.rollup_children_ids or []),
                 "formula_components": [fc.model_dump(mode="json") for fc in (r.formula_components or [])],
+                "formula_expression": r.formula_expression,
                 "sign_presentation": r.sign_presentation,
                 "number_format": r.number_format,
                 "style": r.style.model_dump(mode="json"),

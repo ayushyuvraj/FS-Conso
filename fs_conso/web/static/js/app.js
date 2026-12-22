@@ -1236,6 +1236,13 @@ function switchCOAPreviewTab(tabKey) {
     if (tabKey === "PL") activeCOAPreviewTab = "PL";
     else if (tabKey === "MATRIX") activeCOAPreviewTab = "MATRIX";
     else activeCOAPreviewTab = "BS";
+    if (_stmtFormulaEditor && _stmtFormulaEditor.stmtType !== activeCOAPreviewTab) {
+        _stmtFormulaEditor = null;
+    }
+    if (_stmtAnchorRow && _stmtAnchorRow.stmtType !== activeCOAPreviewTab) {
+        _stmtAnchorRow = null;
+    }
+    _stmtInlineEditRowKey = null;
     renderCOAPreviewPanel();
 }
 
@@ -1249,7 +1256,7 @@ function toggleFormatRowExpand(rowId) {
 async function mutatePreviewMatrix(action, payload) {
     if (!selectedCOAPreviewId) {
         showToast("Preview Session Missing", "Upload or reload the preview first to edit mappings.", "warning");
-        return;
+        return null;
     }
     try {
         const res = await fetch(`/api/companies/coa/preview/${encodeURIComponent(selectedCOAPreviewId)}/mutate`, {
@@ -1260,12 +1267,39 @@ async function mutatePreviewMatrix(action, payload) {
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.success) {
             showToast("Update Blocked", data.detail || `Could not apply edit (${res.status}).`, "warning");
-            return;
+            return null;
         }
         activeCOAPreviewData = data;
+        if (_stmtAnchorRow) {
+            const curRows = _getStmtRowsFromData(data, _stmtAnchorRow.stmtType);
+            if (_stmtAnchorRow.rowId) {
+                const hitIdx = curRows.findIndex(x => x.row_id === _stmtAnchorRow.rowId);
+                if (hitIdx >= 0) {
+                    _stmtAnchorRow.rowIndex = hitIdx;
+                    _stmtAnchorRow.rowRef = curRows[hitIdx].row_ref || `R${hitIdx + 1}`;
+                    _stmtAnchorRow.title = curRows[hitIdx].title || _stmtAnchorRow.rowRef;
+                } else {
+                    _stmtAnchorRow = null;
+                }
+            } else if (_stmtAnchorRow.rowIndex >= curRows.length) {
+                _stmtAnchorRow = null;
+            }
+        }
+        if (_stmtFormulaEditor && _stmtFormulaEditor.rowId) {
+            const fxRows = _getStmtRowsFromData(data, _stmtFormulaEditor.stmtType);
+            const fxIdx = fxRows.findIndex(x => x.row_id === _stmtFormulaEditor.rowId);
+            if (fxIdx < 0) {
+                _stmtFormulaEditor = null;
+            } else {
+                _stmtFormulaEditor.rowIndex = fxIdx;
+                _stmtFormulaEditor.rowRef = fxRows[fxIdx].row_ref || `R${fxIdx + 1}`;
+            }
+        }
         renderCOAPreviewPanel();
+        return data;
     } catch (err) {
         showToast("Network Error", err?.message || "Failed to update hierarchy matrix.", "error");
+        return null;
     }
 }
 
@@ -1348,6 +1382,9 @@ function onMatrixRowDrop(targetRowKind, targetRowId, targetOrderIdx, ev) {
 }
 
 let _renderedStmtRowsMap = {};
+let _stmtAnchorRow = null; // { stmtType, rowId, rowIndex, rowRef, title }
+let _stmtFormulaEditor = null; // { stmtType, rowId, rowIndex, rowRef, title, rowKind, formula, lastPickedRef }
+let _stmtInlineEditRowKey = null;
 let _matrixSelectedRowUids = new Set();
 let _matrixActiveCell = null; // { rIdx, cIdx }
 let _matrixEditingCell = null; // { rIdx, cIdx }
@@ -1685,6 +1722,7 @@ function initCOAPreviewUndoRedoShortcuts() {
         const insidePreview = Boolean(tgt && tgt.closest && tgt.closest("#coa-format-preview-panel"));
         const isTypingField = Boolean(tgt && ["INPUT", "TEXTAREA", "SELECT"].includes(tgt.tagName));
         if (isTypingField && !insidePreview) return;
+        if (isTypingField && tgt && (tgt.id === "stmt-fx-input" || tgt.id === "stmt-title-input" || tgt.classList.contains("stmt-inline-title-input"))) return;
 
         const keyLow = ev.key.toLowerCase();
         if (keyLow === "z" && !ev.shiftKey) {
@@ -1914,69 +1952,522 @@ function _renderHierarchyMatrixHtml(data) {
     `;
 }
 
+function _getActiveStmtFormatKey() {
+    return activeCOAPreviewTab === "PL" ? "PL" : "BS";
+}
+
+function _getStmtRowsFromData(data, stmtType) {
+    if (!data) return [];
+    const fmt = stmtType === "PL" ? data.profit_and_loss_format : data.balance_sheet_format;
+    return (fmt && fmt.rows) || [];
+}
+
+function clearStmtAnchorRow() {
+    _stmtAnchorRow = null;
+    renderCOAPreviewPanel();
+}
+
+function onStmtRowRefClick(rowKey, ev) {
+    if (ev) ev.stopPropagation();
+    const entry = _renderedStmtRowsMap[rowKey];
+    if (!entry) return;
+    const r = entry;
+    const stmtType = r.statement_type || _getActiveStmtFormatKey();
+    const rRef = r.row_ref || `R${Number(r._rowIdx || 0) + 1}`;
+
+    // If Formula Editor is open for this statement, insert R# (or Shift+Click range Ra:Rb)
+    if (_stmtFormulaEditor && _stmtFormulaEditor.stmtType === stmtType) {
+        if (r.row_id && r.row_id === _stmtFormulaEditor.rowId) {
+            showToast("Self-Reference Skipped", "A row's formula cannot reference itself.", "warning");
+            return;
+        }
+        const inp = document.getElementById("stmt-fx-input");
+        let cur = inp ? inp.value : (_stmtFormulaEditor.formula || "");
+        if (!cur.trim()) cur = "=";
+        const selStart = (inp && typeof inp.selectionStart === "number") ? inp.selectionStart : cur.length;
+        const selEnd = (inp && typeof inp.selectionEnd === "number") ? inp.selectionEnd : cur.length;
+
+        if (ev && ev.shiftKey && _stmtFormulaEditor.lastPickedRef) {
+            const prevRef = _stmtFormulaEditor.lastPickedRef;
+            const prevIdx = cur.lastIndexOf(prevRef);
+            if (prevIdx >= 0 && prevIdx + prevRef.length === selStart) {
+                const updated = cur.slice(0, prevIdx) + `${prevRef}:${rRef}` + cur.slice(selEnd);
+                _stmtFormulaEditor.formula = updated;
+                _stmtFormulaEditor.lastPickedRef = rRef;
+                if (inp) {
+                    inp.value = updated;
+                    const np = prevIdx + `${prevRef}:${rRef}`.length;
+                    inp.focus();
+                    inp.setSelectionRange(np, np);
+                }
+                return;
+            }
+        }
+
+        const before = cur.slice(0, selStart);
+        const after = cur.slice(selEnd);
+        const needsPlus = /[\d)\w]\s*$/.test(before) && !/[+\-*/,(]\s*$/.test(before) && before.trim() !== "=";
+        const token = needsPlus ? ` + ${rRef}` : rRef;
+        const updated = before + token + after;
+        _stmtFormulaEditor.formula = updated;
+        _stmtFormulaEditor.lastPickedRef = rRef;
+        if (inp) {
+            inp.value = updated;
+            const np = before.length + token.length;
+            inp.focus();
+            inp.setSelectionRange(np, np);
+        }
+        return;
+    }
+
+    // Otherwise toggle row insertion anchor
+    if (_stmtAnchorRow && _stmtAnchorRow.stmtType === stmtType && _stmtAnchorRow.rowRef === rRef) {
+        _stmtAnchorRow = null;
+    } else {
+        _stmtAnchorRow = {
+            stmtType,
+            rowId: r.row_id || "",
+            rowIndex: Number(r._rowIdx || 0),
+            rowRef: rRef,
+            title: r.title || rRef,
+        };
+    }
+    renderCOAPreviewPanel();
+}
+
+function insertStmtFormulaToken(tok) {
+    if (!_stmtFormulaEditor) return;
+    const inp = document.getElementById("stmt-fx-input");
+    let cur = inp ? inp.value : (_stmtFormulaEditor.formula || "");
+    if (!cur.trim()) cur = "=";
+    const selStart = (inp && typeof inp.selectionStart === "number") ? inp.selectionStart : cur.length;
+    const selEnd = (inp && typeof inp.selectionEnd === "number") ? inp.selectionEnd : cur.length;
+    const before = cur.slice(0, selStart);
+    const after = cur.slice(selEnd);
+    const updated = before + tok + after;
+    _stmtFormulaEditor.formula = updated;
+    if (inp) {
+        inp.value = updated;
+        const offset = tok === "SUM()" ? (tok.length - 1) : tok.length;
+        const np = before.length + offset;
+        inp.focus();
+        inp.setSelectionRange(np, np);
+    }
+}
+
+function openStmtFormulaEditor(rowKey, ev) {
+    if (ev) ev.stopPropagation();
+    const r = _renderedStmtRowsMap[rowKey];
+    if (!r) return;
+    const stmtType = r.statement_type || _getActiveStmtFormatKey();
+    _stmtInlineEditRowKey = null;
+    _stmtFormulaEditor = {
+        stmtType,
+        rowId: r.row_id || "",
+        rowIndex: Number(r._rowIdx || 0),
+        rowRef: r.row_ref || `R${Number(r._rowIdx || 0) + 1}`,
+        title: r.title || "",
+        rowKind: r.row_kind || "subtotal",
+        formula: r.display_formula || "=",
+        lastPickedRef: null,
+    };
+    renderCOAPreviewPanel();
+    setTimeout(() => {
+        const inp = document.getElementById("stmt-fx-input");
+        if (inp) {
+            inp.focus();
+            inp.setSelectionRange(inp.value.length, inp.value.length);
+        }
+    }, 10);
+}
+
+function closeStmtFormulaEditor() {
+    _stmtFormulaEditor = null;
+    renderCOAPreviewPanel();
+}
+
+async function applyStmtFormulaEditor() {
+    if (!_stmtFormulaEditor) return;
+    const titleInp = document.getElementById("stmt-title-input");
+    const fxInp = document.getElementById("stmt-fx-input");
+    const titleVal = (titleInp ? titleInp.value : _stmtFormulaEditor.title).trim();
+    const fxVal = (fxInp ? fxInp.value : _stmtFormulaEditor.formula).trim();
+    const cleanFx = fxVal === "=" ? "" : fxVal;
+
+    const payload = {
+        row_id: _stmtFormulaEditor.rowId || "",
+        row_index: _stmtFormulaEditor.rowIndex,
+        statement_type: _stmtFormulaEditor.stmtType,
+        formula: cleanFx,
+    };
+    if (titleVal) {
+        payload.title = titleVal;
+    }
+    const updated = await mutatePreviewMatrix("update_statement_row", payload);
+    if (updated) {
+        _stmtFormulaEditor = null;
+        renderCOAPreviewPanel();
+    }
+}
+
+async function insertStatementFormatRow(rowKind, explicitAnchorKey = null, position = "below") {
+    if (!selectedCOAPreviewId) {
+        showToast("Preview Session Missing", "Upload or reload the preview first to edit formats.", "warning");
+        return;
+    }
+    const stmtType = _getActiveStmtFormatKey();
+    const prevRows = _getStmtRowsFromData(activeCOAPreviewData, stmtType);
+    const prevIds = new Set(prevRows.map(r => r.row_id).filter(Boolean));
+
+    let anchorRid = "";
+    let anchorIdx = null;
+    if (explicitAnchorKey && _renderedStmtRowsMap[explicitAnchorKey]) {
+        const ar = _renderedStmtRowsMap[explicitAnchorKey];
+        anchorRid = ar.row_id || "";
+        anchorIdx = Number(ar._rowIdx ?? 0);
+    } else if (_stmtAnchorRow && _stmtAnchorRow.stmtType === stmtType) {
+        anchorRid = _stmtAnchorRow.rowId || "";
+        anchorIdx = _stmtAnchorRow.rowIndex;
+    }
+
+    const updated = await mutatePreviewMatrix("insert_statement_row", {
+        statement_type: stmtType,
+        row_kind: rowKind,
+        anchor_row_id: anchorRid,
+        anchor_index: anchorIdx,
+        position: position || "below",
+    });
+    if (!updated) return;
+
+    const nextRows = _getStmtRowsFromData(updated, stmtType);
+    let insertedIdx = -1;
+    if (prevIds.size > 0) {
+        insertedIdx = nextRows.findIndex(r => r.row_id && !prevIds.has(r.row_id));
+    }
+    if (insertedIdx < 0) {
+        if (anchorIdx !== null && anchorIdx !== undefined) {
+            insertedIdx = position === "above"
+                ? Math.max(0, Math.min(nextRows.length - 1, anchorIdx))
+                : Math.max(0, Math.min(nextRows.length - 1, anchorIdx + 1));
+        } else {
+            insertedIdx = Math.max(0, nextRows.length - 1);
+        }
+    }
+    const newRow = nextRows[insertedIdx];
+    if (newRow) {
+        _stmtAnchorRow = {
+            stmtType,
+            rowId: newRow.row_id || "",
+            rowIndex: insertedIdx,
+            rowRef: newRow.row_ref || `R${insertedIdx + 1}`,
+            title: newRow.title || "",
+        };
+        if (rowKind === "subtotal" || rowKind === "grand_total" || rowKind === "calculated") {
+            _stmtFormulaEditor = {
+                stmtType,
+                rowId: newRow.row_id || "",
+                rowIndex: insertedIdx,
+                rowRef: newRow.row_ref || `R${insertedIdx + 1}`,
+                title: newRow.title || "",
+                rowKind,
+                formula: newRow.display_formula || "=SUM(",
+                lastPickedRef: null,
+            };
+            renderCOAPreviewPanel();
+            setTimeout(() => {
+                const inp = document.getElementById("stmt-fx-input");
+                if (inp) {
+                    inp.focus();
+                    inp.setSelectionRange(inp.value.length, inp.value.length);
+                }
+            }, 15);
+        } else if (rowKind === "line_item" || rowKind === "section_header") {
+            const newKey = `${stmtType}_${insertedIdx}`;
+            _stmtInlineEditRowKey = newKey;
+            renderCOAPreviewPanel();
+            setTimeout(() => {
+                const tInp = document.querySelector(`.stmt-inline-title-input[data-row-key="${newKey}"]`);
+                if (tInp) {
+                    tInp.focus();
+                    tInp.select();
+                }
+            }, 15);
+        }
+    }
+}
+
+async function moveStatementFormatRow(rowKey, direction, ev) {
+    if (ev) ev.stopPropagation();
+    const r = _renderedStmtRowsMap[rowKey];
+    if (!r) return;
+    const stmtType = r.statement_type || _getActiveStmtFormatKey();
+    const updated = await mutatePreviewMatrix("move_statement_row", {
+        row_id: r.row_id || "",
+        row_index: Number(r._rowIdx || 0),
+        statement_type: stmtType,
+        direction,
+    });
+    if (updated && _stmtAnchorRow && _stmtAnchorRow.rowId && r.row_id === _stmtAnchorRow.rowId) {
+        const nextRows = _getStmtRowsFromData(updated, stmtType);
+        const ni = nextRows.findIndex(x => x.row_id === r.row_id);
+        if (ni >= 0) {
+            _stmtAnchorRow.rowIndex = ni;
+            _stmtAnchorRow.rowRef = nextRows[ni].row_ref || `R${ni + 1}`;
+            renderCOAPreviewPanel();
+        }
+    }
+}
+
+async function toggleStmtSignPresentation(rowKey, ev) {
+    if (ev) ev.stopPropagation();
+    const r = _renderedStmtRowsMap[rowKey];
+    if (!r) return;
+    const nextSign = r.sign_presentation === "parentheses" ? "positive" : "parentheses";
+    await mutatePreviewMatrix("update_statement_row", {
+        row_id: r.row_id || "",
+        row_index: Number(r._rowIdx || 0),
+        statement_type: r.statement_type || _getActiveStmtFormatKey(),
+        sign_presentation: nextSign,
+    });
+}
+
+function startStmtInlineTitleEdit(rowKey, ev) {
+    if (ev) ev.stopPropagation();
+    if (!selectedCOAPreviewId) return;
+    const r = _renderedStmtRowsMap[rowKey];
+    if (!r || r.is_spacer || r.row_kind === "spacer") return;
+    _stmtInlineEditRowKey = rowKey;
+    renderCOAPreviewPanel();
+    setTimeout(() => {
+        const inp = document.querySelector(`.stmt-inline-title-input[data-row-key="${rowKey}"]`);
+        if (inp) {
+            inp.focus();
+            inp.select();
+        }
+    }, 10);
+}
+
+async function commitStmtInlineTitleEdit(rowKey, newTitle) {
+    if (_stmtInlineEditRowKey !== rowKey) return;
+    const r = _renderedStmtRowsMap[rowKey];
+    _stmtInlineEditRowKey = null;
+    if (!r) {
+        renderCOAPreviewPanel();
+        return;
+    }
+    const trimmed = String(newTitle || "").trim();
+    if (!trimmed || trimmed === (r.title || "").trim()) {
+        renderCOAPreviewPanel();
+        return;
+    }
+    await mutatePreviewMatrix("update_statement_row", {
+        row_id: r.row_id || "",
+        row_index: Number(r._rowIdx || 0),
+        statement_type: r.statement_type || _getActiveStmtFormatKey(),
+        title: trimmed,
+    });
+}
+
+function cancelStmtInlineTitleEdit() {
+    _stmtInlineEditRowKey = null;
+    renderCOAPreviewPanel();
+}
+
 function _renderCOAStatementTableHtml(fmt, data = null) {
     const rows = (fmt && fmt.rows) || [];
+    const stmtType = (rows[0] && rows[0].statement_type) || _getActiveStmtFormatKey();
+    const canEdit = Boolean(selectedCOAPreviewId);
+    const activeAnchor = (_stmtAnchorRow && _stmtAnchorRow.stmtType === stmtType) ? _stmtAnchorRow : null;
+    const activeFx = (_stmtFormulaEditor && _stmtFormulaEditor.stmtType === stmtType) ? _stmtFormulaEditor : null;
+
+    const ribbonHtml = canEdit ? `
+        <div class="excel-ribbon-bar">
+            <div class="flex flex-wrap items-center gap-1.5">
+                <button type="button" onclick="insertStatementFormatRow('line_item')"
+                    class="h-6 px-2 rounded bg-white border border-slate-300 hover:bg-emerald-50 hover:border-emerald-400 text-slate-800 font-semibold cursor-pointer btn-tactile" title="Add Line Item row">
+                    + Line Item
+                </button>
+                <button type="button" onclick="insertStatementFormatRow('section_header')"
+                    class="h-6 px-2 rounded bg-white border border-slate-300 hover:bg-blue-50 hover:border-kpmg-blue text-kpmg-navy font-semibold cursor-pointer btn-tactile" title="Add Section Header row">
+                    + Section
+                </button>
+                <button type="button" onclick="insertStatementFormatRow('subtotal')"
+                    class="h-6 px-2 rounded bg-white border border-blue-200 hover:bg-blue-50 hover:border-kpmg-blue text-kpmg-blue font-semibold cursor-pointer btn-tactile" title="Add Summation / Subtotal row">
+                    + Subtotal
+                </button>
+                <button type="button" onclick="insertStatementFormatRow('calculated')"
+                    class="h-6 px-2 rounded bg-white border border-emerald-200 hover:bg-emerald-50 hover:border-emerald-500 text-emerald-800 font-semibold cursor-pointer btn-tactile" title="Add Calculated Arithmetic Row (+, -, *, /, SUM)">
+                    + Formula
+                </button>
+                <button type="button" onclick="insertStatementFormatRow('spacer')"
+                    class="h-6 px-2 rounded bg-white border border-slate-300 hover:bg-slate-100 text-slate-600 font-semibold cursor-pointer btn-tactile" title="Add blank spacer row">
+                    + Spacer
+                </button>
+            </div>
+            <div class="flex items-center gap-2 text-[10px]">
+                ${activeAnchor ? `
+                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-kpmg-blue font-semibold">
+                        Below ${escapeHtml(activeAnchor.rowRef)}
+                        <button type="button" onclick="clearStmtAnchorRow()" class="ml-0.5 text-slate-400 hover:text-rose-600 cursor-pointer" title="Reset insert position to end">&times;</button>
+                    </span>
+                ` : `<span class="text-slate-400 hidden md:inline">Click R# to target insert &bull; Dbl-click title to rename</span>`}
+            </div>
+        </div>
+    ` : "";
+
+    const fxBarHtml = activeFx ? `
+        <div class="stmt-fx-bar">
+            <span class="px-1.5 py-0.5 rounded bg-kpmg-navy text-white font-mono text-[10px] font-bold">${escapeHtml(activeFx.rowRef)}</span>
+            <input type="text" id="stmt-title-input" value="${escapeHtml(activeFx.title || "")}"
+                placeholder="Row label..."
+                oninput="if(_stmtFormulaEditor) _stmtFormulaEditor.title = this.value"
+                onkeydown="if(event.key==='Enter'){event.preventDefault();event.stopPropagation();applyStmtFormulaEditor();}else if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeStmtFormulaEditor();}"
+                onkeypress="if(event.key==='Enter'){event.preventDefault();event.stopPropagation();}"
+                class="h-6 w-36 sm:w-44 px-2 rounded border border-slate-300 bg-white text-[11px] font-semibold text-kpmg-navy outline-none focus:border-kpmg-blue" />
+            <span class="font-serif italic font-bold text-kpmg-blue text-xs px-0.5">fx</span>
+            <input type="text" id="stmt-fx-input" value="${escapeHtml(activeFx.formula || "=")}"
+                placeholder="=SUM(R3:R7) or =(R10 - R12) / R10 * 100"
+                oninput="if(_stmtFormulaEditor) _stmtFormulaEditor.formula = this.value"
+                onkeydown="if(event.key==='Enter'){event.preventDefault();event.stopPropagation();applyStmtFormulaEditor();}else if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeStmtFormulaEditor();}"
+                onkeypress="if(event.key==='Enter'){event.preventDefault();event.stopPropagation();}"
+                class="h-6 flex-1 min-w-[11rem] px-2 rounded border border-blue-300 bg-white font-mono text-[11px] text-slate-900 outline-none focus:border-kpmg-blue" />
+            <div class="flex items-center gap-1">
+                ${["+", "-", "*", "/", "(", ")", "SUM()"].map(op => `
+                    <button type="button" onclick="insertStmtFormulaToken('${op === "SUM()" ? "SUM()" : ` ${op} `}')"
+                        class="h-6 px-1.5 rounded bg-white border border-slate-300 hover:bg-blue-50 hover:border-kpmg-blue font-mono text-[10px] font-bold text-slate-700 cursor-pointer">${escapeHtml(op)}</button>
+                `).join("")}
+            </div>
+            <div class="flex items-center gap-1 ml-auto">
+                <button type="button" onclick="applyStmtFormulaEditor()"
+                    class="h-6 px-2.5 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[10.5px] font-semibold cursor-pointer btn-tactile">Apply</button>
+                <button type="button" onclick="closeStmtFormulaEditor()"
+                    class="h-6 px-2 rounded bg-white border border-slate-300 hover:bg-slate-100 text-slate-600 text-[10.5px] font-semibold cursor-pointer">Cancel</button>
+            </div>
+            <div class="w-full text-[10px] text-emerald-800 font-medium">
+                Tip: Click any green <span class="font-mono font-bold">R#</span> badge below to insert it at the cursor (Shift+Click a second <span class="font-mono font-bold">R#</span> for a range like <span class="font-mono">R3:R7</span>).
+            </div>
+        </div>
+    ` : "";
+
     if (!rows.length) {
-        return `<div class="p-6 text-center text-xs text-slate-500">No line items detected for this statement. Check Level columns (Level 0..N) or upload a Reference Format / COA file.</div>`;
+        return `${ribbonHtml}${fxBarHtml}<div class="p-6 text-center text-xs text-slate-500">No line items detected for this statement. Use the toolbar above to add rows or upload a Reference Format / COA file.</div>`;
     }
     const maxLvl = Math.max(3, Number((fmt && fmt.max_level) || 3));
     const leafTargets = (data && data.hierarchy_matrix && data.hierarchy_matrix.leaf_targets) || [];
     const isBlueprint = Boolean(fmt && fmt.is_blueprint_driven);
 
     const bodyHtml = rows.map((r, rIdx) => {
-        if (r.is_spacer || r.row_kind === "spacer") {
-            return `<tr class="fmt-spacer-row"><td colspan="5"></td></tr>`;
-        }
-        const rowKey = `${r.statement_type || "ST"}_${rIdx}`;
+        const rowKey = `${r.statement_type || stmtType}_${rIdx}`;
+        r._rowIdx = rIdx;
         _renderedStmtRowsMap[rowKey] = r;
+        const rRef = r.row_ref || `R${rIdx + 1}`;
+        const isAnchor = Boolean(activeAnchor && ((r.row_id && activeAnchor.rowId === r.row_id) || activeAnchor.rowRef === rRef));
+        const isPickable = Boolean(activeFx && (!r.row_id || r.row_id !== activeFx.rowId) && !r.is_spacer && r.row_kind !== "spacer" && r.row_kind !== "section_header" && r.row_kind !== "statement_title");
+        const refPillHtml = `<button type="button" onclick="onStmtRowRefClick('${escapeHtml(rowKey)}', event)"
+            class="stmt-ref-pill ${isAnchor ? 'is-anchor' : ''} ${isPickable ? 'is-pickable' : ''}"
+            title="${activeFx ? (isPickable ? `Click to insert ${rRef} (Shift+Click for range)` : 'Header/Spacer has no numeric value') : `Click to set insert anchor below ${rRef}`}">${escapeHtml(rRef)}</button>`;
+
+        const canMoveUp = canEdit && rIdx > 0;
+        const canMoveDown = canEdit && rIdx < rows.length - 1;
+        const canDeleteRow = Boolean(canEdit && (r.row_id || r.coa_code || (r.l0_codes && r.l0_codes.length) || r.title || r.is_spacer || r.row_kind === "spacer"));
+        const actionBtnsHtml = canEdit ? `
+            <div class="inline-flex items-center justify-center gap-0.5">
+                <button type="button" onclick="moveStatementFormatRow('${escapeHtml(rowKey)}', 'up', event)" ${canMoveUp ? "" : "disabled"}
+                    class="stmt-row-action-btn" title="Move Up" aria-label="Move row up">&uarr;</button>
+                <button type="button" onclick="moveStatementFormatRow('${escapeHtml(rowKey)}', 'down', event)" ${canMoveDown ? "" : "disabled"}
+                    class="stmt-row-action-btn" title="Move Down" aria-label="Move row down">&darr;</button>
+                <button type="button" onclick="insertStatementFormatRow('line_item', '${escapeHtml(rowKey)}', 'below')"
+                    class="stmt-row-action-btn" title="Insert Line Item below ${escapeHtml(rRef)}" aria-label="Insert below">+</button>
+                ${canDeleteRow ? `
+                    <button type="button" onclick="deleteCOAPreviewStmtRow('${escapeHtml(rowKey)}', event)"
+                        class="coa-row-delete-btn" title="Delete row (syncs with Hierarchy Editor &amp; Ctrl+Z)" aria-label="Delete row">
+                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                        </svg>
+                    </button>
+                ` : ""}
+            </div>
+        ` : "";
+
+        if (r.is_spacer || r.row_kind === "spacer") {
+            return `<tr class="fmt-spacer-row">
+                <td class="text-center">${refPillHtml}</td>
+                <td colspan="3" class="text-[10px] text-slate-300 italic text-center">&mdash; spacer &mdash;</td>
+                <td class="text-center">${actionBtnsHtml}</td>
+            </tr>`;
+        }
+
         const lvl = Number(r.level || 1);
         const sty = (r.style && typeof r.style === "object") ? r.style : {};
         const indentPx = isBlueprint
             ? 12 + Math.min(Number(sty.indent_level || 0), 6) * 16
             : 12 + Math.min(Math.max(0, maxLvl - lvl), 6) * 14;
-        let rowCls = "coa-preview-row-l1";
-        if (!isBlueprint) {
+        const isCalc = r.row_kind === "calculated" || Boolean(r.is_calculated);
+        let rowCls = isCalc ? "coa-preview-row-calculated" : "coa-preview-row-l1";
+        if (!isBlueprint && !isCalc) {
             if (r.is_total) rowCls = lvl >= maxLvl ? "coa-preview-row-l3-total" : "coa-preview-row-l2-total";
             else if (r.is_header) rowCls = lvl >= maxLvl ? "coa-preview-row-l3" : "coa-preview-row-l2";
         }
         const inlineCss = isBlueprint ? buildBlueprintRowStyleCss(sty) : "";
-        const lvlBadge = r.is_total
-            ? "TOTAL"
-            : (r.is_inline_total ? `L${escapeHtml(String(lvl))} · ROLLUP` : `L${escapeHtml(String(lvl))}`);
-        const codeCell = r.coa_code ? `<span class="coa-mono text-slate-600">${escapeHtml(String(r.coa_code))}</span>` : `<span class="text-slate-300">—</span>`;
-        const isLeaf = !r.is_header && !r.is_total && r.row_kind !== "pat_link" && r.row_kind !== "attribution_row";
+        const lvlBadge = isCalc
+            ? `<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9.5px] font-bold">CALC</span>`
+            : (r.is_total
+                ? "TOTAL"
+                : (r.is_inline_total ? `L${escapeHtml(String(lvl))} &middot; ROLLUP` : `L${escapeHtml(String(lvl))}`));
+        const isLeaf = !r.is_header && !r.is_total && !isCalc && r.row_kind !== "pat_link" && r.row_kind !== "attribution_row";
+        const isFormulaCapable = Boolean(r.is_total || r.is_inline_total || isCalc);
         const l0Cnt = Number(r.l0_count || 0);
         const isExpanded = Boolean(r.row_id && expandedFormatRowIds.has(r.row_id));
-        const l0Cell = isLeaf
-            ? (isBlueprint && r.row_id
+
+        let rightMetricCell = `<span class="text-slate-300">&mdash;</span>`;
+        if (isFormulaCapable) {
+            const dispF = r.display_formula || "";
+            const hasErr = Boolean(r.formula_error);
+            if (canEdit) {
+                rightMetricCell = `<button type="button" onclick="openStmtFormulaEditor('${escapeHtml(rowKey)}', event)"
+                    class="stmt-fx-pill ${dispF ? '' : 'is-empty'} ${hasErr ? 'is-error' : ''}"
+                    title="${hasErr ? escapeHtml(r.formula_error) : (dispF ? `Edit formula: ${escapeHtml(dispF)}` : 'Click to set summation or arithmetic formula')}">
+                    <span class="font-serif italic font-bold">fx</span>
+                    <span class="truncate">${escapeHtml(dispF || "Set formula")}</span>
+                </button>`;
+            } else if (dispF) {
+                rightMetricCell = `<span class="coa-mono text-[10.5px] text-kpmg-blue">${escapeHtml(dispF)}</span>`;
+            }
+        } else if (isLeaf) {
+            rightMetricCell = (isBlueprint && r.row_id)
                 ? `<button type="button" onclick="toggleFormatRowExpand('${escapeHtml(r.row_id)}')"
                         class="px-1.5 py-0.5 rounded ${l0Cnt > 0 ? 'bg-blue-50 text-kpmg-blue border border-blue-200 hover:bg-blue-100' : 'bg-slate-100 text-slate-500 border border-slate-200'} text-[10.5px] coa-mono cursor-pointer">
                         ${l0Cnt} GL${l0Cnt === 1 ? '' : 's'} ${isExpanded ? '&#9652;' : '&#9662;'}
                     </button>`
-                : `<span class="coa-mono text-slate-600">${l0Cnt}</span>`)
-            : `<span class="text-slate-300">—</span>`;
+                : `<span class="coa-mono text-slate-600">${l0Cnt}</span>`;
+        }
 
-        const titleDisplay = r.title ? escapeHtml(String(r.title)) : (r.is_total ? `<span class="text-slate-400 italic">[Unlabeled Summation Row]</span>` : "");
-        const bracketPill = r.sign_presentation === "parentheses"
-            ? `<span class="ml-1.5 px-1 py-0.2 rounded bg-slate-100 text-slate-500 text-[9px] font-mono">( )</span>`
-            : "";
+        const isEditingTitle = (_stmtInlineEditRowKey === rowKey);
+        const titleInner = isEditingTitle
+            ? `<input type="text" class="stmt-inline-title-input" data-row-key="${escapeHtml(rowKey)}"
+                value="${escapeHtml(r.title || "")}"
+                onkeydown="if(event.key==='Enter'){event.preventDefault();event.stopPropagation();commitStmtInlineTitleEdit('${escapeHtml(rowKey)}', this.value);}else if(event.key==='Escape'){event.preventDefault();event.stopPropagation();cancelStmtInlineTitleEdit();}"
+                onkeypress="if(event.key==='Enter'){event.preventDefault();event.stopPropagation();}"
+                onblur="commitStmtInlineTitleEdit('${escapeHtml(rowKey)}', this.value)" />`
+            : `<span class="${canEdit ? 'cursor-text hover:underline decoration-dotted decoration-slate-400' : ''}"
+                ${canEdit ? `ondblclick="startStmtInlineTitleEdit('${escapeHtml(rowKey)}', event)" title="Double-click to rename"` : ""}>
+                ${r.title ? escapeHtml(String(r.title)) : (r.is_total ? `<span class="text-slate-400 italic">[Unlabeled Summation Row]</span>` : "")}
+               </span>`;
 
-        const canDeleteRow = Boolean(selectedCOAPreviewId && (r.row_id || r.coa_code || (r.l0_codes && r.l0_codes.length) || r.title));
-        const delBtnHtml = canDeleteRow
-            ? `<button type="button" onclick="deleteCOAPreviewStmtRow('${escapeHtml(rowKey)}', event)"
-                    class="coa-row-delete-btn" title="Delete row (syncs with Hierarchy Editor &amp; Ctrl+Z)" aria-label="Delete row">
-                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                    </svg>
-                </button>`
-            : "";
+        const showSignToggle = canEdit && (isLeaf || isFormulaCapable);
+        const isParen = r.sign_presentation === "parentheses";
+        const signToggleHtml = showSignToggle
+            ? `<button type="button" onclick="toggleStmtSignPresentation('${escapeHtml(rowKey)}', event)"
+                class="stmt-sign-toggle-btn ${isParen ? 'is-paren' : ''}"
+                title="${isParen ? 'Displayed in parentheses ( ) — click for positive' : 'Click to present in parentheses ( )'}">( )</button>`
+            : (isParen ? `<span class="ml-1.5 px-1 py-0.2 rounded bg-slate-100 text-slate-500 text-[9px] font-mono">( )</span>` : "");
 
         let mainRow = `<tr class="${rowCls}" style="${inlineCss}">
-            <td style="padding-left: ${indentPx}px;">${titleDisplay}${bracketPill}</td>
+            <td class="text-center w-12">${refPillHtml}</td>
+            <td style="padding-left: ${indentPx}px;">${titleInner}${signToggleHtml}</td>
             <td class="text-center whitespace-nowrap">${lvlBadge}</td>
-            <td class="text-center">${codeCell}</td>
-            <td class="text-right">${l0Cell}</td>
-            <td class="text-center w-9">${delBtnHtml}</td>
+            <td class="text-right">${rightMetricCell}</td>
+            <td class="text-center w-24">${actionBtnsHtml}</td>
         </tr>`;
 
         if (isBlueprint && isExpanded && Array.isArray(r.l0_details)) {
@@ -2025,18 +2516,22 @@ function _renderCOAStatementTableHtml(fmt, data = null) {
         return mainRow;
     }).join("");
 
-    return `<table class="coa-preview-table">
-        <thead>
-            <tr>
-                <th class="text-left">Statement Line Item</th>
-                <th class="text-center w-20">Level</th>
-                <th class="text-center w-24">COA Code</th>
-                <th class="text-right w-24">L0 GLs</th>
-                <th class="text-center w-9"></th>
-            </tr>
-        </thead>
-        <tbody>${bodyHtml}</tbody>
-    </table>`;
+    return `
+        ${ribbonHtml}
+        ${fxBarHtml}
+        <table class="coa-preview-table">
+            <thead>
+                <tr>
+                    <th class="text-center w-12">Ref</th>
+                    <th class="text-left">Statement Line Item</th>
+                    <th class="text-center w-20">Kind / Lvl</th>
+                    <th class="text-right w-44">Formula / L0s</th>
+                    <th class="text-center w-24">Actions</th>
+                </tr>
+            </thead>
+            <tbody>${bodyHtml}</tbody>
+        </table>
+    `;
 }
 
 let _coaPreviewInfoPopoverTimer = null;
@@ -2376,6 +2871,9 @@ async function previewSelectedCOAFile(file) {
         _matrixSelectedRowUids.clear();
         _matrixActiveCell = null;
         _matrixEditingCell = null;
+        _stmtAnchorRow = null;
+        _stmtFormulaEditor = null;
+        _stmtInlineEditRowKey = null;
         renderCOAPreviewPanel();
     } catch (err) {
         if ((err && err.name === "AbortError") || coaPreviewAbortCtrl !== ctrl) return;
@@ -2704,6 +3202,9 @@ function openCreateProfileModal() {
     _matrixActiveCell = null;
     _matrixEditingCell = null;
     _matrixFilterQuery = "";
+    _stmtAnchorRow = null;
+    _stmtFormulaEditor = null;
+    _stmtInlineEditRowKey = null;
     selectedCOAPreviewId = null;
     activeCOAPreviewData = null;
     activeCOAPreviewTab = "BS";
@@ -2780,6 +3281,9 @@ function openEditProfileModal(companyId) {
     _matrixActiveCell = null;
     _matrixEditingCell = null;
     _matrixFilterQuery = "";
+    _stmtAnchorRow = null;
+    _stmtFormulaEditor = null;
+    _stmtInlineEditRowKey = null;
     selectedCOAPreviewId = null;
     activeCOAPreviewData = null;
     activeCOAPreviewTab = "BS";
@@ -14866,6 +15370,7 @@ async function renderStep7(el, renderOpts = {}) {
         }
 
         const isInlineRollup = Boolean(r.is_inline_total);
+        const isCalcRow = Boolean(r.is_calculated) || r.row_kind === "calculated";
         const isTotal = Boolean(r.is_total) || isInlineRollup;
         const bpStyle = (isBlueprintStmt && r.style && typeof r.style === "object") ? r.style : null;
         const bpRowCss = bpStyle ? buildBlueprintRowStyleCss(bpStyle) : "";
@@ -14876,9 +15381,9 @@ async function renderStep7(el, renderOpts = {}) {
 
         const trAdjV = Number((r.values && (r.values["Trans. Adj"] ?? r.values["transactional_adjustments"])) || 0);
         const rcAdjV = Number((r.values && (r.values["Reclass"] ?? r.values["presentational_reclass"])) || 0);
-        const rowJeImpacted = step7HasPostAuditCols && !isTotal && (Math.abs(trAdjV) > 0.001 || Math.abs(rcAdjV) > 0.001);
+        const rowJeImpacted = step7HasPostAuditCols && !isTotal && !isCalcRow && (Math.abs(trAdjV) > 0.001 || Math.abs(rcAdjV) > 0.001);
         const rowClass = isBlueprintStmt
-            ? "hover:bg-blue-50/30 transition"
+            ? (isCalcRow ? "bg-emerald-50/35 hover:bg-emerald-50/60 transition" : "hover:bg-blue-50/30 transition")
             : (isInlineRollup
                 ? "bg-slate-100/90 font-bold border-t border-b border-slate-300"
                 : (isTotal
@@ -14890,7 +15395,7 @@ async function renderStep7(el, renderOpts = {}) {
             <td class="col-pinned-line-item py-2 ${bpIndentPx !== null ? '' : `pl-${isTotal ? '3 font-bold text-kpmg-navy' : '6 text-gray-800'}`} text-xs" style="position: sticky; left: 0px; width: 260px; min-width: 260px; max-width: 260px; z-index: 20; background-color: ${titleBg}; ${bpIndentPx !== null ? `padding-left: ${bpIndentPx}px;` : ''} ${bpRowCss}">
                 <div class="flex items-center justify-between group">
                     <span class="truncate" title="${escapeHtml(r.title)}">${escapeHtml(r.title)}</span>
-                    ${!isTotal ? `
+                    ${(!isTotal && !isCalcRow) ? `
                         <button type="button" data-trace-title="${escapeHtml(r.title)}" onclick="inspectLineageFromStatement(this.dataset.traceTitle)" class="opacity-0 group-hover:opacity-100 text-[10px] text-kpmg-blue hover:text-kpmg-navy font-semibold px-1.5 py-0.5 rounded bg-blue-100 transition shrink-0 ml-2" title="Inspect complete lineage in Audit Console">
                             Trace &rarr;
                         </button>

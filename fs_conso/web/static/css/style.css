@@ -2548,4 +2548,168 @@ tr:hover .coa-row-delete-btn,
     background: rgba(248, 250, 252, 0.85);
 }
 
+/* BS / P&L Format Editor Bar, Formula Builder & Row Controls */
+.stmt-ref-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 2.1rem;
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    font-weight: 700;
+    color: #475569;
+    background: #F1F5F9;
+    border: 1px solid #E2E8F0;
+    cursor: pointer;
+    transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease, transform 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.stmt-ref-pill:hover {
+    color: #00338D;
+    background: #EFF6FF;
+    border-color: #93C5FD;
+}
+.stmt-ref-pill:active {
+    transform: scale(0.96);
+}
+.stmt-ref-pill.is-anchor {
+    background: #00338D;
+    color: #FFFFFF;
+    border-color: #001D48;
+}
+.stmt-ref-pill.is-pickable {
+    background: #ECFDF5;
+    color: #047857;
+    border-color: #6EE7B7;
+}
+.stmt-ref-pill.is-pickable:hover {
+    background: #0D9488;
+    color: #FFFFFF;
+    border-color: #0F766E;
+}
 
+.stmt-fx-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.45rem 0.65rem;
+    background: linear-gradient(180deg, #F8FAFC 0%, #EFF6FF 100%);
+    border-bottom: 1px solid #BFDBFE;
+    font-size: 11px;
+}
+.stmt-fx-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 11.5rem;
+    padding: 2px 7px;
+    border-radius: 5px;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    font-weight: 600;
+    color: #00338D;
+    background: #EFF6FF;
+    border: 1px solid #BFDBFE;
+    cursor: pointer;
+    transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.stmt-fx-pill:hover {
+    background: #DBEAFE;
+    border-color: #60A5FA;
+}
+.stmt-fx-pill:active {
+    transform: scale(0.97);
+}
+.stmt-fx-pill.is-empty {
+    color: #64748B;
+    background: #F8FAFC;
+    border-style: dashed;
+    border-color: #CBD5E1;
+}
+.stmt-fx-pill.is-error {
+    color: #B45309;
+    background: #FFFBEB;
+    border-color: #FCD34D;
+}
+
+.stmt-row-action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.3rem;
+    height: 1.3rem;
+    border-radius: 4px;
+    color: #64748B;
+    background: transparent;
+    border: 1px solid transparent;
+    opacity: 0.6;
+    cursor: pointer;
+    transition: opacity 0.14s ease, color 0.14s ease, background-color 0.14s ease, border-color 0.14s ease;
+}
+tr:hover .stmt-row-action-btn,
+.stmt-row-action-btn:focus-visible {
+    opacity: 1;
+}
+.stmt-row-action-btn:hover:not(:disabled) {
+    color: #00338D;
+    background: #EFF6FF;
+    border-color: #BFDBFE;
+}
+.stmt-row-action-btn:disabled {
+    opacity: 0.22;
+    pointer-events: none;
+}
+
+.stmt-sign-toggle-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-left: 6px;
+    padding: 0 5px;
+    height: 1rem;
+    border-radius: 4px;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 9px;
+    font-weight: 700;
+    border: 1px solid #CBD5E1;
+    background: #F8FAFC;
+    color: #64748B;
+    cursor: pointer;
+    opacity: 0.45;
+    transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+tr:hover .stmt-sign-toggle-btn,
+.stmt-sign-toggle-btn.is-paren {
+    opacity: 1;
+}
+.stmt-sign-toggle-btn.is-paren {
+    background: #FEF3C7;
+    color: #92400E;
+    border-color: #FCD34D;
+}
+.stmt-sign-toggle-btn:hover {
+    border-color: #00338D;
+    color: #00338D;
+}
+.coa-preview-row-calculated {
+    background: #F0FDF4;
+    color: #064E3B;
+    font-style: italic;
+}
+.coa-preview-row-calculated:hover {
+    background: #DCFCE7;
+}
+.stmt-inline-title-input {
+    width: min(18rem, 100%);
+    height: 1.45rem;
+    padding: 0 6px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #001D48;
+    background: #FFFFFF;
+    border: 1.5px solid #00338D;
+    border-radius: 4px;
+    outline: none;
+}

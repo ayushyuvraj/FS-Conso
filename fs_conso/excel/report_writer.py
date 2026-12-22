@@ -16,11 +16,12 @@ from openpyxl.utils import get_column_letter
 from fs_conso.config import config
 from fs_conso.core.aggregator import ConsolidatedTBRow, ConsolidatedTrialBalance
 from fs_conso.core.elimination_engine import EliminationResult
+from fs_conso.core.statement_formula import StatementFormulaEngine
 from fs_conso.core.translator import TranslatedTrialBalance
 from fs_conso.models.coa import AccountClassification, ChartOfAccounts
 from fs_conso.models.entity import EntityHierarchy
 from fs_conso.models.fx import FXRateTable
-from fs_conso.models.statement_format import StatementFormatBlueprint
+from fs_conso.models.statement_format import FormatRowSpec, StatementFormatBlueprint
 from fs_conso.models.trial_balance import RawTrialBalance
 from fs_conso.excel.formula_builder import escape_csv_formula_injection
 from fs_conso.excel.formula_hydrator import hydrate_workbook_cached_values
@@ -5023,6 +5024,7 @@ class ExcelReportWriter:
             is_hdr = bool(r_meta.get("is_header", False))
             is_tot = bool(r_meta.get("is_total", False))
             is_inline = bool(r_meta.get("is_inline_total", False))
+            is_calc = rkind == "calculated" or bool(r_meta.get("is_calculated", False))
             pat_role = r_meta.get("pat_role")
             tag = str(r_meta.get("tag") or rid)
             can_tag = str(r_meta.get("canonical_tag") or tag)
@@ -5084,7 +5086,7 @@ class ExcelReportWriter:
                 curr_row += 1
                 continue
 
-            if is_tot or is_inline:
+            if is_tot or is_inline or is_calc:
                 formula_rows_pending.append((curr_row, r_meta, font_obj, fill_obj, border_obj))
                 curr_row += 1
                 continue
@@ -5157,10 +5159,50 @@ class ExcelReportWriter:
 
             curr_row += 1
 
-        # Second pass: write exact Excel formulas for inline rollups, subtotals, and grand totals
+        # Second pass: write exact Excel formulas for inline rollups, subtotals, calculated rows, and grand totals
         by_id_meta = {str(m.get("row_id") or ""): m for m in rows_meta if m.get("row_id")}
+        ordered_specs: List[FormatRowSpec] = []
+        spec_by_id: Dict[str, FormatRowSpec] = {}
+        for idx_m, m in enumerate(rows_meta):
+            m_rid = str(m.get("row_id") or f"row_{idx_m}")
+            sp = FormatRowSpec(
+                row_id=m_rid,
+                statement_type="BS" if stmt_type == "BS" else "PL",
+                order=idx_m,
+                row_kind=str(m.get("row_kind") or "line_item"),  # type: ignore[arg-type]
+                title=str(m.get("title") or ""),
+                account_nature=m.get("account_nature"),
+                sign_presentation=str(m.get("sign_presentation") or "positive"),  # type: ignore[arg-type]
+                formula_expression=m.get("formula_expression"),
+                rollup_children_ids=list(m.get("rollup_children_ids") or []),
+            )
+            ordered_specs.append(sp)
+            spec_by_id[m_rid] = sp
+
         for target_r, r_meta, font_obj, fill_obj, border_obj in formula_rows_pending:
             num_fmt = str(r_meta.get("number_format") or '#,##0.00;(#,##0.00);"-"')
+            f_expr = r_meta.get("formula_expression")
+            t_rid = str(r_meta.get("row_id") or "")
+            t_spec = spec_by_id.get(t_rid)
+            if f_expr and t_spec is not None:
+                for col_idx in range(3, total_cols + 1):
+                    c_let = get_column_letter(col_idx)
+                    cell = ws.cell(row=target_r, column=col_idx)
+                    cell.number_format = num_fmt
+                    cell.font = font_obj
+                    cell.border = border_obj
+                    if fill_obj is not None:
+                        cell.fill = fill_obj
+                    cell.value = StatementFormulaEngine.to_excel_formula(
+                        t_spec,
+                        ordered_specs,
+                        rid_to_excel_row,
+                        c_let,
+                        row_by_id=spec_by_id,
+                        stmt_type=stmt_type,
+                    )
+                continue
+
             fcs = r_meta.get("formula_components") or []
             cids = r_meta.get("rollup_children_ids") or []
             resolved_terms: List[Tuple[int, int]] = []

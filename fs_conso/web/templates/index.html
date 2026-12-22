@@ -7,7 +7,7 @@
     <title>Enterprise Financial Consolidation Portal | Luxury Edition</title>
     <link rel="stylesheet" href="/static/css/tailwind.generated.css?v=20261222b">
     <link rel="icon" href="/static/img/kpmg-logo.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="/static/css/style.css?v=20261223i">
+    <link rel="stylesheet" href="/static/css/style.css?v=20261223l">
     <link rel="stylesheet" href="/static/css/multi_period.css?v=20261222b">
     <link rel="stylesheet" href="/static/css/dashboards.css?v=20261222b">
     <link rel="stylesheet" href="/static/css/copilot.css?v=20261222b">
@@ -2464,7 +2464,7 @@
                     class="text-white/70 hover:text-white text-lg font-bold leading-none cursor-pointer">&times;</button>
             </div>
 
-            <form id="form-company-profile" novalidate onsubmit="submitCompanyProfile(event)"
+            <form id="form-company-profile" novalidate onsubmit="event.preventDefault(); return false;"
                 class="flex flex-col flex-1 min-h-0">
                 <input id="profile-edit-company-id" type="hidden" value="">
 
@@ -2834,7 +2834,7 @@
                     <div class="flex items-center space-x-3">
                         <button type="button" onclick="closeCompanyProfileModal()"
                             class="px-4 h-9 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-medium transition cursor-pointer">Cancel</button>
-                        <button id="btn-save-profile" type="submit"
+                        <button id="btn-save-profile" type="button" onclick="submitCompanyProfile(event)"
                             class="px-5 h-9 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white font-semibold text-xs btn-tactile shadow-xs cursor-pointer">Create
                             Profile</button>
                     </div>
@@ -2893,7 +2893,7 @@
     <script src="/static/js/reference_data.js?v=20261222b"></script>
     <script src="/static/js/rbac.js?v=20261222b"></script>
     <script src="/static/js/excel_grid_engine.js?v=20261222b"></script>
-    <script src="/static/js/app.js?v=20261223k"></script>
+    <script src="/static/js/app.js?v=20261223m"></script>
     <script src="/static/js/socie.js?v=20261223a"></script>
     <script src="/static/js/custom_disclosures.js?v=20261223f"></script>
     <script src="/static/js/multi_period.js?v=20261222b"></script>

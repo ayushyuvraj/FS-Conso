@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from fs_conso.config import _clean_key_string, config
+from fs_conso.core.statement_formula import StatementFormulaEngine
 from fs_conso.core.step_registry import step_registry
 from fs_conso.models.coa import (
     AccountClassification,
@@ -24,6 +25,7 @@ from fs_conso.models.coa import (
     RollUpOperator,
 )
 from fs_conso.models.statement_format import (
+    FormatRowFormulaComponent,
     FormatRowSpec,
     FormatRowStyle,
     StatementFormatBlueprint,
@@ -112,10 +114,11 @@ class FormatCompletenessVerifier:
             # 1. Formula DAG cycle check
             adj: Dict[str, List[str]] = {}
             for r in rows:
-                deps = [fc.row_id for fc in (r.formula_components or []) if fc.row_id in by_id]
-                for cid in (r.rollup_children_ids or []):
-                    if cid in by_id and cid not in deps:
-                        deps.append(cid)
+                deps = [
+                    did
+                    for did in StatementFormulaEngine.extract_dependencies(r, ordered_rows=rows)
+                    if did in by_id
+                ]
                 adj[r.row_id] = deps
 
             visiting: Set[str] = set()
@@ -537,7 +540,7 @@ class COAFormatReconciler:
         hdr_counter = 0
         for stmt_key in ("BS", "PL"):
             for r in blueprint.get_rows(stmt_key):
-                if r.row_kind in ("spacer", "statement_title", "pat_link", "attribution_header", "attribution_row", "subtotal", "grand_total"):
+                if r.row_kind in ("spacer", "statement_title", "pat_link", "attribution_header", "attribution_row", "subtotal", "grand_total", "calculated"):
                     continue
                 if r.row_kind in ("section_header", "inline_rollup_header"):
                     # Emit structural rollup header so skeleton / 0-L0 COAs export cleanly
@@ -1296,4 +1299,399 @@ class COAFormatReconciler:
             _invalidate_coa(coa_copy)
             return None, coa_copy, warnings
 
+        if action in ("insert_statement_row", "move_statement_row", "update_statement_row"):
+            if bp is None:
+                bp = cls.promote_coa_to_blueprint(coa_copy)
+
+            if action == "insert_statement_row":
+                stmt_k = "PL" if str(payload.get("statement_type") or "BS").strip().upper() == "PL" else "BS"
+                raw_kind = str(payload.get("row_kind") or "line_item").strip().lower()
+                allowed_kinds = {"line_item", "section_header", "subtotal", "grand_total", "calculated", "spacer"}
+                row_kind = raw_kind if raw_kind in allowed_kinds else "line_item"
+                anchor_rid = str(payload.get("anchor_row_id") or "").strip()
+                pos_mode = "above" if str(payload.get("position") or "below").strip().lower() == "above" else "below"
+                raw_title = str(payload.get("title") or "").strip()
+                default_titles = {
+                    "line_item": "New Line Item",
+                    "section_header": "New Section",
+                    "subtotal": "Subtotal",
+                    "grand_total": "Total",
+                    "calculated": "Calculated Metric",
+                    "spacer": "",
+                }
+                title = "" if row_kind == "spacer" else (raw_title or default_titles[row_kind])
+                sign_pres = "parentheses" if str(payload.get("sign_presentation") or "positive").strip().lower() == "parentheses" else "positive"
+
+                rows_ref = bp.bs_rows if stmt_k == "BS" else bp.pl_rows
+                ref_idx = next((i for i, r in enumerate(rows_ref) if anchor_rid and r.row_id == anchor_rid), None)
+                if ref_idx is None and payload.get("anchor_index") is not None:
+                    a_i = int(payload["anchor_index"])
+                    if 0 <= a_i < len(rows_ref):
+                        ref_idx = a_i
+                ref_row = rows_ref[ref_idx] if ref_idx is not None else (rows_ref[-1] if rows_ref else None)
+
+                existing_ids = {r.row_id for r in (bp.bs_rows + bp.pl_rows)}
+                seq_n = len(rows_ref) + 1
+                new_rid = f"{stmt_k.lower()}_fmt_{seq_n}"
+                while new_rid in existing_ids:
+                    seq_n += 1
+                    new_rid = f"{stmt_k.lower()}_fmt_{seq_n}"
+
+                raw_nat = payload.get("account_nature")
+                if raw_nat and str(raw_nat).strip() in ("Asset", "Liability", "Equity", "Income", "Expense", "OCI", "Tax"):
+                    eff_nat = str(raw_nat).strip()
+                elif ref_row and ref_row.account_nature:
+                    eff_nat = ref_row.account_nature
+                else:
+                    eff_nat = "Expense" if stmt_k == "PL" else "Asset"
+
+                max_lvl = max(3, bp.max_level())
+                if row_kind == "line_item":
+                    eff_lvl = 1
+                elif row_kind == "grand_total":
+                    eff_lvl = max_lvl
+                elif row_kind in ("section_header", "subtotal"):
+                    eff_lvl = max(2, int(payload.get("level") or (ref_row.level if ref_row and ref_row.level >= 2 else 2)))
+                else:
+                    eff_lvl = 1
+
+                if row_kind == "section_header" and ref_row is not None:
+                    sec_path = list(ref_row.section_path or [])
+                    if ref_row.row_kind == "section_header" and pos_mode == "below":
+                        sec_path = sec_path + ([ref_row.title] if ref_row.title else [])
+                elif row_kind in ("subtotal", "grand_total"):
+                    sec_path = list(ref_row.section_path or [])[:-1] if (ref_row and ref_row.section_path and row_kind == "grand_total") else (list(ref_row.section_path or []) if ref_row else [])
+                elif ref_row is not None:
+                    if ref_row.row_kind == "section_header":
+                        sec_path = list(ref_row.section_path or []) + ([ref_row.title] if ref_row.title else [])
+                    else:
+                        sec_path = list(ref_row.section_path or [])
+                else:
+                    sec_path = []
+
+                is_tot_k = row_kind in ("subtotal", "grand_total")
+                is_hdr_k = row_kind == "section_header"
+                indent_val = int(ref_row.style.indent_level) if (ref_row and ref_row.row_kind == row_kind) else (0 if row_kind in ("section_header", "grand_total") else (1 if is_tot_k else max(0, min(6, len(sec_path)))))
+                new_style = FormatRowStyle(
+                    bold=(is_tot_k or is_hdr_k),
+                    italic=(row_kind == "calculated"),
+                    indent_level=max(0, min(8, indent_val)),
+                    border_top="thin" if is_tot_k else "none",
+                    border_bottom="double" if row_kind == "grand_total" else ("thin" if row_kind == "subtotal" else "none"),
+                    font_size_role="grand_total" if row_kind == "grand_total" else ("total" if row_kind == "subtotal" else ("section" if is_hdr_k else "normal")),
+                )
+
+                raw_formula = str(payload.get("formula") or "").strip()
+                canon_expr: Optional[str] = None
+                derived_fcs: List[FormatRowFormulaComponent] = []
+                if raw_formula and row_kind in ("subtotal", "grand_total", "calculated", "inline_rollup_header"):
+                    canon_expr, derived_fcs = StatementFormulaEngine.parse_display_formula(
+                        raw_formula, rows_ref, target_row_id=new_rid
+                    )
+
+                new_spec = FormatRowSpec(
+                    row_id=new_rid,
+                    statement_type=stmt_k,
+                    order=0,
+                    row_kind=row_kind,  # type: ignore[arg-type]
+                    title=title,
+                    level=eff_lvl,
+                    section_path=sec_path,
+                    account_nature=eff_nat,  # type: ignore[arg-type]
+                    formula_components=derived_fcs,
+                    formula_expression=canon_expr,
+                    sign_presentation=sign_pres,  # type: ignore[arg-type]
+                    style=new_style,
+                    is_custom_subtotal=(row_kind in ("subtotal", "grand_total", "calculated")),
+                )
+                if ref_idx is not None:
+                    ins_idx = ref_idx if pos_mode == "above" else (ref_idx + 1)
+                    rows_ref.insert(ins_idx, new_spec)
+                else:
+                    rows_ref.append(new_spec)
+                for oi, r in enumerate(rows_ref):
+                    r.order = oi
+                coa_copy = cls.build_synced_coa(bp, coa_copy)
+                return bp, coa_copy, warnings
+
+            if action == "move_statement_row":
+                row_id = str(payload.get("row_id") or "").strip()
+                row_idx_fb = payload.get("row_index")
+                stmt_hint = str(payload.get("statement_type") or "").strip().upper()
+                direction = str(payload.get("direction") or "").strip().lower()
+                target_index = payload.get("target_index")
+                if not row_id and row_idx_fb is None:
+                    raise ValueError("Missing 'row_id' for row move.")
+                stmt_order = [stmt_hint] if stmt_hint in ("BS", "PL") else ["BS", "PL"]
+                for stmt_key in stmt_order:
+                    rows_ref = bp.bs_rows if stmt_key == "BS" else bp.pl_rows
+                    idx = next((i for i, r in enumerate(rows_ref) if row_id and r.row_id == row_id), None)
+                    if idx is None and row_idx_fb is not None and stmt_key == stmt_hint:
+                        ri = int(row_idx_fb)
+                        if 0 <= ri < len(rows_ref):
+                            idx = ri
+                    if idx is None:
+                        continue
+                    if direction == "up" and idx > 0:
+                        rows_ref[idx - 1], rows_ref[idx] = rows_ref[idx], rows_ref[idx - 1]
+                    elif direction == "down" and idx < len(rows_ref) - 1:
+                        rows_ref[idx + 1], rows_ref[idx] = rows_ref[idx], rows_ref[idx + 1]
+                    elif target_index is not None:
+                        ti = max(0, min(len(rows_ref) - 1, int(target_index)))
+                        moved = rows_ref.pop(idx)
+                        rows_ref.insert(ti, moved)
+                    for oi, r in enumerate(rows_ref):
+                        r.order = oi
+                    coa_copy = cls.build_synced_coa(bp, coa_copy)
+                    return bp, coa_copy, warnings
+                raise ValueError(f"Statement row '{row_id}' not found.")
+
+            if action == "update_statement_row":
+                row_id = str(payload.get("row_id") or "").strip()
+                row_idx_fb = payload.get("row_index")
+                stmt_hint = str(payload.get("statement_type") or "").strip().upper()
+                if not row_id and row_idx_fb is None:
+                    raise ValueError("Missing 'row_id' for statement row update.")
+                target_stmt = None
+                target_row: Optional[FormatRowSpec] = None
+                stmt_order = [stmt_hint] if stmt_hint in ("BS", "PL") else ["BS", "PL"]
+                for sk in stmt_order:
+                    rows_ref = bp.bs_rows if sk == "BS" else bp.pl_rows
+                    hit = next((r for r in rows_ref if row_id and r.row_id == row_id), None)
+                    if hit is None and row_idx_fb is not None and sk == stmt_hint:
+                        ri = int(row_idx_fb)
+                        if 0 <= ri < len(rows_ref):
+                            hit = rows_ref[ri]
+                    if hit is not None:
+                        target_stmt = sk
+                        target_row = hit
+                        break
+                if target_row is None or target_stmt is None:
+                    raise ValueError(f"Statement row '{row_id}' not found.")
+
+                stmt_rows = bp.bs_rows if target_stmt == "BS" else bp.pl_rows
+
+                if "title" in payload and payload["title"] is not None:
+                    new_title = str(payload["title"]).strip()
+                    if target_row.row_kind not in ("spacer", "subtotal", "grand_total") and not new_title:
+                        raise ValueError("Row title cannot be empty.")
+                    target_row.title = new_title
+
+                if "row_kind" in payload and payload["row_kind"] is not None:
+                    rk = str(payload["row_kind"]).strip().lower()
+                    if rk not in ("line_item", "section_header", "subtotal", "grand_total", "calculated", "spacer"):
+                        raise ValueError(f"Unsupported row_kind '{rk}'.")
+                    target_row.row_kind = rk  # type: ignore[assignment]
+                    is_tot_k = rk in ("subtotal", "grand_total")
+                    is_hdr_k = rk == "section_header"
+                    target_row.style.bold = is_tot_k or is_hdr_k
+                    target_row.style.italic = (rk == "calculated")
+                    target_row.style.border_top = "thin" if is_tot_k else "none"
+                    target_row.style.border_bottom = "double" if rk == "grand_total" else ("thin" if rk == "subtotal" else "none")
+                    target_row.style.font_size_role = (
+                        "grand_total" if rk == "grand_total" else ("total" if rk == "subtotal" else ("section" if is_hdr_k else "normal"))
+                    )
+                    if rk in ("line_item", "section_header", "spacer"):
+                        target_row.formula_expression = None
+                        target_row.formula_components = []
+                        target_row.rollup_children_ids = []
+
+                if "sign_presentation" in payload and payload["sign_presentation"] is not None:
+                    sp = str(payload["sign_presentation"]).strip().lower()
+                    if sp in ("positive", "parentheses", "negated"):
+                        target_row.sign_presentation = sp  # type: ignore[assignment]
+
+                if "account_nature" in payload and payload["account_nature"] is not None:
+                    nat = str(payload["account_nature"]).strip()
+                    if nat in ("Asset", "Liability", "Equity", "Income", "Expense", "OCI", "Tax"):
+                        target_row.account_nature = nat  # type: ignore[assignment]
+
+                if "indent_level" in payload and payload["indent_level"] is not None:
+                    target_row.style.indent_level = max(0, min(8, int(payload["indent_level"])))
+
+                if "formula" in payload and payload["formula"] is not None:
+                    raw_f = str(payload["formula"]).strip()
+                    if not raw_f:
+                        target_row.formula_expression = None
+                        target_row.formula_components = []
+                        target_row.rollup_children_ids = []
+                    else:
+                        if target_row.row_kind not in ("subtotal", "grand_total", "calculated", "inline_rollup_header"):
+                            raise ValueError("Formulas can only be attached to Subtotal, Grand Total, Calculated, or Inline Rollup rows.")
+                        canon_expr, derived_fcs = StatementFormulaEngine.parse_display_formula(
+                            raw_f, stmt_rows, target_row_id=target_row.row_id
+                        )
+                        target_row.formula_expression = canon_expr
+                        target_row.formula_components = derived_fcs
+                        target_row.rollup_children_ids = []
+                        target_row.is_custom_subtotal = True
+                        ver = FormatCompletenessVerifier.verify(bp, coa_copy, [])
+                        if ver.get("cycle_errors"):
+                            raise ValueError(f"Circular formula reference detected: {', '.join(ver['cycle_errors'])}")
+
+                coa_copy = cls.build_synced_coa(bp, coa_copy)
+                return bp, coa_copy, warnings
+
         raise ValueError(f"Unsupported matrix mutation action '{action}'.")
+
+    @classmethod
+    def promote_coa_to_blueprint(
+        cls,
+        coa: Optional[ChartOfAccounts],
+        blueprint_id: str = "promoted_coa_bp",
+    ) -> StatementFormatBlueprint:
+        """Materializes an editable StatementFormatBlueprint from a COA-only ChartOfAccounts."""
+        from fs_conso.core.statement_builder import FinancialStatementBuilder
+
+        eff_coa = coa or ChartOfAccounts()
+        coa_items = eff_coa.items or {}
+        fmts = FinancialStatementBuilder.build_coa_statement_formats(
+            eff_coa, rollup_total_placement="bottom"
+        )
+
+        def _cls_to_nature_str(cls_val: AccountClassification) -> str:
+            return cls_val.value
+
+        def _infer_nat(row_d: Dict[str, Any], stmt_k: str) -> str:
+            for lc in (row_d.get("l0_codes") or []):
+                it = coa_items.get(lc)
+                if it is not None:
+                    return _cls_to_nature_str(it.account_type)
+            txt = " ".join(list(row_d.get("section_path") or []) + [str(row_d.get("title") or "")]).lower()
+            if stmt_k == "PL":
+                if "oci" in txt or "comprehensive" in txt:
+                    return "OCI"
+                if "profit before tax" in txt or "profit for" in txt or "gross profit" in txt or "ebitda" in txt:
+                    return "Income"
+                if "tax" in txt:
+                    return "Tax"
+                if any(k in txt for k in ("revenue", "income", "sales", "other income", "profit", "ebitda", "margin")):
+                    return "Income"
+                return "Expense"
+            if "equity" in txt or "capital" in txt or "reserve" in txt or "retained" in txt:
+                return "Equity"
+            if "liabilit" in txt or "payable" in txt or "borrowing" in txt or "provision" in txt:
+                return "Liability"
+            return "Asset"
+
+        def _build_rows(stmt_k: str, raw_rows: List[Dict[str, Any]], max_lvl: int) -> List[FormatRowSpec]:
+            specs: List[FormatRowSpec] = []
+            raw_paths: List[List[str]] = []
+            for idx, rd in enumerate(raw_rows):
+                rid = f"{stmt_k.lower()}_p{idx + 1}"
+                is_hdr = bool(rd.get("is_header"))
+                is_tot = bool(rd.get("is_total"))
+                is_prof = bool(rd.get("is_profit_subtotal"))
+                title = str(rd.get("title") or "")
+                tl = title.strip().lower()
+                lvl = int(rd.get("level") or 1)
+                raw_sp = list(rd.get("section_path") or [])
+                if is_tot:
+                    rkind = "grand_total" if (lvl >= max_lvl or "total assets" in tl or ("equity" in tl and "liabilit" in tl) or "profit for the" in tl or "total comprehensive" in tl) else "subtotal"
+                    sec_path = raw_sp[:-1] if raw_sp else []
+                elif is_hdr:
+                    rkind = "section_header"
+                    sec_path = raw_sp[:-1] if raw_sp else []
+                else:
+                    rkind = "line_item"
+                    sec_path = raw_sp
+
+                indent_lvl = max(0, min(8, max_lvl - lvl))
+                specs.append(
+                    FormatRowSpec(
+                        row_id=rid,
+                        statement_type=stmt_k,  # type: ignore[arg-type]
+                        order=idx,
+                        row_kind=rkind,  # type: ignore[arg-type]
+                        title=title,
+                        level=max(1, lvl),
+                        section_path=sec_path,
+                        account_nature=_infer_nat(rd, stmt_k),  # type: ignore[arg-type]
+                        l0_codes=list(rd.get("l0_codes") or []),
+                        sign_presentation="positive",
+                        style=FormatRowStyle(
+                            bold=(is_hdr or is_tot),
+                            indent_level=indent_lvl,
+                            border_top="thin" if is_tot else "none",
+                            border_bottom="double" if rkind == "grand_total" else ("thin" if rkind == "subtotal" else "none"),
+                            font_size_role="grand_total" if rkind == "grand_total" else ("total" if rkind == "subtotal" else ("section" if is_hdr else "normal")),
+                        ),
+                        pat_role="PAT" if (stmt_k == "PL" and is_prof and ("profit for" in tl or "profit after tax" in tl)) else None,
+                    )
+                )
+                raw_paths.append(raw_sp)
+
+            # Bind deterministic subtotal / grand_total formulas using contiguous or direct child sections
+            for idx, sp in enumerate(specs):
+                if sp.row_kind not in ("subtotal", "grand_total"):
+                    continue
+                tot_path = raw_paths[idx]
+                child_sub_indices: List[int] = []
+                leaf_indices: List[int] = []
+                for j in range(idx - 1, -1, -1):
+                    cand = specs[j]
+                    cand_path = raw_paths[j]
+                    if len(cand_path) >= len(tot_path) and cand_path[: len(tot_path)] == tot_path:
+                        if cand.row_kind in ("subtotal", "grand_total") and len(cand_path) == len(tot_path) + 1:
+                            child_sub_indices.append(j)
+                        elif cand.row_kind == "line_item":
+                            leaf_indices.append(j)
+                child_sub_indices.reverse()
+                leaf_indices.reverse()
+
+                if child_sub_indices:
+                    covered: Set[int] = set()
+                    for csi in child_sub_indices:
+                        cpath = raw_paths[csi]
+                        for li in leaf_indices:
+                            if raw_paths[li][: len(cpath)] == cpath:
+                                covered.add(li)
+                    uncovered_leaves = [li for li in leaf_indices if li not in covered]
+                    term_indices = sorted(child_sub_indices + uncovered_leaves)
+                else:
+                    term_indices = leaf_indices
+
+                if term_indices:
+                    has_pl_inc = (
+                        stmt_k == "PL"
+                        and any(specs[ti].account_nature == "Income" for ti in term_indices)
+                    )
+                    if not child_sub_indices and len(term_indices) > 1 and term_indices == list(range(term_indices[0], term_indices[-1] + 1)) and not has_pl_inc:
+                        first_id = specs[term_indices[0]].row_id
+                        last_id = specs[term_indices[-1]].row_id
+                        sp.formula_expression = f"SUM(@{{{first_id}}}:@{{{last_id}}})"
+                        sp.formula_components = [FormatRowFormulaComponent(row_id=specs[ti].row_id, sign=1) for ti in term_indices]
+                    else:
+                        expr_parts: List[str] = []
+                        fcs: List[FormatRowFormulaComponent] = []
+                        for p_i, ti in enumerate(term_indices):
+                            cr = specs[ti]
+                            sgn = -1 if (has_pl_inc and cr.account_nature in ("Expense", "Tax") and cr.sign_presentation == "positive") else 1
+                            fcs.append(FormatRowFormulaComponent(row_id=cr.row_id, sign=sgn))
+                            tok = f"@{{{cr.row_id}}}"
+                            if p_i == 0:
+                                expr_parts.append(tok if sgn > 0 else f"-{tok}")
+                            else:
+                                expr_parts.append(f" + {tok}" if sgn > 0 else f" - {tok}")
+                        sp.formula_expression = "".join(expr_parts)
+                        sp.formula_components = fcs
+                    sp.rollup_children_ids = [specs[ti].row_id for ti in term_indices]
+
+            return specs
+
+        bs_fmt = fmts.get("balance_sheet") or {}
+        pl_fmt = fmts.get("profit_and_loss") or {}
+        max_lvl = max(3, int(bs_fmt.get("max_level") or 0), int(pl_fmt.get("max_level") or 0))
+        bs_specs = _build_rows("BS", bs_fmt.get("rows") or [], max_lvl)
+        pl_specs = _build_rows("PL", pl_fmt.get("rows") or [], max_lvl)
+
+        return StatementFormatBlueprint(
+            blueprint_id=blueprint_id,
+            source_files=["Base Chart of Accounts"],
+            extraction_method="DETERMINISTIC",
+            bs_title="Balance Sheet",
+            pl_title="Statement of Profit and Loss",
+            bs_rows=bs_specs,
+            pl_rows=pl_specs,
+            level_headers=[f"Level {l}" for l in range(max_lvl, 0, -1)],
+        )
