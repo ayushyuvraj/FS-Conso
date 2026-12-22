@@ -784,20 +784,38 @@ def resolve_custom_disclosures(
                     [cell.model_copy(deep=True) for cell in row]
                     for row in (b_copy.rows or [])
                 ]
+                has_table_formula = any(
+                    seg.type == "token" and seg.token is not None and (seg.token.kind or "").upper() == "FORMULA_EXPR"
+                    for row in cur_rows
+                    for cell in row
+                    for seg in (cell.segments or [])
+                )
                 table_cell_map: Dict[str, float] = {}
-                for _pass in range(3):
+                max_passes = 3 if has_table_formula else 1
+                for _pass in range(max_passes):
+                    prev_snapshot = dict(table_cell_map) if _pass > 0 else None
                     next_rows: List[List[DisclosureTableCell]] = []
                     for r_idx, row in enumerate(cur_rows):
                         next_row: List[DisclosureTableCell] = []
                         for c_idx, cell in enumerate(row):
-                            c_copy = cell.model_copy(deep=True)
-                            c_copy.segments = resolve_segments(c_copy.segments, table_cell_map=table_cell_map, **ctx)
-                            val_num = _extract_numeric_cell_value(c_copy)
-                            if val_num is not None:
-                                table_cell_map[f"{get_column_letter(c_idx + 1)}{r_idx + 1}"] = val_num
-                            next_row.append(c_copy)
+                            # On pass >= 1, skip re-evaluating cells without FORMULA_EXPR (already resolved in pass 0)
+                            cell_has_fx = _pass == 0 or any(
+                                seg.type == "token" and seg.token is not None and (seg.token.kind or "").upper() == "FORMULA_EXPR"
+                                for seg in (cell.segments or [])
+                            )
+                            if cell_has_fx:
+                                c_copy = cell.model_copy(deep=True)
+                                c_copy.segments = resolve_segments(c_copy.segments, table_cell_map=table_cell_map, **ctx)
+                                val_num = _extract_numeric_cell_value(c_copy)
+                                if val_num is not None:
+                                    table_cell_map[f"{get_column_letter(c_idx + 1)}{r_idx + 1}"] = val_num
+                                next_row.append(c_copy)
+                            else:
+                                next_row.append(cell)
                         next_rows.append(next_row)
                     cur_rows = next_rows
+                    if prev_snapshot is not None and table_cell_map == prev_snapshot:
+                        break
                 b_copy.rows = cur_rows
             res_blocks.append(b_copy)
         n_copy.blocks = res_blocks
@@ -849,20 +867,49 @@ def build_slash_token_catalog(
                 "is_parent": ent.is_parent,
             })
 
+    def _build_stmt_val_index(stmt_data: Optional[Dict[str, Any]]) -> Dict[str, float]:
+        """Builds an O(R) lookup matching _lookup_statement_value priority."""
+        exact_tag_map: Dict[str, float] = {}
+        lower_tag_map: Dict[str, float] = {}
+        for r in ((stmt_data or {}).get("rows") or []):
+            vals = r.get("values") or {}
+            v_raw = vals.get("consolidated_net") if "consolidated_net" in vals else vals.get("Consolidated Net")
+            if v_raw is None:
+                continue
+            v_f = float(v_raw)
+            r_tag = r.get("tag")
+            if r_tag and str(r_tag).strip() not in exact_tag_map:
+                exact_tag_map[str(r_tag).strip()] = v_f
+            for cand in (r_tag, r.get("coa_tag"), f"coa_{r.get('coa_code')}" if r.get("coa_code") else None):
+                if cand:
+                    cl = str(cand).strip().lower()
+                    if cl and cl not in lower_tag_map:
+                        lower_tag_map[cl] = v_f
+        return {"exact": exact_tag_map, "lower": lower_tag_map}  # type: ignore[return-value]
+
+    def _fast_stmt_val(idx_pair: Dict[str, Any], tag: str) -> Optional[float]:
+        t = str(tag).strip()
+        ex = idx_pair["exact"]
+        if t in ex:
+            return ex[t]
+        return idx_pair["lower"].get(t.lower())
+
     def _extract_stmt_items(stmt_data: Optional[Dict[str, Any]], stmt_code: str) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
         if not stmt_data:
             return out
+        val_idx = _build_stmt_val_index(stmt_data) if not is_preview else None
         for row in (stmt_data.get("rows") or []):
             if row.get("is_header") and not row.get("is_total"):
                 continue
             tag = row.get("tag") or row.get("coa_tag") or (f"COA_{row.get('coa_code')}" if row.get("coa_code") else None)
             if not tag:
                 continue
-            vals = row.get("values") or {}
             net_base = None
-            if not is_preview:
-                net_base = lookup_statement_value_with_entity(stmt_data, tag, None)
+            if not is_preview and val_idx is not None:
+                net_base = _fast_stmt_val(val_idx, tag)
+                if net_base is None:
+                    net_base = lookup_statement_value_with_entity(stmt_data, tag, None)
             out.append({
                 "source_type": stmt_code,
                 "tag": tag,
@@ -968,13 +1015,16 @@ def build_slash_token_catalog(
         out: List[Dict[str, Any]] = []
         if not stmt_data:
             return out
+        val_idx = _build_stmt_val_index(stmt_data)
         for row in (stmt_data.get("rows") or []):
             if row.get("is_header") and not row.get("is_total"):
                 continue
             tag = row.get("tag") or row.get("coa_tag") or (f"COA_{row.get('coa_code')}" if row.get("coa_code") else None)
             if not tag:
                 continue
-            net_base = lookup_statement_value_with_entity(stmt_data, tag, None)
+            net_base = _fast_stmt_val(val_idx, tag)
+            if net_base is None:
+                net_base = lookup_statement_value_with_entity(stmt_data, tag, None)
             scaled = (round((float(net_base) / run_factor), 2) if run_factor else net_base) if net_base is not None else None
             out.append({
                 "source_type": stmt_code,

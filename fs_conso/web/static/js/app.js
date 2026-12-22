@@ -137,9 +137,11 @@ document.addEventListener("DOMContentLoaded", async () => {
         }
     }
 
-    await fetchCompanies();
-    await fetchStatus();
-    await loadPipelineStepsMetadata();
+    await Promise.all([
+        fetchCompanies(),
+        fetchStatus(),
+        loadPipelineStepsMetadata(),
+    ]);
     if (typeof window.applyRBACEnforcement === "function") {
         window.applyRBACEnforcement();
     }
@@ -171,7 +173,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     } else {
         switchNavSection(savedNav);
         if (typeof window.hasPerm !== "function" || window.hasPerm("pipeline.view")) {
-            loadPipelineData();
+            setTimeout(() => {
+                if (!pipelineData) loadPipelineData();
+            }, 120);
         }
     }
     initDropZone();
@@ -3099,19 +3103,9 @@ async function fetchStep1ApprovalState() {
 
 async function refreshCurrentStep() {
     showToast('Refreshing', 'Reloading workspace data...', 'info');
-    await fetchStatus();
-    await loadPipelineData();
+    await Promise.all([fetchStatus(), loadPipelineData()]);
+    step7NotesStatusCacheKey = null;
     switchStep(activeStep || 1);
-    const container = document.getElementById('step-content');
-    if (container) {
-        if (activeStep === 1) renderStep1(container);
-        else if (activeStep === 2) renderStep2(container);
-        else if (activeStep === 3) renderStep3(container);
-        else if (activeStep === 4) renderStep4(container);
-        else if (activeStep === 5) renderStep5(container);
-        else if (activeStep === 6) renderStep6(container);
-        else if (activeStep === 7) renderStep7(container);
-    }
 }
 
 let uploadTriggeredFromConsolidate = false;
@@ -5584,54 +5578,82 @@ async function runCOAMappingNow() {
 function getMappingsForEntity(entityCode) {
     if (!entityCode) return [];
     const codeUpper = String(entityCode).trim().toUpperCase();
-    const allMappings = (pipelineData && pipelineData.mapping_decisions) ? pipelineData.mapping_decisions : [];
-
-    // Strict match on entity_code
-    let matches = allMappings.filter(m => m.entity_code && String(m.entity_code).trim().toUpperCase() === codeUpper);
-
-    // Find raw TB for this entity
-    const rawTbs = (pipelineData && pipelineData.raw_tbs) ? pipelineData.raw_tbs : [];
-    const rawTb = rawTbs.find(tb => (tb.entity_code || '').trim().toUpperCase() === codeUpper);
-
-    // Fallback: If no mappings directly tagged with this entity_code, extract directly from raw_tbs
-    if (matches.length === 0 && rawTb && rawTb.rows && rawTb.rows.length > 0) {
-        matches = rawTb.rows.map(r => ({
-            entity_code: entityCode,
-            local_code: r.account_code,
-            local_description: r.account_description,
-            currency: rawTb.currency || 'INR',
-            amount: (r.amount !== null && r.amount !== undefined && r.amount !== 0) ? r.amount : ((r.debit || 0) - (r.credit || 0)),
-            group_code: '999999',
-            group_description: `Unmapped: ${r.account_description}`,
-            level_0_code: null,
-            level_0_name: null,
-            confidence: 0.0,
-            needs_review: true,
-            method: 'RAW_TB_IMPORT'
-        }));
-    } else if (matches.length > 0 && rawTb && rawTb.rows && rawTb.rows.length > 0) {
-        // Enforce that amounts and currencies from raw TB are preserved if mapping has missing/zero amount
-        const rawRowMap = new Map();
-        rawTb.rows.forEach(r => {
-            if (r.account_code) rawRowMap.set(String(r.account_code).trim(), r);
-        });
-        matches.forEach(m => {
-            if (m.amount === null || m.amount === undefined || m.amount === 0) {
-                const rawR = rawRowMap.get(String(m.local_code).trim());
-                if (rawR) {
-                    const rawAmt = (rawR.amount !== null && rawR.amount !== undefined && rawR.amount !== 0)
-                        ? rawR.amount
-                        : ((rawR.debit || 0) - (rawR.credit || 0));
-                    if (rawAmt !== 0) m.amount = rawAmt;
+    if (pipelineData) {
+        if (!pipelineData._mappingsByEntityCache) {
+            const byEnt = new Map();
+            const allMappings = pipelineData.mapping_decisions || [];
+            for (let i = 0; i < allMappings.length; i++) {
+                const m = allMappings[i];
+                if (!m || !m.entity_code) continue;
+                const ec = String(m.entity_code).trim().toUpperCase();
+                let list = byEnt.get(ec);
+                if (!list) {
+                    list = [];
+                    byEnt.set(ec, list);
+                }
+                list.push(m);
+            }
+            const rawByEnt = new Map();
+            const rawTbs = pipelineData.raw_tbs || [];
+            for (let i = 0; i < rawTbs.length; i++) {
+                const tb = rawTbs[i];
+                if (tb && tb.entity_code) {
+                    rawByEnt.set(String(tb.entity_code).trim().toUpperCase(), tb);
                 }
             }
-            if (!m.currency && rawTb.currency) {
-                m.currency = rawTb.currency;
+            pipelineData._mappingsByEntityCache = byEnt;
+            pipelineData._rawTbByEntityCache = rawByEnt;
+            pipelineData._hydratedEntityCache = new Set();
+        }
+        const byEnt = pipelineData._mappingsByEntityCache;
+        const rawByEnt = pipelineData._rawTbByEntityCache;
+        let matches = byEnt.get(codeUpper);
+        if (!matches) {
+            matches = [];
+        }
+        if (!pipelineData._hydratedEntityCache.has(codeUpper)) {
+            pipelineData._hydratedEntityCache.add(codeUpper);
+            const rawTb = rawByEnt.get(codeUpper);
+            if (matches.length === 0 && rawTb && rawTb.rows && rawTb.rows.length > 0) {
+                matches = rawTb.rows.map(r => ({
+                    entity_code: entityCode,
+                    local_code: r.account_code,
+                    local_description: r.account_description,
+                    currency: rawTb.currency || 'INR',
+                    amount: (r.amount !== null && r.amount !== undefined && r.amount !== 0) ? r.amount : ((r.debit || 0) - (r.credit || 0)),
+                    group_code: '999999',
+                    group_description: `Unmapped: ${r.account_description}`,
+                    level_0_code: null,
+                    level_0_name: null,
+                    confidence: 0.0,
+                    needs_review: true,
+                    method: 'RAW_TB_IMPORT'
+                }));
+                byEnt.set(codeUpper, matches);
+            } else if (matches.length > 0 && rawTb && rawTb.rows && rawTb.rows.length > 0) {
+                const rawRowMap = new Map();
+                rawTb.rows.forEach(r => {
+                    if (r.account_code) rawRowMap.set(String(r.account_code).trim(), r);
+                });
+                matches.forEach(m => {
+                    if (m.amount === null || m.amount === undefined || m.amount === 0) {
+                        const rawR = rawRowMap.get(String(m.local_code).trim());
+                        if (rawR) {
+                            const rawAmt = (rawR.amount !== null && rawR.amount !== undefined && rawR.amount !== 0)
+                                ? rawR.amount
+                                : ((rawR.debit || 0) - (rawR.credit || 0));
+                            if (rawAmt !== 0) m.amount = rawAmt;
+                        }
+                    }
+                    if (!m.currency && rawTb.currency) {
+                        m.currency = rawTb.currency;
+                    }
+                });
             }
-        });
+        }
+        return matches;
     }
-
-    return matches;
+    return [];
 }
 
 function refreshHITLCounters() {
@@ -8296,6 +8318,45 @@ let step6ActiveOnly = false;
 
 function onStep6Search(val) {
     step6SearchQuery = val;
+    const tbody = document.querySelector("#step6-conso-table-wrap tbody");
+    const rows = tbody ? tbody.querySelectorAll("tr[data-row-code]") : null;
+    if (tbody && rows && rows.length > 0) {
+        const q = String(val || "").trim().toLowerCase();
+        let visibleCount = 0;
+        rows.forEach(tr => {
+            if (!q) {
+                tr.style.display = "";
+                visibleCount++;
+                return;
+            }
+            let txt = tr.dataset.searchText;
+            if (txt === undefined) {
+                const codeTxt = tr.dataset.rowCode || "";
+                const descTxt = tr.querySelector(".col-account-desc")?.textContent || "";
+                txt = `${codeTxt} ${descTxt}`.toLowerCase();
+                tr.dataset.searchText = txt;
+            }
+            const show = txt.includes(q);
+            tr.style.display = show ? "" : "none";
+            if (show) visibleCount++;
+        });
+        let emptyRow = document.getElementById("step6-search-empty-row");
+        if (visibleCount === 0) {
+            if (!emptyRow) {
+                emptyRow = document.createElement("tr");
+                emptyRow.id = "step6-search-empty-row";
+                const colSpan = tbody.closest("table")?.querySelectorAll("thead tr:last-child th").length || 8;
+                emptyRow.innerHTML = `<td colspan="${colSpan}" class="p-8 text-center text-slate-400 text-xs">No Level 0 accounts match search "<span id="step6-search-empty-q"></span>". <button onclick="step6ChangesOnly = false; clearStep6Search()" class="ml-2 font-bold text-kpmg-blue hover:underline cursor-pointer">Reset Filters</button></td>`;
+                tbody.appendChild(emptyRow);
+            }
+            const qSpan = document.getElementById("step6-search-empty-q");
+            if (qSpan) qSpan.textContent = step6SearchQuery;
+            emptyRow.style.display = "";
+        } else if (emptyRow) {
+            emptyRow.style.display = "none";
+        }
+        return;
+    }
     const el = document.getElementById("step-content");
     if (!el) return;
     renderStep6(el);
@@ -11611,7 +11672,13 @@ function switchStatementTab(tab) {
     if (el) renderStep7(el, { animateBody: true, fromTabIdx: prevIdx });
 }
 
-async function refreshStep7NotesStatusMap() {
+let step7NotesStatusCacheKey = null;
+
+async function refreshStep7NotesStatusMap(force = true) {
+    const curKey = `${activeRunId || ""}:${(appStatus && appStatus.active_audit_version) || 0}:${((appStatus && appStatus.completed_steps) || []).join(",")}`;
+    if (!force && step7NotesStatusCacheKey === curKey && step7NotesStatusMap && Object.keys(step7NotesStatusMap).length > 0) {
+        return;
+    }
     try {
         const res = await fetch("/api/step7/notes");
         const data = await res.json();
@@ -11621,6 +11688,7 @@ async function refreshStep7NotesStatusMap() {
                 nextMap[n.line_item_tag] = n;
             });
             step7NotesStatusMap = nextMap;
+            step7NotesStatusCacheKey = curKey;
         }
     } catch (err) {
         console.warn("Could not load Step 7 note status map:", err);
@@ -11638,14 +11706,14 @@ async function renderStep7(el, renderOpts = {}) {
         try {
             const [res] = await Promise.all([
                 fetch("/api/financial-statements"),
-                refreshStep7NotesStatusMap()
+                refreshStep7NotesStatusMap(true)
             ]);
             statementsData = await res.json();
         } catch (err) {
             console.error("Failed to load statements:", err);
         }
     } else {
-        await refreshStep7NotesStatusMap();
+        await refreshStep7NotesStatusMap(false);
     }
 
     if (!statementsData || !statementsData.success) {
@@ -14306,8 +14374,10 @@ async function triggerRunPipeline() {
     if (progressModal) progressModal.classList.remove("hidden");
 
     let isFinished = false;
+    let statusPollInFlight = false;
     const progressInterval = setInterval(async () => {
-        if (isFinished) return;
+        if (isFinished || statusPollInFlight) return;
+        statusPollInFlight = true;
         try {
             const stRes = await fetch("/api/status");
             const st = await stRes.json();
@@ -14316,6 +14386,7 @@ async function triggerRunPipeline() {
                 if (progressSub) progressSub.textContent = st.current_stage;
             }
         } catch (_) { }
+        finally { statusPollInFlight = false; }
     }, 400);
 
     try {
@@ -14514,10 +14585,12 @@ function initDropZone() {
     });
 }
 
+let _formulaPopoverOpen = false;
 // FLOATING FORMULA INSPECTOR
 function showFormula(e, expr, origin) {
     const pop = document.getElementById("formula-popover");
     if (!pop) return;
+    _formulaPopoverOpen = true;
     pop.style.pointerEvents = "none";
     document.getElementById("formula-expr").textContent = expr;
     document.getElementById("formula-origin").textContent = origin;
@@ -14541,6 +14614,8 @@ function showFormula(e, expr, origin) {
 }
 
 function hideFormula() {
+    if (!_formulaPopoverOpen) return;
+    _formulaPopoverOpen = false;
     const pop = document.getElementById("formula-popover");
     if (pop) pop.classList.add("hidden");
 }
@@ -14548,13 +14623,11 @@ function hideFormula() {
 // Global out-of-bounds listener for formula popover auto-dismissal
 if (typeof document !== 'undefined') {
     document.addEventListener("mousemove", (e) => {
-        const pop = document.getElementById("formula-popover");
-        if (pop && !pop.classList.contains("hidden")) {
-            if (!e.target || !e.target.closest || !e.target.closest(".formula-interactive")) {
-                hideFormula();
-            }
+        if (!_formulaPopoverOpen) return;
+        if (!e.target || !e.target.closest || !e.target.closest(".formula-interactive")) {
+            hideFormula();
         }
-    });
+    }, { passive: true });
 }
 
 function formatNum(val, isAbsolute = false) {
@@ -14627,14 +14700,19 @@ function initTableColumnResizers(root) {
                 const startX = e.clientX;
                 const startWidth = th.getBoundingClientRect().width;
 
+                let _colResizeRaf = 0;
                 const onMouseMove = (moveEvt) => {
                     const delta = moveEvt.clientX - startX;
-                    const newWidth = Math.max(45, Math.round(startWidth + delta));
-                    th.style.width = `${newWidth}px`;
-                    th.style.minWidth = `${newWidth}px`;
+                    if (_colResizeRaf) cancelAnimationFrame(_colResizeRaf);
+                    _colResizeRaf = requestAnimationFrame(() => {
+                        const newWidth = Math.max(45, Math.round(startWidth + delta));
+                        th.style.width = `${newWidth}px`;
+                        th.style.minWidth = `${newWidth}px`;
+                    });
                 };
 
                 const onMouseUp = () => {
+                    if (_colResizeRaf) cancelAnimationFrame(_colResizeRaf);
                     resizer.classList.remove("resizing");
                     document.body.classList.remove("table-col-resizing");
                     document.removeEventListener("mousemove", onMouseMove);
@@ -14657,21 +14735,27 @@ function initTableColumnResizers(root) {
 }
 
 function initTableObserver() {
+    let pendingRoots = new Set();
+    let rafId = 0;
     const observer = new MutationObserver((mutations) => {
-        let shouldInit = false;
         for (const m of mutations) {
             if (m.addedNodes && m.addedNodes.length > 0) {
                 for (const node of m.addedNodes) {
                     if (node.nodeType === 1 && (node.matches?.("table.fin-table") || node.querySelector?.("table.fin-table"))) {
-                        shouldInit = true;
-                        break;
+                        pendingRoots.add(node.matches?.("table.fin-table") ? (node.parentElement || node) : node);
                     }
                 }
             }
-            if (shouldInit) break;
         }
-        if (shouldInit) {
-            initTableColumnResizers();
+        if (pendingRoots.size > 0 && !rafId) {
+            rafId = requestAnimationFrame(() => {
+                rafId = 0;
+                const roots = Array.from(pendingRoots);
+                pendingRoots.clear();
+                roots.forEach(r => {
+                    if (r && r.isConnected) initTableColumnResizers(r);
+                });
+            });
         }
     });
 
@@ -15147,6 +15231,7 @@ async function openNoteWorkspace(lineItemTag, noteNumber, lineItemTitle, options
                 _updateNoteReconciliationBanner();
                 _updateDirtyIndicator(true);
             },
+            applySelectionClasses: (rng, sel) => _applyNoteGridSelectionClassesInPlace(rng, sel),
             onRender: () => renderNoteExcelGrid(),
         });
     }
@@ -16203,6 +16288,28 @@ async function refreshNoteTbLinks() {
     }
 }
 
+let _noteTbSearchTimer = null;
+let _noteTbSearchAbort = null;
+
+function _applyNoteGridSelectionClassesInPlace(rng, sel) {
+    const tbl = document.querySelector("#excel-grid-scroll table");
+    if (!tbl) return;
+    tbl.querySelectorAll("thead th.excel-col-th").forEach((th, c) => {
+        th.classList.toggle("is-selected-axis", c >= rng.c1 && c <= rng.c2);
+    });
+    tbl.querySelectorAll("tbody tr > td.excel-row-th").forEach((td, r) => {
+        td.classList.toggle("is-selected-axis", r >= rng.r1 && r <= rng.r2);
+    });
+    tbl.querySelectorAll("tbody td.excel-grid-cell[data-excel-r]").forEach(td => {
+        const r = Number(td.dataset.excelR);
+        const c = Number(td.dataset.excelC);
+        const isSel = sel && sel.r === r && sel.c === c;
+        const inRange = r >= rng.r1 && r <= rng.r2 && c >= rng.c1 && c <= rng.c2;
+        td.classList.toggle("is-selected-cell", isSel);
+        td.classList.toggle("in-range", inRange);
+    });
+}
+
 async function openNoteTbPicker(event, r, c) {
     event.stopPropagation();
     if (noteWsState.isFinalized) return;
@@ -16259,7 +16366,11 @@ async function openNoteTbPicker(event, r, c) {
 
     const inp = document.getElementById("note-tb-search-input");
     if (inp) {
-        inp.addEventListener("input", () => _loadNoteTbPickerList(inp.value));
+        inp.addEventListener("input", () => {
+            if (_noteTbSearchTimer) clearTimeout(_noteTbSearchTimer);
+            const qVal = inp.value;
+            _noteTbSearchTimer = setTimeout(() => _loadNoteTbPickerList(qVal), 180);
+        });
         inp.addEventListener("keydown", (e) => {
             if (e.key === "Escape") {
                 e.preventDefault();
@@ -16356,6 +16467,8 @@ async function _loadNoteTbPickerList(query) {
     }
 
     try {
+        if (_noteTbSearchAbort) _noteTbSearchAbort.abort();
+        _noteTbSearchAbort = new AbortController();
         const params = new URLSearchParams({
             kind: noteTbPickerCtx.kind,
             q: query || "",
@@ -16363,7 +16476,7 @@ async function _loadNoteTbPickerList(query) {
         if (noteTbPickerCtx.entityCode && (noteTbPickerCtx.kind === "TTB" || noteTbPickerCtx.kind === "RTB")) {
             params.set("entity_code", noteTbPickerCtx.entityCode);
         }
-        const res = await fetch(`/api/step7/tb-lookup?${params.toString()}`);
+        const res = await fetch(`/api/step7/tb-lookup?${params.toString()}`, { signal: _noteTbSearchAbort.signal });
         const data = await res.json();
         if (!res.ok || !data.success) throw new Error(data.detail || "Lookup failed");
 
@@ -16394,6 +16507,7 @@ async function _loadNoteTbPickerList(query) {
             });
         });
     } catch (err) {
+        if (err && err.name === "AbortError") return;
         bodyEl.innerHTML = `<div class="p-3 text-xs text-rose-600">${escapeHtml(err.message || String(err))}</div>`;
     }
 }

@@ -5,47 +5,12 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Enterprise Financial Consolidation Portal | Luxury Edition</title>
-    <!-- Tailwind CSS CDN -->
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script>
-        tailwind.config = {
-            theme: {
-                extend: {
-                    colors: {
-                        kpmg: {
-                            navy: '#001D48',
-                            blue: '#00338D',
-                            electric: '#0091DA',
-                            pacific: '#0091DA',
-                            cyan: '#ACEAFF',
-                            canvas: '#F8FAFC',
-                            surface: '#FFFFFF',
-                            border: '#E2E8F0',
-                            text: '#0F172A',
-                            muted: '#64748B'
-                        },
-                        patina: {
-                            DEFAULT: '#0D9488',
-                            light: '#F0FDFA',
-                            dark: '#0F766E'
-                        }
-                    },
-                    fontFamily: {
-                        sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'sans-serif'],
-                        mono: ['JetBrains Mono', 'Menlo', 'monospace']
-                    },
-                    boxShadow: {
-                        xs: '0 1px 2px 0 rgba(0, 0, 0, 0.05)'
-                    }
-                }
-            }
-        }
-    </script>
+    <link rel="stylesheet" href="/static/css/tailwind.generated.css?v=20261222b">
     <link rel="icon" href="/static/img/kpmg-logo.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="/static/css/style.css?v=20261217f">
-    <link rel="stylesheet" href="/static/css/multi_period.css?v=20261202">
-    <link rel="stylesheet" href="/static/css/dashboards.css?v=20261214b">
-    <link rel="stylesheet" href="/static/css/copilot.css?v=20261222a">
+    <link rel="stylesheet" href="/static/css/style.css?v=20261222b">
+    <link rel="stylesheet" href="/static/css/multi_period.css?v=20261222b">
+    <link rel="stylesheet" href="/static/css/dashboards.css?v=20261222b">
+    <link rel="stylesheet" href="/static/css/copilot.css?v=20261222b">
 </head>
 
 <body class="bg-kpmg-canvas text-kpmg-text font-sans antialiased min-h-screen flex flex-col">
@@ -251,7 +216,7 @@
 
         <!-- Ambient AI Header-Bottom Reactive Liquid Wave Seam (0px overhang below header) -->
         <div id="copilot-wave-host" aria-hidden="true">
-            <canvas id="copilot-wave-canvas"></canvas>
+            <div id="copilot-wave-seam"></div>
         </div>
     </header>
 
@@ -2787,15 +2752,15 @@
     <div id="dash-fullscreen-host" class="hidden fixed inset-0 z-[90] overflow-y-auto"></div>
 
     <!-- App Scripts -->
-    <script src="/static/js/reference_data.js"></script>
-    <script src="/static/js/rbac.js?v=20261215d"></script>
-    <script src="/static/js/excel_grid_engine.js?v=20261209"></script>
-    <script src="/static/js/app.js?v=20261217e"></script>
-    <script src="/static/js/socie.js?v=20261209"></script>
-    <script src="/static/js/custom_disclosures.js?v=20261217f"></script>
-    <script src="/static/js/multi_period.js?v=20261215"></script>
-    <script src="/static/js/dashboards.js?v=20261215"></script>
-    <script src="/static/js/copilot.js?v=20261222a"></script>
+    <script src="/static/js/reference_data.js?v=20261222b"></script>
+    <script src="/static/js/rbac.js?v=20261222b"></script>
+    <script src="/static/js/excel_grid_engine.js?v=20261222b"></script>
+    <script src="/static/js/app.js?v=20261222b"></script>
+    <script src="/static/js/socie.js?v=20261222b"></script>
+    <script src="/static/js/custom_disclosures.js?v=20261222b"></script>
+    <script src="/static/js/multi_period.js?v=20261222b"></script>
+    <script src="/static/js/dashboards.js?v=20261222c"></script>
+    <script src="/static/js/copilot.js?v=20261222b"></script>
 </body>
 
 </html>

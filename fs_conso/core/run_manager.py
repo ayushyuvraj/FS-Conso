@@ -1,7 +1,9 @@
 """Consolidation Run persistence and lifecycle manager."""
 
 import json
+import os
 import re
+import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -56,6 +58,84 @@ class RunManager:
     def __init__(self, company_mgr: Optional[CompanyManager] = None):
         self.company_manager = company_mgr or default_company_manager
         self.workspaces_dir = self.company_manager.workspaces_dir
+        self._cache_lock = threading.RLock()
+        self._summary_cache: Dict[Tuple[str, str], Tuple[int, Dict[str, Any]]] = {}
+
+    @staticmethod
+    def _file_mtime_ns(p: Path) -> int:
+        try:
+            return p.stat().st_mtime_ns
+        except OSError:
+            return 0
+
+    @staticmethod
+    def _atomic_write_text(path: Path, content: str) -> None:
+        tmp = path.with_suffix(path.suffix + f".{uuid.uuid4().hex[:6]}.tmp")
+        tmp.write_text(content, encoding="utf-8")
+        os.replace(str(tmp), str(path))
+
+    @staticmethod
+    def _build_run_summary_dict(data: Dict[str, Any], f_stem: str) -> Dict[str, Any]:
+        comp_steps = data.get("completed_steps", []) or []
+        strictly_done = step_registry.is_pipeline_complete(comp_steps)
+        raw_finalized = bool(data.get("is_finalized", False))
+        st = data.get("state") or {}
+        raw_audit_locked = bool(data.get("is_audit_locked", False) or st.get("is_audit_locked", False))
+        effective_finalized = (raw_finalized or raw_audit_locked) and strictly_done
+        effective_audit_locked = raw_audit_locked and strictly_done
+        raw_status = data.get("status", "IN_PROGRESS")
+        if effective_finalized:
+            effective_status = "FINALIZED"
+        elif strictly_done:
+            effective_status = "COMPLETED"
+        elif raw_status in ("FINALIZED", "COMPLETED"):
+            effective_status = "HALTED" if st.get("is_blocked") else "IN_PROGRESS"
+        else:
+            effective_status = raw_status
+        return {
+            "run_id": data.get("run_id", f_stem),
+            "run_name": data.get("run_name", f_stem),
+            "company_id": data.get("company_id", ""),
+            "company_name": data.get("company_name", ""),
+            "company_code": data.get("company_code", ""),
+            "run_date": data.get("run_date", ""),
+            "reporting_currency": data.get("reporting_currency", "INR"),
+            "denomination": data.get("denomination", "units"),
+            "denomination_factor": data.get("denomination_factor", 1.0),
+            "denomination_label": data.get("denomination_label", "Units"),
+            "current_step": data.get("current_step", 1),
+            "completed_steps": list(comp_steps),
+            "status": effective_status,
+            "is_completed": strictly_done,
+            "is_finalized": effective_finalized,
+            "is_audit_locked": effective_audit_locked,
+            "audit_locked_by": data.get("audit_locked_by") or st.get("audit_locked_by"),
+            "audit_locked_at": data.get("audit_locked_at") or st.get("audit_locked_at"),
+            "audit_lock_comment": data.get("audit_lock_comment") or st.get("audit_lock_comment"),
+            "comment_count": int(data.get("comment_count", len(st.get("audit_comments", []) or []))),
+            "version": data.get("version", 1),
+            "parent_run_id": data.get("parent_run_id", None),
+            "entity_count": data.get("entity_count", 0),
+            "created_at": data.get("created_at", ""),
+            "updated_at": data.get("updated_at", ""),
+        }
+
+    def _get_or_load_summary(self, f: Path) -> Optional[Dict[str, Any]]:
+        ws_key = str(self.workspaces_dir)
+        f_key = (ws_key, str(f))
+        mt = self._file_mtime_ns(f)
+        with self._cache_lock:
+            cached = self._summary_cache.get(f_key)
+            if cached is not None and cached[0] == mt and mt > 0:
+                return dict(cached[1])
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+            summary = self._build_run_summary_dict(data, f.stem)
+            with self._cache_lock:
+                self._summary_cache[f_key] = (self._file_mtime_ns(f), summary)
+            return dict(summary)
+        except Exception:
+            return None
 
     def _runs_dir(self, company_id: str) -> Path:
         cdir = self.company_manager._company_dir(company_id)
@@ -102,8 +182,10 @@ class RunManager:
         norm_lower = normalized.lower()
         for f in runs_dir.glob("*.json"):
             try:
-                data = json.loads(f.read_text(encoding="utf-8"))
-                existing = self.normalize_run_name(data.get("run_name", ""))
+                summary = self._get_or_load_summary(f)
+                if not summary:
+                    continue
+                existing = self.normalize_run_name(summary.get("run_name", ""))
                 if existing and existing.lower() == norm_lower:
                     raise ValueError(
                         f"A consolidation run named '{normalized}' already exists for this company. Run names must be unique."
@@ -120,12 +202,14 @@ class RunManager:
         max_num = 0
         for f in runs_dir.glob("*.json"):
             try:
-                data = json.loads(f.read_text(encoding="utf-8"))
-                rid = str(data.get("run_id") or f.stem)
+                summary = self._get_or_load_summary(f)
+                if not summary:
+                    continue
+                rid = str(summary.get("run_id") or f.stem)
                 id_match = re.search(r"_run_(\d+)_", rid, re.IGNORECASE)
                 if id_match:
                     max_num = max(max_num, int(id_match.group(1)))
-                name = data.get("run_name", "")
+                name = summary.get("run_name", "")
                 name_match = re.search(r"-\s*Run\s+(\d+)\s*-", name, re.IGNORECASE)
                 if name_match:
                     max_num = max(max_num, int(name_match.group(1)))
@@ -215,7 +299,12 @@ class RunManager:
 
         runs_dir = self._runs_dir(prof.company_id)
         run_file = runs_dir / f"{run_id}.json"
-        run_file.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
+        self._atomic_write_text(run_file, json.dumps(record, indent=2, ensure_ascii=False))
+        with self._cache_lock:
+            self._summary_cache[(str(self.workspaces_dir), str(run_file))] = (
+                self._file_mtime_ns(run_file),
+                self._build_run_summary_dict(record, run_file.stem),
+            )
         return record
 
     def _resolve_run_file(self, run_id: str, company_id: Optional[str] = None) -> Optional[Path]:
@@ -285,7 +374,12 @@ class RunManager:
                 data["status"] = "IN_PROGRESS"
             data["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             data["state"] = state.model_dump()
-            run_file.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+            self._atomic_write_text(run_file, json.dumps(data, indent=2, ensure_ascii=False))
+            with self._cache_lock:
+                self._summary_cache[(str(self.workspaces_dir), str(run_file))] = (
+                    self._file_mtime_ns(run_file),
+                    self._build_run_summary_dict(data, run_file.stem),
+                )
         except Exception:
             pass
 
@@ -306,7 +400,12 @@ class RunManager:
                 data["state"]["denomination"] = norm_denom
                 data["state"]["denomination_factor"] = denom_factor
             data["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            run_file.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+            self._atomic_write_text(run_file, json.dumps(data, indent=2, ensure_ascii=False))
+            with self._cache_lock:
+                self._summary_cache[(str(self.workspaces_dir), str(run_file))] = (
+                    self._file_mtime_ns(run_file),
+                    self._build_run_summary_dict(data, run_file.stem),
+                )
             return data
         except Exception:
             return None
@@ -327,9 +426,9 @@ class RunManager:
         max_ver = max(1, int(parent_rec.get("version", 1)))
         for f in runs_dir.glob("*.json"):
             try:
-                rec_data = json.loads(f.read_text(encoding="utf-8"))
-                if rec_data.get("parent_run_id") == root_parent_id or rec_data.get("run_id") == root_parent_id:
-                    max_ver = max(max_ver, int(rec_data.get("version", 1)))
+                summary = self._get_or_load_summary(f)
+                if summary and (summary.get("parent_run_id") == root_parent_id or summary.get("run_id") == root_parent_id):
+                    max_ver = max(max_ver, int(summary.get("version", 1)))
             except Exception:
                 continue
 
@@ -969,59 +1068,26 @@ class RunManager:
         for rdir in dirs_to_scan:
             for f in rdir.glob("*.json"):
                 try:
-                    data = json.loads(f.read_text(encoding="utf-8"))
-                    cid = str(data.get("company_id") or rdir.parent.name).strip()
+                    summary = self._get_or_load_summary(f)
+                    if not summary:
+                        continue
+                    cid = str(summary.get("company_id") or rdir.parent.name).strip()
                     if cid and cid not in prof_cache:
                         prof_cache[cid] = self.company_manager.get_company(cid)
                     prof = prof_cache.get(cid)
                     if prof and (
-                        data.get("company_code") != prof.company_code
-                        or data.get("company_name") != prof.company_name
+                        summary.get("company_code") != prof.company_code
+                        or summary.get("company_name") != prof.company_name
                     ):
+                        data = json.loads(f.read_text(encoding="utf-8"))
                         data, _ = self.reconcile_run_with_company(data, prof, persist=True)
-                    comp_steps = data.get("completed_steps", []) or []
-                    strictly_done = step_registry.is_pipeline_complete(comp_steps)
-                    raw_finalized = bool(data.get("is_finalized", False))
-                    st = data.get("state") or {}
-                    raw_audit_locked = bool(data.get("is_audit_locked", False) or st.get("is_audit_locked", False))
-                    effective_finalized = (raw_finalized or raw_audit_locked) and strictly_done
-                    effective_audit_locked = raw_audit_locked and strictly_done
-                    raw_status = data.get("status", "IN_PROGRESS")
-                    if effective_finalized:
-                        effective_status = "FINALIZED"
-                    elif strictly_done:
-                        effective_status = "COMPLETED"
-                    elif raw_status in ("FINALIZED", "COMPLETED"):
-                        effective_status = "HALTED" if st.get("is_blocked") else "IN_PROGRESS"
-                    else:
-                        effective_status = raw_status
-                    runs.append({
-                        "run_id": data.get("run_id", f.stem),
-                        "run_name": data.get("run_name", f.stem),
-                        "company_id": data.get("company_id", ""),
-                        "company_name": data.get("company_name", ""),
-                        "company_code": data.get("company_code", ""),
-                        "run_date": data.get("run_date", ""),
-                        "reporting_currency": data.get("reporting_currency", "INR"),
-                        "denomination": data.get("denomination", "units"),
-                        "denomination_factor": data.get("denomination_factor", 1.0),
-                        "denomination_label": data.get("denomination_label", "Units"),
-                        "current_step": data.get("current_step", 1),
-                        "completed_steps": comp_steps,
-                        "status": effective_status,
-                        "is_completed": strictly_done,
-                        "is_finalized": effective_finalized,
-                        "is_audit_locked": effective_audit_locked,
-                        "audit_locked_by": data.get("audit_locked_by") or st.get("audit_locked_by"),
-                        "audit_locked_at": data.get("audit_locked_at") or st.get("audit_locked_at"),
-                        "audit_lock_comment": data.get("audit_lock_comment") or st.get("audit_lock_comment"),
-                        "comment_count": int(data.get("comment_count", len(st.get("audit_comments", []) or []))),
-                        "version": data.get("version", 1),
-                        "parent_run_id": data.get("parent_run_id", None),
-                        "entity_count": data.get("entity_count", 0),
-                        "created_at": data.get("created_at", ""),
-                        "updated_at": data.get("updated_at", ""),
-                    })
+                        summary = self._build_run_summary_dict(data, f.stem)
+                        with self._cache_lock:
+                            self._summary_cache[(str(self.workspaces_dir), str(f))] = (
+                                self._file_mtime_ns(f),
+                                summary,
+                            )
+                    runs.append(summary)
                 except Exception:
                     continue
 

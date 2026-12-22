@@ -381,13 +381,18 @@ class COATargetResolver:
         )
 
     @classmethod
+    def clear_cache(cls) -> None:
+        with cls._lock:
+            cls._cache.clear()
+
+    @classmethod
     def _resolve_missing_via_ai(
         cls,
         missing_concepts: List[str],
         candidates: List[Dict[str, Any]],
     ) -> Dict[str, ResolvedCOATarget]:
         """Uses Gemini at temperature=0.0 to identify abbreviated/non-standard COA accounts."""
-        if not missing_concepts or not settings.gemini_api_key:
+        if not missing_concepts or not settings.validate_api_key_strict():
             return {}
 
         try:

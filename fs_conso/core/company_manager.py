@@ -4,10 +4,11 @@ import json
 import os
 import re
 import shutil
+import threading
 import uuid
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import openpyxl
 
 from fs_conso.config import config
@@ -23,6 +24,39 @@ class CompanyManager:
     def __init__(self, workspaces_dir: Optional[Path] = None, workspaces_root: Optional[Path] = None):
         self.workspaces_dir = workspaces_dir or workspaces_root or (config.project_root / "inputs" / "workspaces")
         self.workspaces_dir.mkdir(parents=True, exist_ok=True)
+        self._cache_lock = threading.RLock()
+        self._profile_cache: Dict[Tuple[str, str], Tuple[Tuple[int, int, int, int], CompanyProfile]] = {}
+        self._alias_cache: Dict[Tuple[str, str], Path] = {}
+        self._list_cache: Dict[str, Tuple[Tuple[Any, ...], List[Dict[str, Any]]]] = {}
+
+    @staticmethod
+    def _stat_mtime_ns(p: Path) -> int:
+        try:
+            return p.stat().st_mtime_ns
+        except OSError:
+            return 0
+
+    def _dir_mtimes(self, cdir: Path) -> Tuple[int, int, int, int]:
+        return (
+            self._stat_mtime_ns(cdir / "profile.json"),
+            self._stat_mtime_ns(cdir / "coa.json"),
+            self._stat_mtime_ns(cdir / "entities.json"),
+            self._stat_mtime_ns(cdir / "fx_rates.json"),
+        )
+
+    def _invalidate_cache(self, company_id: Optional[str] = None) -> None:
+        ws_key = str(self.workspaces_dir)
+        with self._cache_lock:
+            self._list_cache.pop(ws_key, None)
+            if company_id:
+                cid_low = str(company_id).strip().lower()
+                for k in [k for k in self._profile_cache if k[0] == ws_key and (k[1].endswith(cid_low) or cid_low in k[1])]:
+                    self._profile_cache.pop(k, None)
+                for k in [k for k in self._alias_cache if k[0] == ws_key]:
+                    self._alias_cache.pop(k, None)
+            else:
+                self._profile_cache.clear()
+                self._alias_cache.clear()
 
     @staticmethod
     def slugify_code(code: str) -> str:
@@ -110,10 +144,17 @@ class CompanyManager:
         }
 
     def _load_profile_from_dir(self, cdir: Path) -> Optional[CompanyProfile]:
-        """Safely loads a CompanyProfile and its master data from a workspace directory."""
+        """Safely loads a CompanyProfile and its master data from a workspace directory (mtime-cached)."""
         pfile = cdir / "profile.json"
         if not pfile.exists():
             return None
+        ws_key = str(self.workspaces_dir)
+        cache_k = (ws_key, str(cdir))
+        mtimes = self._dir_mtimes(cdir)
+        with self._cache_lock:
+            cached = self._profile_cache.get(cache_k)
+            if cached is not None and cached[0] == mtimes:
+                return cached[1].model_copy(deep=False)
         try:
             pdata = json.loads(pfile.read_text(encoding="utf-8"))
             profile = CompanyProfile(**pdata)
@@ -147,23 +188,48 @@ class CompanyManager:
                 except Exception:
                     pass
 
-            return profile
+            with self._cache_lock:
+                self._profile_cache[cache_k] = (self._dir_mtimes(cdir), profile)
+            return profile.model_copy(deep=False)
         except Exception:
             return None
 
     def list_companies(self) -> List[Dict[str, Any]]:
         """Lists all stored company profiles with high-level summaries and subsidiary snapshots."""
-        companies = []
         if not self.workspaces_dir.exists():
-            return companies
-        for cdir in self.workspaces_dir.iterdir():
+            return []
+        ws_key = str(self.workspaces_dir)
+        sig_parts: List[Any] = []
+        cdirs: List[Path] = []
+        for cdir in sorted(self.workspaces_dir.iterdir(), key=lambda p: p.name):
             if cdir.is_dir() and (cdir / "profile.json").exists():
-                try:
-                    pdata = json.loads((cdir / "profile.json").read_text(encoding="utf-8"))
-                    companies.append(self._build_company_summary(cdir, pdata))
-                except Exception:
-                    continue
-        return sorted(companies, key=lambda x: (x.get("company_name") or "").lower())
+                cdirs.append(cdir)
+                sig_parts.append((
+                    cdir.name,
+                    self._stat_mtime_ns(cdir / "profile.json"),
+                    self._stat_mtime_ns(cdir / "entities.json"),
+                    self._stat_mtime_ns(cdir / "coa.json"),
+                    self._stat_mtime_ns(cdir / "disclosures"),
+                    self._stat_mtime_ns(cdir / "cash_flow_template.json"),
+                    self._stat_mtime_ns(cdir / "logo.png"),
+                ))
+        sig = tuple(sig_parts)
+        with self._cache_lock:
+            cached = self._list_cache.get(ws_key)
+            if cached is not None and cached[0] == sig:
+                return [dict(item) for item in cached[1]]
+
+        companies = []
+        for cdir in cdirs:
+            try:
+                pdata = json.loads((cdir / "profile.json").read_text(encoding="utf-8"))
+                companies.append(self._build_company_summary(cdir, pdata))
+            except Exception:
+                continue
+        sorted_out = sorted(companies, key=lambda x: (x.get("company_name") or "").lower())
+        with self._cache_lock:
+            self._list_cache[ws_key] = (sig, sorted_out)
+        return [dict(item) for item in sorted_out]
 
     def get_company(self, company_id: str) -> Optional[CompanyProfile]:
         """Loads complete CompanyProfile from its isolated workspace directory.
@@ -187,6 +253,15 @@ class CompanyManager:
                     return prof
         except Exception:
             pass
+
+        clean_lower = clean_id.lower()
+        ws_key = str(self.workspaces_dir)
+        with self._cache_lock:
+            aliased = self._alias_cache.get((ws_key, clean_lower))
+        if aliased and aliased.exists():
+            prof = self._load_profile_from_dir(aliased)
+            if prof:
+                return prof
 
         # 2 & 3. Scan workspaces for case-insensitive match by ID, code, directory slug, or name
         if not self.workspaces_dir.exists():
@@ -221,6 +296,8 @@ class CompanyManager:
                 ):
                     prof = self._load_profile_from_dir(cdir)
                     if prof:
+                        with self._cache_lock:
+                            self._alias_cache[(ws_key, clean_lower)] = cdir
                         return prof
             except Exception:
                 continue
@@ -238,6 +315,8 @@ class CompanyManager:
                 if stored_name and stored_name == clean_lower:
                     prof = self._load_profile_from_dir(cdir)
                     if prof:
+                        with self._cache_lock:
+                            self._alias_cache[(ws_key, clean_lower)] = cdir
                         return prof
             except Exception:
                 continue
@@ -270,6 +349,27 @@ class CompanyManager:
         if profile.fx_tables_by_date:
             fx_data = {p: tbl.model_dump(mode="json") for p, tbl in profile.fx_tables_by_date.items()}
             _atomic_write_json(cdir / "fx_rates.json", fx_data)
+
+        self._invalidate_cache(profile.company_id)
+
+    def touch_updated_at(self, company_id: str) -> None:
+        """Lightweight metadata timestamp update without rewriting COA/Entities/FX JSON files."""
+        prof = self.get_company(company_id)
+        if not prof:
+            return
+        cdir = self._company_dir(prof.company_id)
+        pfile = cdir / "profile.json"
+        if not pfile.exists():
+            return
+        try:
+            pdata = json.loads(pfile.read_text(encoding="utf-8"))
+            pdata["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            tmp_path = pfile.with_suffix(pfile.suffix + ".tmp")
+            tmp_path.write_text(json.dumps(pdata, indent=2), encoding="utf-8")
+            os.replace(tmp_path, pfile)
+            self._invalidate_cache(prof.company_id)
+        except Exception:
+            pass
 
     def create_company(
         self,
@@ -691,10 +791,26 @@ class CompanyManager:
         if target_dir is None or not target_dir.exists():
             return False
         shutil.rmtree(target_dir, ignore_errors=True)
+        self._invalidate_cache(company_id)
         return True
 
     def get_logo_path(self, company_id: str) -> Optional[Path]:
-        """Resolves the stored company logo PNG path with strict workspace containment."""
+        """Resolves the stored company logo PNG path with strict workspace containment without parsing full COA/FX."""
+        if not company_id:
+            return None
+        try:
+            cdir = self._company_dir(company_id)
+            pfile = cdir / "profile.json"
+            if pfile.exists():
+                pdata = json.loads(pfile.read_text(encoding="utf-8"))
+                fn = pdata.get("logo_filename") or "logo.png"
+                if "/" in fn or "\\" in fn or ".." in fn:
+                    return None
+                candidate = (cdir / fn).resolve()
+                if candidate.is_relative_to(cdir.resolve()) and candidate.exists() and candidate.is_file():
+                    return candidate
+        except Exception:
+            pass
         prof = self.get_company(company_id)
         if not prof:
             return None

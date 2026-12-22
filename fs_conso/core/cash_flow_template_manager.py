@@ -104,8 +104,7 @@ class CashFlowTemplateManager:
         tfile = self._template_file(prof.company_id)
         tfile.write_text(json.dumps(tpl.model_dump(mode="json"), indent=2, ensure_ascii=False), encoding="utf-8")
 
-        prof.updated_at = now_str
-        self.company_manager.save_company(prof)
+        self.company_manager.touch_updated_at(prof.company_id)
         return tpl
 
     def delete_template(self, company_id: str) -> bool:

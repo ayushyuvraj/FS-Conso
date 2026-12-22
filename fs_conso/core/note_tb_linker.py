@@ -58,6 +58,58 @@ def _format_scaled_number(val: float) -> Tuple[float, str]:
     return rounded, f"{rounded:,.2f}"
 
 
+def _build_tb_lookup_index(state: Any) -> Dict[str, Any]:
+    """Builds O(1) lookup dictionaries for CTB, TTB, and RTB once per batch hydration."""
+    ctb_by_code: Dict[str, List[Any]] = {}
+    ctb = getattr(state, "consolidated_tb", None)
+    if ctb and getattr(ctb, "rows", None):
+        for r in ctb.rows:
+            c_low = (getattr(r, "account_code", "") or "").strip().lower()
+            if c_low:
+                ctb_by_code.setdefault(c_low, []).append(r)
+
+    ttb_ent_codes: Set[str] = set()
+    ttb_by_ent_code: Dict[Tuple[str, str], float] = {}
+    ttb_all_by_code: Dict[str, float] = {}
+    for tb in (getattr(state, "translated_tbs", None) or []):
+        ec = (getattr(tb, "entity_code", "") or "").strip().lower()
+        ttb_ent_codes.add(ec)
+        for r in (getattr(tb, "rows", None) or []):
+            amt = float(getattr(r, "translated_amount", 0.0) or 0.0)
+            l_code = (getattr(r, "local_account_code", None) or getattr(r, "account_code", "") or "").strip().lower()
+            g_code = (getattr(r, "account_code", "") or "").strip().lower()
+            if l_code:
+                ttb_by_ent_code[(ec, l_code)] = ttb_by_ent_code.get((ec, l_code), 0.0) + amt
+                ttb_all_by_code[l_code] = ttb_all_by_code.get(l_code, 0.0) + amt
+            if g_code and g_code != l_code:
+                ttb_by_ent_code[(ec, g_code)] = ttb_by_ent_code.get((ec, g_code), 0.0) + amt
+                ttb_all_by_code[g_code] = ttb_all_by_code.get(g_code, 0.0) + amt
+
+    rtb_ent_codes: Set[str] = set()
+    rtb_by_ent_code: Dict[Tuple[str, str], float] = {}
+    rtb_all_by_code: Dict[str, float] = {}
+    for tb in (getattr(state, "raw_tbs", None) or []):
+        ec = (getattr(tb, "entity_code", "") or "").strip().lower()
+        rtb_ent_codes.add(ec)
+        for r in (getattr(tb, "rows", None) or []):
+            r_code = (getattr(r, "account_code", "") or "").strip().lower()
+            if not r_code:
+                continue
+            amt = float(getattr(r, "amount", 0.0) or 0.0)
+            rtb_by_ent_code[(ec, r_code)] = rtb_by_ent_code.get((ec, r_code), 0.0) + amt
+            rtb_all_by_code[r_code] = rtb_all_by_code.get(r_code, 0.0) + amt
+
+    return {
+        "ctb_by_code": ctb_by_code,
+        "ttb_ent_codes": ttb_ent_codes,
+        "ttb_by_ent_code": ttb_by_ent_code,
+        "ttb_all_by_code": ttb_all_by_code,
+        "rtb_ent_codes": rtb_ent_codes,
+        "rtb_by_ent_code": rtb_by_ent_code,
+        "rtb_all_by_code": rtb_all_by_code,
+    }
+
+
 def resolve_tb_cell_value(
     source_type: str,
     source_code: str,
@@ -67,6 +119,7 @@ def resolve_tb_cell_value(
     source_sign: str = "natural",
     run_factor: Optional[float] = None,
     use_denomination: bool = True,
+    tb_index: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Optional[float], Optional[str]]:
     """Resolves a single TB-linked account balance from `state`."""
     if state is None:
@@ -85,7 +138,10 @@ def resolve_tb_cell_value(
         ctb = getattr(state, "consolidated_tb", None)
         if not ctb or not getattr(ctb, "rows", None):
             return None, "Consolidated Trial Balance is not available."
-        matches = [r for r in ctb.rows if (getattr(r, "account_code", "") or "").strip().lower() == code_l]
+        if tb_index is not None:
+            matches = tb_index["ctb_by_code"].get(code_l, [])
+        else:
+            matches = [r for r in ctb.rows if (getattr(r, "account_code", "") or "").strip().lower() == code_l]
         if not matches:
             return None, f"Consolidated TB account '{code_target}' not found in current run."
         total = 0.0
@@ -112,24 +168,36 @@ def resolve_tb_cell_value(
         tbs = getattr(state, "translated_tbs", None) or []
         if not tbs:
             return None, "Translated Entity TBs are not available."
-        target_tbs = (
-            [t for t in tbs if (getattr(t, "entity_code", "") or "").strip().lower() == ent_l]
-            if ent_l
-            else tbs
-        )
-        if not target_tbs:
-            return None, f"Translated TB for entity '{source_entity_code}' not found."
-        total = 0.0
-        found = False
-        for tb in target_tbs:
-            for r in (getattr(tb, "rows", None) or []):
-                l_code = (getattr(r, "local_account_code", None) or getattr(r, "account_code", "") or "").strip().lower()
-                g_code = (getattr(r, "account_code", "") or "").strip().lower()
-                if l_code == code_l or g_code == code_l:
-                    found = True
-                    total += float(getattr(r, "translated_amount", 0.0) or 0.0)
-        if not found:
-            return None, f"Translated TB account '{code_target}' not found for '{source_entity_code or 'ALL'}'."
+        if tb_index is not None:
+            if ent_l:
+                if ent_l not in tb_index["ttb_ent_codes"]:
+                    return None, f"Translated TB for entity '{source_entity_code}' not found."
+                if (ent_l, code_l) not in tb_index["ttb_by_ent_code"]:
+                    return None, f"Translated TB account '{code_target}' not found for '{source_entity_code or 'ALL'}'."
+                total = tb_index["ttb_by_ent_code"][(ent_l, code_l)]
+            else:
+                if code_l not in tb_index["ttb_all_by_code"]:
+                    return None, f"Translated TB account '{code_target}' not found for 'ALL'."
+                total = tb_index["ttb_all_by_code"][code_l]
+        else:
+            target_tbs = (
+                [t for t in tbs if (getattr(t, "entity_code", "") or "").strip().lower() == ent_l]
+                if ent_l
+                else tbs
+            )
+            if not target_tbs:
+                return None, f"Translated TB for entity '{source_entity_code}' not found."
+            total = 0.0
+            found = False
+            for tb in target_tbs:
+                for r in (getattr(tb, "rows", None) or []):
+                    l_code = (getattr(r, "local_account_code", None) or getattr(r, "account_code", "") or "").strip().lower()
+                    g_code = (getattr(r, "account_code", "") or "").strip().lower()
+                    if l_code == code_l or g_code == code_l:
+                        found = True
+                        total += float(getattr(r, "translated_amount", 0.0) or 0.0)
+            if not found:
+                return None, f"Translated TB account '{code_target}' not found for '{source_entity_code or 'ALL'}'."
         signed_val = _apply_sign_mode(total, source_sign)
         out = (signed_val / factor) if use_denomination else signed_val
         return round(out, 6), None
@@ -138,23 +206,35 @@ def resolve_tb_cell_value(
         raw_tbs = getattr(state, "raw_tbs", None) or []
         if not raw_tbs:
             return None, "Step 1 Raw Trial Balances are not available."
-        target_tbs = (
-            [t for t in raw_tbs if (getattr(t, "entity_code", "") or "").strip().lower() == ent_l]
-            if ent_l
-            else raw_tbs
-        )
-        if not target_tbs:
-            return None, f"Step 1 Raw TB for entity '{source_entity_code}' not found."
-        total = 0.0
-        found = False
-        for tb in target_tbs:
-            for r in (getattr(tb, "rows", None) or []):
-                r_code = (getattr(r, "account_code", "") or "").strip().lower()
-                if r_code == code_l:
-                    found = True
-                    total += float(getattr(r, "amount", 0.0) or 0.0)
-        if not found:
-            return None, f"Step 1 Raw TB account '{code_target}' not found for '{source_entity_code or 'ALL'}'."
+        if tb_index is not None:
+            if ent_l:
+                if ent_l not in tb_index["rtb_ent_codes"]:
+                    return None, f"Step 1 Raw TB for entity '{source_entity_code}' not found."
+                if (ent_l, code_l) not in tb_index["rtb_by_ent_code"]:
+                    return None, f"Step 1 Raw TB account '{code_target}' not found for '{source_entity_code or 'ALL'}'."
+                total = tb_index["rtb_by_ent_code"][(ent_l, code_l)]
+            else:
+                if code_l not in tb_index["rtb_all_by_code"]:
+                    return None, f"Step 1 Raw TB account '{code_target}' not found for 'ALL'."
+                total = tb_index["rtb_all_by_code"][code_l]
+        else:
+            target_tbs = (
+                [t for t in raw_tbs if (getattr(t, "entity_code", "") or "").strip().lower() == ent_l]
+                if ent_l
+                else raw_tbs
+            )
+            if not target_tbs:
+                return None, f"Step 1 Raw TB for entity '{source_entity_code}' not found."
+            total = 0.0
+            found = False
+            for tb in target_tbs:
+                for r in (getattr(tb, "rows", None) or []):
+                    r_code = (getattr(r, "account_code", "") or "").strip().lower()
+                    if r_code == code_l:
+                        found = True
+                        total += float(getattr(r, "amount", 0.0) or 0.0)
+            if not found:
+                return None, f"Step 1 Raw TB account '{code_target}' not found for '{source_entity_code or 'ALL'}'."
         # Raw Step 1 TB values remain in entity's native functional currency (not reporting denomination-scaled)
         signed_val = _apply_sign_mode(total, source_sign)
         return round(signed_val, 6), None
@@ -166,15 +246,33 @@ def hydrate_note_tb_links(
     grid_rows: List[List[DisclosureCell]],
     state: Any,
     run_factor: Optional[float] = None,
+    tb_index: Optional[Dict[str, Any]] = None,
+    copy_rows: bool = True,
 ) -> Tuple[List[List[DisclosureCell]], int]:
     """Hydrates all TB-linked cells in `grid_rows` from live state and recalculates intra-note formulas."""
     if not grid_rows:
         return grid_rows, 0
 
-    rows = copy.deepcopy(grid_rows)
+    rows = (
+        [[c.model_copy(deep=True) if hasattr(c, "model_copy") else copy.deepcopy(c) for c in r] for r in grid_rows]
+        if copy_rows
+        else grid_rows
+    )
     if state is None:
         return rows, 0
 
+    # Quick check whether any cell actually has a TB link before indexing TBs
+    has_any_link = any(
+        (getattr(cell, "source_type", None) or "").strip().upper() in ("CTB", "TTB", "RTB")
+        and (getattr(cell, "source_code", None) or "").strip()
+        and not getattr(cell, "is_overridden", False)
+        for row in rows
+        for cell in row
+    )
+    if not has_any_link:
+        return rows, 0
+
+    idx = tb_index if tb_index is not None else _build_tb_lookup_index(state)
     updated_count = 0
     for row in rows:
         for cell in row:
@@ -193,6 +291,7 @@ def hydrate_note_tb_links(
                 source_sign=getattr(cell, "source_sign", None) or "natural",
                 run_factor=run_factor,
                 use_denomination=(st in ("CTB", "TTB")),
+                tb_index=idx,
             )
             if err is None and val is not None:
                 rounded, formatted = _format_scaled_number(val)
@@ -223,14 +322,15 @@ def hydrate_all_run_notes(company_id: str, state: Any) -> int:
         state.note_disclosures = {}
 
     factor = _get_run_denomination_factor(state)
+    tb_index = _build_tb_lookup_index(state)
     total_hydrated = 0
 
     for tpl in disclosure_manager.list_company_disclosures(company_id):
         tag = tpl.line_item_tag
         existing = state.note_disclosures.get(tag)
         if isinstance(existing, dict) and existing.get("rows"):
-            parsed = [[DisclosureCell(**c) if isinstance(c, dict) else c for c in r] for r in existing["rows"]]
-            hyd_rows, cnt = hydrate_note_tb_links(parsed, state, run_factor=factor)
+            parsed = [[DisclosureCell(**c) if isinstance(c, dict) else c.model_copy(deep=True) for c in r] for r in existing["rows"]]
+            hyd_rows, cnt = hydrate_note_tb_links(parsed, state, run_factor=factor, tb_index=tb_index, copy_rows=False)
             if cnt > 0:
                 existing["rows"] = [
                     [c.model_dump(mode="json") if hasattr(c, "model_dump") else c for c in r]
@@ -244,7 +344,7 @@ def hydrate_all_run_notes(company_id: str, state: Any) -> int:
                 for c in r
             )
             if has_tb_link:
-                hyd_rows, cnt = hydrate_note_tb_links(tpl.rows, state, run_factor=factor)
+                hyd_rows, cnt = hydrate_note_tb_links(tpl.rows, state, run_factor=factor, tb_index=tb_index, copy_rows=True)
                 if cnt > 0:
                     state.note_disclosures[tag] = {
                         "line_item_tag": tag,

@@ -3,7 +3,7 @@
 from enum import Enum
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 class AccountClassification(str, Enum):
     ASSET = "Asset"
@@ -30,6 +30,7 @@ class COAItem(BaseModel):
     rollup_operator: RollUpOperator = RollUpOperator.ADDITION
     fs_statement: str = "BS"  # "BS" for Balance Sheet, "PL" for Profit & Loss
     fs_line: Optional[str] = None
+    _levels_cache: Optional[Tuple[Tuple[Any, ...], Dict[int, str]]] = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def _sync_levels(self) -> "COAItem":
@@ -55,6 +56,16 @@ class COAItem(BaseModel):
 
     def get_levels_map(self) -> Dict[int, str]:
         """Returns ordered {level_num: label} for all non-empty structural levels >= 1."""
+        cache_key = (
+            self.level_4,
+            self.level_3,
+            self.level_2,
+            self.level_1,
+            len(self.levels or {}),
+            tuple((self.levels or {}).items()),
+        )
+        if self._levels_cache is not None and self._levels_cache[0] == cache_key:
+            return self._levels_cache[1]
         out: Dict[int, str] = {}
         for k, v in (self.levels or {}).items():
             try:
@@ -66,7 +77,9 @@ class COAItem(BaseModel):
         for ln, val in ((4, self.level_4), (3, self.level_3), (2, self.level_2), (1, self.level_1)):
             if val is not None and str(val).strip():
                 out.setdefault(ln, str(val).strip())
-        return dict(sorted(out.items(), reverse=True))
+        res = dict(sorted(out.items(), reverse=True))
+        self._levels_cache = (cache_key, res)
+        return res
 
     def max_level(self) -> int:
         lvls = self.get_levels_map()
@@ -99,9 +112,18 @@ class COAItem(BaseModel):
 class ChartOfAccounts(BaseModel):
     """Complete Group Chart of Accounts structure."""
     items: Dict[str, COAItem] = Field(default_factory=dict)
+    _mutation_seq: int = PrivateAttr(default=0)
+    _tree_cache: Optional[Tuple[Tuple[Any, ...], Dict[str, Any]]] = PrivateAttr(default=None)
+    _name_cache: Optional[Tuple[Tuple[Any, ...], Dict[str, COAItem], Dict[str, COAItem], Dict[str, COAItem]]] = PrivateAttr(default=None)
+
+    def _items_cache_key(self) -> Tuple[Any, ...]:
+        return (self._mutation_seq, len(self.items), tuple(map(id, self.items.values())))
 
     def add_item(self, item: COAItem) -> None:
         self.items[item.account_code] = item
+        self._mutation_seq += 1
+        self._tree_cache = None
+        self._name_cache = None
 
     def get_item(self, code: str) -> Optional[COAItem]:
         return self.items.get(code)
@@ -126,27 +148,40 @@ class ChartOfAccounts(BaseModel):
         raw_norm = (name or "").strip().lower()
         if not raw_norm:
             return None
-        # Pass 1: Exact raw string match prioritizing Level 0 leaf accounts
-        for item in self.items.values():
-            if item.is_level_0 and (
-                item.account_name.strip().lower() == raw_norm
-                or (item.level_0_account and item.level_0_account.strip().lower() == raw_norm)
-            ):
-                return item
-        # Pass 2: Normalized punctuation/whitespace match on Level 0 leaf accounts
+        ck = self._items_cache_key()
+        if self._name_cache is None or self._name_cache[0] != ck:
+            raw_l0: Dict[str, COAItem] = {}
+            canon_l0: Dict[str, COAItem] = {}
+            raw_any: Dict[str, COAItem] = {}
+            for item in self.items.values():
+                an_raw = item.account_name.strip().lower()
+                if an_raw:
+                    raw_any.setdefault(an_raw, item)
+                if item.is_level_0:
+                    if an_raw:
+                        raw_l0.setdefault(an_raw, item)
+                    if item.level_0_account:
+                        l0_raw = item.level_0_account.strip().lower()
+                        if l0_raw:
+                            raw_l0.setdefault(l0_raw, item)
+                    an_canon = self._normalize_match_text(item.account_name)
+                    if an_canon:
+                        canon_l0.setdefault(an_canon, item)
+                    if item.level_0_account:
+                        l0_canon = self._normalize_match_text(item.level_0_account)
+                        if l0_canon:
+                            canon_l0.setdefault(l0_canon, item)
+            self._name_cache = (ck, raw_l0, canon_l0, raw_any)
+        _, raw_l0, canon_l0, raw_any = self._name_cache
+        hit = raw_l0.get(raw_norm)
+        if hit is not None:
+            return hit
         canon = self._normalize_match_text(name)
         if canon:
-            for item in self.items.values():
-                if item.is_level_0 and (
-                    self._normalize_match_text(item.account_name) == canon
-                    or (item.level_0_account and self._normalize_match_text(item.level_0_account) == canon)
-                ):
-                    return item
-        # Pass 3: Fallback to non-L0 item exact match (backward compatibility)
-        for item in self.items.values():
-            if item.account_name.strip().lower() == raw_norm:
-                return item
-        return None
+            hit = canon_l0.get(canon)
+            if hit is not None:
+                return hit
+        return raw_any.get(raw_norm)
 
     @staticmethod
     def _infer_classification_from_labels(
@@ -202,12 +237,63 @@ class ChartOfAccounts(BaseModel):
         """Returns the highest structural level number present across all items."""
         return max((it.max_level() for it in self.items.values()), default=0)
 
+    @staticmethod
+    def _clone_nlevel_nodes(nodes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        for nd in nodes:
+            c = dict(nd)
+            c["section_path"] = list(nd.get("section_path") or [])
+            c["direct_l0_codes"] = list(nd.get("direct_l0_codes") or [])
+            c["children"] = ChartOfAccounts._clone_nlevel_nodes(nd.get("children") or [])
+            out.append(c)
+        return out
+
+    @staticmethod
+    def _clone_legacy_nodes(l3_list: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        for l3 in l3_list:
+            c3 = dict(l3)
+            c3["direct_l0_codes"] = list(l3.get("direct_l0_codes") or [])
+            c3["direct_l1"] = [dict(x, l0_codes=list(x.get("l0_codes") or [])) for x in (l3.get("direct_l1") or [])]
+            l2_out: List[Dict[str, Any]] = []
+            for l2 in (l3.get("l2_groups") or []):
+                c2 = dict(l2)
+                c2["direct_l0_codes"] = list(l2.get("direct_l0_codes") or [])
+                c2["l1_items"] = [dict(x, l0_codes=list(x.get("l0_codes") or [])) for x in (l2.get("l1_items") or [])]
+                l2_out.append(c2)
+            c3["l2_groups"] = l2_out
+            out.append(c3)
+        return out
+
+    def _get_hierarchy_tree_cached(self) -> Dict[str, Any]:
+        """Builds or returns the memoized internal hierarchy tree (read-only)."""
+        ck = self._items_cache_key()
+        if self._tree_cache is not None and self._tree_cache[0] == ck:
+            return self._tree_cache[1]
+        built = self._build_hierarchy_tree_uncached()
+        self._tree_cache = (ck, built)
+        return built
+
     def get_hierarchy_tree(self) -> Dict[str, Any]:
         """Builds an ordered N-level (Level N -> ... -> Level 1 -> [L0 codes]) tree AND backward-compatible L3/L2/L1 projection.
 
         Supports arbitrary levels (0..N), sparse/skipped intermediate levels (e.g. L2 -> L0 directly),
         sequential rollup COAs, and denormalized COAs without promoting Level 0 accounts to Level 1.
         """
+        cached = self._get_hierarchy_tree_cached()
+        return {
+            "has_hierarchy": cached["has_hierarchy"],
+            "has_bs_hierarchy": cached["has_bs_hierarchy"],
+            "has_pl_hierarchy": cached["has_pl_hierarchy"],
+            "max_level": cached["max_level"],
+            "BS": self._clone_legacy_nodes(cached["BS"]),
+            "PL": self._clone_legacy_nodes(cached["PL"]),
+            "nlevel_BS": self._clone_nlevel_nodes(cached["nlevel_BS"]),
+            "nlevel_PL": self._clone_nlevel_nodes(cached["nlevel_PL"]),
+            "l0_to_meta": cached["l0_to_meta"],
+        }
+
+    def _build_hierarchy_tree_uncached(self) -> Dict[str, Any]:
         trees: Dict[str, List[Dict[str, Any]]] = {"BS": [], "PL": []}
         nlevel_trees: Dict[str, List[Dict[str, Any]]] = {"BS": [], "PL": []}
         l0_to_meta: Dict[str, Dict[str, Any]] = {}
@@ -222,10 +308,17 @@ class ChartOfAccounts(BaseModel):
         has_pl_hierarchy = False
         max_lvl_seen = 0
 
+        l3_idx: Dict[str, Dict[str, Dict[str, Any]]] = {"BS": {}, "PL": {}}
+        l2_idx: Dict[int, Dict[str, Dict[str, Any]]] = {}
+        l1_idx: Dict[int, Dict[str, Dict[str, Any]]] = {}
+        nlevel_idx: Dict[int, Dict[Tuple[int, str], Dict[str, Any]]] = {}
+        existing_nlevel_keys: Dict[str, Set[Tuple[int, str]]] = {"BS": set(), "PL": set()}
+
         def _ensure_l3(stmt: str, title: str, code: str = "", cls_val: AccountClassification = AccountClassification.ASSET) -> Dict[str, Any]:
-            for node in trees[stmt]:
-                if node["title"].lower() == title.lower():
-                    return node
+            tl = title.lower()
+            hit = l3_idx[stmt].get(tl)
+            if hit is not None:
+                return hit
             node = {
                 "title": title,
                 "code": code,
@@ -235,20 +328,26 @@ class ChartOfAccounts(BaseModel):
                 "direct_l0_codes": [],
             }
             trees[stmt].append(node)
+            l3_idx[stmt][tl] = node
             return node
 
         def _ensure_l2(l3_node: Dict[str, Any], title: str, code: str = "") -> Dict[str, Any]:
-            for g in l3_node["l2_groups"]:
-                if g["title"].lower() == title.lower():
-                    return g
+            tl = title.lower()
+            bucket = l2_idx.setdefault(id(l3_node), {})
+            hit = bucket.get(tl)
+            if hit is not None:
+                return hit
             g = {"title": title, "code": code, "l1_items": [], "direct_l0_codes": []}
             l3_node["l2_groups"].append(g)
+            bucket[tl] = g
             return g
 
         def _ensure_l1(parent_list: List[Dict[str, Any]], title: str, code: str, cls_val: AccountClassification, stmt: str, l3_lbl: str, l2_lbl: str) -> Dict[str, Any]:
-            for item in parent_list:
-                if item["title"].lower() == title.lower():
-                    return item
+            tl = title.lower()
+            bucket = l1_idx.setdefault(id(parent_list), {})
+            hit = bucket.get(tl)
+            if hit is not None:
+                return hit
             entry = {
                 "title": title,
                 "coa_code": code,
@@ -259,6 +358,7 @@ class ChartOfAccounts(BaseModel):
                 "l0_codes": [],
             }
             parent_list.append(entry)
+            bucket[tl] = entry
             return entry
 
         def _ensure_nlevel_node(
@@ -270,11 +370,13 @@ class ChartOfAccounts(BaseModel):
             stmt: str,
             ancestors: List[str],
         ) -> Dict[str, Any]:
-            for node in sibling_list:
-                if node["level"] == lvl and node["title"].lower() == title.lower():
-                    if code and not node.get("code"):
-                        node["code"] = code
-                    return node
+            key = (lvl, title.lower())
+            bucket = nlevel_idx.setdefault(id(sibling_list), {})
+            hit = bucket.get(key)
+            if hit is not None:
+                if code and not hit.get("code"):
+                    hit["code"] = code
+                return hit
             node = {
                 "level": lvl,
                 "title": title,
@@ -286,6 +388,8 @@ class ChartOfAccounts(BaseModel):
                 "direct_l0_codes": [],
             }
             sibling_list.append(node)
+            bucket[key] = node
+            existing_nlevel_keys[stmt].add(key)
             return node
 
         def _is_pl_container_title(title: str) -> bool:
@@ -450,6 +554,8 @@ class ChartOfAccounts(BaseModel):
                         return None
                     target_lvl, target_lbl = pairs[0]
                     target_low = target_lbl.lower()
+                    if (target_lvl, target_low) not in existing_nlevel_keys[stmt_h]:
+                        return None
                     for nd in nodes_list:
                         if nd["level"] == target_lvl and nd["title"].lower() == target_low:
                             if len(pairs) == 1:
@@ -605,7 +711,7 @@ class ChartOfAccounts(BaseModel):
         item = self.get_item(code)
         if not item:
             return None
-        tree = self.get_hierarchy_tree()
+        tree = self._get_hierarchy_tree_cached()
         meta = tree["l0_to_meta"].get(code)
         if meta and meta.get("account_type"):
             return meta["account_type"]

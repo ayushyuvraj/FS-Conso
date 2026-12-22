@@ -19,7 +19,7 @@
     left: 0;
     right: 0;
     bottom: 0;
-    height: 22px;
+    height: 3px;
     pointer-events: none;
     overflow: hidden;
     z-index: 1;
@@ -29,10 +29,65 @@ body.copilot-bar-active #copilot-wave-host {
     display: block;
 }
 
-#copilot-wave-canvas {
+#copilot-wave-seam {
+    position: relative;
     width: 100%;
     height: 100%;
-    display: block;
+    background: linear-gradient(90deg, rgba(0, 51, 141, 0.12) 0%, rgba(0, 145, 218, 0.45) 50%, rgba(0, 51, 141, 0.12) 100%);
+    opacity: 0.6;
+    transition: opacity 220ms ease, background 220ms ease;
+}
+
+#copilot-wave-seam::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    width: 42%;
+    background: linear-gradient(90deg, transparent 0%, rgba(0, 145, 218, 0.85) 45%, rgba(172, 234, 255, 0.95) 55%, transparent 100%);
+    transform: translateX(-120%);
+    opacity: 0;
+    will-change: transform, opacity;
+}
+
+#copilot-wave-host.is-active #copilot-wave-seam,
+#copilot-wave-host.is-running #copilot-wave-seam {
+    opacity: 1;
+}
+
+#copilot-wave-host.is-active #copilot-wave-seam::after,
+#copilot-wave-host.is-running #copilot-wave-seam::after {
+    opacity: 1;
+    animation: copilotSeamSweep 1.65s var(--copilot-ease-out) infinite;
+}
+
+#copilot-wave-host.is-client-safe #copilot-wave-seam {
+    background: linear-gradient(90deg, rgba(0, 51, 141, 0.15) 0%, rgba(13, 148, 136, 0.52) 50%, rgba(0, 51, 141, 0.15) 100%);
+}
+
+#copilot-wave-host.is-client-safe #copilot-wave-seam::after {
+    background: linear-gradient(90deg, transparent 0%, rgba(13, 148, 136, 0.88) 50%, transparent 100%);
+}
+
+#copilot-wave-host.severity-blocker #copilot-wave-seam {
+    opacity: 0.95;
+    background: linear-gradient(90deg, rgba(234, 67, 53, 0.22) 0%, rgba(251, 188, 5, 0.65) 50%, rgba(234, 67, 53, 0.22) 100%);
+}
+
+#copilot-wave-host.severity-blocker #copilot-wave-seam::after {
+    background: linear-gradient(90deg, transparent 0%, rgba(234, 67, 53, 0.88) 50%, transparent 100%);
+}
+
+@keyframes copilotSeamSweep {
+    0% { transform: translateX(-110%); }
+    100% { transform: translateX(340%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #copilot-wave-host.is-active #copilot-wave-seam::after,
+    #copilot-wave-host.is-running #copilot-wave-seam::after {
+        animation: none !important;
+        opacity: 0;
+    }
 }
 
 /* Keep #settings-drawer header & footer locked on short viewports so #copilot-settings-slot scrolls cleanly */
@@ -136,9 +191,39 @@ body.copilot-bar-active #copilot-header-trigger {
     border-radius: 9999px;
     background: linear-gradient(180deg, #0091DA 0%, #00338D 100%);
     transform-origin: center center;
-    transform: scaleY(0.24);
-    will-change: transform;
-    transition: background 180ms ease;
+    transform: scaleY(0.32);
+    transition: background 180ms ease, transform 200ms var(--copilot-ease-out);
+}
+
+.copilot-eq-bar:nth-child(2) { transform: scaleY(0.56); }
+.copilot-eq-bar:nth-child(3) { transform: scaleY(0.82); }
+.copilot-eq-bar:nth-child(4) { transform: scaleY(0.52); }
+.copilot-eq-bar:nth-child(5) { transform: scaleY(0.30); }
+
+#copilot-header-trigger.is-eq-active .copilot-eq-bar,
+#copilot-header-trigger:hover .copilot-eq-bar {
+    animation: copilotEqPulse 0.72s ease-in-out infinite alternate;
+}
+
+#copilot-header-trigger.is-eq-active .copilot-eq-bar:nth-child(2),
+#copilot-header-trigger:hover .copilot-eq-bar:nth-child(2) { animation-delay: 0.12s; }
+#copilot-header-trigger.is-eq-active .copilot-eq-bar:nth-child(3),
+#copilot-header-trigger:hover .copilot-eq-bar:nth-child(3) { animation-delay: 0.24s; }
+#copilot-header-trigger.is-eq-active .copilot-eq-bar:nth-child(4),
+#copilot-header-trigger:hover .copilot-eq-bar:nth-child(4) { animation-delay: 0.36s; }
+#copilot-header-trigger.is-eq-active .copilot-eq-bar:nth-child(5),
+#copilot-header-trigger:hover .copilot-eq-bar:nth-child(5) { animation-delay: 0.48s; }
+
+@keyframes copilotEqPulse {
+    0% { transform: scaleY(0.24); }
+    100% { transform: scaleY(0.92); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #copilot-header-trigger.is-eq-active .copilot-eq-bar,
+    #copilot-header-trigger:hover .copilot-eq-bar {
+        animation: none !important;
+    }
 }
 
 .copilot-eq-bar:nth-child(2) {
@@ -178,6 +263,11 @@ body.copilot-bar-active #copilot-header-trigger {
     position: relative;
     background: conic-gradient(from 0deg, #4285F4, #00D2FF, #34A853, #FBBC05, #EA4335, #4285F4);
     animation: copilotOrbSpin 5s linear infinite;
+}
+
+#copilot-flyout-panel[data-state="closed"] .copilot-living-orb,
+#copilot-flyout-panel[data-state="closed"] .copilot-living-orb::after {
+    animation-play-state: paused;
 }
 
 .copilot-living-orb.orb-lg {

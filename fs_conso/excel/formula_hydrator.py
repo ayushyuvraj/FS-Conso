@@ -135,13 +135,12 @@ class _WorkbookFormulaEvaluator:
             f_map: Dict[Tuple[int, int], str] = {}
             mr = ws.max_row or 1
             mc = ws.max_column or 1
-            for r in range(1, mr + 1):
-                for c in range(1, mc + 1):
-                    v = ws.cell(r, c).value
+            for r_idx, row_vals in enumerate(ws.iter_rows(min_row=1, max_row=mr, min_col=1, max_col=mc, values_only=True), start=1):
+                for c_idx, v in enumerate(row_vals, start=1):
                     if isinstance(v, str) and v.startswith("="):
-                        f_map[(r, c)] = v
+                        f_map[(r_idx, c_idx)] = v
                     elif v is not None:
-                        raw_map[(r, c)] = v
+                        raw_map[(r_idx, c_idx)] = v
             self.raw_values[sname] = raw_map
             self.formulas[sname] = f_map
             self.max_row[sname] = mr

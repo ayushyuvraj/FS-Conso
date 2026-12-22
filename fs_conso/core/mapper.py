@@ -10,6 +10,7 @@ import os
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel, Field
 
@@ -282,6 +283,8 @@ Your role is to act as an expert accounting judge to standardize trial balance a
                         self.last_token_usage["total_tokens"] += t_tok
 
                 text = (response.text or "").strip()
+                if not text:
+                    raise ValueError("Empty response text from Gemini LLM")
                 if "```" in text:
                     parts = text.split("```")
                     for p in parts:
@@ -342,7 +345,10 @@ Your role is to act as an expert accounting judge to standardize trial balance a
             except Exception as exc:
                 last_exc = exc
                 err_str = str(exc).lower()
-                is_transient = any(k in err_str for k in ("429", "503", "resource_exhausted", "temporarily", "timeout", "unavailable"))
+                is_transient = isinstance(exc, json.JSONDecodeError) or any(
+                    k in err_str
+                    for k in ("429", "503", "resource_exhausted", "temporarily", "timeout", "unavailable", "empty", "expecting value")
+                )
                 if is_transient and attempt < 2:
                     time.sleep(0.5 * (2 ** attempt))
                     continue
@@ -412,9 +418,25 @@ Your role is to act as an expert accounting judge to standardize trial balance a
         chunk_size = 40
         norm_results: Dict[str, Dict[str, Any]] = {}
 
-        for start in range(0, len(unique_items), chunk_size):
-            chunk = unique_items[start:start + chunk_size]
-            chunk_parsed, chunk_err = self._call_gemini_chunk(chunk, ai_client, coa_reference)
+        chunks = [unique_items[start:start + chunk_size] for start in range(0, len(unique_items), chunk_size)]
+        if len(chunks) <= 1:
+            chunk_outcomes = [self._call_gemini_chunk(chunks[0], ai_client, coa_reference)] if chunks else []
+        else:
+            chunk_outcomes = [None] * len(chunks)
+            with ThreadPoolExecutor(max_workers=min(5, len(chunks))) as pool:
+                fut_to_idx = {
+                    pool.submit(self._call_gemini_chunk, ch, ai_client, coa_reference): idx
+                    for idx, ch in enumerate(chunks)
+                }
+                for fut in as_completed(fut_to_idx):
+                    idx = fut_to_idx[fut]
+                    try:
+                        chunk_outcomes[idx] = fut.result()
+                    except Exception as exc:
+                        chunk_outcomes[idx] = ({}, f"Gemini LLM mapping batch call failed ({exc}). Please check your API key in Settings.")
+
+        for ch_idx, chunk in enumerate(chunks):
+            chunk_parsed, chunk_err = chunk_outcomes[ch_idx]
             if chunk_err:
                 with self._client_lock:
                     self.last_ai_error = chunk_err

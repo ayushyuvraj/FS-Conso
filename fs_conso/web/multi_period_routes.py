@@ -6,6 +6,7 @@ and HITL classification decisions persist inside inputs/workspaces/<company_id>/
 
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -320,7 +321,8 @@ async def upload_preview_endpoint(
 
     raw_bytes = await file.read()
     try:
-        preview = MultiPeriodIngestor.preview_upload(
+        preview = await asyncio.to_thread(
+            MultiPeriodIngestor.preview_upload,
             file_bytes=raw_bytes,
             filename=file.filename or "upload",
             statement_type_hint=statement_type_hint,
@@ -558,7 +560,7 @@ async def export_multi_period_excel_endpoint(comparison_id: str, company_id: Opt
         company_name=prof.company_name if prof else comp.company_name,
         logo_path=logo_path,
     )
-    writer.write_workbook(out_path, built)
+    await asyncio.to_thread(writer.write_workbook, out_path, built)
 
     return FileResponse(
         path=str(out_path),

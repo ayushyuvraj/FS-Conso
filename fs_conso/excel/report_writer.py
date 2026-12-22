@@ -113,12 +113,18 @@ class ExcelReportWriter:
         note_number_overrides: Optional[Dict[str, str]] = None,
         unified_note_sequence: Optional[List[Dict[str, Any]]] = None,
         prior_baseline_ctx: Optional[Dict[str, Any]] = None,
+        precomputed_bs: Optional[Dict[str, Any]] = None,
+        precomputed_pl: Optional[Dict[str, Any]] = None,
     ) -> Path:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         wb = openpyxl.Workbook()
         wb.remove(wb.active)  # Remove default blank sheet
 
+        self._precomputed_bs = precomputed_bs
+        self._precomputed_pl = precomputed_pl
+
         self._tb_sheet_map = self._assign_tb_sheet_names(raw_tbs or [])
+        self._ctb_headers_row_cache: Optional[Dict[str, str]] = None
         self._je_tot_row = 4
         self._ctb_tot_row = 4
         self._ctb_net_letter = "E"
@@ -1446,12 +1452,16 @@ class ExcelReportWriter:
         }
         from fs_conso.core.statement_builder import FinancialStatementBuilder
 
-        bs = FinancialStatementBuilder.build_balance_sheet(
-            consolidated_tb, coa=self.coa, entity_hierarchy=self.hierarchy, note_number_overrides=getattr(self, "_note_number_overrides", None)
-        )
-        pl = FinancialStatementBuilder.build_profit_and_loss(
-            consolidated_tb, coa=self.coa, entity_hierarchy=self.hierarchy, note_number_overrides=getattr(self, "_note_number_overrides", None)
-        )
+        if getattr(self, "_precomputed_bs", None) is None:
+            self._precomputed_bs = FinancialStatementBuilder.build_balance_sheet(
+                consolidated_tb, coa=self.coa, entity_hierarchy=self.hierarchy, note_number_overrides=getattr(self, "_note_number_overrides", None)
+            )
+        if getattr(self, "_precomputed_pl", None) is None:
+            self._precomputed_pl = FinancialStatementBuilder.build_profit_and_loss(
+                consolidated_tb, coa=self.coa, entity_hierarchy=self.hierarchy, note_number_overrides=getattr(self, "_note_number_overrides", None)
+            )
+        bs = self._precomputed_bs
+        pl = self._precomputed_pl
         nonzero_codes = {
             (r.account_code or "").strip()
             for r in (consolidated_tb.rows or [])
@@ -1574,13 +1584,15 @@ class ExcelReportWriter:
             from fs_conso.core.statement_builder import FinancialStatementBuilder
 
             placement_mode = getattr(self, "rollup_total_placement", "bottom")
-            bs_data = FinancialStatementBuilder.build_balance_sheet(
-                consolidated_tb,
-                coa=self.coa,
-                entity_hierarchy=self.hierarchy,
-                note_number_overrides=getattr(self, "_note_number_overrides", None),
-                rollup_total_placement=placement_mode,
-            )
+            bs_data = getattr(self, "_precomputed_bs", None)
+            if bs_data is None or placement_mode != "bottom":
+                bs_data = FinancialStatementBuilder.build_balance_sheet(
+                    consolidated_tb,
+                    coa=self.coa,
+                    entity_hierarchy=self.hierarchy,
+                    note_number_overrides=getattr(self, "_note_number_overrides", None),
+                    rollup_total_placement=placement_mode,
+                )
             bs_rows = bs_data.get("rows") or []
 
             curr_row = 4
@@ -1994,13 +2006,15 @@ class ExcelReportWriter:
             from fs_conso.core.statement_builder import FinancialStatementBuilder
 
             placement_mode = getattr(self, "rollup_total_placement", "bottom")
-            pl_data = FinancialStatementBuilder.build_profit_and_loss(
-                consolidated_tb,
-                coa=self.coa,
-                entity_hierarchy=self.hierarchy,
-                note_number_overrides=getattr(self, "_note_number_overrides", None),
-                rollup_total_placement=placement_mode,
-            )
+            pl_data = getattr(self, "_precomputed_pl", None)
+            if pl_data is None or placement_mode != "bottom":
+                pl_data = FinancialStatementBuilder.build_profit_and_loss(
+                    consolidated_tb,
+                    coa=self.coa,
+                    entity_hierarchy=self.hierarchy,
+                    note_number_overrides=getattr(self, "_note_number_overrides", None),
+                    rollup_total_placement=placement_mode,
+                )
             pl_rows_meta = pl_data.get("rows") or []
 
             curr_row = 4
@@ -3407,10 +3421,13 @@ class ExcelReportWriter:
             ctb_ws = wb["Consolidated_TB"]
             fk = (source_field or "consolidated_total").strip().lower()
             target_col_letter = None
-            headers_row = {
-                str(ctb_ws.cell(row=3, column=ci).value or "").strip(): get_column_letter(ci)
-                for ci in range(1, ctb_ws.max_column + 1)
-            }
+            headers_row = getattr(self, "_ctb_headers_row_cache", None)
+            if headers_row is None:
+                headers_row = {
+                    str(ctb_ws.cell(row=3, column=ci).value or "").strip(): get_column_letter(ci)
+                    for ci in range(1, ctb_ws.max_column + 1)
+                }
+                self._ctb_headers_row_cache = headers_row
             if fk in ("entity", "entity_amount", "entity_val") and source_entity_code:
                 for h_txt, col_l in headers_row.items():
                     if h_txt.lower() == str(source_entity_code).strip().lower():

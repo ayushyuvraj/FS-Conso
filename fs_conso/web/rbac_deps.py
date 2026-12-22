@@ -112,19 +112,26 @@ def verify_same_origin(request: Request) -> None:
 
     csrf_hdr = request.headers.get("x-csrf-token")
     if csrf_hdr is not None:
-        cookie_val = request.cookies.get(SESSION_COOKIE_NAME)
-        ctx = rbac_manager.resolve_auth_context(cookie_val) if cookie_val else None
+        ctx = getattr(request.state, "auth_ctx", None)
+        if ctx is None:
+            cookie_val = request.cookies.get(SESSION_COOKIE_NAME)
+            ctx = rbac_manager.resolve_auth_context(cookie_val) if cookie_val else None
         if ctx and not hmac.compare_digest(str(csrf_hdr), str(ctx.csrf_token or "")):
             raise HTTPException(status_code=403, detail="Invalid CSRF token.")
 
 
 def get_optional_auth_context(request: Request) -> Optional[AuthContext]:
     """Resolves AuthContext from signed HttpOnly cookie without raising."""
+    cached = getattr(request.state, "auth_ctx", None)
+    if cached is not None:
+        _active_auth_ctx_var.set(cached)
+        return cached
     rbac_manager.ensure_env_bootstrap()
     cookie_val = request.cookies.get(SESSION_COOKIE_NAME)
     ws = _active_ws_session_var.get()
     active_cid = getattr(ws, "active_company_id", None) if ws is not None else None
     ctx = rbac_manager.resolve_auth_context(cookie_val, requested_company_id=active_cid)
+    request.state.auth_ctx = ctx
     _active_auth_ctx_var.set(ctx)
     return ctx
 
@@ -390,13 +397,20 @@ def resolve_route_permissions(method: str, path: str) -> Optional[tuple]:
     if p.startswith("/api/step7/"):
         if p.endswith("/export-xlsx"):
             return ("pipeline.step_7.export",)
+        if p == "/api/step7/tb-lookup":
+            return ("pipeline.step_7.view", "pipeline.step_7.edit_statements")
+        if p == "/api/step7/baseline":
+            return ("pipeline.step_7.view", "pipeline.step_7.edit_statements") if m == "GET" else ("pipeline.step_7.edit_statements",)
         if p.startswith("/api/step7/notes"):
             return ("pipeline.step_7.view", "pipeline.step_7.edit_statements") if m == "GET" else ("pipeline.step_7.edit_statements",)
         if p.startswith("/api/step7/cash-flow"):
             return ("pipeline.step_7.view", "pipeline.step_7.edit_statements") if m == "GET" else ("pipeline.step_7.edit_statements",)
         if p.startswith("/api/step7/equity-changes"):
             return ("pipeline.step_7.view", "pipeline.step_7.edit_statements") if m == "GET" else ("pipeline.step_7.edit_statements",)
-        if p in ("/api/step7/custom-disclosures/analyze", "/api/step7/custom-disclosures/preview-formula"):
+        if p in (
+            "/api/step7/custom-disclosures/analyze",
+            "/api/step7/custom-disclosures/preview-formula",
+        ):
             return ("pipeline.step_7.view", "pipeline.step_7.edit_statements")
         if p.startswith("/api/step7/custom-disclosures"):
             return ("pipeline.step_7.view", "pipeline.step_7.edit_statements") if m == "GET" else ("pipeline.step_7.edit_statements",)

@@ -6,6 +6,39 @@
  * - Auto-persists to Company Profile and freezes snapshots on Finalized / Audit-Locked runs
  */
 
+const _discTokenStore = new Map();
+let _discFormulaPreviewAbort = null;
+
+function _discStoreToken(tok) {
+    if (!tok || typeof tok !== "object") return "";
+    if (!tok.token_id) tok.token_id = _discUid("tok");
+    _discTokenStore.set(tok.token_id, tok);
+    return tok.token_id;
+}
+
+function _discGetTokenFromChip(chipEl) {
+    if (!chipEl) return {};
+    const tid = chipEl.getAttribute("data-token-id") || "";
+    if (tid && _discTokenStore.has(tid)) {
+        return _discTokenStore.get(tid);
+    }
+    const raw = chipEl.getAttribute("data-token-json");
+    if (raw) {
+        try {
+            const parsed = JSON.parse(raw);
+            if (parsed && parsed.token_id) _discTokenStore.set(parsed.token_id, parsed);
+            return parsed || {};
+        } catch (_) {}
+    }
+    return {};
+}
+
+function _discSetTokenOnChip(chipEl, tok) {
+    if (!chipEl || !tok) return;
+    const tid = _discStoreToken(tok);
+    chipEl.setAttribute("data-token-id", tid);
+}
+
 const customDisclosureState = {
     initialized: false,
     loading: false,
@@ -151,7 +184,7 @@ function _renderSegmentsToHtml(segments) {
     return segs.map(seg => {
         if (seg.type === "token" && seg.token) {
             const tok = seg.token;
-            const tokJson = escapeHtml(JSON.stringify(tok));
+            const tid = _discStoreToken(tok);
             const label = escapeHtml(_discTokenChipLabel(seg));
             const badge = escapeHtml(_discTokenBadgeTypeLabel(tok));
             const isErr = Boolean(seg.resolve_error);
@@ -164,7 +197,7 @@ function _renderSegmentsToHtml(segments) {
                     ? `Unresolved: ${seg.resolve_error}`
                     : `${tok.label || tok.kind} (click to inspect)`
             );
-            return `<span contenteditable="false" class="${cls}" data-token-id="${escapeHtml(tok.token_id || "")}" data-token-json="${tokJson}" title="${title}"><span class="disc-token-tag">${badge}</span><span class="disc-token-val">${label}</span></span>`;
+            return `<span contenteditable="false" class="${cls}" data-token-id="${escapeHtml(tid)}" title="${title}"><span class="disc-token-tag">${badge}</span><span class="disc-token-val">${label}</span></span>`;
         }
         let txtHtml = escapeHtml(seg.text || "").replace(/\n/g, "<br>");
         if (!txtHtml) return "";
@@ -212,15 +245,12 @@ function _serializeElementToSegments(rootEl) {
         if (node.nodeType !== Node.ELEMENT_NODE) return;
 
         if (node.classList && node.classList.contains("disc-token-chip")) {
-            const rawJson = node.getAttribute("data-token-json") || "{}";
-            try {
-                const tok = JSON.parse(rawJson);
+            const tok = _discGetTokenFromChip(node);
+            if (tok && tok.kind) {
                 out.push({
                     type: "token",
                     token: tok,
                 });
-            } catch (_) {
-                // ignore malformed chip
             }
             return;
         }
@@ -1836,6 +1866,14 @@ function _detectSlashTrigger(el) {
     rClone.setStart(node, slashIdx);
     rClone.setEnd(node, range.startOffset);
 
+    if (customDisclosureState.slash.open && customDisclosureState.slash.mode === "ROOT" && customDisclosureState.slash.anchorEl === el) {
+        customDisclosureState.slash.savedRange = rClone;
+        customDisclosureState.slash.query = query || "";
+        customDisclosureState.slash.activeIdx = 0;
+        _renderSlashPaletteContent();
+        return;
+    }
+
     const rect = rClone.getBoundingClientRect();
     openSlashPalette({
         anchorEl: el,
@@ -2912,16 +2950,24 @@ async function _runFormulaLivePreviewNow() {
     const s = customDisclosureState.slash;
     const expr = String(s.formulaExpr || "").trim();
     if (!expr || expr === "=") {
+        if (_discFormulaPreviewAbort) {
+            _discFormulaPreviewAbort.abort();
+            _discFormulaPreviewAbort = null;
+        }
         s.formulaPreview = null;
         _renderFormulaPreviewBarInPlace();
         _renderFormulaBindingsPillsInPlace();
         return;
     }
+    if (_discFormulaPreviewAbort) _discFormulaPreviewAbort.abort();
+    const ctrl = new AbortController();
+    _discFormulaPreviewAbort = ctrl;
     try {
         const tableMap = _getActiveTableCellMapForAnchor(s.anchorEl);
         const res = await fetch("/api/step7/custom-disclosures/preview-formula", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
+            signal: ctrl.signal,
             body: JSON.stringify({
                 formula_expr: expr,
                 formula_bindings: s.formulaBindings || {},
@@ -2934,7 +2980,8 @@ async function _runFormulaLivePreviewNow() {
         });
         const data = await res.json();
         s.formulaPreview = data;
-    } catch (_) {
+    } catch (err) {
+        if (err && err.name === "AbortError") return;
         s.formulaPreview = null;
     }
     _renderFormulaPreviewBarInPlace();
@@ -3342,7 +3389,7 @@ function _commitFormulaExprToken() {
     const editChip = s.editingTokenTarget;
     if (editChip) {
         try {
-            const existing = JSON.parse(editChip.getAttribute("data-token-json") || "{}");
+            const existing = { ..._discGetTokenFromChip(editChip) };
             existing.kind = "FORMULA_EXPR";
             existing.label = lbl;
             existing.formula_expr = expr;
@@ -3351,7 +3398,7 @@ function _commitFormulaExprToken() {
             existing.decimals = Number(s.formulaDecimals ?? 2);
             existing.show_currency = Boolean(s.formulaShowCurrency);
             existing.use_denomination = s.formulaUseDenomination !== false;
-            editChip.setAttribute("data-token-json", JSON.stringify(existing));
+            _discSetTokenOnChip(editChip, existing);
         } catch (_) {}
         closeSlashPalette();
         saveActiveCustomDisclosure({ reRender: true });
@@ -3413,11 +3460,11 @@ function _commitSumToken() {
     const editChip = customDisclosureState.slash.editingTokenTarget;
     if (editChip) {
         try {
-            const existing = JSON.parse(editChip.getAttribute("data-token-json") || "{}");
+            const existing = { ..._discGetTokenFromChip(editChip) };
             existing.kind = "SUM_FORMULA";
             existing.label = lbl;
             existing.operands = ops;
-            editChip.setAttribute("data-token-json", JSON.stringify(existing));
+            _discSetTokenOnChip(editChip, existing);
         } catch (_) {}
         closeSlashPalette();
         saveActiveCustomDisclosure({ reRender: true });
@@ -3446,8 +3493,7 @@ function _insertTokenFromSlash(tokenSpec) {
     const chip = document.createElement("span");
     chip.contentEditable = "false";
     chip.className = "disc-token-chip";
-    chip.setAttribute("data-token-id", cleanSpec.token_id);
-    chip.setAttribute("data-token-json", JSON.stringify(cleanSpec));
+    _discSetTokenOnChip(chip, cleanSpec);
     chip.title = `${cleanSpec.label || cleanSpec.kind} (click to inspect)`;
     chip.innerHTML = `<span class="disc-token-tag">${escapeHtml(_discTokenBadgeTypeLabel(cleanSpec))}</span><span class="disc-token-val">${escapeHtml(initialVal || cleanSpec.label || cleanSpec.kind)}</span>`;
 
@@ -3484,10 +3530,7 @@ function openTokenChipInspector(chipEl) {
         pop.addEventListener("click", (ev) => ev.stopPropagation());
         document.body.appendChild(pop);
     }
-    let tok = {};
-    try {
-        tok = JSON.parse(chipEl.getAttribute("data-token-json") || "{}");
-    } catch (_) {}
+    const tok = { ..._discGetTokenFromChip(chipEl) };
 
     customDisclosureState.inspector = { open: true, chipEl, token: tok };
     const isNum = tok.kind === "STMT_LINE" || tok.kind === "SUM_FORMULA" || tok.kind === "FORMULA_EXPR";
@@ -3565,7 +3608,7 @@ function _updateInspectedTokenOpt(field, val) {
     const { chipEl, token } = customDisclosureState.inspector;
     if (!chipEl || !token) return;
     token[field] = val;
-    chipEl.setAttribute("data-token-json", JSON.stringify(token));
+    _discSetTokenOnChip(chipEl, token);
     saveActiveCustomDisclosure({ reRender: false });
 }
 

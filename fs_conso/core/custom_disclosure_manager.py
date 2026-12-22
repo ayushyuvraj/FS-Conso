@@ -162,8 +162,7 @@ class CustomDisclosureManager:
             existing_notes.append(clean_note)
 
         self._write_notes_list(prof.company_id, existing_notes)
-        prof.updated_at = now_str
-        self.company_manager.save_company(prof)
+        self.company_manager.touch_updated_at(prof.company_id)
         return self.get_note(prof.company_id, clean_note.note_id) or clean_note
 
     def delete_note(self, company_id: str, note_id: str) -> bool:
@@ -176,8 +175,7 @@ class CustomDisclosureManager:
         if len(filtered) == len(existing):
             return False
         self._write_notes_list(prof.company_id, filtered)
-        prof.updated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        self.company_manager.save_company(prof)
+        self.company_manager.touch_updated_at(prof.company_id)
         return True
 
     def reorder_notes(self, company_id: str, ordered_note_ids: List[str]) -> List[CustomDisclosureNote]:

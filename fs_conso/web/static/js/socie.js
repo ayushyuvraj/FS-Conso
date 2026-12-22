@@ -131,9 +131,46 @@ function _registerSocieGridAdapters() {
             onSelectionChange: () => {
                 _renderActiveSocieViews();
             },
+            applySelectionClasses: (rng, sel) => {
+                _applySocieSelectionClassesInPlace(partId, rng, sel);
+            },
             onRender: () => {
                 _renderActiveSocieViews();
             },
+        });
+    });
+}
+
+function _applySocieSelectionClassesInPlace(partId, rng, sel) {
+    const selectors = [
+        `#socie-grid-scroll-${partId} table.socie-grid-table`,
+        socieWorkspace.fullscreenPartId === partId ? `#socie-fullscreen-body table.socie-grid-table` : null,
+    ].filter(Boolean);
+    selectors.forEach(q => {
+        const tbl = document.querySelector(q);
+        if (!tbl) return;
+        const colThs = tbl.querySelectorAll("thead th.socie-col-addr");
+        colThs.forEach((th, idx) => {
+            if (idx === 0) return;
+            const c = idx - 1;
+            const on = c >= rng.c1 && c <= rng.c2;
+            th.classList.toggle("bg-blue-100", on);
+            th.classList.toggle("text-kpmg-navy", on);
+        });
+        const rowTds = tbl.querySelectorAll("tbody tr > td.socie-row-addr");
+        rowTds.forEach((td, rIdx) => {
+            const on = rIdx >= rng.r1 && rIdx <= rng.r2;
+            td.classList.toggle("bg-blue-100", on);
+            td.classList.toggle("text-kpmg-navy", on);
+            td.classList.toggle("font-bold", on);
+        });
+        tbl.querySelectorAll("tbody td[data-excel-r]").forEach(td => {
+            const r = Number(td.dataset.excelR);
+            const c = Number(td.dataset.excelC);
+            const isSel = sel && sel.r === r && sel.c === c;
+            const inRange = r >= rng.r1 && r <= rng.r2 && c >= rng.c1 && c <= rng.c2;
+            td.classList.toggle("is-selected", isSel);
+            td.classList.toggle("in-range", inRange);
         });
     });
 }

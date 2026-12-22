@@ -67,6 +67,9 @@ class MultiPeriodManager:
             run_id = s.get("run_id")
             if not run_id:
                 continue
+            s_status = str(s.get("status") or "").upper()
+            if s_status not in ("COMPLETED", "FINALIZED") and not (s.get("is_completed") or s.get("is_finalized")):
+                continue
             rec = self.run_manager.get_run(run_id, prof.company_id)
             if not rec:
                 continue

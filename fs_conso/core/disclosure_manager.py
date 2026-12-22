@@ -161,8 +161,7 @@ class DisclosureManager:
         fpath.write_text(json.dumps(saved_tpl.model_dump(mode="json"), indent=2, ensure_ascii=False), encoding="utf-8")
 
         # Update profile updated_at
-        prof.updated_at = now_str
-        self.company_manager.save_company(prof)
+        self.company_manager.touch_updated_at(prof.company_id)
         return saved_tpl
 
     def delete_disclosure(self, company_id: str, line_item_tag: str) -> bool:
@@ -174,8 +173,7 @@ class DisclosureManager:
             fpath = self._disclosure_file(prof.company_id, line_item_tag)
             if fpath.exists():
                 fpath.unlink()
-                prof.updated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                self.company_manager.save_company(prof)
+                self.company_manager.touch_updated_at(prof.company_id)
                 return True
         except Exception:
             pass

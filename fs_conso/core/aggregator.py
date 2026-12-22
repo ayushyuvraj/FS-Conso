@@ -1,6 +1,6 @@
 """Consolidated Trial Balance Aggregator & Acquisition Accounting Engine."""
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel, Field
 
 from fs_conso.core.translator import TranslatedRow, TranslatedTrialBalance
@@ -272,19 +272,28 @@ class TBAggregator:
                 all_accounts[adj_code] = (item.level_0_account or item.account_name) if item else adj_code
 
         # 4. Build Consolidated Rows in sorted Group COA order
-        sorted_codes = sorted(
-            all_accounts.keys(),
-            key=lambda c: (coa.get_item(c).fs_statement if coa.get_item(c) else "ZZ", c)
-        )
+        def _coa_sort_key(c: str) -> Tuple[str, str]:
+            it = coa.get_item(c) if coa else None
+            return (it.fs_statement if it else "ZZ", c)
+
+        sorted_codes = sorted(all_accounts.keys(), key=_coa_sort_key)
+
+        # Pre-aggregate translated amounts once in O(sum(R_tb)) instead of O(C * sum(R_tb))
+        ent_code_sums: Dict[str, Dict[str, float]] = {}
+        for tb in translated_tbs:
+            ec = tb.entity_code
+            sums = ent_code_sums.setdefault(ec, {})
+            for r in tb.rows:
+                sums[r.account_code] = sums.get(r.account_code, 0.0) + r.translated_amount
+
         rows: List[ConsolidatedTBRow] = []
 
         for code in sorted_codes:
             desc = all_accounts[code]
-            ent_bals: Dict[str, float] = {}
-            for tb in translated_tbs:
-                ent_bals[tb.entity_code] = round(
-                    sum(r.translated_amount for r in tb.rows if r.account_code == code), 2
-                )
+            ent_bals: Dict[str, float] = {
+                tb.entity_code: round(ent_code_sums.get(tb.entity_code, {}).get(code, 0.0), 2)
+                for tb in translated_tbs
+            }
 
             tot_ent = round(sum(ent_bals.values()), 2)
             elim = round(elim_map.get(code, 0.0), 2)

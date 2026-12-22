@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import deque
 import json
 import threading
@@ -139,7 +140,7 @@ async def observe_context(request: Request) -> Dict[str, Any]:
     _check_rate_limit("observe", request)
     ctx_req = await _parse_json_body(request, _MAX_BYTES_CONTEXT, CopilotContextRequest)
     try:
-        resp = ambient_copilot_engine.observe(ctx_req, _get_session())
+        resp = await asyncio.to_thread(ambient_copilot_engine.observe, ctx_req, _get_session())
         return resp.model_dump()
     except HTTPException:
         raise

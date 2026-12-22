@@ -165,12 +165,13 @@
 
     async function bootstrapData() {
         try {
-            const [compRes, cmpListRes] = await Promise.all([
-                fetch("/api/companies"),
-                fetch("/api/multi-period/comparisons"),
+            const hasCachedCompanies = Array.isArray(window.companiesList) && window.companiesList.length > 0;
+            const [compData, cmpData] = await Promise.all([
+                hasCachedCompanies
+                    ? Promise.resolve({ companies: window.companiesList })
+                    : fetch("/api/companies").then(r => r.json()),
+                fetch("/api/multi-period/comparisons").then(r => r.json()),
             ]);
-            const compData = await compRes.json();
-            const cmpData = await cmpListRes.json();
 
             mpState.companies = compData.companies || [];
             mpState.comparisonsList = cmpData.comparisons || [];
@@ -184,17 +185,18 @@
                 }
             }
 
-            if (mpState.selectedCompanyId) {
-                await refreshEligibleRuns(mpState.selectedCompanyId);
-            }
-
             const savedCmpId = localStorage.getItem("fs_conso_mp_active_comparison_id");
             if (mpState.mode === "CANVAS" && mpState.activeComparisonId) {
                 await openComparison(mpState.activeComparisonId, false);
             } else if (savedCmpId && mpState.comparisonsList.some(c => c.comparison_id === savedCmpId)) {
                 await openComparison(savedCmpId, true);
-            } else if (mpState.comparisonsList.length === 0 && mpState.mode === "HUB") {
-                mpState.mode = "SETUP";
+            } else {
+                if (mpState.selectedCompanyId) {
+                    await refreshEligibleRuns(mpState.selectedCompanyId);
+                }
+                if (mpState.comparisonsList.length === 0 && mpState.mode === "HUB") {
+                    mpState.mode = "SETUP";
+                }
             }
         } catch (err) {
             console.error("Multi-Period bootstrap error:", err);

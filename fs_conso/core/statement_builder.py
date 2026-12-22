@@ -211,12 +211,21 @@ class FinancialStatementBuilder:
 
         return out
 
+    @staticmethod
+    def _build_tb_row_index(conso_tb: ConsolidatedTrialBalance) -> Dict[str, List[Any]]:
+        idx: Dict[str, List[Any]] = {}
+        for row in (conso_tb.rows or []):
+            code = (row.account_code or "").strip()
+            idx.setdefault(code, []).append(row)
+        return idx
+
     @classmethod
     def _sum_exact_codes(
         cls,
         conso_tb: ConsolidatedTrialBalance,
         target_codes: Set[str],
         negate: bool = False,
+        row_index: Optional[Dict[str, List[Any]]] = None,
     ) -> Dict[str, float]:
         """Sums Consolidated_TB rows strictly matching exact Group COA codes with signed IND AS presentation."""
         entities = conso_tb.entity_codes
@@ -234,10 +243,16 @@ class FinancialStatementBuilder:
         res["consolidated_net"] = 0.0
 
         sign = -1.0 if negate else 1.0
-        for row in conso_tb.rows:
-            code = (row.account_code or "").strip()
-            if code not in target_codes:
-                continue
+        if row_index is not None:
+            matched_rows = []
+            for tc in target_codes:
+                matched_rows.extend(row_index.get((tc or "").strip(), ()))
+        else:
+            matched_rows = [
+                row for row in conso_tb.rows
+                if (row.account_code or "").strip() in target_codes
+            ]
+        for row in matched_rows:
             for ec in entities:
                 val = float(row.entity_translated_amounts.get(ec, 0.0) or 0.0) * sign
                 elim_val = float((row.entity_eliminations or {}).get(ec, 0.0) or 0.0) * sign
@@ -301,7 +316,7 @@ class FinancialStatementBuilder:
         coa: ChartOfAccounts,
     ) -> Dict[str, float]:
         """Computes net Profit / (Loss) for the period directly from all PL accounts in Consolidated_TB."""
-        tree = coa.get_hierarchy_tree()
+        tree = coa._get_hierarchy_tree_cached()
         l0_meta = tree.get("l0_to_meta", {})
         pl_codes: Set[str] = set()
         for row in conso_tb.rows:
@@ -317,7 +332,7 @@ class FinancialStatementBuilder:
                 if eff in (AccountClassification.INCOME, AccountClassification.EXPENSE):
                     pl_codes.add(code)
         # In Consolidated_TB, Income is negative (-) and Expense is positive (+), so PAT = -sum(PL)
-        return cls._sum_exact_codes(conso_tb, pl_codes, negate=True)
+        return cls._sum_exact_codes(conso_tb, pl_codes, negate=True, row_index=cls._build_tb_row_index(conso_tb))
 
     @staticmethod
     def _has_post_audit_columns(conso_tb: ConsolidatedTrialBalance) -> bool:
@@ -436,8 +451,6 @@ class FinancialStatementBuilder:
         entity_hierarchy: Optional[EntityHierarchy] = None,
     ) -> Dict[str, Any]:
         """Builds a 100% COA-driven IND AS Consolidated Balance Sheet across arbitrary N hierarchy levels."""
-        import copy
-
         entities = conso_tb.entity_codes
         elim_cols = [f"{ec} Elim" for ec in entities]
         has_pa = cls._has_post_audit_columns(conso_tb)
@@ -447,8 +460,9 @@ class FinancialStatementBuilder:
         )
 
         tree = coa.get_hierarchy_tree()
-        bs_tree = copy.deepcopy(tree.get("nlevel_BS") or [])
+        bs_tree = tree.get("nlevel_BS") or []
         l0_meta = tree.get("l0_to_meta", {})
+        row_index = cls._build_tb_row_index(conso_tb)
 
         def _collect_l0s(nodes: List[Dict[str, Any]], out: Set[str]) -> None:
             for nd in nodes:
@@ -493,6 +507,12 @@ class FinancialStatementBuilder:
                 or bool(re.search(r"\bnci\b", tl))
             )
 
+        leaf_nodes_by_top: Dict[int, List[Dict[str, Any]]] = {}
+        for top_nd in bs_tree:
+            lnodes: List[Dict[str, Any]] = []
+            _collect_leaf_nodes([top_nd], lnodes)
+            leaf_nodes_by_top[id(top_nd)] = lnodes
+
         def _attach_unassigned_bs(code: str, desc: str, cls_key: str) -> None:
             desc_l = desc.lower()
             code_l = code.lower()
@@ -505,8 +525,7 @@ class FinancialStatementBuilder:
                     cls_key == "Equity" and ("comprehensive" in top_title_l or bool(re.search(r"\boci\b", top_title_l)))
                 ):
                     continue
-                leaf_nodes: List[Dict[str, Any]] = []
-                _collect_leaf_nodes([top_nd], leaf_nodes)
+                leaf_nodes = leaf_nodes_by_top.get(id(top_nd), [])
                 for x in leaf_nodes:
                     score = 0
                     xt = x["title"].lower()
@@ -580,7 +599,7 @@ class FinancialStatementBuilder:
             note_num = cls._resolve_note_number(tag_out, node_code, default_note, note_number_overrides)
             negate = top_cls in ("Liability", "Equity")
             codes = list(node.get("direct_l0_codes") or [])
-            vals = cls._sum_exact_codes(conso_tb, set(codes), negate=negate)
+            vals = cls._sum_exact_codes(conso_tb, set(codes), negate=negate, row_index=row_index)
             row_dict = {
                 "title": node["title"],
                 "coa_code": node_code,
@@ -1055,7 +1074,7 @@ class FinancialStatementBuilder:
         ent_nci_trans = 0.0
         ent_nci_reclass = 0.0
         if conso_tb is not None and entity_hierarchy is not None:
-            l0_meta = coa.get_hierarchy_tree().get("l0_to_meta", {}) if coa else {}
+            l0_meta = coa._get_hierarchy_tree_cached().get("l0_to_meta", {}) if coa else {}
             for row in (conso_tb.rows or []):
                 code = (row.account_code or "").strip()
                 meta = l0_meta.get(code)
@@ -1162,6 +1181,7 @@ class FinancialStatementBuilder:
 
         tree = coa.get_hierarchy_tree()
         pl_tree = tree.get("nlevel_PL") or []
+        row_index = cls._build_tb_row_index(conso_tb)
         is_top_inline = (rollup_total_placement == "top_inline")
 
         # Slot any unassigned PL Consolidated_TB accounts onto matching leaf nodes
@@ -1238,7 +1258,7 @@ class FinancialStatementBuilder:
         computed_rows: List[Dict[str, Any]] = []
         used_canonical_tags: Set[str] = set()
         used_tags_out: Set[str] = set()
-        tag_counter: Dict[str, int] = {}
+        tag_counter: List[int] = [0]
         inc_accum = cls._empty_accum(entities)
         exp_accum = cls._empty_accum(entities)
         tax_accum = cls._empty_accum(entities)
@@ -1259,7 +1279,7 @@ class FinancialStatementBuilder:
             tag_out = cls._unique_row_tag(can_tag, node_code, used_canonical_tags, used_tags_out, tag_counter)
             note_num = cls._resolve_note_number(tag_out, node_code, default_note, note_number_overrides)
             codes = list(node.get("direct_l0_codes") or [])
-            vals = cls._sum_exact_codes(conso_tb, set(codes), negate=negate_pres)
+            vals = cls._sum_exact_codes(conso_tb, set(codes), negate=negate_pres, row_index=row_index)
             row_dict = {
                 "title": node["title"],
                 "coa_code": node_code,
@@ -1803,7 +1823,7 @@ class FinancialStatementBuilder:
             l0_seen: Set[str] = set()
             used_canonical_tags: Set[str] = set()
             used_tags_out: Set[str] = set()
-            tag_counter: Dict[str, int] = {}
+            tag_counter: List[int] = [0]
 
             def _bump_lvl(lvl_num: int) -> None:
                 level_counts[lvl_num] = level_counts.get(lvl_num, 0) + 1

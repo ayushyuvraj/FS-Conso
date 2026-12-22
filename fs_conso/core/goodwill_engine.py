@@ -3,6 +3,7 @@
 import json
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional, Tuple
 
 from fs_conso.config import config
@@ -399,6 +400,26 @@ Return JSON:
         except Exception:
             pass
 
+        # Pre-index mapping_decisions and translated_tbs once for O(1) lookup across all entities
+        decisions_by_ent: Dict[str, List[Any]] = {}
+        l0_name_by_code: Dict[str, str] = {}
+        if state and getattr(state, "mapping_decisions", None):
+            for d in state.mapping_decisions:
+                grp = str(getattr(d, "group_code", "")).strip()
+                if grp and grp not in l0_name_by_code:
+                    l0_name_by_code[grp] = getattr(d, "level_0_name", None) or getattr(d, "group_description", None) or grp
+                d_ent = (getattr(d, "entity_code", "") or "").strip().upper()
+                decisions_by_ent.setdefault(d_ent, []).append(d)
+
+        translated_by_ent_code: Dict[Tuple[str, str], float] = {}
+        if state and getattr(state, "translated_tbs", None):
+            for tb in state.translated_tbs:
+                tb_ent = (getattr(tb, "entity_code", "") or "").strip().upper()
+                for row in getattr(tb, "rows", []):
+                    acc = str(getattr(row, "account_code", "")).strip()
+                    amt = float(getattr(row, "translated_amount", 0.0) or 0.0)
+                    translated_by_ent_code[(tb_ent, acc)] = translated_by_ent_code.get((tb_ent, acc), 0.0) + abs(amt)
+
         for ent_code in entities_list:
             info = entity_info_map.get(ent_code, {})
             h_pct = float(info.get("holding_percentage", 1.0))
@@ -416,35 +437,67 @@ Return JSON:
             )
 
             # Auto-detect default Share Capital Level 0 account if available in mapped TBs
-            if state and getattr(state, "mapping_decisions", None):
-                for d in state.mapping_decisions:
-                    d_ent = (getattr(d, "entity_code", "") or "").strip().upper()
-                    grp_desc = str(getattr(d, "group_description", "") or "").lower()
-                    lvl_name = str(getattr(d, "level_0_name", "") or "").lower()
-                    if (not d_ent or d_ent == ent_code.upper()) and any(k in grp_desc or k in lvl_name for k in ["share capital", "equity capital", "common stock"]):
-                        ent_data.share_capital_l0_code = getattr(d, "group_code", None)
-                        ent_data.share_capital_l0_name = getattr(d, "level_0_name", None) or getattr(d, "group_description", None)
-                        amt, _ = cls.calculate_share_capital_from_l0(ent_code, ent_data.share_capital_l0_code, state, rep_curr)
+            ent_up = ent_code.upper()
+            cand_decisions = (decisions_by_ent.get(ent_up, []) + decisions_by_ent.get("", []))
+            for d in cand_decisions:
+                grp_desc = str(getattr(d, "group_description", "") or "").lower()
+                lvl_name = str(getattr(d, "level_0_name", "") or "").lower()
+                if any(k in grp_desc or k in lvl_name for k in ["share capital", "equity capital", "common stock"]):
+                    sc_code = getattr(d, "group_code", None)
+                    ent_data.share_capital_l0_code = sc_code
+                    ent_data.share_capital_l0_name = getattr(d, "level_0_name", None) or getattr(d, "group_description", None)
+                    norm_sc = str(sc_code or "").strip()
+                    if (ent_up, norm_sc) in translated_by_ent_code:
+                        ent_data.share_capital_amount = round(translated_by_ent_code[(ent_up, norm_sc)], 2)
+                    else:
+                        amt, _ = cls.calculate_share_capital_from_l0(ent_code, sc_code, state, rep_curr)
                         ent_data.share_capital_amount = amt
-                        break
-
-            # Search investment for subsidiaries
-            if not ent_data.is_parent:
-                inv_code, inv_name, inv_amt, conf, method, hitl = cls.search_investment_account(
-                    parent_code=parent_code,
-                    sub_code=ent_code,
-                    sub_name=ent_data.entity_name,
-                    state=state,
-                    reporting_currency=rep_curr
-                )
-                ent_data.investment_account_code = inv_code
-                ent_data.investment_account_name = inv_name
-                ent_data.investment_amount = inv_amt
-                ent_data.investment_confidence = conf
-                ent_data.investment_match_method = method
-                ent_data.needs_hitl = hitl
+                    break
 
             sched.data_by_entity[ent_code] = ent_data
+
+        # Search investment accounts in parallel across subsidiaries when multiple exist
+        sub_entries = [ed for ed in sched.data_by_entity.values() if not ed.is_parent]
+        if len(sub_entries) == 1:
+            ed = sub_entries[0]
+            inv_code, inv_name, inv_amt, conf, method, hitl = cls.search_investment_account(
+                parent_code=parent_code,
+                sub_code=ed.entity_code,
+                sub_name=ed.entity_name,
+                state=state,
+                reporting_currency=rep_curr,
+            )
+            ed.investment_account_code = inv_code
+            ed.investment_account_name = inv_name
+            ed.investment_amount = inv_amt
+            ed.investment_confidence = conf
+            ed.investment_match_method = method
+            ed.needs_hitl = hitl
+        elif len(sub_entries) > 1:
+            with ThreadPoolExecutor(max_workers=min(4, len(sub_entries))) as pool:
+                futs = {
+                    pool.submit(
+                        cls.search_investment_account,
+                        parent_code=parent_code,
+                        sub_code=ed.entity_code,
+                        sub_name=ed.entity_name,
+                        state=state,
+                        reporting_currency=rep_curr,
+                    ): ed
+                    for ed in sub_entries
+                }
+                for fut in as_completed(futs):
+                    ed = futs[fut]
+                    try:
+                        inv_code, inv_name, inv_amt, conf, method, hitl = fut.result()
+                    except Exception:
+                        inv_code, inv_name, inv_amt, conf, method, hitl = None, None, 0.0, 0.0, "HITL", True
+                    ed.investment_account_code = inv_code
+                    ed.investment_account_name = inv_name
+                    ed.investment_amount = inv_amt
+                    ed.investment_confidence = conf
+                    ed.investment_match_method = method
+                    ed.needs_hitl = hitl
 
         # Recalculate Net Assets, Goodwill, and Reserves
         return cls.recalculate_schedule(sched)

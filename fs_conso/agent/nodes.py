@@ -989,26 +989,34 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
         if tpl.line_item_tag not in seen_tags and tpl.rows:
             merged_disclosures.append(tpl.model_dump(mode="json"))
 
+    # Build BS & P&L + evaluated note grids ONCE across Cash Flow, Custom Disclosures, and Excel Export
+    from fs_conso.core.statement_builder import FinancialStatementBuilder
+    from fs_conso.core.note_ingestor import evaluate_grid_formulas
+    from fs_conso.models.disclosure import DisclosureCell
+
+    _placement = getattr(writer, "rollup_total_placement", None) or getattr(state, "rollup_total_placement", "bottom") or "bottom"
+    _shared_bs_d = FinancialStatementBuilder.build_balance_sheet(
+        state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy, rollup_total_placement=_placement
+    )
+    _shared_pl_d = FinancialStatementBuilder.build_profit_and_loss(
+        state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy, rollup_total_placement=_placement
+    )
+    _shared_note_g: Dict[str, Any] = {}
+    for d_item in merged_disclosures:
+        _tag = d_item.get("line_item_tag")
+        if _tag and d_item.get("rows"):
+            parsed_r = [[DisclosureCell(**c) if isinstance(c, dict) else c for c in r] for r in d_item["rows"]]
+            _shared_note_g[_tag] = evaluate_grid_formulas(parsed_r)
+
     # Auto-instantiate Company Cash Flow template if run has no Cash Flow yet
     cf_for_export = getattr(state, "cash_flow_statement", None) or {}
     if not cf_for_export.get("initialized") and not cf_for_export.get("items") and not getattr(state, "is_finalized", False):
         from fs_conso.core.cash_flow_template_manager import cash_flow_template_manager
         from fs_conso.core.cash_flow_engine import compute_cash_flow_statement
-        from fs_conso.core.statement_builder import FinancialStatementBuilder
-        from fs_conso.core.note_ingestor import evaluate_grid_formulas
         from fs_conso.models.cash_flow import NonTBWorkbook
-        from fs_conso.models.disclosure import DisclosureCell
 
         tpl_state = cash_flow_template_manager.instantiate_run_state(state.company_id)
         if tpl_state:
-            bs_d = FinancialStatementBuilder.build_balance_sheet(state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy)
-            pl_d = FinancialStatementBuilder.build_profit_and_loss(state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy)
-            note_g = {}
-            for d_item in merged_disclosures:
-                tag = d_item.get("line_item_tag")
-                if tag and d_item.get("rows"):
-                    parsed_r = [[DisclosureCell(**c) if isinstance(c, dict) else c for c in r] for r in d_item["rows"]]
-                    note_g[tag] = evaluate_grid_formulas(parsed_r)
             wb_m = {}
             for wid, rwb in (getattr(state, "non_tb_workbooks", None) or {}).items():
                 try:
@@ -1017,10 +1025,10 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
                     pass
             computed_cf = compute_cash_flow_statement(
                 cf_state=tpl_state,
-                bs_data=bs_d,
-                pl_data=pl_d,
+                bs_data=_shared_bs_d,
+                pl_data=_shared_pl_d,
                 workbooks=wb_m,
-                note_grids=note_g,
+                note_grids=_shared_note_g,
                 run_denomination=getattr(state, "denomination", "units") or "units",
             )
             cf_for_export = computed_cf.model_dump(mode="json")
@@ -1031,22 +1039,11 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
     if not getattr(state, "is_finalized", False) and not getattr(state, "is_audit_locked", False):
         from fs_conso.core.custom_disclosure_manager import custom_disclosure_manager
         from fs_conso.core.custom_disclosure_engine import resolve_custom_disclosures
-        from fs_conso.core.statement_builder import FinancialStatementBuilder as _FSB
-        from fs_conso.core.note_ingestor import evaluate_grid_formulas as _eval_ng
         from fs_conso.models.cash_flow import CashFlowStatementState as _CFState
-        from fs_conso.models.disclosure import DisclosureCell as _DCell
         from fs_conso.models.equity_changes import EquityChangesState as _SOCIEState
 
         _cust_tpls = custom_disclosure_manager.list_notes(state.company_id)
         if _cust_tpls:
-            _bs_d = _FSB.build_balance_sheet(state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy)
-            _pl_d = _FSB.build_profit_and_loss(state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy)
-            _note_g = {}
-            for d_item in merged_disclosures:
-                _tag = d_item.get("line_item_tag")
-                if _tag and d_item.get("rows"):
-                    _parsed_r = [[_DCell(**c) if isinstance(c, dict) else c for c in r] for r in d_item["rows"]]
-                    _note_g[_tag] = _eval_ng(_parsed_r)
             _cf_obj = _CFState(**cf_for_export) if cf_for_export else None
             _socie_raw = getattr(state, "equity_changes_statement", None) or {}
             _socie_obj = _SOCIEState(**_socie_raw) if _socie_raw else None
@@ -1056,11 +1053,11 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
                 period=state.period,
                 run_name=state.period,
                 denomination=getattr(state, "denomination", "units") or "units",
-                bs_data=_bs_d,
-                pl_data=_pl_d,
+                bs_data=_shared_bs_d,
+                pl_data=_shared_pl_d,
                 cf_state=_cf_obj,
                 socie_state=_socie_obj,
-                note_grids=_note_g,
+                note_grids=_shared_note_g,
                 is_preview=False,
             )
             custom_disclosures_for_export = [n.model_dump(mode="json") for n in _resolved_cust]
@@ -1081,6 +1078,8 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
         equity_changes_statement=getattr(state, "equity_changes_statement", None),
         mapping_decisions=state.mapping_decisions,
         goodwill_schedule=state.goodwill_schedule,
+        precomputed_bs=_shared_bs_d,
+        precomputed_pl=_shared_pl_d,
     )
 
     state.output_excel_path = str(out_file)

@@ -454,7 +454,7 @@
         const R = 36;
         const C = 2 * Math.PI * R;
         const fill = (s / 100) * C;
-        const ringColor = s >= 95 ? (palette[0] || "#00338D") : (s >= 75 ? "#D97706" : accent);
+        const ringColor = s >= 95 ? (accent || "#00338D") : (s >= 75 ? "#D97706" : accent);
         return `<svg viewBox="0 0 92 92" class="w-20 h-20 flex-shrink-0">
             <circle cx="46" cy="46" r="${R}" fill="none" stroke="var(--dash-border)" stroke-width="8"/>
             <circle cx="46" cy="46" r="${R}" fill="none" stroke="${esc(ringColor)}" stroke-width="8" stroke-linecap="round"
@@ -500,9 +500,9 @@
                 return String(c.company_name || "").toLowerCase().includes(q) || String(c.company_code || "").toLowerCase().includes(q);
             });
             return `<div class="flex items-center justify-between gap-2 mb-2">
-                <input type="text" data-dash-input="portfolioSearch" value="${esc(state.portfolioSearch)}" placeholder="Filter client engagements..."
+                <input type="text" data-dash-input="portfolioSearch" data-dash-filter-target="dash-portfolio-tbody" value="${esc(state.portfolioSearch)}" placeholder="Filter client engagements..."
                     class="px-2.5 py-1 text-xs rounded border w-56 focus:outline-none" style="border-color:var(--dash-border);background:var(--dash-subcard);color:var(--dash-text)"/>
-                <span class="text-[11px] dash-muted">${esc(clients.length)} clients</span>
+                <span class="text-[11px] dash-muted" data-dash-filter-count="dash-portfolio-tbody">${esc(clients.length)} clients</span>
             </div>
             <div class="dash-scroll-area">
                 <table class="dash-table">
@@ -511,8 +511,8 @@
                         ${state.clientSafeMode ? "" : `<th class="text-right">AI Cost</th>`}
                         <th></th>
                     </tr></thead>
-                    <tbody>
-                        ${clients.length ? clients.map((c) => `<tr class="dash-clickable-row" data-dash-action="open-client" data-company-id="${esc(c.company_id)}">
+                    <tbody id="dash-portfolio-tbody">
+                        ${clients.length ? clients.map((c) => `<tr class="dash-clickable-row" data-dash-filter-text="${esc(`${c.company_name || ""} ${c.company_code || ""}`.toLowerCase())}" data-dash-action="open-client" data-company-id="${esc(c.company_id)}">
                             <td><div class="font-semibold">${esc(c.company_name)}</div><div class="text-[10px] dash-num dash-muted">${esc(c.company_code)} · ${esc(c.reporting_currency)}</div></td>
                             <td class="dash-num">${esc(c.entity_count)}</td>
                             <td>${esc(c.latest_run_name)}</td>
@@ -802,17 +802,17 @@
                 return String(r.entity_name || "").toLowerCase().includes(q) || String(r.entity_code || "").toLowerCase().includes(q);
             });
             return `<div class="flex items-center justify-between gap-2 mb-2">
-                <input type="text" data-dash-input="entityMatrixSearch" value="${esc(state.entityMatrixSearch)}" placeholder="Search entities..."
+                <input type="text" data-dash-input="entityMatrixSearch" data-dash-filter-target="dash-entity-matrix-tbody" value="${esc(state.entityMatrixSearch)}" placeholder="Search entities..."
                     class="px-2.5 py-1 text-xs rounded border w-48 focus:outline-none" style="border-color:var(--dash-border);background:var(--dash-subcard);color:var(--dash-text)"/>
-                <span class="text-[11px] dash-muted">${esc(rows.length)} entities</span>
+                <span class="text-[11px] dash-muted" data-dash-filter-count="dash-entity-matrix-tbody">${esc(rows.length)} entities</span>
             </div>
             <div class="dash-scroll-area">
                 <table class="dash-table">
                     <thead><tr>
                         <th>Entity</th><th>Curr</th><th>TB</th><th class="text-right">Map %</th><th class="text-right">FCTR Plug</th><th class="text-right">IC Exc</th><th>Status</th>
                     </tr></thead>
-                    <tbody>
-                        ${rows.map((r) => `<tr class="dash-clickable-row" data-dash-action="cross-filter-entity" data-entity-code="${esc(r.entity_code)}">
+                    <tbody id="dash-entity-matrix-tbody">
+                        ${rows.map((r) => `<tr class="dash-clickable-row" data-dash-filter-text="${esc(`${r.entity_name || ""} ${r.entity_code || ""}`.toLowerCase())}" data-dash-action="cross-filter-entity" data-entity-code="${esc(r.entity_code)}">
                             <td><span class="font-semibold">${esc(r.entity_code)}</span> <span class="dash-muted text-[11px]">${esc(r.entity_name)}</span></td>
                             <td class="dash-num">${esc(r.input_currency)}</td>
                             <td>${r.tb_tallied ? `<span style="color:var(--dash-accent)">Tallied</span>` : (r.tb_uploaded ? `<span style="color:#DC2626">Unbalanced</span>` : `<span class="dash-muted">Missing</span>`)}</td>
@@ -1236,11 +1236,12 @@
                     <span>Certified preset is locked. Clone it to add or resize widgets.</span>
                     <button type="button" data-dash-action="clone-active" class="px-2 py-1 rounded bg-kpmg-blue text-white font-semibold flex-shrink-0 cursor-pointer">Clone</button>
                 </div>` : ""}
-                <input type="text" data-dash-input="catalogSearch" value="${esc(state.catalogSearch)}" placeholder="Search widgets by metric or intent..."
+                <input type="text" data-dash-input="catalogSearch" data-dash-filter-target="dash-studio-catalog-list" value="${esc(state.catalogSearch)}" placeholder="Search widgets by metric or intent..."
                     class="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-kpmg-blue"/>
-                ${Object.keys(grouped).map((cat) => `<div class="space-y-2">
+                <div id="dash-studio-catalog-list" class="space-y-4">
+                ${Object.keys(grouped).map((cat) => `<div class="space-y-2" data-dash-cat-group="true">
                     <div class="text-[10.5px] font-bold uppercase tracking-wider text-slate-400">${esc(cat)}</div>
-                    ${grouped[cat].map((w) => `<div class="p-2.5 rounded-xl border border-slate-200 hover:border-kpmg-pacific bg-white flex items-start justify-between gap-2">
+                    ${grouped[cat].map((w) => `<div data-dash-filter-text="${esc(`${w.title || ""} ${w.description || ""} ${w.category || ""}`.toLowerCase())}" class="p-2.5 rounded-xl border border-slate-200 hover:border-kpmg-pacific bg-white flex items-start justify-between gap-2">
                         <div class="min-w-0">
                             <div class="text-xs font-semibold text-slate-800">${esc(w.title)}</div>
                             <div class="text-[11px] text-slate-500 leading-snug mt-0.5">${esc(w.description)}</div>
@@ -1249,6 +1250,7 @@
                             class="px-2.5 py-1 rounded-lg text-[11px] font-semibold flex-shrink-0 ${dash.is_certified ? "bg-slate-100 text-slate-400 cursor-not-allowed" : "bg-kpmg-blue text-white hover:bg-kpmg-navy btn-tactile cursor-pointer"}">+ Add</button>
                     </div>`).join("")}
                 </div>`).join("")}
+                </div>
             </div>` : `<div class="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
                 ${dash.is_certified ? `<div class="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-center justify-between gap-2">
                     <span>Certified preset theme is locked. Clone to customize colors.</span>
@@ -2009,6 +2011,27 @@
             const inp = e.target.closest("[data-dash-input]");
             if (inp) {
                 state[inp.dataset.dashInput] = inp.value;
+                const tgtId = inp.dataset.dashFilterTarget;
+                const tgtEl = tgtId ? container.querySelector(`#${tgtId}`) : null;
+                if (tgtEl) {
+                    const q = String(inp.value || "").trim().toLowerCase();
+                    let visible = 0;
+                    tgtEl.querySelectorAll("[data-dash-filter-text]").forEach(rowEl => {
+                        const match = !q || (rowEl.dataset.dashFilterText || "").includes(q);
+                        rowEl.style.display = match ? "" : "none";
+                        if (match) visible++;
+                    });
+                    tgtEl.querySelectorAll("[data-dash-cat-group]").forEach(grpEl => {
+                        const hasVis = Array.from(grpEl.querySelectorAll("[data-dash-filter-text]")).some(x => x.style.display !== "none");
+                        grpEl.style.display = hasVis ? "" : "none";
+                    });
+                    const cntEl = container.querySelector(`[data-dash-filter-count="${tgtId}"]`);
+                    if (cntEl) {
+                        const suffix = tgtId.includes("portfolio") ? "clients" : "entities";
+                        cntEl.textContent = `${visible} ${suffix}`;
+                    }
+                    return;
+                }
                 render();
                 const nextInp = container.querySelector(`[data-dash-input="${inp.dataset.dashInput}"]`);
                 if (nextInp) {

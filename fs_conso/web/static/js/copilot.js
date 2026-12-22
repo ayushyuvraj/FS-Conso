@@ -127,11 +127,9 @@
         if (!document.body) return;
         if (copilotSettings.enabled) {
             document.body.classList.add("copilot-bar-active");
-            _startWaveLoop();
         } else {
             document.body.classList.remove("copilot-bar-active");
             closeFlyout({ instant: true });
-            _stopWaveLoop();
             clearDwellTimer();
         }
     }
@@ -145,220 +143,37 @@
     }
 
     // ------------------------------------------------------------------
-    // Magnitude-Reactive Liquid Wave Canvas & 5-Bar Voice Equalizer
+    // Lightweight Pure-CSS Glowing Header Seam & Activity-Only Equalizer
     // ------------------------------------------------------------------
 
-    function _prefersReducedMotion() {
-        return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    }
+    let _seamPulseTimer = null;
 
-    function _resizeWaveCanvas() {
+    function _syncHeaderVisualClasses() {
         const host = document.getElementById("copilot-wave-host");
-        const canvas = document.getElementById("copilot-wave-canvas");
-        if (!host || !canvas) return;
-        const rect = host.getBoundingClientRect();
-        if (!rect || rect.width <= 0 || rect.height <= 0) return;
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        waveState.cssW = Math.round(rect.width);
-        waveState.cssH = Math.round(rect.height);
-        waveState.dpr = dpr;
-        canvas.width = Math.max(1, Math.round(rect.width * dpr));
-        canvas.height = Math.max(1, Math.round(rect.height * dpr));
-        waveState.canvas = canvas;
-        waveState.ctx = canvas.getContext("2d");
-        waveState.eqBars = Array.from(document.querySelectorAll("#copilot-eq-bars .copilot-eq-bar"));
-        if (_prefersReducedMotion()) {
-            _renderWaveFrame(0.016, true);
+        const trig = document.getElementById("copilot-header-trigger");
+        const isActive = Boolean(waveState.running || waveState.pending || waveState.impulseActive);
+        if (host) {
+            host.classList.toggle("is-running", Boolean(waveState.running));
+            host.classList.toggle("is-active", isActive);
+            host.classList.toggle("is-client-safe", Boolean(waveState.clientSafe));
+            host.classList.toggle("severity-blocker", waveState.severity === "blocker");
+        }
+        if (trig) {
+            trig.classList.toggle("is-eq-active", isActive);
         }
     }
 
-    function _getWavePalette() {
-        if (waveState.clientSafe) {
-            return {
-                c1: "#00338D",
-                c2: "#0091DA",
-                c3: "#0D9488",
-                fillTop: "rgba(0, 145, 218, 0.20)",
-                fillBot: "rgba(13, 148, 136, 0.03)",
-            };
-        }
-        if (waveState.severity === "blocker") {
-            return {
-                c1: "#EA4335",
-                c2: "#FBBC05",
-                c3: "#0091DA",
-                fillTop: "rgba(234, 67, 53, 0.22)",
-                fillBot: "rgba(251, 188, 5, 0.03)",
-            };
-        }
-        return {
-            c1: "#00338D",
-            c2: "#0091DA",
-            c3: "#4285F4",
-            fillTop: "rgba(0, 145, 218, 0.20)",
-            fillBot: "rgba(66, 133, 244, 0.03)",
-        };
-    }
-
-    function _syncEqualizerBars(amp, phase) {
-        const bars = waveState.eqBars;
-        if (!bars || !bars.length) return;
-        const weights = [0.56, 0.86, 1.0, 0.82, 0.54];
-        const phases = [0.0, 1.15, 2.3, 3.45, 4.6];
-        const staticScale = [0.30, 0.58, 0.84, 0.54, 0.30];
-        const reduced = _prefersReducedMotion();
-        for (let i = 0; i < bars.length; i++) {
-            let sy;
-            if (reduced) {
-                sy = staticScale[i % staticScale.length];
-            } else {
-                const mod = 0.55 + 0.45 * Math.sin(phase * 3.8 + phases[i % phases.length]);
-                const raw = 0.18 + Math.min(1, amp) * weights[i % weights.length] * mod * 0.92;
-                sy = Math.max(0.16, Math.min(1.0, raw));
-            }
-            bars[i].style.transform = `scaleY(${sy.toFixed(3)})`;
-        }
-    }
-
-    function _renderWaveFrame(dt, isStatic = false) {
-        const ctx = waveState.ctx;
-        const w = waveState.cssW;
-        const h = waveState.cssH;
-        const amp = isStatic ? 0.12 : waveState.currentAmp;
-
-        _syncEqualizerBars(amp, waveState.phase);
-        if (!ctx || w <= 0 || h <= 0) return;
-
-        ctx.save();
-        ctx.scale(waveState.dpr, waveState.dpr);
-        ctx.clearRect(0, 0, w, h);
-
-        const pal = _getWavePalette();
-        const baseLine = h - 1.0;
-        const maxHeight = Math.max(2, h - 3.0);
-        const crestH = 1.4 + amp * (maxHeight - 1.4);
-        const steps = Math.max(48, Math.min(180, Math.round(w / 10)));
-
-        const layers = [
-            { freq: 2.2, speed: 1.0, shift: 0.0, scale: 1.0, alpha: 0.85, lw: 1.75, fill: true },
-            { freq: 3.4, speed: -1.35, shift: 1.7, scale: 0.68, alpha: 0.52, lw: 1.25, fill: false },
-            { freq: 4.8, speed: 1.85, shift: 3.1, scale: 0.42, alpha: 0.34, lw: 1.0, fill: false },
-        ];
-
-        const strokeGrad = ctx.createLinearGradient(0, 0, w, 0);
-        strokeGrad.addColorStop(0.0, pal.c1);
-        strokeGrad.addColorStop(0.38, pal.c2);
-        strokeGrad.addColorStop(0.68, pal.c3);
-        strokeGrad.addColorStop(1.0, pal.c1);
-
-        for (let li = 0; li < layers.length; li++) {
-            const L = layers[li];
-            const pts = [];
-            for (let si = 0; si <= steps; si++) {
-                const t = si / steps;
-                const x = t * w;
-                const env = 0.25 + 0.75 * Math.pow(Math.sin(Math.PI * t), 0.75);
-                const carrier = isStatic
-                    ? 0.25
-                    : (0.5 + 0.5 * Math.sin(t * Math.PI * 2 * L.freq + waveState.phase * L.speed + L.shift));
-                const harmonic = isStatic
-                    ? 0.0
-                    : 0.24 * Math.sin(t * Math.PI * 2 * (L.freq * 1.9) - waveState.phase * 1.6 + L.shift);
-                const localCrest = Math.max(0.4, crestH * L.scale * env * Math.max(0.08, carrier + harmonic));
-                const y = Math.max(1.2, baseLine - localCrest);
-                pts.push([x, y]);
-            }
-
-            if (L.fill) {
-                const fillGrad = ctx.createLinearGradient(0, baseLine - crestH, 0, h);
-                fillGrad.addColorStop(0, pal.fillTop);
-                fillGrad.addColorStop(1, pal.fillBot);
-                ctx.beginPath();
-                ctx.moveTo(0, h);
-                for (let pi = 0; pi < pts.length; pi++) {
-                    ctx.lineTo(pts[pi][0], pts[pi][1]);
-                }
-                ctx.lineTo(w, h);
-                ctx.closePath();
-                ctx.fillStyle = fillGrad;
-                ctx.fill();
-            }
-
-            ctx.beginPath();
-            for (let pi = 0; pi < pts.length; pi++) {
-                if (pi === 0) ctx.moveTo(pts[pi][0], pts[pi][1]);
-                else ctx.lineTo(pts[pi][0], pts[pi][1]);
-            }
-            ctx.strokeStyle = strokeGrad;
-            ctx.globalAlpha = L.alpha;
-            ctx.lineWidth = L.lw;
-            ctx.lineCap = "round";
-            ctx.lineJoin = "round";
-            ctx.stroke();
-            ctx.globalAlpha = 1.0;
-        }
-        ctx.restore();
-    }
-
-    function _waveTick(ts) {
-        if (!copilotSettings.enabled || document.hidden || _prefersReducedMotion()) {
-            waveState.rafId = null;
-            return;
-        }
-        const dt = waveState.lastTs ? Math.min(0.05, Math.max(0.004, (ts - waveState.lastTs) / 1000)) : 0.016;
-        waveState.lastTs = ts;
-
-        waveState.impulseAmp *= Math.exp(-dt * waveState.decayRate);
-        if (waveState.impulseAmp < 0.005) waveState.impulseAmp = 0;
-
-        const target = Math.max(waveState.sustainedAmp, waveState.impulseAmp);
-        const stiffness = target > waveState.currentAmp ? 150 : 65;
-        const damping = target > waveState.currentAmp ? 14 : 11;
-        const force = (target - waveState.currentAmp) * stiffness - waveState.velAmp * damping;
-        waveState.velAmp += force * dt;
-        waveState.currentAmp = Math.max(0.06, Math.min(1.05, waveState.currentAmp + waveState.velAmp * dt));
-
-        const phaseSpeed = 1.55 + waveState.currentAmp * 4.4;
-        waveState.phase += dt * phaseSpeed;
-
-        _renderWaveFrame(dt, false);
-        waveState.rafId = requestAnimationFrame(_waveTick);
-    }
-
-    function _startWaveLoop() {
-        if (!copilotSettings.enabled || _prefersReducedMotion() || document.hidden) {
-            if (_prefersReducedMotion()) _resizeWaveCanvas();
-            return;
-        }
-        if (!waveState.canvas || !waveState.ctx) _resizeWaveCanvas();
-        if (!waveState.rafId) {
-            waveState.lastTs = 0;
-            waveState.rafId = requestAnimationFrame(_waveTick);
-        }
-    }
-
-    function _stopWaveLoop() {
-        if (waveState.rafId) {
-            cancelAnimationFrame(waveState.rafId);
-            waveState.rafId = null;
-        }
-    }
-
-    function triggerWaveImpact(kindOrMag, customDecay) {
+    function triggerWaveImpact(kindOrMag) {
         if (!copilotSettings.enabled) return;
-        let mag = 0.45;
-        let decay = 1.6;
-        if (typeof kindOrMag === "number") {
-            mag = Math.max(0.1, Math.min(1.0, kindOrMag));
-            decay = customDecay || 1.5;
-        } else if (kindOrMag && EVENT_IMPACTS[kindOrMag]) {
-            mag = EVENT_IMPACTS[kindOrMag].mag;
-            decay = customDecay || EVENT_IMPACTS[kindOrMag].decay;
-        }
-        waveState.impulseAmp = Math.max(waveState.impulseAmp, mag);
-        waveState.decayRate = Math.min(waveState.decayRate, decay);
-        waveState.velAmp += mag * 2.1;
-        _startWaveLoop();
+        const isMinor = kindOrMag === "hover" || kindOrMag === "tab_switch" || kindOrMag === "entity_switch" || kindOrMag === "denomination";
+        const ms = isMinor ? 650 : 1200;
+        waveState.impulseActive = true;
+        _syncHeaderVisualClasses();
+        if (_seamPulseTimer) clearTimeout(_seamPulseTimer);
+        _seamPulseTimer = setTimeout(() => {
+            waveState.impulseActive = false;
+            _syncHeaderVisualClasses();
+        }, ms);
     }
 
     function _syncWaveSustainedContext(data) {
@@ -368,11 +183,9 @@
         const pending = Boolean(data && data.ai_status === "PENDING");
         waveState.clientSafe = isSafe;
         waveState.severity = sev;
-        if (running) waveState.sustainedAmp = 0.74;
-        else if (pending) waveState.sustainedAmp = 0.40;
-        else if (sev === "blocker") waveState.sustainedAmp = 0.24;
-        else if (sev === "attention") waveState.sustainedAmp = 0.16;
-        else waveState.sustainedAmp = 0.10;
+        waveState.running = running;
+        waveState.pending = pending;
+        _syncHeaderVisualClasses();
     }
 
     function _getDashContainer() {
@@ -607,16 +420,7 @@
             });
         }
         window.__toggleCopilotFlyout = (el) => toggleFlyout({ triggerEl: el || trig });
-        if (host) {
-            _resizeWaveCanvas();
-            if (!waveState.roInstalled && typeof ResizeObserver === "function") {
-                const hdr = document.getElementById("app-top-header") || host;
-                const ro = new ResizeObserver(() => _resizeWaveCanvas());
-                ro.observe(hdr);
-                waveState.roInstalled = true;
-            }
-            _startWaveLoop();
-        }
+        _syncHeaderVisualClasses();
         return host || trig;
     }
 
@@ -1645,22 +1449,11 @@
         dashIds.forEach((id) => {
             const el = document.getElementById(id);
             if (!el) return;
-            const mo = new MutationObserver(() => {
-                if (!copilotSettings.enabled) return;
-                if (id === "dash-fullscreen-host" && !el.classList.contains("hidden")) {
-                    closeFlyout({ instant: true });
-                }
-                if (id === "view-dashboards" || id === "dash-fullscreen-host") {
-                    _syncDashClientSafeSignal();
-                }
-                scheduleObserve("tab_switch", 140);
-            });
-            mo.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
 
             el.addEventListener("change", (e) => {
                 if (!copilotSettings.enabled) return;
                 if (e.target && (e.target.matches("[data-dash-select]") || e.target.closest("#view-multi-period"))) {
-                    scheduleObserve("entity_switch", 100);
+                    scheduleObserve("entity_switch", 120);
                 }
             });
             el.addEventListener("click", (e) => {
@@ -1668,10 +1461,13 @@
                 const act = e.target && e.target.closest("[data-dash-action]");
                 if (act) {
                     const name = act.getAttribute("data-dash-action");
-                    if (name === "toggle-client-safe" || name === "select-dashboard" || name === "toggle-fullscreen") {
+                    if (name === "toggle-fullscreen") {
+                        closeFlyout({ instant: true });
+                    }
+                    if (name === "toggle-client-safe" || name === "select-dashboard" || name === "toggle-fullscreen" || name === "select-scope") {
                         setTimeout(() => {
                             _syncDashClientSafeSignal();
-                            scheduleObserve("tab_switch", 80);
+                            scheduleObserve("tab_switch", 100);
                         }, 40);
                     }
                 }
@@ -1687,13 +1483,7 @@
             mainLayout.addEventListener("transitionend", () => updateWorkspaceAnchor());
         }
         window.addEventListener("resize", () => {
-            _resizeWaveCanvas();
             updateWorkspaceAnchor();
-        });
-
-        document.addEventListener("visibilitychange", () => {
-            if (document.hidden) _stopWaveLoop();
-            else if (copilotSettings.enabled) _startWaveLoop();
         });
 
         document.addEventListener("click", (e) => {

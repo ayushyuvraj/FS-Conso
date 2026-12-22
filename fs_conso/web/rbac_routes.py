@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from typing import Any, Dict, List, Optional
 
@@ -202,7 +203,8 @@ async def auth_status(request: Request):
 async def auth_setup_master(req: SetupMasterRequest, request: Request, response: Response):
     verify_same_origin(request)
     try:
-        acct = rbac_manager.setup_master_controller(
+        acct = await asyncio.to_thread(
+            rbac_manager.setup_master_controller,
             username=req.username,
             password=req.password,
             display_name=req.display_name,
@@ -213,7 +215,7 @@ async def auth_setup_master(req: SetupMasterRequest, request: Request, response:
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
 
-    _, _, cookie_val = rbac_manager.authenticate_and_create_session(acct.username, req.password)
+    _, _, cookie_val = await asyncio.to_thread(rbac_manager.authenticate_and_create_session, acct.username, req.password)
     _set_session_cookie(response, cookie_val, request=request)
     ctx = rbac_manager.resolve_auth_context(cookie_val)
     if ctx:
@@ -230,7 +232,7 @@ async def auth_login(req: LoginRequest, request: Request, response: Response):
         if old_sid:
             rbac_manager.invalidate_session(old_sid)
 
-        _, _, cookie_val = rbac_manager.authenticate_and_create_session(req.identifier, req.password)
+        _, _, cookie_val = await asyncio.to_thread(rbac_manager.authenticate_and_create_session, req.identifier, req.password)
     except ValueError as ve:
         raise HTTPException(status_code=401, detail=str(ve))
 
@@ -259,7 +261,8 @@ async def auth_logout(request: Request, response: Response):
 @router.post("/api/auth/change-password")
 async def auth_change_password(req: ChangePasswordRequest, ctx: AuthContext = Depends(get_auth_context)):
     try:
-        rbac_manager.change_own_password(
+        await asyncio.to_thread(
+            rbac_manager.change_own_password,
             ctx.user_id,
             req.current_password,
             req.new_password,

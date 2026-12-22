@@ -9,6 +9,8 @@ plus N x N delta matrix data for the Intercompany Elimination Exception Report.
 
 import json
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 from fs_conso.config import config
 from fs_conso.core.translator import TranslatedRow, TranslatedTrialBalance
@@ -49,6 +51,9 @@ class IntercompanyEliminationEngine:
         self.pct_tolerance = pct_tol if pct_tol is not None else pct_tolerance
         self.last_token_usage: Dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         self.ai_calls: List[Dict[str, Any]] = []
+        self._token_lock = threading.Lock()
+        self._gemini_client = None
+        self._cached_gemini_key: str = ""
 
     @staticmethod
     def _classify_account_type(row: TranslatedRow, coa: Optional[ChartOfAccounts]) -> str:
@@ -175,10 +180,16 @@ class IntercompanyEliminationEngine:
         score = 0.0
 
         # 1. Description token similarity (0.0 to 0.45)
-        d1 = r1.get("local_description") or r1.get("account_description") or ""
-        d2 = r2.get("local_description") or r2.get("account_description") or ""
-        t1 = cls._tokenize_desc(d1)
-        t2 = cls._tokenize_desc(d2)
+        t1 = r1.get("_desc_tokens")
+        if t1 is None:
+            d1 = r1.get("local_description") or r1.get("account_description") or ""
+            t1 = cls._tokenize_desc(d1)
+            r1["_desc_tokens"] = t1
+        t2 = r2.get("_desc_tokens")
+        if t2 is None:
+            d2 = r2.get("local_description") or r2.get("account_description") or ""
+            t2 = cls._tokenize_desc(d2)
+            r2["_desc_tokens"] = t2
         if t1 and t2:
             overlap = t1 & t2
             union = t1 | t2
@@ -236,7 +247,11 @@ class IntercompanyEliminationEngine:
 
         try:
             from google import genai
-            client = genai.Client(api_key=clean_key)
+            with self._token_lock:
+                if self._gemini_client is None or self._cached_gemini_key != clean_key:
+                    self._gemini_client = genai.Client(api_key=clean_key)
+                    self._cached_gemini_key = clean_key
+                client = self._gemini_client
             model = getattr(config, "gemini_model", None) or "gemini-2.0-flash"
 
             payload_1 = [
@@ -276,9 +291,10 @@ class IntercompanyEliminationEngine:
             if hasattr(response, "usage_metadata") and response.usage_metadata:
                 p_tok = getattr(response.usage_metadata, "prompt_token_count", 0) or 0
                 c_tok = getattr(response.usage_metadata, "candidates_token_count", 0) or 0
-                self.last_token_usage["prompt_tokens"] += p_tok
-                self.last_token_usage["completion_tokens"] += c_tok
-                self.last_token_usage["total_tokens"] += (p_tok + c_tok)
+                with self._token_lock:
+                    self.last_token_usage["prompt_tokens"] += p_tok
+                    self.last_token_usage["completion_tokens"] += c_tok
+                    self.last_token_usage["total_tokens"] += (p_tok + c_tok)
 
             text = re.sub(r"^```(?:json)?\s*", "", (response.text or "").strip())
             text = re.sub(r"\s*```$", "", text.strip())
@@ -292,13 +308,6 @@ class IntercompanyEliminationEngine:
                 reas = str(item.get("reasoning", "Matched via description semantics."))
                 if r1_id and r2_id:
                     out[r1_id] = {"row_id_2": r2_id, "confidence": conf, "reasoning": reas}
-                    self.ai_calls.append({
-                        "entity": ent1,
-                        "counterparty": ent2,
-                        "accounts": f"{r1_id} <-> {r2_id}",
-                        "confidence": conf,
-                        "reasoning": reas,
-                    })
             return out
         except Exception:
             return {}
@@ -433,6 +442,36 @@ class IntercompanyEliminationEngine:
                 seen_unordered.add(ordered)
                 unordered_keys.append(ordered)
 
+        # Pre-pass: identify multi-row pairs that need AI description pairing so we can run them in parallel
+        ai_hints_by_pair: Dict[Tuple[str, str], Dict[str, Dict[str, Any]]] = {}
+        if use_ai and config.validate_api_key_strict():
+            ai_jobs: List[Tuple[str, str, List[Dict[str, Any]], List[Dict[str, Any]]]] = []
+            sim_consumed = set(consumed_row_ids)
+            for ent_1, ent_2 in unordered_keys:
+                p1 = [r for r in directed_pools.get((ent_1, ent_2), []) if r["row_id"] not in sim_consumed]
+                p2 = [r for r in directed_pools.get((ent_2, ent_1), []) if r["row_id"] not in sim_consumed]
+                # Skip rows covered by overrides or unambiguous 1-to-1 / 1-to-0
+                r1_rem = [r for r in p1 if r["row_id"] not in overrides]
+                r2_rem = [r for r in p2 if r["row_id"] not in overrides]
+                if len(r1_rem) > 0 and len(r2_rem) > 0 and not (len(r1_rem) == 1 and len(r2_rem) == 1):
+                    ai_jobs.append((ent_1, ent_2, p1, p2))
+            if len(ai_jobs) == 1:
+                e1, e2, p1, p2 = ai_jobs[0]
+                ai_hints_by_pair[(e1, e2)] = self._call_gemini_description_pairing(e1, e2, p1, p2, rep_curr)
+            elif len(ai_jobs) > 1:
+                with ThreadPoolExecutor(max_workers=min(4, len(ai_jobs))) as pool:
+                    fut_map = {
+                        pool.submit(self._call_gemini_description_pairing, e1, e2, p1, p2, rep_curr): (e1, e2)
+                        for e1, e2, p1, p2 in ai_jobs
+                    }
+                    for fut in as_completed(fut_map):
+                        pair_k = fut_map[fut]
+                        try:
+                            ai_hints_by_pair[pair_k] = fut.result()
+                        except Exception:
+                            ai_hints_by_pair[pair_k] = {}
+
+        hitl_pairs: Set[Tuple[str, str]] = set()
         for ent_1, ent_2 in unordered_keys:
             pool_1 = [r for r in directed_pools.get((ent_1, ent_2), []) if r["row_id"] not in consumed_row_ids]
             pool_2 = [r for r in directed_pools.get((ent_2, ent_1), []) if r["row_id"] not in consumed_row_ids]
@@ -506,7 +545,17 @@ class IntercompanyEliminationEngine:
             # 4d. Multi-row (1:N or M:N) — Description + Accounting Nature + optional Gemini ranking
             ai_hints: Dict[str, Dict[str, Any]] = {}
             if use_ai and config.validate_api_key_strict():
-                ai_hints = self._call_gemini_description_pairing(ent_1, ent_2, rem_1, rem_2, rep_curr)
+                ai_hints = ai_hints_by_pair.get((ent_1, ent_2))
+                if ai_hints is None:
+                    ai_hints = self._call_gemini_description_pairing(ent_1, ent_2, rem_1, rem_2, rep_curr)
+                for r1_id, h_obj in ai_hints.items():
+                    self.ai_calls.append({
+                        "entity": ent_1,
+                        "counterparty": ent_2,
+                        "accounts": f"{r1_id} <-> {h_obj.get('row_id_2')}",
+                        "confidence": h_obj.get("confidence", 0.0),
+                        "reasoning": h_obj.get("reasoning", ""),
+                    })
 
             threshold = getattr(config, "ai_confidence_threshold", 0.85)
 
@@ -565,6 +614,7 @@ class IntercompanyEliminationEngine:
                         for sc, c_r2, rsn in scored_candidates
                     ]
                     consumed_row_ids.add(r1["row_id"])
+                    hitl_pairs.add((ent_1, ent_2))
                     pairs.append(_make_pair(
                         r1, None,
                         method="AMBIGUOUS_HITL",
@@ -576,7 +626,7 @@ class IntercompanyEliminationEngine:
             # Any leftover rem_2 rows not paired or reserved
             leftover_2 = [r2 for r2 in rem_2 if r2["row_id"] not in consumed_row_ids]
             # Only emit leftover_2 as unmatched if no HITL row from rem_1 could still claim it
-            has_pending_hitl_for_pair = any(p.needs_hitl and p.entity_code == ent_1 and p.counterparty_code == ent_2 for p in pairs)
+            has_pending_hitl_for_pair = (ent_1, ent_2) in hitl_pairs
             if leftover_2 and not has_pending_hitl_for_pair:
                 for r2 in leftover_2:
                     consumed_row_ids.add(r2["row_id"])

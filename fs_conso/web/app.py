@@ -191,17 +191,18 @@ async def add_security_headers(request: Request, call_next):
 
     try:
         if path.startswith("/api/") and not is_public_path(path):
-            try:
-                verify_same_origin(request)
-            except HTTPException as exc:
-                return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
-
             rbac_manager.ensure_env_bootstrap()
             active_cid = getattr(session, "active_company_id", None)
             if ctx_probe is not None and active_cid == ctx_probe.active_company_id:
                 ctx = ctx_probe
             else:
                 ctx = rbac_manager.resolve_auth_context(cookie_val, requested_company_id=active_cid)
+            if ctx is not None:
+                request.state.auth_ctx = ctx
+            try:
+                verify_same_origin(request)
+            except HTTPException as exc:
+                return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
             if not ctx:
                 return JSONResponse(
                     status_code=401,
@@ -507,7 +508,7 @@ async def get_status():
             "is_parent": True
         })
 
-    if session.state:
+    if session.state and not session.is_running:
         session.state.missing_prerequisites = missing_prereqs
         # Synchronize hitl_pending_reviews with mapping_decisions
         if session.state.mapping_decisions is not None:
@@ -1575,7 +1576,7 @@ async def preview_uploaded_coa(
         else (getattr(prof_for_preview, "rollup_total_placement", "bottom") if prof_for_preview else "bottom")
     )
     coa_bytes = await coa_file.read()
-    coa, safe_name, telemetry = _read_and_parse_coa_upload(coa_bytes, coa_file.filename or "coa.xlsx")
+    coa, safe_name, telemetry = await asyncio.to_thread(_read_and_parse_coa_upload, coa_bytes, coa_file.filename or "coa.xlsx")
     preview_id = DualEngineCOAIngestor.store_preview(
         coa=coa,
         filename=safe_name,
@@ -1609,7 +1610,7 @@ async def preview_uploaded_coa(
                 coa_changed=False,
                 preview_id=preview_id,
             )
-    return _build_coa_preview_response(coa, safe_name, telemetry, preview_id=preview_id, rollup_total_placement=placement)
+    return await asyncio.to_thread(_build_coa_preview_response, coa, safe_name, telemetry, preview_id=preview_id, rollup_total_placement=placement)
 
 
 @app.get("/api/companies/{company_id}/coa/preview")
@@ -2719,7 +2720,8 @@ async def single_entity_upload(
             cf.denomination = d_name
             cf.scale_multiplier = d_mult
             cf.scale_instruction = d_instr
-            dr_st, dr_sum, dr_warn = FileClassifier._run_dry_run_invariants(
+            dr_st, dr_sum, dr_warn = await asyncio.to_thread(
+                FileClassifier._run_dry_run_invariants,
                 file_bytes=content,
                 filename=safe_n,
                 sheet_name=cf.sheet_name,
@@ -2874,7 +2876,8 @@ async def re_inspect_mapping(payload: ReInspectMappingPayload):
             for e in hierarchy.entities.values()
             if str(e.input_currency or rep_curr_u).strip().upper() != rep_curr_u
         })
-        fx_table, fx_method = FlexibleTBParser.parse_fx_rates_with_ai(
+        fx_table, fx_method = await asyncio.to_thread(
+            FlexibleTBParser.parse_fx_rates_with_ai,
             file_path_or_bytes=file_bytes,
             filename=payload.filename,
             sheet_name=payload.sheet_name,
@@ -2968,7 +2971,8 @@ async def re_inspect_mapping(payload: ReInspectMappingPayload):
     if curr_warn and payload.allow_indian_scale_override and "Denomination Mismatch" in curr_warn:
         curr_warn = None
 
-    dr_status, dr_summary, dr_warnings = FileClassifier._run_dry_run_invariants(
+    dr_status, dr_summary, dr_warnings = await asyncio.to_thread(
+        FileClassifier._run_dry_run_invariants,
         file_bytes=file_bytes,
         filename=payload.filename,
         sheet_name=payload.sheet_name,
@@ -3067,7 +3071,8 @@ async def confirm_ingestion(payload: ConfirmIngestionPayload):
                         detail=f"Cannot close Step 1: [{ent_item.entity_code}] {curr_denom_issue}"
                     )
 
-            raw_tb = FlexibleTBParser.parse_file(
+            raw_tb = await asyncio.to_thread(
+                FlexibleTBParser.parse_file,
                 file_path_or_bytes=file_bytes,
                 filename=ent_item.filename,
                 entity_code=ent_item.entity_code,
@@ -3113,7 +3118,8 @@ async def confirm_ingestion(payload: ConfirmIngestionPayload):
                         for e in hierarchy.entities.values()
                         if str(e.input_currency or rep_curr_u).strip().upper() != rep_curr_u
                     })
-                    fx_table, _ = FlexibleTBParser.parse_fx_rates_with_ai(
+                    fx_table, _ = await asyncio.to_thread(
+                        FlexibleTBParser.parse_fx_rates_with_ai,
                         file_path_or_bytes=fx_bytes,
                         filename=payload.fx_rates.filename,
                         sheet_name=payload.fx_rates.sheet_name,
@@ -3716,6 +3722,11 @@ async def run_pipeline(payload: Optional[PipelineRunRequest] = None):
                 )
 
         # Clear prior transient block and flag active run
+        from fs_conso.core.coa_resolver import COATargetResolver
+        from fs_conso.core.mapper import COAMappingEngine
+        COATargetResolver.clear_cache()
+        if 2 not in (session.state.completed_steps or []):
+            COAMappingEngine.clear_cache()
         session.state.active_model = getattr(config, "gemini_model", None) or "gemini-1.5-flash"
         session.state.is_blocked = False
         session.state.error_message = None
@@ -3837,7 +3848,7 @@ async def resolve_ic_elimination_hitl(req: ICEliminationHITLRequest):
         session.state.is_blocked = False
         session.state.error_message = None
 
-        updated = elimination_node(session.state)
+        updated = await asyncio.to_thread(elimination_node, session.state)
         session.state = updated
         if session.active_company_id and session.active_run_id:
             run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
@@ -4286,6 +4297,11 @@ async def get_pipeline_data():
             d_dict["reasoning"] = sanitize_error_message(d_dict["reasoning"])
         safe_mapping_decisions.append(d_dict)
 
+    gw_sched_out = None
+    if getattr(st, "goodwill_schedule", None):
+        gw_recalc = GoodwillEngine.recalculate_schedule(st.goodwill_schedule)
+        gw_sched_out = gw_recalc.model_dump() if hasattr(gw_recalc, "model_dump") else gw_recalc.dict()
+
     return {
         "current_step": st.current_step,
         "completed_steps": st.completed_steps,
@@ -4313,11 +4329,11 @@ async def get_pipeline_data():
                 "ic_columns_present": getattr(tb, "ic_columns_present", False),
                 "ic_flag_column_found": getattr(tb, "ic_flag_column_found", False),
                 "ic_counterparty_column_found": getattr(tb, "ic_counterparty_column_found", False),
-                "rows": [r.dict() for r in tb.rows]
+                "rows": [r.model_dump() for r in tb.rows]
             }
             for tb in st.raw_tbs
         ],
-        "validation_results": [r.dict() for r in st.validation_results],
+        "validation_results": [r.model_dump() for r in st.validation_results],
         "mapping_decisions": safe_mapping_decisions,
         "translated_tbs": [
             {
@@ -4328,12 +4344,12 @@ async def get_pipeline_data():
                 "total_translated": tb.total_translated,
                 "has_fctr": tb.fctr_row is not None,
                 "fctr_amount": tb.fctr_row.translated_amount if tb.fctr_row else 0.0,
-                "rows": [r.dict() for r in tb.rows]
+                "rows": [r.model_dump() for r in tb.rows]
             }
             for tb in st.translated_tbs
         ],
         "eliminations": st.elimination_result.model_dump() if (st.elimination_result and hasattr(st.elimination_result, "model_dump")) else (st.elimination_result.dict() if st.elimination_result else None),
-        "goodwill_schedule": (GoodwillEngine.recalculate_schedule(st.goodwill_schedule).model_dump() if hasattr(st.goodwill_schedule, "model_dump") else GoodwillEngine.recalculate_schedule(st.goodwill_schedule).dict()) if getattr(st, "goodwill_schedule", None) else None,
+        "goodwill_schedule": gw_sched_out,
         "consolidated_tb": {
             "period": st.consolidated_tb.period,
             "currency": st.consolidated_tb.currency,
@@ -4341,7 +4357,7 @@ async def get_pipeline_data():
             "parent_entity_code": getattr(st.consolidated_tb, "parent_entity_code", None) or (hierarchy.parent_code if 'hierarchy' in locals() and hierarchy else None),
             "subsidiary_codes": getattr(st.consolidated_tb, "subsidiary_codes", []) or [e for e in st.consolidated_tb.entity_codes if e != (getattr(st.consolidated_tb, "parent_entity_code", None) or (hierarchy.parent_code if 'hierarchy' in locals() and hierarchy else None))],
             "total_consolidated": st.consolidated_tb.total_consolidated,
-            "rows": [r.dict() for r in st.consolidated_tb.rows]
+            "rows": [r.model_dump() for r in st.consolidated_tb.rows]
         } if st.consolidated_tb else None,
         "audit_trail": [
             {**ev, "details": sanitize_error_message(ev.get("details", ""))}
@@ -4622,10 +4638,13 @@ async def confirm_goodwill_schedule():
             try:
                 from fs_conso.agent.nodes import excel_builder_node
                 from fs_conso.agent.auditor_node import auditor_node
-                session.state = aggregator_node(session.state)
-                if not session.state.is_blocked and 6 in session.state.completed_steps:
-                    session.state = excel_builder_node(session.state)
-                    session.state = auditor_node(session.state)
+                def _run_step5_downstream(st_in):
+                    st_out = aggregator_node(st_in)
+                    if not st_out.is_blocked and 6 in st_out.completed_steps:
+                        st_out = excel_builder_node(st_out)
+                        st_out = auditor_node(st_out)
+                    return st_out
+                session.state = await asyncio.to_thread(_run_step5_downstream, session.state)
             except Exception as exc:
                 import logging
                 logging.getLogger(__name__).warning(f"Downstream execution after Goodwill confirm failed: {exc}")
@@ -4681,7 +4700,7 @@ def _get_or_init_unified_sequence(
     if state and _is_legacy_locked_run(state):
         return None
 
-    coa = _resolve_company_coa(company_id)
+    coa = _resolve_state_coa(state, company_id)
     coa_catalog = FinancialStatementBuilder.build_coa_note_catalog(coa)
     templates_map = {t.line_item_tag: t for t in disclosure_manager.list_company_disclosures(company_id)}
     custom_notes = custom_disclosure_manager.list_notes(company_id)
@@ -4750,7 +4769,7 @@ def _resolve_note_meta_for_company(
     if canonical:
         meta = dict(canonical)
     else:
-        coa = _resolve_company_coa(company_id) if company_id else None
+        coa = _resolve_state_coa(state, company_id) if company_id else None
         coa_catalog = FinancialStatementBuilder.build_coa_note_catalog(coa)
         meta = next((dict(m) for m in coa_catalog if m.get("line_item_tag") == tag), None)
     if not meta:
@@ -4783,7 +4802,7 @@ def _resolve_rollup_placement(state: Optional[ConsolidationState] = None, compan
 
 
 def _build_statements_for_state(state: Optional[ConsolidationState]):
-    """Builds COA-driven Balance Sheet and P&L for a ConsolidationState."""
+    """Builds COA-driven Balance Sheet and P&L for a ConsolidationState (cached by state revision)."""
     if not state or not state.consolidated_tb:
         return None, None
     coa = _resolve_state_coa(state)
@@ -4791,12 +4810,32 @@ def _build_statements_for_state(state: Optional[ConsolidationState]):
     overrides = _get_note_number_overrides(state, state.company_id) if getattr(state, "company_id", None) else None
     legacy_mode = _is_legacy_locked_run(state)
     placement = _resolve_rollup_placement(state)
+    ctb = state.consolidated_tb
+    cache_key = (
+        id(ctb),
+        len(ctb.rows or []),
+        round(sum(float(getattr(r, "consolidated_total", 0.0) or 0.0) for r in (ctb.rows or [])), 4),
+        getattr(state, "active_audit_version", 0),
+        len(getattr(state, "journal_entries", None) or []),
+        legacy_mode,
+        placement,
+        id(coa),
+        getattr(coa, "_mutation_seq", 0) if coa is not None else 0,
+        tuple(sorted((overrides or {}).items())),
+    )
+    cached = getattr(state, "_stmt_build_cache", None)
+    if cached is not None and cached[0] == cache_key:
+        return cached[1]
     bs = FinancialStatementBuilder.build_balance_sheet(
-        state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy, note_number_overrides=overrides, legacy_note_mode=legacy_mode, rollup_total_placement=placement
+        ctb, coa=coa, entity_hierarchy=hierarchy, note_number_overrides=overrides, legacy_note_mode=legacy_mode, rollup_total_placement=placement
     )
     pl = FinancialStatementBuilder.build_profit_and_loss(
-        state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy, note_number_overrides=overrides, rollup_total_placement=placement
+        ctb, coa=coa, entity_hierarchy=hierarchy, note_number_overrides=overrides, rollup_total_placement=placement
     )
+    try:
+        object.__setattr__(state, "_stmt_build_cache", (cache_key, (bs, pl)))
+    except Exception:
+        pass
     return bs, pl
 
 
@@ -4987,46 +5026,51 @@ async def export_excel():
                     run_name=session.active_run_name,
                     rollup_total_placement=_resolve_rollup_placement(session.state, session.state.company_id),
                 )
-                merged_disclosures = _collect_merged_disclosures(session.state)
-                custom_disclosures_payload = _resolve_custom_disclosures_for_export(session.state)
-                cf_payload = _resolve_cash_flow_for_export(session.state)
-                socie_payload = _resolve_equity_changes_for_export(session.state)
-                export_note_overrides = _get_note_number_overrides(session.state, session.state.company_id)
-                export_seq_objs = _get_or_init_unified_sequence(session.state, session.state.company_id, persist=False) or []
-                export_unified_seq = [e.model_dump(mode="json") for e in export_seq_objs]
-                export_jes = []
-                export_ver_label = None
-                export_versions = []
-                if active_ver >= 1 and getattr(session.state, "journal_entries", None):
-                    export_jes = [
-                        je for je in session.state.journal_entries
-                        if int(getattr(je, "version", 1)) <= active_ver
-                    ]
-                    export_ver_label = f"Post-Audit v{active_ver}.0"
-                    export_versions = list((getattr(session.state, "audit_versions", None) or {}).values())
-                writer.write_workbook(
-                    output_path=excel_path,
-                    raw_tbs=session.state.raw_tbs,
-                    translated_tbs=session.state.translated_tbs,
-                    elimination_result=session.state.elimination_result,
-                    consolidated_tb=session.state.consolidated_tb,
-                    audit_log=session.state.audit_trail,
-                    note_disclosures=merged_disclosures,
-                    custom_disclosures=custom_disclosures_payload,
-                    cash_flow_statement=cf_payload,
-                    non_tb_workbooks=getattr(session.state, "non_tb_workbooks", None),
-                    equity_changes_statement=socie_payload,
-                    mapping_decisions=session.state.mapping_decisions,
-                    goodwill_schedule=session.state.goodwill_schedule,
-                    journal_entries=export_jes,
-                    audit_version_label=export_ver_label,
-                    audit_versions=export_versions,
-                    note_number_overrides=export_note_overrides,
-                    unified_note_sequence=export_unified_seq,
-                    prior_baseline_ctx=resolve_active_step7_baseline(
-                        session.state, session.state.company_id, exclude_run_id=session.active_run_id
-                    ),
-                )
+                def _build_and_write_excel():
+                    merged_disclosures = _collect_merged_disclosures(session.state)
+                    custom_disclosures_payload = _resolve_custom_disclosures_for_export(session.state)
+                    cf_payload = _resolve_cash_flow_for_export(session.state)
+                    socie_payload = _resolve_equity_changes_for_export(session.state)
+                    export_note_overrides = _get_note_number_overrides(session.state, session.state.company_id)
+                    export_seq_objs = _get_or_init_unified_sequence(session.state, session.state.company_id, persist=False) or []
+                    export_unified_seq = [e.model_dump(mode="json") for e in export_seq_objs]
+                    export_jes = []
+                    export_ver_label = None
+                    export_versions = []
+                    if active_ver >= 1 and getattr(session.state, "journal_entries", None):
+                        export_jes = [
+                            je for je in session.state.journal_entries
+                            if int(getattr(je, "version", 1)) <= active_ver
+                        ]
+                        export_ver_label = f"Post-Audit v{active_ver}.0"
+                        export_versions = list((getattr(session.state, "audit_versions", None) or {}).values())
+                    bs_pre, pl_pre = _build_statements_for_state(session.state)
+                    writer.write_workbook(
+                        output_path=excel_path,
+                        raw_tbs=session.state.raw_tbs,
+                        translated_tbs=session.state.translated_tbs,
+                        elimination_result=session.state.elimination_result,
+                        consolidated_tb=session.state.consolidated_tb,
+                        audit_log=session.state.audit_trail,
+                        note_disclosures=merged_disclosures,
+                        custom_disclosures=custom_disclosures_payload,
+                        cash_flow_statement=cf_payload,
+                        non_tb_workbooks=getattr(session.state, "non_tb_workbooks", None),
+                        equity_changes_statement=socie_payload,
+                        mapping_decisions=session.state.mapping_decisions,
+                        goodwill_schedule=session.state.goodwill_schedule,
+                        journal_entries=export_jes,
+                        audit_version_label=export_ver_label,
+                        audit_versions=export_versions,
+                        note_number_overrides=export_note_overrides,
+                        unified_note_sequence=export_unified_seq,
+                        prior_baseline_ctx=resolve_active_step7_baseline(
+                            session.state, session.state.company_id, exclude_run_id=session.active_run_id
+                        ),
+                        precomputed_bs=bs_pre,
+                        precomputed_pl=pl_pre,
+                    )
+                await asyncio.to_thread(_build_and_write_excel)
             except HTTPException:
                 raise
             except Exception as exc:
@@ -5036,7 +5080,7 @@ async def export_excel():
                 )
         else:
             if session.state and session.state.raw_tbs and config.validate_api_key_strict() and not getattr(session.state, "is_finalized", False):
-                result = session.graph.invoke(session.state)
+                result = await asyncio.to_thread(session.graph.invoke, session.state)
                 session.state = ConsolidationState(**result)
             if not session.state or not session.state.consolidated_tb or not excel_path.exists():
                 raise HTTPException(status_code=400, detail="Excel report not generated yet for this run. Run consolidation pipeline first.")
@@ -5353,7 +5397,7 @@ async def list_step7_notes():
     """Returns status summary for all Step 7 Balance Sheet & P&L Note slots (COA-driven + unified numbers)."""
     company_id = session.active_company_id or (session.state.company_id if session.state else "company-p")
     stmt_vals = _extract_statement_values_by_tag(session.state)
-    coa = _resolve_company_coa(company_id)
+    coa = _resolve_state_coa(session.state, company_id)
     catalog = FinancialStatementBuilder.build_coa_note_catalog(coa)
     overrides = _get_note_number_overrides(session.state, company_id)
     templates_map = {t.line_item_tag: t for t in disclosure_manager.list_company_disclosures(company_id)}
@@ -8129,7 +8173,7 @@ def _resolve_custom_disclosure_context(state: Optional[ConsolidationState], comp
     if not is_preview and state:
         bs_data, pl_data = _build_statements_for_state(state)
     else:
-        coa = _resolve_company_coa(company_id)
+        coa = _resolve_state_coa(state, company_id)
         overrides = _get_note_number_overrides(state, company_id)
         coa_formats = FinancialStatementBuilder.build_coa_statement_formats(coa, note_number_overrides=overrides)
         bs_data = coa_formats["balance_sheet"]
@@ -8819,7 +8863,7 @@ async def generate_step7_custom_disclosure_formula(req: GenerateDisclosureFormul
         raise HTTPException(status_code=400, detail="No active company selected.")
 
     ctx = _resolve_custom_disclosure_context(session.state, comp_id)
-    coa = _resolve_company_coa(comp_id)
+    coa = _resolve_state_coa(session.state, comp_id)
     note_catalog_raw = FinancialStatementBuilder.build_coa_note_catalog(coa)
     templates_map = {t.line_item_tag: t for t in disclosure_manager.list_company_disclosures(comp_id)}
     note_catalog = [

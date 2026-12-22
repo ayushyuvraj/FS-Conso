@@ -1096,6 +1096,10 @@ class JournalEntryEngine:
             or {}
         )
 
+        # Build hydrated note_grids & shared prior_ctx cache ONCE across CF, SOCIE, and Custom Disclosures
+        shared_note_grids = cls._build_hydrated_note_grids_once(state, note_out)
+        prior_ctx_cache: Dict[Optional[str], Dict[str, Any]] = {}
+
         # Recompute Step 7 Tab 3 (Cash Flow Statement)
         cf_seed = copy.deepcopy(
             (getattr(state, "cash_flow_statement", None) if (existing_snap and int(getattr(state, "active_audit_version", 0)) == int(version_num)) else None)
@@ -1105,7 +1109,11 @@ class JournalEntryEngine:
         )
         cf_out = cf_seed
         try:
-            cf_out = cls._recompute_cash_flow_for_snapshot(state, base_ctb, bs, pl, cf_seed, note_out)
+            cf_out = cls._recompute_cash_flow_for_snapshot(
+                state, base_ctb, bs, pl, cf_seed, note_out,
+                precomputed_note_grids=shared_note_grids,
+                prior_ctx_cache=prior_ctx_cache,
+            )
         except Exception as exc:
             cls._record_recompute_warning(state, f"Cash Flow recompute warning (v{version_num}.0): {exc}")
 
@@ -1118,7 +1126,11 @@ class JournalEntryEngine:
         )
         socie_out = socie_seed
         try:
-            socie_out = cls._recompute_socie_for_snapshot(state, bs, pl, cf_out, socie_seed, note_out)
+            socie_out = cls._recompute_socie_for_snapshot(
+                state, bs, pl, cf_out, socie_seed, note_out,
+                precomputed_note_grids=shared_note_grids,
+                prior_ctx_cache=prior_ctx_cache,
+            )
         except Exception as exc:
             cls._record_recompute_warning(state, f"SOCIE recompute warning (v{version_num}.0): {exc}")
 
@@ -1132,7 +1144,8 @@ class JournalEntryEngine:
         cust_out = cust_seed
         try:
             cust_out = cls._recompute_custom_disclosures_for_snapshot(
-                state, company_profile, bs, pl, cf_out, socie_out, cust_seed, note_out
+                state, company_profile, bs, pl, cf_out, socie_out, cust_seed, note_out,
+                precomputed_note_grids=shared_note_grids,
             )
         except Exception as exc:
             cls._record_recompute_warning(state, f"Disclosures recompute warning (v{version_num}.0): {exc}")
@@ -1776,6 +1789,33 @@ class JournalEntryEngine:
         return ctx
 
     @classmethod
+    def _build_hydrated_note_grids_once(
+        cls,
+        state: Any,
+        note_disclosures: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        from fs_conso.core.disclosure_manager import disclosure_manager
+        from fs_conso.core.note_ingestor import evaluate_grid_formulas
+        from fs_conso.core.note_tb_linker import _build_tb_lookup_index, hydrate_note_tb_links
+        from fs_conso.models.disclosure import DisclosureCell
+
+        note_grids: Dict[str, Any] = {}
+        seen = set()
+        notes_src = note_disclosures if note_disclosures is not None else (getattr(state, "note_disclosures", None) or {})
+        tb_index = _build_tb_lookup_index(state)
+        for tag, run_d in notes_src.items():
+            if isinstance(run_d, dict) and run_d.get("rows"):
+                parsed = [[DisclosureCell(**c) if isinstance(c, dict) else c.model_copy(deep=True) for c in r] for r in run_d["rows"]]
+                hyd, _ = hydrate_note_tb_links(parsed, state, tb_index=tb_index, copy_rows=False)
+                note_grids[tag] = evaluate_grid_formulas(hyd)
+                seen.add(tag)
+        for tpl_n in disclosure_manager.list_company_disclosures(state.company_id):
+            if tpl_n.line_item_tag not in seen and tpl_n.rows:
+                hyd_t, _ = hydrate_note_tb_links(tpl_n.rows, state, tb_index=tb_index, copy_rows=True)
+                note_grids[tpl_n.line_item_tag] = evaluate_grid_formulas(hyd_t)
+        return note_grids
+
+    @classmethod
     def _recompute_cash_flow_for_snapshot(
         cls,
         state: Any,
@@ -1784,13 +1824,12 @@ class JournalEntryEngine:
         pl_data: Dict[str, Any],
         raw_cf: Dict[str, Any],
         note_disclosures: Optional[Dict[str, Any]] = None,
+        precomputed_note_grids: Optional[Dict[str, Any]] = None,
+        prior_ctx_cache: Optional[Dict[Optional[str], Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         from fs_conso.core.cash_flow_engine import compute_cash_flow_statement
         from fs_conso.core.cash_flow_template_manager import cash_flow_template_manager
-        from fs_conso.core.disclosure_manager import disclosure_manager
-        from fs_conso.core.note_ingestor import evaluate_grid_formulas
         from fs_conso.models.cash_flow import CashFlowStatementState, NonTBWorkbook
-        from fs_conso.models.disclosure import DisclosureCell
 
         if not raw_cf.get("initialized") and not raw_cf.get("items"):
             tpl = cash_flow_template_manager.instantiate_run_state(state.company_id)
@@ -1800,20 +1839,7 @@ class JournalEntryEngine:
         else:
             cf_state = CashFlowStatementState(**raw_cf)
 
-        note_grids: Dict[str, Any] = {}
-        seen = set()
-        notes_src = note_disclosures if note_disclosures is not None else (getattr(state, "note_disclosures", None) or {})
-        from fs_conso.core.note_tb_linker import hydrate_note_tb_links
-        for tag, run_d in notes_src.items():
-            if isinstance(run_d, dict) and run_d.get("rows"):
-                parsed = [[DisclosureCell(**c) if isinstance(c, dict) else c for c in r] for r in run_d["rows"]]
-                hyd, _ = hydrate_note_tb_links(parsed, state)
-                note_grids[tag] = evaluate_grid_formulas(hyd)
-                seen.add(tag)
-        for tpl_n in disclosure_manager.list_company_disclosures(state.company_id):
-            if tpl_n.line_item_tag not in seen and tpl_n.rows:
-                hyd_t, _ = hydrate_note_tb_links(tpl_n.rows, state)
-                note_grids[tpl_n.line_item_tag] = evaluate_grid_formulas(hyd_t)
+        note_grids = precomputed_note_grids if precomputed_note_grids is not None else cls._build_hydrated_note_grids_once(state, note_disclosures)
 
         workbooks: Dict[str, NonTBWorkbook] = {}
         for wid, rwb in (getattr(state, "non_tb_workbooks", None) or {}).items():
@@ -1822,7 +1848,13 @@ class JournalEntryEngine:
             except Exception:
                 pass
 
-        prior_ctx = cls._load_prior_context_for_state(state, getattr(cf_state, "prior_run_id", None))
+        p_rid = getattr(cf_state, "prior_run_id", None)
+        if prior_ctx_cache is not None and p_rid in prior_ctx_cache:
+            prior_ctx = prior_ctx_cache[p_rid]
+        else:
+            prior_ctx = cls._load_prior_context_for_state(state, p_rid)
+            if prior_ctx_cache is not None:
+                prior_ctx_cache[p_rid] = prior_ctx
         computed = compute_cash_flow_statement(
             cf_state=cf_state,
             bs_data=bs_data,
@@ -1845,13 +1877,12 @@ class JournalEntryEngine:
         cf_out: Dict[str, Any],
         raw_socie: Dict[str, Any],
         note_disclosures: Optional[Dict[str, Any]] = None,
+        precomputed_note_grids: Optional[Dict[str, Any]] = None,
+        prior_ctx_cache: Optional[Dict[Optional[str], Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
-        from fs_conso.core.disclosure_manager import disclosure_manager
         from fs_conso.core.equity_changes_engine import compute_equity_changes_statement
         from fs_conso.core.equity_changes_template_manager import equity_changes_template_manager
-        from fs_conso.core.note_ingestor import evaluate_grid_formulas
         from fs_conso.models.cash_flow import CashFlowStatementState, NonTBWorkbook
-        from fs_conso.models.disclosure import DisclosureCell
         from fs_conso.models.equity_changes import EquityChangesState
 
         if not raw_socie.get("initialized") and not (raw_socie.get("part_a") or {}).get("rows") and not (raw_socie.get("part_b") or {}).get("rows"):
@@ -1862,20 +1893,7 @@ class JournalEntryEngine:
         else:
             socie_state = EquityChangesState(**raw_socie)
 
-        note_grids: Dict[str, Any] = {}
-        seen = set()
-        notes_src = note_disclosures if note_disclosures is not None else (getattr(state, "note_disclosures", None) or {})
-        from fs_conso.core.note_tb_linker import hydrate_note_tb_links
-        for tag, run_d in notes_src.items():
-            if isinstance(run_d, dict) and run_d.get("rows"):
-                parsed = [[DisclosureCell(**c) if isinstance(c, dict) else c for c in r] for r in run_d["rows"]]
-                hyd, _ = hydrate_note_tb_links(parsed, state)
-                note_grids[tag] = evaluate_grid_formulas(hyd)
-                seen.add(tag)
-        for tpl_n in disclosure_manager.list_company_disclosures(state.company_id):
-            if tpl_n.line_item_tag not in seen and tpl_n.rows:
-                hyd_t, _ = hydrate_note_tb_links(tpl_n.rows, state)
-                note_grids[tpl_n.line_item_tag] = evaluate_grid_formulas(hyd_t)
+        note_grids = precomputed_note_grids if precomputed_note_grids is not None else cls._build_hydrated_note_grids_once(state, note_disclosures)
 
         workbooks: Dict[str, NonTBWorkbook] = {}
         for wid, rwb in (getattr(state, "non_tb_workbooks", None) or {}).items():
@@ -1885,7 +1903,13 @@ class JournalEntryEngine:
                 pass
 
         cf_obj = CashFlowStatementState(**cf_out) if cf_out else None
-        prior_ctx = cls._load_prior_context_for_state(state, getattr(socie_state, "prior_run_id", None))
+        p_rid = getattr(socie_state, "prior_run_id", None)
+        if prior_ctx_cache is not None and p_rid in prior_ctx_cache:
+            prior_ctx = prior_ctx_cache[p_rid]
+        else:
+            prior_ctx = cls._load_prior_context_for_state(state, p_rid)
+            if prior_ctx_cache is not None:
+                prior_ctx_cache[p_rid] = prior_ctx
         computed = compute_equity_changes_statement(
             socie_state=socie_state,
             bs_data=bs_data,
@@ -1911,33 +1935,22 @@ class JournalEntryEngine:
         socie_out: Dict[str, Any],
         raw_custom: List[Dict[str, Any]],
         note_disclosures: Optional[Dict[str, Any]] = None,
+        precomputed_note_grids: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         from fs_conso.core.custom_disclosure_engine import resolve_custom_disclosures
         from fs_conso.core.custom_disclosure_manager import custom_disclosure_manager
-        from fs_conso.core.disclosure_manager import disclosure_manager
-        from fs_conso.core.note_ingestor import evaluate_grid_formulas
         from fs_conso.models.cash_flow import CashFlowStatementState
-        from fs_conso.models.disclosure import DisclosureCell
         from fs_conso.models.equity_changes import EquityChangesState
 
         templates = custom_disclosure_manager.list_notes(state.company_id)
         if not templates:
             return raw_custom
 
-        note_grids: Dict[str, Any] = {}
-        seen = set()
-        notes_src = note_disclosures if note_disclosures is not None else (getattr(state, "note_disclosures", None) or {})
-        from fs_conso.core.note_tb_linker import hydrate_note_tb_links
-        for tag, run_d in notes_src.items():
-            if isinstance(run_d, dict) and run_d.get("rows"):
-                parsed = [[DisclosureCell(**c) if isinstance(c, dict) else c for c in r] for r in run_d["rows"]]
-                hyd, _ = hydrate_note_tb_links(parsed, state)
-                note_grids[tag] = evaluate_grid_formulas(hyd)
-                seen.add(tag)
-        for tpl_n in disclosure_manager.list_company_disclosures(state.company_id):
-            if tpl_n.line_item_tag not in seen and tpl_n.rows:
-                hyd_t, _ = hydrate_note_tb_links(tpl_n.rows, state)
-                note_grids[tpl_n.line_item_tag] = evaluate_grid_formulas(hyd_t)
+        note_grids = (
+            precomputed_note_grids
+            if precomputed_note_grids is not None
+            else JournalEntryEngine._build_hydrated_note_grids_once(state, note_disclosures)
+        )
 
         cf_obj = CashFlowStatementState(**cf_out) if cf_out else None
         socie_obj = EquityChangesState(**socie_out) if socie_out else None

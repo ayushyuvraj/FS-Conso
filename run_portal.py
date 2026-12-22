@@ -23,7 +23,14 @@ def main():
     print("[OK] Starting Web Portal at: http://127.0.0.1:8000")
     print("=" * 60)
 
-    uvicorn.run("fs_conso.web.app:app", host="127.0.0.1", port=8000, reload=True)
+    uvicorn.run(
+        "fs_conso.web.app:app",
+        host="127.0.0.1",
+        port=8000,
+        reload=True,
+        reload_dirs=[os.path.join(config.project_root, "fs_conso")],
+        reload_excludes=["*.pyc", "__pycache__", "*.log", "inputs/*", "outputs/*", ".pytest_tmp/*"],
+    )
 
 if __name__ == "__main__":
     main()

@@ -265,8 +265,13 @@
 
         const sel = ad.getSelection() || { r: dragState.anchorR, c: dragState.anchorC };
         if (sel.end && sel.end.r === r && sel.end.c === c) return;
-        ad.setSelection({ r: dragState.anchorR, c: dragState.anchorC, end: { r, c } });
-        if (ad.onRender) ad.onRender();
+        const nextSel = { r: dragState.anchorR, c: dragState.anchorC, end: { r, c } };
+        ad.setSelection(nextSel);
+        if (ad.applySelectionClasses) {
+            ad.applySelectionClasses(getNormalizedRange(ad), nextSel);
+        } else if (ad.onRender) {
+            ad.onRender();
+        }
     }
 
     document.addEventListener("mouseup", () => {

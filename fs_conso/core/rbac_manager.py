@@ -85,6 +85,17 @@ class RBACManager:
         self._explicit_company_mgr = company_mgr
         self._lock = threading.RLock()
         self._secret_key_cache: Optional[bytes] = None
+        self._users_cache: Optional[Tuple[int, Dict[str, UserAccount]]] = None
+        self._sessions_cache: Optional[Tuple[int, Dict[str, AuthSessionRecord]]] = None
+        self._personas_cache: Dict[str, Tuple[int, Dict[str, CompanyPersona]]] = {}
+        self._has_master_cache: Optional[Tuple[int, bool]] = None
+
+    @staticmethod
+    def _mtime_ns(p: Path) -> int:
+        try:
+            return p.stat().st_mtime_ns
+        except OSError:
+            return 0
 
     @property
     def company_mgr(self):
@@ -124,6 +135,10 @@ class RBACManager:
         with self._lock:
             self.rbac_dir = Path(new_dir)
             self._secret_key_cache = None
+            self._users_cache = None
+            self._sessions_cache = None
+            self._personas_cache.clear()
+            self._has_master_cache = None
 
     # ------------------------------------------------------------------
     # Password & Cookie Cryptography
@@ -196,7 +211,11 @@ class RBACManager:
 
     def _load_users_unlocked(self) -> Dict[str, UserAccount]:
         if not self.users_file.exists():
+            self._users_cache = None
             return {}
+        mt = self._mtime_ns(self.users_file)
+        if self._users_cache is not None and self._users_cache[0] == mt:
+            return dict(self._users_cache[1])
         try:
             raw = json.loads(self.users_file.read_text(encoding="utf-8"))
             out: Dict[str, UserAccount] = {}
@@ -206,36 +225,52 @@ class RBACManager:
                     out[u.user_id] = u
                 except Exception:
                     continue
-            return out
+            self._users_cache = (mt, out)
+            return dict(out)
         except Exception:
             return {}
 
     def _save_users_unlocked(self, users: Dict[str, UserAccount]) -> None:
         payload = {"users": {uid: u.model_dump() for uid, u in users.items()}}
         _atomic_write_text(self.users_file, json.dumps(payload, indent=2))
+        self._users_cache = (self._mtime_ns(self.users_file), dict(users))
+        self._has_master_cache = None
 
     def _load_sessions_unlocked(self) -> Dict[str, AuthSessionRecord]:
         if not self.sessions_file.exists():
+            self._sessions_cache = None
             return {}
+        mt = self._mtime_ns(self.sessions_file)
+        if self._sessions_cache is not None and self._sessions_cache[0] == mt:
+            now = _utc_now()
+            return {
+                sid: rec
+                for sid, rec in self._sessions_cache[1].items()
+                if (_parse_iso(rec.expires_at) or now) > now
+            }
         try:
             raw = json.loads(self.sessions_file.read_text(encoding="utf-8"))
             now = _utc_now()
-            out: Dict[str, AuthSessionRecord] = {}
+            all_recs: Dict[str, AuthSessionRecord] = {}
             for sid, sdata in (raw.get("sessions") or {}).items():
                 try:
                     rec = AuthSessionRecord(**sdata)
-                    exp = _parse_iso(rec.expires_at)
-                    if exp and exp > now:
-                        out[rec.session_id] = rec
+                    all_recs[rec.session_id] = rec
                 except Exception:
                     continue
-            return out
+            self._sessions_cache = (mt, all_recs)
+            return {
+                sid: rec
+                for sid, rec in all_recs.items()
+                if (_parse_iso(rec.expires_at) or now) > now
+            }
         except Exception:
             return {}
 
     def _save_sessions_unlocked(self, sessions: Dict[str, AuthSessionRecord]) -> None:
         payload = {"sessions": {sid: s.model_dump() for sid, s in sessions.items()}}
         _atomic_write_text(self.sessions_file, json.dumps(payload, indent=2))
+        self._sessions_cache = (self._mtime_ns(self.sessions_file), dict(sessions))
 
     def _personas_file(self, company_id: str) -> Path:
         prof = self.company_mgr.get_company(company_id)
@@ -247,7 +282,12 @@ class RBACManager:
     def _load_company_personas_unlocked(self, company_id: str) -> Dict[str, CompanyPersona]:
         pfile = self._personas_file(company_id)
         if not pfile.exists():
+            self._personas_cache.pop(str(pfile), None)
             return {}
+        mt = self._mtime_ns(pfile)
+        cached = self._personas_cache.get(str(pfile))
+        if cached is not None and cached[0] == mt:
+            return dict(cached[1])
         try:
             raw = json.loads(pfile.read_text(encoding="utf-8"))
             out: Dict[str, CompanyPersona] = {}
@@ -258,7 +298,8 @@ class RBACManager:
                     out[p.persona_id] = p
                 except Exception:
                     continue
-            return out
+            self._personas_cache[str(pfile)] = (mt, out)
+            return dict(out)
         except Exception:
             return {}
 
@@ -266,6 +307,7 @@ class RBACManager:
         pfile = self._personas_file(company_id)
         payload = {"personas": {pid: p.model_dump() for pid, p in personas.items()}}
         _atomic_write_text(pfile, json.dumps(payload, indent=2))
+        self._personas_cache[str(pfile)] = (self._mtime_ns(pfile), dict(personas))
 
     # ------------------------------------------------------------------
     # Audit Log
@@ -321,11 +363,20 @@ class RBACManager:
 
     def has_master_controller(self) -> bool:
         with self._lock:
+            mt = self._mtime_ns(self.users_file)
+            if self._has_master_cache is not None and self._has_master_cache[0] == mt and mt > 0:
+                return self._has_master_cache[1]
             users = self._load_users_unlocked()
-            return any(u.is_master_controller and u.is_active for u in users.values())
+            res = any(u.is_master_controller and u.is_active for u in users.values())
+            if mt > 0:
+                self._has_master_cache = (mt, res)
+            return res
 
     def ensure_env_bootstrap(self) -> None:
         """Auto-provisions initial CFO from .env if no Master Controller exists yet."""
+        mt = self._mtime_ns(self.users_file)
+        if self._has_master_cache is not None and self._has_master_cache[0] == mt and self._has_master_cache[1]:
+            return
         with self._lock:
             if self.has_master_controller():
                 return
