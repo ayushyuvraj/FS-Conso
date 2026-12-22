@@ -13868,6 +13868,7 @@ function closeStep7Popovers() {
     closeAuditVersionDropdowns();
     closeStep7MoreMenu();
     if (typeof closeDisclosuresDropdown === 'function') closeDisclosuresDropdown();
+    if (typeof closeDiscDownloadPopover === 'function') closeDiscDownloadPopover();
     if (typeof closeSlashPalette === 'function') closeSlashPalette();
     if (typeof closeTokenChipInspector === 'function') closeTokenChipInspector();
 }

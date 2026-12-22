@@ -478,6 +478,31 @@ function _updateDisclosuresTabLabel() {
     lblSpan.textContent = cnt > 0 ? `Disclosures (${cnt})` : "Disclosures";
 }
 
+function closeDiscDownloadPopover() {
+    const pop = document.getElementById("disc-download-popover");
+    const btn = document.getElementById("btn-disc-download-menu");
+    if (pop) pop.classList.add("hidden");
+    if (btn) {
+        btn.setAttribute("aria-expanded", "false");
+        btn.classList.remove("bg-slate-100", "text-kpmg-blue");
+    }
+}
+
+function toggleDiscDownloadPopover(e) {
+    if (e) e.stopPropagation();
+    const pop = document.getElementById("disc-download-popover");
+    const btn = document.getElementById("btn-disc-download-menu");
+    if (!pop || !btn) return;
+    const willOpen = pop.classList.contains("hidden");
+    if (willOpen) {
+        pop.classList.remove("hidden");
+        btn.setAttribute("aria-expanded", "true");
+        btn.classList.add("bg-slate-100", "text-kpmg-blue");
+    } else {
+        closeDiscDownloadPopover();
+    }
+}
+
 function closeDisclosuresDropdown() {
     customDisclosureState.dropdownOpen = false;
     const menu = document.getElementById("step7-disclosures-dropdown");
@@ -1182,25 +1207,20 @@ function _renderCustomDisclosureWorkspace(containerEl) {
     const blocksHtml = _renderBlocksListHtml(note.blocks || [], locked);
 
     const previewBadge = customDisclosureState.isPreview
-        ? `<span class="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-kpmg-blue font-mono text-[10px] font-semibold">Format Preview (numbers populate after Step 6)</span>`
-        : `<span class="px-2 py-0.5 rounded bg-teal-50 border border-teal-200 text-teal-800 font-mono text-[10px] font-semibold">Live Statements Connected</span>`;
-
-    const copiedBadge = note.copied_from
-        ? `<span class="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-mono">Cloned from ${escapeHtml(note.copied_from)}</span>`
+        ? `<span class="px-2 py-0.5 rounded bg-blue-50 text-kpmg-blue font-mono text-[10px] font-semibold" title="Numbers populate after Step 6">Format Preview</span>`
         : "";
 
-    const priorMeta = (customDisclosureState.catalog && customDisclosureState.catalog.prior_baseline) || {};
-    const baselineBadge = priorMeta.has_baseline
-        ? `<span class="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 font-mono text-[10px] font-semibold" title="Step 7 Prior Baseline (used by PREV tokens & Reasoning Agent)">Baseline: ${escapeHtml(priorMeta.prior_run_name || priorMeta.prior_run_id || "")}${priorMeta.prior_run_period ? ` (${escapeHtml(priorMeta.prior_run_period)})` : ""}</span>`
+    const clonedMetaText = note.copied_from
+        ? ` &middot; Cloned from ${escapeHtml(note.copied_from)}`
         : "";
 
     containerEl.innerHTML = `
         <div class="flex flex-col lg:flex-row gap-4 items-start">
             ${railHtml}
             <div class="flex-1 min-w-0 w-full bg-white rounded-xl border border-kpmg-border shadow-2xs overflow-visible">
-                <!-- Note Document Top Bar -->
-                <div class="px-6 py-3 bg-slate-50/80 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2 rounded-t-xl">
-                    <div class="flex items-center space-x-2.5 flex-wrap gap-y-1">
+                <!-- Note Document Top Bar (Single-Line Ghost Rail) -->
+                <div id="disc-doc-toolbar" class="px-5 py-2 bg-slate-50/70 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2 rounded-t-xl">
+                    <div class="flex items-center space-x-2">
                         <div class="inline-flex items-center space-x-1 bg-white border border-slate-200 rounded-lg px-2 py-1 shadow-2xs">
                             <span class="text-[11px] font-bold text-slate-400">#</span>
                             <input id="disc-note-number-input" type="text" value="${escapeHtml(note.note_number || "")}"
@@ -1209,53 +1229,74 @@ function _renderCustomDisclosureWorkspace(containerEl) {
                                 onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}else if(event.key==='Escape'){this.value=this.dataset.prevNum;this.blur();}"
                                 onchange="handleUnifiedSeqNumInputChange(this, 'disc:${escapeHtml(note.note_id)}')"
                                 placeholder="#"
-                                class="w-12 text-xs font-mono font-bold text-kpmg-navy bg-transparent focus:outline-none text-center" />
+                                class="w-10 text-xs font-mono font-bold text-kpmg-navy bg-transparent focus:outline-none text-center" />
                         </div>
                         ${previewBadge}
-                        ${baselineBadge}
-                        ${copiedBadge}
                     </div>
-                <div class="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-                    <button type="button" onclick="openDisclosureReasoningModal()"
-                        class="h-7 px-2.5 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 font-semibold transition cursor-pointer flex items-center space-x-1"
-                        title="On-Demand Read-Only Reasoning Agent (analyzes Prior Baseline vs Current Run numbers)">
-                        <span class="font-mono font-bold text-amber-700">&#10022;</span>
-                        <span>Ask Reasoning Agent</span>
-                    </button>
-                    <button type="button" onclick="exportCustomDisclosureXlsx('${escapeHtml(note.note_id)}', 'with_numbers')"
-                        class="h-7 px-2.5 rounded-md bg-white hover:bg-slate-100 text-kpmg-navy border border-slate-200 font-semibold transition cursor-pointer"
-                        title="Download this Disclosure Note with populated numbers">
-                        Download (Numbers)
-                    </button>
-                    <button type="button" onclick="exportCustomDisclosureXlsx('${escapeHtml(note.note_id)}', 'format_only')"
-                        class="h-7 px-2.5 rounded-md bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 font-medium transition cursor-pointer"
-                        title="Download empty format template without populated numbers">
-                        Format Only
-                    </button>
-                    ${locked ? "" : `
-                        <button type="button" onclick="openSlashPaletteFromToolbar(event)"
-                            class="h-7 px-2.5 rounded-md bg-blue-50 hover:bg-blue-100 text-kpmg-blue border border-blue-200 font-semibold transition cursor-pointer flex items-center space-x-1"
-                            title="Insert dynamic / link at cursor">
-                            <span class="font-mono font-bold">/</span>
-                            <span>Insert Dynamic Link</span>
+                    <div class="flex flex-wrap items-center gap-1">
+                        <button type="button" id="btn-disc-ask-ai" onclick="openDisclosureReasoningModal()"
+                            class="h-8 px-2 rounded text-slate-600 hover:text-kpmg-navy hover:bg-amber-50 transition inline-flex items-center space-x-1 text-[11px] font-semibold cursor-pointer btn-tactile whitespace-nowrap"
+                            title="Ask Reasoning Agent — analyze variance &amp; draft narrative">
+                            <span class="font-mono font-bold text-amber-600">&#10022;</span>
+                            <span>Ask AI</span>
                         </button>
-                        <button type="button" onclick="openFormulaComposerFromToolbar(event)"
-                            class="h-7 px-2.5 rounded-md bg-teal-50 hover:bg-teal-100 text-[#0D9488] border border-teal-200 font-semibold transition cursor-pointer flex items-center space-x-1"
-                            title="Compose = Excel-like formula (+ - * / SUM AVG)">
-                            <span class="font-mono font-bold">=</span>
-                            <span>Formula</span>
-                        </button>
-                        <button type="button" onclick="addDisclosureBlock('table')"
-                            class="h-7 px-2.5 rounded-md bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-medium transition cursor-pointer">
-                            + Table
-                        </button>
-                        <button type="button" onclick="saveActiveCustomDisclosure({ reRender: true })"
-                            class="h-7 px-2.5 rounded-md bg-kpmg-blue hover:bg-kpmg-navy text-white font-semibold transition cursor-pointer btn-tactile">
-                            Save &amp; Recalculate
-                        </button>
-                    `}
+                        ${locked ? "" : `
+                            <button type="button" id="btn-disc-insert-link" onclick="openSlashPaletteFromToolbar(event)"
+                                class="h-8 px-2 rounded text-slate-600 hover:text-kpmg-blue hover:bg-slate-100 transition inline-flex items-center space-x-1 text-[11px] font-semibold cursor-pointer btn-tactile whitespace-nowrap"
+                                title="Insert Dynamic Link (/) at cursor">
+                                <span class="font-mono font-bold text-kpmg-blue">/</span>
+                                <span>Link</span>
+                            </button>
+                            <button type="button" id="btn-disc-formula" onclick="openFormulaComposerFromToolbar(event)"
+                                class="h-8 px-2 rounded text-slate-600 hover:text-kpmg-navy hover:bg-teal-50 transition inline-flex items-center space-x-1 text-[11px] font-semibold cursor-pointer btn-tactile whitespace-nowrap"
+                                title="Compose Formula (= Excel-like expression)">
+                                <span class="font-mono font-bold text-teal-700">=</span>
+                                <span>Formula</span>
+                            </button>
+                            <button type="button" id="btn-disc-add-table" onclick="addDisclosureBlock('table')"
+                                class="w-8 h-8 rounded text-slate-500 hover:text-kpmg-navy hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile shrink-0"
+                                title="Insert Summary Table" aria-label="Insert Summary Table">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M3 14h18M10 3v18M5 3h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2z" />
+                                </svg>
+                            </button>
+                        `}
+                        <div class="relative inline-flex items-center" id="disc-download-menu-wrap">
+                            <button type="button" id="btn-disc-download-menu" onclick="toggleDiscDownloadPopover(event)"
+                                aria-haspopup="menu" aria-expanded="false"
+                                class="w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none shrink-0"
+                                title="Download Disclosure (.xlsx)" aria-label="Download Disclosure">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                                </svg>
+                            </button>
+                            <div id="disc-download-popover" role="menu"
+                                class="hidden absolute right-0 top-full mt-1.5 w-52 popover-menu-spring py-1.5 z-[85] text-xs text-slate-800 select-none">
+                                <div class="px-3 py-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider">Export Excel</div>
+                                <div class="space-y-0.5 px-1">
+                                    <button type="button" role="menuitem" onclick="closeDiscDownloadPopover(); exportCustomDisclosureXlsx('${escapeHtml(note.note_id)}', 'with_numbers')"
+                                        class="w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-xs font-medium text-kpmg-navy hover:bg-blue-50 hover:text-kpmg-blue transition cursor-pointer">
+                                        <span>With Numbers</span>
+                                        <span class="text-[10px] font-mono text-slate-400">.xlsx</span>
+                                    </button>
+                                    <button type="button" role="menuitem" onclick="closeDiscDownloadPopover(); exportCustomDisclosureXlsx('${escapeHtml(note.note_id)}', 'format_only')"
+                                        class="w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-kpmg-navy transition cursor-pointer">
+                                        <span>Format Only</span>
+                                        <span class="text-[10px] font-mono text-slate-400">.xlsx</span>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                        ${locked ? "" : `
+                            <div class="h-4 w-px bg-slate-200 mx-0.5"></div>
+                            <button type="button" id="btn-disc-save" onclick="saveActiveCustomDisclosure({ reRender: true })"
+                                class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition cursor-pointer btn-tactile whitespace-nowrap"
+                                title="Save &amp; Recalculate dynamic links and formulas">
+                                Save
+                            </button>
+                        `}
+                    </div>
                 </div>
-            </div>
 
             <!-- Notion-style Document Canvas -->
             <div class="px-8 py-7 max-w-5xl mx-auto space-y-5">
@@ -1263,7 +1304,7 @@ function _renderCustomDisclosureWorkspace(containerEl) {
                 <div class="border-b border-slate-100 pb-4">
                     <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5 flex items-center justify-between">
                         <span>Disclosure Header (supports <code class="font-mono text-kpmg-blue">/</code> dynamic links)</span>
-                        <span class="text-[10px] text-slate-400 font-normal">Updated ${escapeHtml(note.updated_at || "")}</span>
+                        <span class="text-[10px] text-slate-400 font-normal">Updated ${escapeHtml(note.updated_at || "")}${clonedMetaText}</span>
                     </div>
                     <div id="disc-header-editor"
                         contenteditable="${locked ? "false" : "true"}"
@@ -3970,6 +4011,10 @@ document.addEventListener("click", (ev) => {
     const eqPill = document.getElementById("disc-eq-hint-pill");
     if (customDisclosureState.eqHint.open && eqPill && !eqPill.contains(ev.target) && !ev.target.closest(".disc-editable-area")) {
         closeEqHintPill();
+    }
+    const dlWrap = document.getElementById("disc-download-menu-wrap");
+    if (dlWrap && !dlWrap.contains(ev.target)) {
+        closeDiscDownloadPopover();
     }
 });
 

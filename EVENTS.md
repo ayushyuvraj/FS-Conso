@@ -6,6 +6,20 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-23 00:56] Decluttered Single-Line Ghost Toolbar for Text Disclosures (Step 7)
+- **Branch**: `feature/ambient-copilot` (strictly scoped to Step 7 Text Disclosure document toolbar)
+- **Changes**:
+  - **`fs_conso/web/static/js/custom_disclosures.js`**:
+    - Simplified the Text Disclosure document top bar (`#disc-doc-toolbar`) to a single horizontal ghost rail (`px-5 py-2`): removed the redundant `Live Statements Connected` and `Baseline:` badges, moved optional `Cloned from ...` provenance quietly to the document header timestamp line, and kept only `#disc-note-number-input` (plus `Format Preview` when in preview mode) on the left.
+    - Converted right-side controls to low-cognitive-load ghost actions: `✦ Ask AI` (`#btn-disc-ask-ai`), `/ Link` (`#btn-disc-insert-link`), `= Formula` (`#btn-disc-formula`), a `w-8 h-8` table-grid ghost icon (`#btn-disc-add-table`), a clubbed `w-8 h-8` Download ghost icon dropdown (`#btn-disc-download-menu` -> `#disc-download-popover` containing `With Numbers (.xlsx)` and `Format Only (.xlsx)`), a subtle divider, and compact primary `Save` (`#btn-disc-save`).
+    - Added `toggleDiscDownloadPopover()` / `closeDiscDownloadPopover()` and click-outside dismissal.
+  - **`fs_conso/web/static/js/app.js`**: Added `closeDiscDownloadPopover()` to `closeStep7Popovers()` for Escape/popover mutual exclusion.
+  - **`fs_conso/web/templates/index.html`**: Bumped cache-buster query params (`app.js?v=20261223f`, `custom_disclosures.js?v=20261223c`).
+- **Verification**:
+  - `node --check fs_conso\web\static\js\app.js fs_conso\web\static\js\custom_disclosures.js`: Passed (`0` errors).
+  - `pytest tests/test_step7_custom_disclosures.py tests/test_unified_disclosure_sequencing.py tests/test_workstreams_v2_features.py tests/test_finalize_lock.py -q`: **17 passed** (`0` failed).
+  - Live Chrome E2E (`http://127.0.0.1:8000` on `mhel` / `mhel_run_7_20250331`, Step 7 Disclosures Note 2): Verified `#disc-doc-toolbar` renders on a single horizontal row (`height: 49 px`) at both Desktop (`1440×900`) and Tablet (`768×900`), zero `"Live Statements Connected"` / `"Baseline:"` clutter, `#btn-disc-download-menu` opens `#disc-download-popover` (`With Numbers` & `Format Only`), and `Ask AI`, `/ Link`, and `= Formula` modals/palettes all open/close cleanly with `0` JS console errors and `0` unexpected HTTP `4xx/5xx` responses.
+
 ### [2026-12-23 00:48] Step 7 Baseline Footer Strictly Synced with Cash Flow Prior Baseline Run
 - **Branch**: `feature/ambient-copilot` (strictly scoped to Step 7 baseline footer synchronization with Cash Flow Statement)
 - **Changes**:
