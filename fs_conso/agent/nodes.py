@@ -898,8 +898,9 @@ def aggregator_node(state: ConsolidationState) -> ConsolidationState:
     from fs_conso.core.company_manager import company_manager as _cm_agg
     _prof_agg = _cm_agg.get_company(state.company_id) if state.company_id else None
     _placement = getattr(state, "rollup_total_placement", None) or (getattr(_prof_agg, "rollup_total_placement", "bottom") if _prof_agg else "bottom")
-    bs = FinancialStatementBuilder.build_balance_sheet(conso_tb, coa=coa, entity_hierarchy=hierarchy, rollup_total_placement=_placement)
-    pl = FinancialStatementBuilder.build_profit_and_loss(conso_tb, coa=coa, entity_hierarchy=hierarchy, rollup_total_placement=_placement)
+    _bp_agg = getattr(state, "format_blueprint_snapshot", None) or (getattr(_prof_agg, "statement_format_blueprint", None) if _prof_agg else None)
+    bs = FinancialStatementBuilder.build_balance_sheet(conso_tb, coa=coa, entity_hierarchy=hierarchy, rollup_total_placement=_placement, format_blueprint=_bp_agg)
+    pl = FinancialStatementBuilder.build_profit_and_loss(conso_tb, coa=coa, entity_hierarchy=hierarchy, rollup_total_placement=_placement, format_blueprint=_bp_agg)
     state.financial_statements = {"balance_sheet": bs, "profit_and_loss": pl}
 
     t1 = time.perf_counter()
@@ -1002,6 +1003,7 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
     _prof = _cm.get_company(state.company_id) if state.company_id else None
     _logo_path = _cm.get_logo_path(state.company_id) if state.company_id else None
     _placement = getattr(state, "rollup_total_placement", None) or (getattr(_prof, "rollup_total_placement", "bottom") if _prof else "bottom")
+    _bp_exp = getattr(state, "format_blueprint_snapshot", None) or (getattr(_prof, "statement_format_blueprint", None) if _prof else None)
     writer = ExcelReportWriter(
         coa,
         hierarchy,
@@ -1012,6 +1014,7 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
         denomination_factor=getattr(state, "denomination_factor", 1.0) or 1.0,
         as_on_date=state.period,
         rollup_total_placement=_placement,
+        format_blueprint=_bp_exp,
     )
 
     # Merge Company Profile reusable Note templates with run-level filled Note data
@@ -1033,10 +1036,10 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
 
     _placement = getattr(writer, "rollup_total_placement", None) or getattr(state, "rollup_total_placement", "bottom") or "bottom"
     _shared_bs_d = FinancialStatementBuilder.build_balance_sheet(
-        state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy, rollup_total_placement=_placement
+        state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy, rollup_total_placement=_placement, format_blueprint=_bp_exp
     )
     _shared_pl_d = FinancialStatementBuilder.build_profit_and_loss(
-        state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy, rollup_total_placement=_placement
+        state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy, rollup_total_placement=_placement, format_blueprint=_bp_exp
     )
     _shared_note_g: Dict[str, Any] = {}
     for d_item in merged_disclosures:
@@ -1145,7 +1148,9 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
         output_summary={
             "file_size_bytes": out_file.stat().st_size if out_file.exists() else 0,
             "formula_provenance_ratio": "100.0%",
-            "orphan_constants_downstream": 0
+            "orphan_constants_downstream": 0,
+            "format_blueprint_id": getattr(_bp_exp, "blueprint_id", None),
+            "format_blueprint_active": bool(_bp_exp is not None),
         },
         decisions_count=9,
         state_mutations=["output_excel_path", "completed_steps"],

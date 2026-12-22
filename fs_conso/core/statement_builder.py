@@ -9,6 +9,7 @@ import re
 from fs_conso.core.aggregator import ConsolidatedTrialBalance
 from fs_conso.models.coa import AccountClassification, ChartOfAccounts, COAItem
 from fs_conso.models.entity import EntityHierarchy
+from fs_conso.models.statement_format import FormatRowSpec, StatementFormatBlueprint
 
 
 def build_disclosure_nomenclature(
@@ -989,8 +990,17 @@ class FinancialStatementBuilder:
         note_number_overrides: Optional[Dict[str, str]] = None,
         legacy_note_mode: bool = False,
         rollup_total_placement: str = "bottom",
+        format_blueprint: Optional[StatementFormatBlueprint] = None,
     ) -> Dict[str, Any]:
-        """Generates IND AS Consolidated Balance Sheet structure (COA-driven when BS COA hierarchy exists)."""
+        """Generates IND AS Consolidated Balance Sheet structure (Blueprint-driven or COA-driven)."""
+        if format_blueprint is not None and getattr(format_blueprint, "bs_rows", None):
+            return cls._build_blueprint_driven_statement(
+                conso_tb,
+                coa,
+                format_blueprint,
+                stmt_type="BS",
+                entity_hierarchy=entity_hierarchy,
+            )
         tree = coa.get_hierarchy_tree() if coa is not None else {}
         if coa is not None and tree.get("has_bs_hierarchy"):
             return cls._build_coa_driven_balance_sheet(
@@ -1976,8 +1986,17 @@ class FinancialStatementBuilder:
         entity_hierarchy: Optional[EntityHierarchy] = None,
         note_number_overrides: Optional[Dict[str, str]] = None,
         rollup_total_placement: str = "bottom",
+        format_blueprint: Optional[StatementFormatBlueprint] = None,
     ) -> Dict[str, Any]:
         """Generates IND AS Consolidated Statement of Profit and Loss structure."""
+        if format_blueprint is not None and getattr(format_blueprint, "pl_rows", None):
+            return cls._build_blueprint_driven_statement(
+                conso_tb,
+                coa,
+                format_blueprint,
+                stmt_type="PL",
+                entity_hierarchy=entity_hierarchy,
+            )
         tree = coa.get_hierarchy_tree() if coa is not None else {}
         if coa is not None and tree.get("has_pl_hierarchy"):
             return cls._build_coa_driven_profit_and_loss(
@@ -2166,8 +2185,27 @@ class FinancialStatementBuilder:
         coa: Optional[ChartOfAccounts],
         note_number_overrides: Optional[Dict[str, str]] = None,
         rollup_total_placement: str = "bottom",
+        format_blueprint: Optional[StatementFormatBlueprint] = None,
     ) -> Dict[str, Any]:
-        """Extracts Balance Sheet and P&L formats directly from a Company COA across arbitrary N levels, excluding L0 TB accounts."""
+        """Extracts Balance Sheet and P&L formats from a Reference Format Blueprint or Company COA."""
+        if format_blueprint is not None and (
+            getattr(format_blueprint, "bs_rows", None) or getattr(format_blueprint, "pl_rows", None)
+        ):
+            bs_fmt = cls._build_blueprint_format_preview(format_blueprint, "BS", coa=coa)
+            pl_fmt = cls._build_blueprint_format_preview(format_blueprint, "PL", coa=coa)
+            warnings: List[str] = []
+            if not bs_fmt["rows"]:
+                warnings.append("No Balance Sheet lines detected in Reference Statement Format.")
+            if not pl_fmt["rows"]:
+                warnings.append("No Profit & Loss lines detected in Reference Statement Format.")
+            return {
+                "has_coa": bool((coa and coa.items) or bs_fmt["rows"] or pl_fmt["rows"]),
+                "has_format_blueprint": True,
+                "balance_sheet": bs_fmt,
+                "profit_and_loss": pl_fmt,
+                "warnings": warnings,
+                "rollup_total_placement": rollup_total_placement,
+            }
         if not coa or not coa.items:
             return {
                 "has_coa": False,
@@ -2355,3 +2393,267 @@ class FinancialStatementBuilder:
             "warnings": warnings,
             "rollup_total_placement": rollup_total_placement,
         }
+
+    @classmethod
+    def _build_blueprint_format_preview(
+        cls,
+        blueprint: StatementFormatBlueprint,
+        stmt_type: str,
+        coa: Optional[ChartOfAccounts] = None,
+    ) -> Dict[str, Any]:
+        """Formats a StatementFormatBlueprint for live Company Profile & Pre-Run Preview with exact styling."""
+        bp_rows = blueprint.get_rows("BS" if stmt_type == "BS" else "PL")
+        coa_items = coa.items if coa else {}
+        l0_prov = (blueprint.reconciliation_summary or {}).get("l0_provenance") or {}
+        rows_out: List[Dict[str, Any]] = []
+        level_counts: Dict[int, int] = {}
+        l0_seen: Set[str] = set()
+        max_lvl = max(3, blueprint.max_level())
+
+        for r in bp_rows:
+            lvl = int(r.level or 1)
+            if r.row_kind != "spacer":
+                level_counts[lvl] = level_counts.get(lvl, 0) + 1
+            is_hdr = r.row_kind in ("statement_title", "section_header", "inline_rollup_header", "subtotal", "grand_total", "attribution_header")
+            is_tot = r.row_kind in ("subtotal", "grand_total")
+            is_inline = r.row_kind == "inline_rollup_header"
+            l0_details = []
+            for lc in (r.l0_codes or []):
+                l0_seen.add(lc)
+                it = coa_items.get(lc)
+                l0_details.append({
+                    "code": lc,
+                    "name": it.account_name if it else lc,
+                    "account_type": it.account_type.value if it else (r.account_nature or ""),
+                    "provenance": l0_prov.get(lc, "USER_EDITED"),
+                })
+
+            rows_out.append({
+                "row_id": r.row_id,
+                "row_kind": r.row_kind,
+                "is_spacer": r.row_kind == "spacer",
+                "title": r.title,
+                "coa_code": "",
+                "level": lvl,
+                "is_header": is_hdr,
+                "is_total": is_tot,
+                "is_inline_total": is_inline,
+                "is_statement_title": r.row_kind == "statement_title",
+                "note": "",
+                "tag": r.row_id,
+                "canonical_tag": r.pat_role or r.row_id,
+                "statement_type": stmt_type,
+                "section_path": list(r.section_path or []),
+                "account_nature": r.account_nature,
+                "l0_codes": list(r.l0_codes or []),
+                "l0_details": l0_details,
+                "l0_count": len(r.l0_codes or []),
+                "sign_presentation": r.sign_presentation,
+                "number_format": r.number_format,
+                "style": r.style.model_dump(mode="json"),
+            })
+
+        levels_present = sorted(level_counts.keys(), reverse=True)
+        return {
+            "rows": rows_out,
+            "l1_count": sum(1 for r in bp_rows if r.row_kind == "line_item"),
+            "l2_count": level_counts.get(2, 0),
+            "l3_count": level_counts.get(3, 0),
+            "l0_count": len(l0_seen),
+            "max_level": max_lvl,
+            "levels_present": levels_present,
+            "level_counts": {str(k): v for k, v in level_counts.items()},
+            "is_blueprint_driven": True,
+        }
+
+    @classmethod
+    def _build_blueprint_driven_statement(
+        cls,
+        conso_tb: ConsolidatedTrialBalance,
+        coa: Optional[ChartOfAccounts],
+        blueprint: StatementFormatBlueprint,
+        stmt_type: str,
+        entity_hierarchy: Optional[EntityHierarchy] = None,
+    ) -> Dict[str, Any]:
+        """Computes Balance Sheet or P&L strictly in the exact order, rollup semantics, signs, and visual styles of the company's StatementFormatBlueprint."""
+        entities = conso_tb.entity_codes
+        elim_cols = [f"{ec} Elim" for ec in entities]
+        has_pa = cls._has_post_audit_columns(conso_tb)
+        cols = (
+            ["Line Item", "Note"] + entities + ["Total Entities"] + elim_cols
+            + (["Total Eliminations", "Pre-Audit", "Trans. Adj", "Reclass", "Consolidated Net"] if has_pa else ["Total Eliminations", "Consolidated Net"])
+        )
+
+        bp_rows = list(blueprint.get_rows("BS" if stmt_type == "BS" else "PL"))
+        row_index = cls._build_tb_row_index(conso_tb)
+        eff_coa = coa or ChartOfAccounts()
+
+        # Precompute PAT ownership values when needed for BS pat_link or PL PAT/NCI/Owners
+        pat_total, pat_owners, pat_nci = cls._compute_coa_pat_ownership_vals(
+            conso_tb, eff_coa, entity_hierarchy=entity_hierarchy
+        )
+
+        def _row_negate_flag(r: FormatRowSpec) -> bool:
+            nat = (r.account_nature or "").strip()
+            credit_nat = nat in ("Liability", "Equity", "Income", "OCI")
+            if r.sign_presentation in ("parentheses", "negated"):
+                return not credit_nat
+            return credit_nat
+
+        # 1. First pass: evaluate leaf line_items, pat_links, and attribution rows
+        computed_by_id: Dict[str, Dict[str, float]] = {}
+        row_by_id: Dict[str, FormatRowSpec] = {r.row_id: r for r in bp_rows}
+
+        for r in bp_rows:
+            if r.row_kind == "line_item":
+                vals = cls._sum_exact_codes(
+                    conso_tb,
+                    set(r.l0_codes or []),
+                    negate=_row_negate_flag(r),
+                    row_index=row_index,
+                )
+                computed_by_id[r.row_id] = vals
+            elif r.row_kind == "pat_link":
+                if r.pat_role == "PAT_NCI" or "nci" in (r.title or "").lower():
+                    computed_by_id[r.row_id] = dict(pat_nci)
+                else:
+                    computed_by_id[r.row_id] = dict(pat_owners)
+            elif r.row_kind == "attribution_row":
+                tl = (r.title or "").lower()
+                nci_v, own_v = cls._compute_nci_attribution(pat_total, entities, entity_hierarchy, conso_tb=conso_tb, coa=eff_coa)
+                if r.pat_role == "PAT_NCI" or "non-controlling" in tl or "nci" in tl:
+                    computed_by_id[r.row_id] = dict(nci_v)
+                else:
+                    computed_by_id[r.row_id] = dict(own_v)
+
+        # 2. Second pass: recursively evaluate inline_rollup_header, subtotal, and grand_total (DAG-safe)
+        evaluating: Set[str] = set()
+
+        def _eval_row(rid: str) -> Dict[str, float]:
+            if rid in computed_by_id:
+                return computed_by_id[rid]
+            if rid in evaluating:
+                return cls._empty_accum(entities)
+            r = row_by_id.get(rid)
+            if r is None:
+                return cls._empty_accum(entities)
+            if r.row_kind in ("spacer", "statement_title", "section_header", "attribution_header"):
+                return cls._empty_accum(entities)
+
+            evaluating.add(rid)
+            acc = cls._empty_accum(entities)
+            if r.formula_components:
+                for fc in r.formula_components:
+                    c_row = row_by_id.get(fc.row_id)
+                    if c_row is None:
+                        continue
+                    c_vals = _eval_row(fc.row_id)
+                    eff_sign = float(fc.sign)
+                    # Guard PL arithmetic sign consistency when expense is printed positive vs in brackets
+                    if stmt_type == "PL" and c_row.row_kind == "line_item" and c_row.account_nature in ("Expense", "Tax"):
+                        if c_row.sign_presentation == "positive" and eff_sign > 0 and any(
+                            row_by_id.get(other.row_id) and row_by_id[other.row_id].account_nature == "Income"
+                            for other in r.formula_components
+                        ):
+                            eff_sign = -1.0
+                        elif c_row.sign_presentation in ("parentheses", "negated") and eff_sign < 0:
+                            eff_sign = 1.0
+                    cls._add_accum(acc, c_vals, sign=eff_sign)
+            elif r.rollup_children_ids:
+                for cid in r.rollup_children_ids:
+                    c_row = row_by_id.get(cid)
+                    if c_row is None:
+                        continue
+                    c_vals = _eval_row(cid)
+                    eff_sign = 1.0
+                    if stmt_type == "PL" and c_row.account_nature in ("Expense", "Tax") and c_row.sign_presentation == "positive":
+                        if any(
+                            row_by_id.get(ocid) and row_by_id[ocid].account_nature == "Income"
+                            for ocid in r.rollup_children_ids
+                        ):
+                            eff_sign = -1.0
+                    cls._add_accum(acc, c_vals, sign=eff_sign)
+            elif r.pat_role == "PAT":
+                acc = dict(pat_total)
+
+            evaluating.discard(rid)
+            rounded = {k: round(v, 2) for k, v in acc.items()}
+            computed_by_id[rid] = rounded
+            return rounded
+
+        out_rows: List[Dict[str, Any]] = []
+        total_assets_val: Optional[float] = None
+        total_eq_liab_val: Optional[float] = None
+        asset_sum = 0.0
+        eq_liab_sum = 0.0
+
+        for r in bp_rows:
+            is_hdr = r.row_kind in ("statement_title", "section_header", "inline_rollup_header", "subtotal", "grand_total", "attribution_header")
+            is_tot = r.row_kind in ("subtotal", "grand_total")
+            is_inline = r.row_kind == "inline_rollup_header"
+            vals: Dict[str, float] = {}
+            if r.row_kind in ("line_item", "inline_rollup_header", "subtotal", "grand_total", "pat_link", "attribution_row"):
+                vals = dict(_eval_row(r.row_id))
+
+            tl_low = (r.title or "").strip().lower()
+            if stmt_type == "BS":
+                if r.row_kind == "line_item" or r.row_kind == "pat_link":
+                    c_net = float(vals.get("consolidated_net", 0.0) or 0.0)
+                    if r.account_nature == "Asset":
+                        asset_sum += c_net
+                    elif r.account_nature in ("Liability", "Equity") or r.row_kind == "pat_link":
+                        eq_liab_sum += c_net
+                if is_tot and "asset" in tl_low and "equity" not in tl_low and "liabilit" not in tl_low and "non-current" not in tl_low and "current" not in tl_low:
+                    total_assets_val = float(vals.get("consolidated_net", 0.0) or 0.0)
+                if is_tot and ("equity" in tl_low and "liabilit" in tl_low):
+                    total_eq_liab_val = float(vals.get("consolidated_net", 0.0) or 0.0)
+
+            negate_pres = _row_negate_flag(r) if r.row_kind == "line_item" else False
+            out_rows.append({
+                "row_id": r.row_id,
+                "row_kind": r.row_kind,
+                "is_spacer": r.row_kind == "spacer",
+                "title": r.title,
+                "coa_code": "",
+                "level": int(r.level or 1),
+                "l0_codes": list(r.l0_codes or []),
+                "negate_presentation": negate_pres,
+                "is_header": is_hdr,
+                "is_total": is_tot,
+                "is_inline_total": is_inline,
+                "is_statement_title": r.row_kind == "statement_title",
+                "is_pat_link": r.row_kind == "pat_link",
+                "pat_role": r.pat_role,
+                "note": "",
+                "formula": "=SUM(BLUEPRINT_COMPONENTS)" if (is_tot or is_inline) else ("=SUMIFS(Consolidated_TB!{col}, ...)" if r.row_kind == "line_item" else None),
+                "tag": r.pat_role or r.row_id,
+                "canonical_tag": r.pat_role or r.row_id,
+                "statement_type": stmt_type,
+                "section_path": list(r.section_path or []),
+                "account_nature": r.account_nature,
+                "rollup_children_ids": list(r.rollup_children_ids or []),
+                "formula_components": [fc.model_dump(mode="json") for fc in (r.formula_components or [])],
+                "sign_presentation": r.sign_presentation,
+                "number_format": r.number_format,
+                "style": r.style.model_dump(mode="json"),
+                "values": vals,
+            })
+
+        res: Dict[str, Any] = {
+            "period": conso_tb.period,
+            "currency": conso_tb.currency,
+            "columns": cols,
+            "rows": out_rows,
+            "is_coa_driven": True,
+            "is_blueprint_driven": True,
+            "blueprint_id": blueprint.blueprint_id,
+        }
+        if stmt_type == "BS":
+            ta = round(total_assets_val if total_assets_val is not None else asset_sum, 2)
+            tel = round(total_eq_liab_val if total_eq_liab_val is not None else eq_liab_sum, 2)
+            var = round(abs(ta - tel), 2)
+            res["total_assets"] = ta
+            res["total_equity_and_liabilities"] = tel
+            res["variance"] = var
+            res["is_balanced"] = var < 0.05
+        return res

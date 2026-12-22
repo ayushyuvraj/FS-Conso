@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from fs_conso.models.coa import ChartOfAccounts
 from fs_conso.models.entity import EntityHierarchy
 from fs_conso.models.fx import FXRateTable
+from fs_conso.models.statement_format import StatementFormatBlueprint
 
 
 def normalize_mapping_description(desc: str) -> str:
@@ -121,6 +122,11 @@ class CompanyProfile(BaseModel):
     coa_extraction_method: Optional[str] = Field(None, description="Provenance of base COA ingestion ('DETERMINISTIC' | 'GEMINI_AI')")
     coa_telemetry: Optional[Dict[str, Any]] = Field(None, description="Stepwise telemetry from Dual-Engine COA ingestion")
     rollup_total_placement: str = Field("bottom", description="Rollup total placement in financial statements ('bottom' | 'top_inline')")
+    format_source_files: List[str] = Field(default_factory=list, description="Uploaded Reference Statement Format filenames (Image/PDF/DOCX)")
+    format_uploaded_at: Optional[str] = Field(None, description="Timestamp when Reference Statement Format was last uploaded")
+    format_extraction_method: Optional[str] = Field(None, description="Provenance of Reference Format ingestion ('DETERMINISTIC' | 'GEMINI_AI' | 'HYBRID')")
+    format_telemetry: Optional[Dict[str, Any]] = Field(None, description="Stepwise telemetry from Format & L0 Reconciliation")
+    statement_format_blueprint: Optional[StatementFormatBlueprint] = None
     
     # Master data structures
     group_coa: Optional[ChartOfAccounts] = None

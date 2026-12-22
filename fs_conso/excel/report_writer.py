@@ -20,6 +20,7 @@ from fs_conso.core.translator import TranslatedTrialBalance
 from fs_conso.models.coa import AccountClassification, ChartOfAccounts
 from fs_conso.models.entity import EntityHierarchy
 from fs_conso.models.fx import FXRateTable
+from fs_conso.models.statement_format import StatementFormatBlueprint
 from fs_conso.models.trial_balance import RawTrialBalance
 from fs_conso.excel.formula_builder import escape_csv_formula_injection
 from fs_conso.excel.formula_hydrator import hydrate_workbook_cached_values
@@ -42,6 +43,7 @@ class ExcelReportWriter:
         as_on_date: Optional[str] = None,
         run_name: Optional[str] = None,
         rollup_total_placement: str = "bottom",
+        format_blueprint: Optional[StatementFormatBlueprint] = None,
     ):
         self.coa = coa or ChartOfAccounts()
         self.hierarchy = hierarchy or EntityHierarchy()
@@ -51,6 +53,7 @@ class ExcelReportWriter:
         self.as_on_date = as_on_date
         self.run_name = run_name
         self.rollup_total_placement = (rollup_total_placement or "bottom").strip().lower()
+        self.format_blueprint = format_blueprint
         self.denomination = normalize_denomination(denomination)
         self.denomination_factor = float(
             denomination_factor if denomination_factor is not None else get_denomination_factor(self.denomination)
@@ -1822,6 +1825,35 @@ class ExcelReportWriter:
         note_map = note_sheet_map or {}
         bs_row_map: Dict[str, int] = {}
 
+        if self.format_blueprint is not None and getattr(self.format_blueprint, "bs_rows", None):
+            from fs_conso.core.statement_builder import FinancialStatementBuilder
+            effective_ctb = getattr(self, "_effective_consolidated_tb", None) or consolidated_tb
+            bs_data = FinancialStatementBuilder.build_balance_sheet(
+                effective_ctb,
+                coa=self.coa,
+                entity_hierarchy=self.hierarchy,
+                format_blueprint=self.format_blueprint,
+            )
+            bs_row_map, _ = self._write_blueprint_sheet_rows(
+                ws=ws,
+                stmt_type="BS",
+                rows_meta=bs_data.get("rows") or [],
+                layout=layout,
+                entity_display=entity_display,
+                ctb_offset=ctb_offset,
+                has_scale=has_scale,
+                has_acq_col=has_acq_col,
+                pl_pat_row=pl_pat_row,
+                pl_pat_owners_row=pl_pat_owners_row,
+                pl_pat_nci_row=pl_pat_nci_row,
+            )
+            self._custom_disc_ctx["bs_entity_cols"] = {
+                ec: (get_column_letter(ent_start_col + i), get_column_letter(elim_start_col + i))
+                for i, ec in enumerate(entity_display)
+            }
+            self._auto_fit_columns(ws)
+            return bs_row_map, net_letter
+
         # COA-Driven Balance Sheet when Company COA has BS hierarchy (arbitrary N levels)
         if self.coa and self.coa.get_hierarchy_tree().get("has_bs_hierarchy"):
             from fs_conso.core.statement_builder import FinancialStatementBuilder
@@ -2260,6 +2292,42 @@ class ExcelReportWriter:
 
         note_map = note_sheet_map or {}
         pl_row_map: Dict[str, int] = {}
+
+        if self.format_blueprint is not None and getattr(self.format_blueprint, "pl_rows", None):
+            from fs_conso.core.statement_builder import FinancialStatementBuilder
+            effective_ctb = getattr(self, "_effective_consolidated_tb", None) or consolidated_tb
+            pl_data = FinancialStatementBuilder.build_profit_and_loss(
+                effective_ctb,
+                coa=self.coa,
+                entity_hierarchy=self.hierarchy,
+                format_blueprint=self.format_blueprint,
+            )
+            pl_row_map, _ = self._write_blueprint_sheet_rows(
+                ws=ws,
+                stmt_type="PL",
+                rows_meta=pl_data.get("rows") or [],
+                layout=layout,
+                entity_display=entity_display,
+                ctb_offset=ctb_offset,
+                has_scale=has_scale,
+                has_acq_col=has_acq_col,
+            )
+            self._custom_disc_ctx["pl_entity_cols"] = {
+                ec: (get_column_letter(ent_start_col + i), get_column_letter(elim_start_col + i))
+                for i, ec in enumerate(entity_display)
+            }
+            self._auto_fit_columns(ws)
+            col_letters = {
+                "ent_start": ent_start_col,
+                "ent_end": ent_end_col,
+                "elim_start": elim_start_col,
+                "elim_end": elim_end_col,
+                "elim_tot": elim_tot_col,
+                "conso": conso_col,
+                "net": net_col,
+                "net_letter": net_letter,
+            }
+            return pl_row_map, net_letter, col_letters
 
         if self.coa and self.coa.get_hierarchy_tree().get("has_pl_hierarchy"):
             from fs_conso.core.statement_builder import FinancialStatementBuilder
@@ -4854,6 +4922,283 @@ class ExcelReportWriter:
             self._auto_fit_columns(ws)
             if ws.column_dimensions["A"].width < 34:
                 ws.column_dimensions["A"].width = 34
+
+    def _write_blueprint_sheet_rows(
+        self,
+        *,
+        ws: openpyxl.worksheet.worksheet.Worksheet,
+        stmt_type: str,
+        rows_meta: List[Dict[str, Any]],
+        layout: Dict[str, Any],
+        entity_display: List[str],
+        ctb_offset: int,
+        has_scale: bool,
+        has_acq_col: bool,
+        pl_pat_row: Optional[int] = None,
+        pl_pat_owners_row: Optional[int] = None,
+        pl_pat_nci_row: Optional[int] = None,
+    ) -> Tuple[Dict[str, int], int]:
+        """Writes Balance_Sheet or Profit_and_Loss rows in 1:1 Reference Format Blueprint order with live formulas & exact visual styling."""
+        total_cols = int(layout["total_cols"])
+        input_cols_end = int(layout["input_cols_end"])
+        ent_start_col = int(layout["ent_start_col"])
+        ent_end_col = int(layout["ent_end_col"])
+        elim_start_col = int(layout["elim_start_col"])
+        elim_end_col = int(layout["elim_end_col"])
+        elim_tot_col = int(layout["elim_tot_col"])
+        acq_ent_start_col = layout.get("acq_ent_start_col")
+        acq_ent_end_col = layout.get("acq_ent_end_col")
+        acq_col = layout.get("acq_col")
+        pre_audit_col = layout.get("pre_audit_col")
+        trans_col = layout.get("trans_col")
+        reclass_col = layout.get("reclass_col")
+        conso_col = int(layout["conso_col"])
+        net_col = int(layout["net_col"])
+        has_je_cols = bool(layout.get("has_je_cols", False))
+
+        first_ent_letter = get_column_letter(ent_start_col)
+        last_ent_letter = get_column_letter(ent_end_col)
+        first_elim_letter = get_column_letter(elim_start_col)
+        last_elim_letter = get_column_letter(elim_end_col)
+        elim_tot_letter = get_column_letter(elim_tot_col)
+        first_acq_ent_letter = get_column_letter(acq_ent_start_col) if acq_ent_start_col else None
+        last_acq_ent_letter = get_column_letter(acq_ent_end_col) if acq_ent_end_col else None
+        acq_letter = get_column_letter(acq_col) if acq_col else None
+        pre_audit_letter = get_column_letter(pre_audit_col) if pre_audit_col else None
+        trans_letter = get_column_letter(trans_col) if trans_col else None
+        reclass_letter = get_column_letter(reclass_col) if reclass_col else None
+        conso_letter = get_column_letter(conso_col)
+
+        def _make_side(kind: str, default_color: str = "1F2937") -> Optional[Side]:
+            if kind == "double":
+                return Side(style="double", color=default_color)
+            if kind == "medium":
+                return Side(style="medium", color=default_color)
+            if kind == "thin":
+                return Side(style="thin", color=default_color)
+            return None
+
+        def _apply_row_style(target_r: int, style_dict: Dict[str, Any], is_hdr: bool, is_tot: bool) -> Tuple[Font, Optional[PatternFill], Border]:
+            bold = bool(style_dict.get("bold", is_hdr or is_tot))
+            italic = bool(style_dict.get("italic", False))
+            txt_hex = style_dict.get("text_color")
+            txt_arg = txt_hex.lstrip("#") if isinstance(txt_hex, str) and len(txt_hex.lstrip("#")) == 6 else ("001D48" if is_hdr else "111827")
+            font_obj = Font(name="Calibri", size=11, bold=bold, italic=italic, color=txt_arg)
+
+            bg_hex = style_dict.get("bg_color")
+            fill_obj: Optional[PatternFill] = None
+            if isinstance(bg_hex, str) and len(bg_hex.lstrip("#")) == 6:
+                clean_bg = bg_hex.lstrip("#").upper()
+                fill_obj = PatternFill(start_color=clean_bg, end_color=clean_bg, fill_type="solid")
+            elif is_tot:
+                fill_obj = self.fill_subtle
+
+            b_top_k = str(style_dict.get("border_top") or ("thin" if is_tot else "none"))
+            b_bot_k = str(style_dict.get("border_bottom") or ("double" if is_tot else "none"))
+            top_side = _make_side(b_top_k) or Side(style="thin", color=self.kpmg_border_color)
+            bot_side = _make_side(b_bot_k) or Side(style="thin", color=self.kpmg_border_color)
+            border_obj = Border(
+                left=Side(style="thin", color=self.kpmg_border_color),
+                right=Side(style="thin", color=self.kpmg_border_color),
+                top=top_side,
+                bottom=bot_side,
+            )
+            return font_obj, fill_obj, border_obj
+
+        row_map: Dict[str, int] = {}
+        rid_to_excel_row: Dict[str, int] = {}
+        formula_rows_pending: List[Tuple[int, Dict[str, Any], Font, Optional[PatternFill], Border]] = []
+
+        curr_row = 4
+        for r_meta in rows_meta:
+            rid = str(r_meta.get("row_id") or "")
+            rkind = str(r_meta.get("row_kind") or "line_item")
+            title = str(r_meta.get("title") or "")
+            is_hdr = bool(r_meta.get("is_header", False))
+            is_tot = bool(r_meta.get("is_total", False))
+            is_inline = bool(r_meta.get("is_inline_total", False))
+            pat_role = r_meta.get("pat_role")
+            tag = str(r_meta.get("tag") or rid)
+            can_tag = str(r_meta.get("canonical_tag") or tag)
+            style_dict = r_meta.get("style") if isinstance(r_meta.get("style"), dict) else {}
+            num_fmt = str(r_meta.get("number_format") or '#,##0.00;(#,##0.00);"-"')
+
+            if rid:
+                rid_to_excel_row[rid] = curr_row
+            if tag:
+                row_map[tag] = curr_row
+            if can_tag and can_tag not in row_map:
+                row_map[can_tag] = curr_row
+            if pat_role:
+                row_map[str(pat_role)] = curr_row
+
+            if rkind == "spacer":
+                ws.row_dimensions[curr_row].height = 12
+                curr_row += 1
+                continue
+
+            font_obj, fill_obj, border_obj = _apply_row_style(curr_row, style_dict, is_hdr, is_tot)
+            indent_lvl = max(0, min(8, int(style_dict.get("indent_level") or 0)))
+
+            c1 = ws.cell(row=curr_row, column=1, value=escape_csv_formula_injection(title) if title else "")
+            c1.font = font_obj
+            c1.alignment = Alignment(horizontal="left", vertical="center", indent=indent_lvl)
+            if fill_obj is not None:
+                c1.fill = fill_obj
+            if border_obj is not None:
+                c1.border = border_obj
+
+            c2 = ws.cell(row=curr_row, column=2, value="")
+            if fill_obj is not None:
+                c2.fill = fill_obj
+            if border_obj is not None:
+                c2.border = border_obj
+
+            if rkind in ("statement_title", "section_header", "attribution_header"):
+                if fill_obj is not None or border_obj is not None:
+                    for col_idx in range(3, total_cols + 1):
+                        xc = ws.cell(row=curr_row, column=col_idx)
+                        if fill_obj is not None:
+                            xc.fill = fill_obj
+                        if border_obj is not None:
+                            xc.border = border_obj
+                curr_row += 1
+                continue
+
+            if is_tot or is_inline:
+                formula_rows_pending.append((curr_row, r_meta, font_obj, fill_obj, border_obj))
+                curr_row += 1
+                continue
+
+            # Detail line_item, pat_link, or attribution_row
+            for col_idx in range(3, total_cols + 1):
+                col_letter = get_column_letter(col_idx)
+                cell = ws.cell(row=curr_row, column=col_idx)
+                cell.number_format = num_fmt
+                cell.font = font_obj
+                cell.border = border_obj
+                if fill_obj is not None:
+                    cell.fill = fill_obj
+
+                if rkind == "pat_link" or r_meta.get("is_pat_link"):
+                    if pat_role == "PAT_NCI" or "nci" in title.lower():
+                        tgt_r = pl_pat_nci_row or pl_pat_row
+                    else:
+                        tgt_r = pl_pat_owners_row or pl_pat_row
+                    cell.value = f"=Profit_and_Loss!{col_letter}{tgt_r}" if tgt_r else "=0.00"
+                elif rkind == "attribution_row" and (pat_role == "PAT_NCI" or "non-controlling" in title.lower() or "nci" in title.lower()):
+                    pat_r = row_map.get("PAT")
+                    if col_idx < elim_tot_col and pat_r:
+                        ent_idx = (col_idx - ent_start_col) if col_idx <= ent_end_col else (col_idx - elim_start_col)
+                        ent_code = str(entity_display[ent_idx]).replace('"', "")
+                        ent_obj = self.hierarchy.get_entity(ent_code) if self.hierarchy else None
+                        if ent_obj is not None and ent_obj.is_parent:
+                            cell.value = "=0.00"
+                        elif has_scale:
+                            cell.value = f'={col_letter}{pat_r}*IFERROR(INDEX(Entity_Structure!$E:$E, MATCH("{ent_code}", Entity_Structure!$A:$A, 0)), 0)'
+                        else:
+                            cell.value = "=0.00"
+                    elif col_idx == elim_tot_col:
+                        cell.value = f"=SUM({first_elim_letter}{curr_row}:{last_elim_letter}{curr_row})"
+                    elif has_acq_col and col_idx == acq_col:
+                        cell.value = "=0.00"
+                    elif col_idx == conso_col:
+                        if has_je_cols and pre_audit_letter and trans_letter and reclass_letter:
+                            cell.value = f"={pre_audit_letter}{curr_row}+{trans_letter}{curr_row}+{reclass_letter}{curr_row}"
+                        else:
+                            base_s = f"=SUM({first_ent_letter}{curr_row}:{last_ent_letter}{curr_row})+{elim_tot_letter}{curr_row}"
+                            if has_acq_col and acq_letter:
+                                base_s = f"{base_s}+{acq_letter}{curr_row}"
+                            cell.value = base_s
+                    elif col_idx == net_col:
+                        cell.value = f"={conso_letter}{curr_row}"
+                elif rkind == "attribution_row":
+                    pat_r = row_map.get("PAT")
+                    nci_r = row_map.get("PAT_NCI")
+                    cell.value = f"={col_letter}{pat_r}-{col_letter}{nci_r}" if (pat_r and nci_r) else "=0.00"
+                elif col_idx == elim_tot_col:
+                    cell.value = f"=SUM({first_elim_letter}{curr_row}:{last_elim_letter}{curr_row})"
+                elif has_acq_col and acq_col is not None and col_idx == acq_col and first_acq_ent_letter and last_acq_ent_letter:
+                    cell.value = f"=SUM({first_acq_ent_letter}{curr_row}:{last_acq_ent_letter}{curr_row})"
+                elif col_idx == conso_col:
+                    if has_je_cols and pre_audit_letter and trans_letter and reclass_letter:
+                        cell.value = f"={pre_audit_letter}{curr_row}+{trans_letter}{curr_row}+{reclass_letter}{curr_row}"
+                    else:
+                        base_s = f"=SUM({first_ent_letter}{curr_row}:{last_ent_letter}{curr_row})+{elim_tot_letter}{curr_row}"
+                        if has_acq_col and acq_letter:
+                            base_s = f"{base_s}+{acq_letter}{curr_row}"
+                        cell.value = base_s
+                elif col_idx == net_col:
+                    cell.value = f"={conso_letter}{curr_row}"
+                elif col_idx < input_cols_end:
+                    l0_codes = list(r_meta.get("l0_codes") or [])
+                    negate = bool(r_meta.get("negate_presentation", False))
+                    ctb_col_l = get_column_letter(col_idx + ctb_offset)
+                    cell.value = self._sum_codes_formula(ctb_col_l, l0_codes, negate=negate, use_scale=has_scale)
+
+            curr_row += 1
+
+        # Second pass: write exact Excel formulas for inline rollups, subtotals, and grand totals
+        by_id_meta = {str(m.get("row_id") or ""): m for m in rows_meta if m.get("row_id")}
+        for target_r, r_meta, font_obj, fill_obj, border_obj in formula_rows_pending:
+            num_fmt = str(r_meta.get("number_format") or '#,##0.00;(#,##0.00);"-"')
+            fcs = r_meta.get("formula_components") or []
+            cids = r_meta.get("rollup_children_ids") or []
+            resolved_terms: List[Tuple[int, int]] = []
+            if fcs:
+                for fc in fcs:
+                    cid = str(fc.get("row_id") or "")
+                    c_r = rid_to_excel_row.get(cid)
+                    if c_r and c_r != target_r:
+                        sgn = -1 if int(fc.get("sign") or 1) < 0 else 1
+                        c_meta = by_id_meta.get(cid) or {}
+                        if stmt_type == "PL" and c_meta.get("row_kind") == "line_item" and c_meta.get("account_nature") in ("Expense", "Tax"):
+                            if c_meta.get("sign_presentation") == "positive" and sgn > 0 and any(
+                                (by_id_meta.get(str(o.get("row_id") or "")) or {}).get("account_nature") == "Income"
+                                for o in fcs
+                            ):
+                                sgn = -1
+                            elif c_meta.get("sign_presentation") in ("parentheses", "negated") and sgn < 0:
+                                sgn = 1
+                        resolved_terms.append((c_r, sgn))
+            elif cids:
+                for cid in cids:
+                    c_r = rid_to_excel_row.get(str(cid))
+                    if c_r and c_r != target_r:
+                        c_meta = by_id_meta.get(str(cid)) or {}
+                        sgn = 1
+                        if stmt_type == "PL" and c_meta.get("account_nature") in ("Expense", "Tax") and c_meta.get("sign_presentation") == "positive":
+                            if any((by_id_meta.get(str(oc)) or {}).get("account_nature") == "Income" for oc in cids):
+                                sgn = -1
+                        resolved_terms.append((c_r, sgn))
+
+            all_pos = bool(resolved_terms) and all(s > 0 for _, s in resolved_terms)
+            pos_rows = [r for r, _ in resolved_terms]
+            is_contig = all_pos and pos_rows == list(range(pos_rows[0], pos_rows[-1] + 1))
+
+            for col_idx in range(3, total_cols + 1):
+                c_let = get_column_letter(col_idx)
+                cell = ws.cell(row=target_r, column=col_idx)
+                cell.number_format = num_fmt
+                cell.font = font_obj
+                cell.border = border_obj
+                if fill_obj is not None:
+                    cell.fill = fill_obj
+                if not resolved_terms:
+                    cell.value = "=0.00"
+                elif is_contig and len(pos_rows) > 1:
+                    cell.value = f"=SUM({c_let}{pos_rows[0]}:{c_let}{pos_rows[-1]})"
+                else:
+                    parts: List[str] = []
+                    for i_t, (r_num, s_val) in enumerate(resolved_terms):
+                        ref = f"{c_let}{r_num}"
+                        if i_t == 0:
+                            parts.append(ref if s_val >= 0 else f"-{ref}")
+                        else:
+                            parts.append(f"+{ref}" if s_val >= 0 else f"-{ref}")
+                    cell.value = "=" + "".join(parts)
+
+        return row_map, curr_row
 
     def _auto_fit_columns(self, ws: openpyxl.worksheet.worksheet.Worksheet) -> None:
         for col in ws.columns:

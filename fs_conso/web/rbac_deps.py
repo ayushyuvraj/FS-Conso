@@ -286,6 +286,8 @@ def resolve_route_permissions(method: str, path: str) -> Optional[tuple]:
         return ("companies.create", "companies.edit")
     if p == "/api/companies/coa/preview":
         return ("companies.create", "companies.edit")
+    if p.startswith("/api/companies/coa/preview/") and p.endswith("/mutate") and m == "POST":
+        return ("companies.create", "companies.edit", "companies.formats")
     if p == "/api/companies/switch":
         return ("companies.view", "pipeline.view", "dashboards.view", "audit.view", "multi_period.view")
     if p == "/api/companies/logo-search":

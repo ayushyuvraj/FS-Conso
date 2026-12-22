@@ -146,19 +146,23 @@ class DualEngineCOAIngestor:
         provenance: str,
         telemetry: Dict[str, Any],
         user_scope: str = "global",
+        extra: Optional[Dict[str, Any]] = None,
     ) -> str:
         cls._prune_preview_cache()
         preview_id = f"coa_prev_{uuid.uuid4().hex[:12]}"
+        rec: Dict[str, Any] = {
+            "preview_id": preview_id,
+            "user_scope": user_scope or "global",
+            "coa": coa,
+            "filename": filename,
+            "provenance": provenance,
+            "telemetry": telemetry,
+            "created_epoch": time.time(),
+        }
+        if extra:
+            rec.update(extra)
         with _PREVIEW_CACHE_LOCK:
-            _PREVIEW_CACHE[preview_id] = {
-                "preview_id": preview_id,
-                "user_scope": user_scope or "global",
-                "coa": coa,
-                "filename": filename,
-                "provenance": provenance,
-                "telemetry": telemetry,
-                "created_epoch": time.time(),
-            }
+            _PREVIEW_CACHE[preview_id] = rec
         return preview_id
 
     @classmethod

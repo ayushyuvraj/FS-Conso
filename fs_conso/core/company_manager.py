@@ -16,6 +16,7 @@ from fs_conso.models.coa import AccountClassification, ChartOfAccounts, COAItem,
 from fs_conso.models.company import CompanyProfile, PeriodStatus
 from fs_conso.models.entity import EntityHierarchy, LegalEntity
 from fs_conso.models.fx import FXRateEntry, FXRateTable
+from fs_conso.models.statement_format import StatementFormatBlueprint
 
 
 class CompanyManager:
@@ -36,12 +37,13 @@ class CompanyManager:
         except OSError:
             return 0
 
-    def _dir_mtimes(self, cdir: Path) -> Tuple[int, int, int, int]:
+    def _dir_mtimes(self, cdir: Path) -> Tuple[int, int, int, int, int]:
         return (
             self._stat_mtime_ns(cdir / "profile.json"),
             self._stat_mtime_ns(cdir / "coa.json"),
             self._stat_mtime_ns(cdir / "entities.json"),
             self._stat_mtime_ns(cdir / "fx_rates.json"),
+            self._stat_mtime_ns(cdir / "format_blueprint.json"),
         )
 
     def _invalidate_cache(self, company_id: Optional[str] = None) -> None:
@@ -133,6 +135,10 @@ class CompanyManager:
             "coa_account_count": coa_count,
             "disclosure_count": disclosure_count,
             "has_cash_flow_template": (cdir / "cash_flow_template.json").exists(),
+            "has_format_blueprint": (cdir / "format_blueprint.json").exists(),
+            "format_source_files": pdata.get("format_source_files") or [],
+            "format_uploaded_at": pdata.get("format_uploaded_at"),
+            "format_extraction_method": pdata.get("format_extraction_method"),
             "coa_filename": pdata.get("coa_filename"),
             "coa_uploaded_at": pdata.get("coa_uploaded_at"),
             "coa_extraction_method": pdata.get("coa_extraction_method"),
@@ -188,6 +194,15 @@ class CompanyManager:
                 except Exception:
                     pass
 
+            # Load Statement Format Blueprint
+            fmt_file = cdir / "format_blueprint.json"
+            if fmt_file.exists():
+                try:
+                    fmt_data = json.loads(fmt_file.read_text(encoding="utf-8"))
+                    profile.statement_format_blueprint = StatementFormatBlueprint(**fmt_data)
+                except Exception:
+                    pass
+
             with self._cache_lock:
                 self._profile_cache[cache_k] = (self._dir_mtimes(cdir), profile)
             return profile.model_copy(deep=False)
@@ -211,6 +226,7 @@ class CompanyManager:
                     self._stat_mtime_ns(cdir / "coa.json"),
                     self._stat_mtime_ns(cdir / "disclosures"),
                     self._stat_mtime_ns(cdir / "cash_flow_template.json"),
+                    self._stat_mtime_ns(cdir / "format_blueprint.json"),
                     self._stat_mtime_ns(cdir / "logo.png"),
                 ))
         sig = tuple(sig_parts)
@@ -334,12 +350,22 @@ class CompanyManager:
             os.replace(tmp_path, path)
 
         # Save main profile
-        pdata = profile.model_dump(mode="json", exclude={"group_coa", "entity_hierarchy", "fx_tables_by_date"})
+        pdata = profile.model_dump(
+            mode="json",
+            exclude={"group_coa", "entity_hierarchy", "fx_tables_by_date", "statement_format_blueprint"},
+        )
         _atomic_write_json(cdir / "profile.json", pdata)
 
         # Save COA
         if profile.group_coa:
             _atomic_write_json(cdir / "coa.json", profile.group_coa.model_dump(mode="json"))
+
+        # Save Statement Format Blueprint
+        if profile.statement_format_blueprint is not None:
+            fmt_path = (cdir / "format_blueprint.json").resolve()
+            if not fmt_path.is_relative_to(cdir.resolve()):
+                raise ValueError("Directory traversal detected in format blueprint path.")
+            _atomic_write_json(fmt_path, profile.statement_format_blueprint.model_dump(mode="json"))
 
         # Save Entities
         if profile.entity_hierarchy:
@@ -474,6 +500,10 @@ class CompanyManager:
         coa_extraction_method: Optional[str] = None,
         coa_telemetry: Optional[Dict[str, Any]] = None,
         rollup_total_placement: Optional[str] = None,
+        format_blueprint: Optional[StatementFormatBlueprint] = None,
+        format_source_files: Optional[List[str]] = None,
+        format_extraction_method: Optional[str] = None,
+        format_telemetry: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Creates a new CompanyProfile or updates an existing one with parent, N subsidiaries, and Base COA."""
         clean_name = company_name.strip()
@@ -497,9 +527,9 @@ class CompanyManager:
             # Updating an existing profile
             target_id = existing.company_id
         else:
-            if existing_company_id is not None and coa is None:
+            if existing_company_id is not None and coa is None and format_blueprint is None:
                 raise ValueError(
-                    f"Company profile '{existing_company_id}' not found. Please attach a Base Chart of Accounts to create a new profile."
+                    f"Company profile '{existing_company_id}' not found. Please attach a Base Chart of Accounts or Reference Statement Format to create a new profile."
                 )
             # Check if clean_code is already in use by another profile
             existing_by_code = self.get_company(clean_code)
@@ -620,6 +650,15 @@ class CompanyManager:
             resolved_coa_ts = now_ts if coa is not None else existing.coa_uploaded_at
             resolved_coa_method = coa_extraction_method if coa is not None else existing.coa_extraction_method
             resolved_coa_tel = coa_telemetry if coa is not None else existing.coa_telemetry
+            resolved_bp = format_blueprint if format_blueprint is not None else getattr(existing, "statement_format_blueprint", None)
+            resolved_fmt_files = (
+                list(format_source_files)
+                if format_source_files is not None
+                else list(getattr(existing, "format_source_files", None) or [])
+            )
+            resolved_fmt_ts = now_ts if format_blueprint is not None else getattr(existing, "format_uploaded_at", None)
+            resolved_fmt_method = format_extraction_method if format_blueprint is not None else getattr(existing, "format_extraction_method", None)
+            resolved_fmt_tel = format_telemetry if format_blueprint is not None else getattr(existing, "format_telemetry", None)
             resolved_placement = (
                 rollup_total_placement.strip().lower()
                 if rollup_total_placement and rollup_total_placement.strip().lower() in ("bottom", "top_inline")
@@ -641,6 +680,11 @@ class CompanyManager:
                 coa_extraction_method=resolved_coa_method,
                 coa_telemetry=resolved_coa_tel,
                 rollup_total_placement=resolved_placement,
+                format_source_files=resolved_fmt_files,
+                format_uploaded_at=resolved_fmt_ts,
+                format_extraction_method=resolved_fmt_method,
+                format_telemetry=resolved_fmt_tel,
+                statement_format_blueprint=resolved_bp,
                 group_coa=resolved_coa,
                 entity_hierarchy=hierarchy,
                 fx_tables_by_date=existing.fx_tables_by_date,
@@ -651,8 +695,8 @@ class CompanyManager:
                 updated_at=now_ts,
             )
         else:
-            if coa is None:
-                raise ValueError("Default Chart of Accounts file is mandatory for creating a profile.")
+            if coa is None and format_blueprint is None:
+                raise ValueError("Upload either a Base Chart of Accounts or a Reference Statement Format to create a profile.")
             resolved_placement = (
                 rollup_total_placement.strip().lower()
                 if rollup_total_placement and rollup_total_placement.strip().lower() in ("bottom", "top_inline")
@@ -666,12 +710,17 @@ class CompanyManager:
                 current_period=None,
                 number_of_subsidiaries=len(subsidiaries),
                 website_domain=clean_domain,
-                coa_filename=coa_filename,
+                coa_filename=coa_filename or (format_source_files[0] if format_source_files else None),
                 coa_uploaded_at=now_ts,
-                coa_extraction_method=coa_extraction_method,
+                coa_extraction_method=coa_extraction_method or format_extraction_method,
                 coa_telemetry=coa_telemetry,
                 rollup_total_placement=resolved_placement,
-                group_coa=coa,
+                format_source_files=list(format_source_files or []),
+                format_uploaded_at=now_ts if format_blueprint is not None else None,
+                format_extraction_method=format_extraction_method if format_blueprint is not None else None,
+                format_telemetry=format_telemetry if format_blueprint is not None else None,
+                statement_format_blueprint=format_blueprint,
+                group_coa=coa or ChartOfAccounts(),
                 entity_hierarchy=hierarchy,
                 fx_tables_by_date={},
                 historical_mappings=[],

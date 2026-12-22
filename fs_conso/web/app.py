@@ -31,6 +31,9 @@ from fs_conso.agent.state import ConsolidationState, AgentNodeTrace
 from fs_conso.config import config
 from fs_conso.core.coa_ingestor import DualEngineCOAIngestor
 from fs_conso.core.coa_parser import COAParser
+from fs_conso.core.coa_format_reconciler import COAFormatReconciler
+from fs_conso.core.format_ingestor import StatementFormatIngestor
+from fs_conso.models.statement_format import StatementFormatBlueprint
 from fs_conso.core.company_manager import company_manager
 import pandas as pd
 from fs_conso.core.file_classifier import FileClassifier, ClassifiedFile
@@ -343,10 +346,16 @@ class SessionManager:
 
         self.active_company_id = prof.company_id
         coa_snap = prof.group_coa.model_copy(deep=True) if (getattr(prof, "group_coa", None) and prof.group_coa.items) else None
+        bp_snap = (
+            prof.statement_format_blueprint.model_copy(deep=True)
+            if getattr(prof, "statement_format_blueprint", None) is not None
+            else None
+        )
         self.state = ConsolidationState(
             company_id=self.active_company_id,
             period=prof.current_period or "",
             coa_snapshot=coa_snap,
+            format_blueprint_snapshot=bp_snap,
             rollup_total_placement=getattr(prof, "rollup_total_placement", "bottom") or "bottom",
             raw_tbs=[],
             current_step=1,
@@ -1017,6 +1026,8 @@ async def create_new_run(req: CreateRunRequest):
         session.state.denomination_factor = get_denomination_factor(norm_denom)
         if prof.group_coa and prof.group_coa.items:
             session.state.coa_snapshot = prof.group_coa.model_copy(deep=True)
+        if getattr(prof, "statement_format_blueprint", None) is not None:
+            session.state.format_blueprint_snapshot = prof.statement_format_blueprint.model_copy(deep=True)
         session.state.rollup_total_placement = getattr(prof, "rollup_total_placement", "bottom") or "bottom"
         _get_or_init_unified_sequence(session.state, prof.company_id, persist=False)
         run_manager.save_run_state(prof.company_id, rec["run_id"], session.state)
@@ -1506,6 +1517,80 @@ def _read_and_parse_coa_upload(file_bytes: bytes, raw_filename: str):
     return coa, safe_name, telemetry
 
 
+def _merge_coa_and_format_telemetry(
+    coa_tel: Optional[Dict[str, Any]],
+    fmt_tel: Optional[Dict[str, Any]],
+    recon_rep: Optional[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    """Aggregates stepwise token usage, cost, latency, and stages across COA, Format, and Reconciliation agents."""
+    parts = [t for t in (fmt_tel, coa_tel, recon_rep) if isinstance(t, dict) and t]
+    if not parts:
+        return None
+    if len(parts) == 1 and coa_tel is parts[0]:
+        return coa_tel
+
+    stages: List[Dict[str, Any]] = []
+    p_tok = 0
+    c_tok = 0
+    cost_usd = 0.0
+    cost_inr = 0.0
+    exec_ms = 0.0
+    rerouted = False
+    models_used: List[str] = []
+    soft_warnings: List[str] = []
+    gate_reasons: List[str] = []
+
+    for part in parts:
+        for st in (part.get("stages") or []):
+            stages.append(st)
+        tok = part.get("token_usage") or {}
+        p_tok += int(tok.get("prompt_tokens", 0) or 0)
+        c_tok += int(tok.get("completion_tokens", 0) or 0)
+        cost_usd += float(part.get("cost_usd", 0.0) or 0.0)
+        cost_inr += float(part.get("cost_inr", 0.0) or 0.0)
+        exec_ms += float(part.get("execution_time_ms", 0.0) or 0.0)
+        if part.get("rerouted_to_agent") or part.get("provenance") == "GEMINI_AI" or int(part.get("ai_l0_count", 0) or 0) > 0:
+            rerouted = True
+        m_name = part.get("model")
+        if m_name and m_name != "Deterministic Rule Engine" and m_name not in models_used:
+            models_used.append(str(m_name))
+        for w in (part.get("soft_warnings") or []):
+            if w and w not in soft_warnings:
+                soft_warnings.append(w)
+        for gr in (part.get("gate_reasons") or []):
+            if gr and gr not in gate_reasons:
+                gate_reasons.append(gr)
+        ver = part.get("verification") or {}
+        for iss in (ver.get("issues") or []):
+            if iss and iss not in soft_warnings:
+                soft_warnings.append(iss)
+
+    tot_tok = p_tok + c_tok
+    prov = "GEMINI_AI" if (rerouted or tot_tok > 0) else "DETERMINISTIC"
+    return {
+        "provenance": prov,
+        "provenance_label": "AI Agent" if prov == "GEMINI_AI" else "Deterministic Match",
+        "model": ", ".join(models_used) if models_used else "Deterministic Rule Engine",
+        "rerouted_to_agent": prov == "GEMINI_AI",
+        "gate_reasons": gate_reasons,
+        "soft_warnings": soft_warnings,
+        "bs_account_count": (coa_tel or {}).get("bs_account_count", 0),
+        "pl_account_count": (coa_tel or {}).get("pl_account_count", 0),
+        "execution_time_ms": round(exec_ms, 2),
+        "token_usage": {
+            "prompt_tokens": p_tok,
+            "completion_tokens": c_tok,
+            "total_tokens": tot_tok,
+        },
+        "cost_usd": round(cost_usd, 6),
+        "cost_inr": round(cost_inr, 4),
+        "cost_usd_formatted": f"${cost_usd:.4f}" if cost_usd > 0 else "$0.00",
+        "cost_inr_formatted": f"₹{cost_inr:.2f}" if cost_inr > 0 else "₹0.00",
+        "stages": stages,
+        "verification": (recon_rep or {}).get("verification") or (coa_tel or {}).get("verification") or {},
+    }
+
+
 def _build_coa_preview_response(
     coa: Any,
     filename: str,
@@ -1513,15 +1598,20 @@ def _build_coa_preview_response(
     preview_id: Optional[str] = None,
     extraction_method: Optional[str] = None,
     rollup_total_placement: str = "bottom",
+    format_blueprint: Optional[StatementFormatBlueprint] = None,
+    format_source_files: Optional[List[str]] = None,
+    can_undo: bool = False,
 ) -> Dict[str, Any]:
     formats = FinancialStatementBuilder.build_coa_statement_formats(
-        coa, rollup_total_placement=rollup_total_placement
+        coa, rollup_total_placement=rollup_total_placement, format_blueprint=format_blueprint
     )
     is_two_sheet_file = bool(
         (telemetry and not telemetry.get("rerouted_to_agent", False) and telemetry.get("provenance") != "GEMINI_AI")
     )
     if telemetry is None:
-        inferred_prov = extraction_method or "DETERMINISTIC"
+        inferred_prov = extraction_method or (
+            format_blueprint.extraction_method if format_blueprint else "DETERMINISTIC"
+        )
         inferred_label = "AI Agent" if inferred_prov == "GEMINI_AI" else "Deterministic Match"
         tel = {
             "provenance": inferred_prov,
@@ -1542,10 +1632,28 @@ def _build_coa_preview_response(
     for w in list(tel.get("soft_warnings") or []) + list(formats.get("warnings", []) or []):
         if w and w not in merged_warnings:
             merged_warnings.append(w)
+
+    matrix = COAFormatReconciler.build_hierarchy_matrix(format_blueprint, coa)
+    recon = (format_blueprint.reconciliation_summary if format_blueprint else {}) or {}
+    unmapped = list(recon.get("unmapped_l0_accounts") or [])
+    l0_cnt = len(coa.get_level_0_items()) if coa else 0
+    bs_cnt = tel.get("bs_account_count") or (
+        len([r for r in (format_blueprint.bs_rows if format_blueprint else []) if r.row_kind == "line_item"])
+        if format_blueprint
+        else sum(1 for it in (coa.items.values() if coa else []) if it.fs_statement != "PL")
+    )
+    pl_cnt = tel.get("pl_account_count") or (
+        len([r for r in (format_blueprint.pl_rows if format_blueprint else []) if r.row_kind == "line_item"])
+        if format_blueprint
+        else sum(1 for it in (coa.items.values() if coa else []) if it.fs_statement == "PL")
+    )
     return {
         "success": True,
         "preview_id": preview_id,
         "filename": filename,
+        "has_format_blueprint": bool(format_blueprint is not None),
+        "format_source_files": list(format_source_files or (format_blueprint.source_files if format_blueprint else []) or []),
+        "format_extraction_method": format_blueprint.extraction_method if format_blueprint else None,
         "provenance": tel.get("provenance", "DETERMINISTIC"),
         "provenance_label": tel.get("provenance_label", "Deterministic Match"),
         "is_standard_two_sheet": bool(tel.get("is_standard_two_sheet", is_two_sheet_file)),
@@ -1554,23 +1662,32 @@ def _build_coa_preview_response(
         "verification": tel.get("verification") or {},
         "account_counts": {
             "total": len(coa.items) if coa else 0,
-            "level_0": len(coa.get_level_0_items()) if coa else 0,
-            "bs_accounts": tel.get("bs_account_count", sum(1 for it in (coa.items.values() if coa else []) if it.fs_statement != "PL")),
-            "pl_accounts": tel.get("pl_account_count", sum(1 for it in (coa.items.values() if coa else []) if it.fs_statement == "PL")),
+            "level_0": l0_cnt,
+            "bs_accounts": bs_cnt,
+            "pl_accounts": pl_cnt,
         },
         "balance_sheet_format": formats["balance_sheet"],
         "profit_and_loss_format": formats["profit_and_loss"],
+        "hierarchy_matrix": matrix,
+        "unmapped_l0_accounts": unmapped,
+        "reconciliation_summary": {
+            "deterministic_l0_count": recon.get("deterministic_l0_count", 0),
+            "ai_l0_count": recon.get("ai_l0_count", 0),
+            "unmapped_count": len(unmapped),
+        },
+        "can_undo": can_undo,
         "warnings": merged_warnings,
     }
 
 
 @app.post("/api/companies/coa/preview")
 async def preview_uploaded_coa(
-    coa_file: UploadFile = File(...),
+    coa_file: Optional[UploadFile] = File(None),
+    format_files: List[UploadFile] = File(default=[]),
     company_id: Optional[str] = Form(None),
     rollup_total_placement: Optional[str] = Form(None),
 ):
-    """Runs Stage 1 Deterministic Gate -> optional Stage 2 AI Agent and returns full live BS & P&L format preview."""
+    """Runs concurrent COA & Reference Format ingestion, reconciles L0s, and returns live preview + interactive matrix."""
     ctx = get_current_auth_ctx_var()
     user_scope = ctx.user_id if ctx else "global"
     if company_id and ctx is not None:
@@ -1581,16 +1698,95 @@ async def preview_uploaded_coa(
         if rollup_total_placement and rollup_total_placement.strip().lower() in ("bottom", "top_inline")
         else (getattr(prof_for_preview, "rollup_total_placement", "bottom") if prof_for_preview else "bottom")
     )
-    coa_bytes = await coa_file.read()
-    coa, safe_name, telemetry = await asyncio.to_thread(_read_and_parse_coa_upload, coa_bytes, coa_file.filename or "coa.xlsx")
+
+    valid_format_uploads = [uf for uf in (format_files or []) if uf is not None and uf.filename]
+    has_coa_upload = bool(coa_file is not None and coa_file.filename)
+    has_fmt_upload = len(valid_format_uploads) > 0
+    if not has_coa_upload and not has_fmt_upload:
+        raise HTTPException(
+            status_code=400,
+            detail="Please upload a Base COA Excel/CSV file and/or Reference Statement Format file(s).",
+        )
+
+    coa_bytes = await coa_file.read() if has_coa_upload else b""
+    fmt_pairs: List[Tuple[str, bytes]] = []
+    for uf in valid_format_uploads:
+        raw_b = await uf.read()
+        fmt_pairs.append((uf.filename or "format.png", raw_b))
+
+    async def _run_coa():
+        if not has_coa_upload:
+            return None
+        return await asyncio.to_thread(_read_and_parse_coa_upload, coa_bytes, coa_file.filename or "coa.xlsx")
+
+    async def _run_fmt():
+        if not has_fmt_upload:
+            return None
+        try:
+            return await asyncio.to_thread(StatementFormatIngestor.ingest_files, fmt_pairs)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"Failed to parse Reference Format: {sanitize_error_message(str(exc))}")
+
+    coa_res, fmt_res = await asyncio.gather(_run_coa(), _run_fmt())
+
+    coa = coa_res[0] if coa_res else (
+        prof_for_preview.group_coa.model_copy(deep=True)
+        if prof_for_preview and getattr(prof_for_preview, "group_coa", None)
+        else None
+    )
+    safe_name = coa_res[1] if coa_res else (prof_for_preview.coa_filename if prof_for_preview else "")
+    coa_tel = coa_res[2] if coa_res else None
+
+    bp = fmt_res[0] if fmt_res else (
+        prof_for_preview.statement_format_blueprint.model_copy(deep=True)
+        if prof_for_preview and getattr(prof_for_preview, "statement_format_blueprint", None) is not None
+        else None
+    )
+    fmt_tel = fmt_res[1] if fmt_res else None
+    fmt_names = list(bp.source_files or []) if bp is not None else []
+    recon_rep: Optional[Dict[str, Any]] = None
+
+    if bp is not None:
+        try:
+            bp, coa, recon_rep = await asyncio.to_thread(COAFormatReconciler.reconcile, bp, coa)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"Failed to reconcile COA with Reference Format: {sanitize_error_message(str(exc))}")
+
+    combined_tel = _merge_coa_and_format_telemetry(coa_tel, fmt_tel, recon_rep)
+    if combined_tel is None:
+        combined_tel = {
+            "provenance": "DETERMINISTIC",
+            "provenance_label": "Deterministic Match",
+            "rerouted_to_agent": False,
+            "execution_time_ms": 0.0,
+            "token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            "cost_usd": 0.0,
+            "cost_inr": 0.0,
+            "cost_usd_formatted": "$0.00",
+            "cost_inr_formatted": "₹0.00",
+            "stages": [],
+        }
+
+    eff_filename = safe_name or (fmt_names[0] if fmt_names else "Company_Format")
     preview_id = DualEngineCOAIngestor.store_preview(
         coa=coa,
-        filename=safe_name,
-        provenance=telemetry["provenance"],
-        telemetry=telemetry,
+        filename=eff_filename,
+        provenance=combined_tel.get("provenance", "DETERMINISTIC"),
+        telemetry=combined_tel,
         user_scope=user_scope,
+        extra={
+            "format_blueprint": bp,
+            "format_source_files": fmt_names,
+            "has_coa_upload": has_coa_upload,
+            "has_fmt_upload": has_fmt_upload,
+            "undo_stack": [],
+        },
     )
-    if company_id and telemetry.get("rerouted_to_agent"):
+    if company_id and combined_tel.get("rerouted_to_agent"):
         prof = prof_for_preview
         if prof:
             ent_count = (
@@ -1604,25 +1800,95 @@ async def preview_uploaded_coa(
                 "company_name": prof.company_name,
                 "reporting_currency": prof.reporting_currency,
                 "entity_count": ent_count,
-                "coa_filename": safe_name,
+                "coa_filename": eff_filename,
                 "coa_account_count": len(coa.items) if coa else 0,
+                "format_source_files": fmt_names,
             }
+            desc_parts = []
+            if has_coa_upload:
+                desc_parts.append(f"COA '{safe_name}'")
+            if has_fmt_upload:
+                desc_parts.append(f"Format ({', '.join(fmt_names)})")
             _record_company_profile_audit_event(
                 action="COA_AI_PREVIEW",
                 summary=summary_min,
                 ctx=ctx,
-                coa_telemetry=telemetry,
-                changes=[f"Evaluated replacement COA '{safe_name}' via AI Agent ({len(coa.items)} accounts) — pending save"],
+                coa_telemetry=combined_tel,
+                changes=[f"Analyzed {' + '.join(desc_parts)} via AI Agent — pending save"],
                 coa_changed=False,
                 preview_id=preview_id,
             )
-    return await asyncio.to_thread(_build_coa_preview_response, coa, safe_name, telemetry, preview_id=preview_id, rollup_total_placement=placement)
+    return await asyncio.to_thread(
+        _build_coa_preview_response,
+        coa,
+        eff_filename,
+        combined_tel,
+        preview_id=preview_id,
+        rollup_total_placement=placement,
+        format_blueprint=bp,
+        format_source_files=fmt_names,
+    )
+
+
+@app.post("/api/companies/coa/preview/{preview_id}/mutate")
+async def mutate_coa_preview(
+    preview_id: str,
+    body: Dict[str, Any] = Body(...),
+):
+    """Applies sub-20ms deterministic row, L0 reassignment, or Level column mutations on a scoped preview."""
+    ctx = get_current_auth_ctx_var()
+    user_scope = ctx.user_id if ctx else "global"
+    cached = DualEngineCOAIngestor.peek_preview(preview_id, user_scope=user_scope)
+    if not cached:
+        raise HTTPException(status_code=404, detail="Preview session expired or unauthorized.")
+
+    action = str(body.get("action") or "").strip()
+    placement = str(body.get("rollup_total_placement") or "bottom").strip().lower()
+    if placement not in ("bottom", "top_inline"):
+        placement = "bottom"
+
+    undo_stack: List[Tuple[Any, Any]] = cached.setdefault("undo_stack", [])
+    if action == "undo":
+        if not undo_stack:
+            raise HTTPException(status_code=400, detail="Nothing to undo.")
+        prev_bp, prev_coa = undo_stack.pop()
+        cached["format_blueprint"] = prev_bp
+        cached["coa"] = prev_coa
+    else:
+        snap_bp = cached.get("format_blueprint").model_copy(deep=True) if cached.get("format_blueprint") is not None else None
+        snap_coa = cached.get("coa").model_copy(deep=True) if cached.get("coa") is not None else None
+        try:
+            new_bp, new_coa, _warns = COAFormatReconciler.mutate(
+                cached.get("format_blueprint"),
+                cached.get("coa"),
+                action,
+                body,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        undo_stack.append((snap_bp, snap_coa))
+        if len(undo_stack) > 20:
+            undo_stack.pop(0)
+        cached["format_blueprint"] = new_bp
+        cached["coa"] = new_coa
+
+    return _build_coa_preview_response(
+        cached.get("coa"),
+        cached.get("filename") or "Base Chart of Accounts",
+        cached.get("telemetry"),
+        preview_id=preview_id,
+        rollup_total_placement=placement,
+        format_blueprint=cached.get("format_blueprint"),
+        format_source_files=cached.get("format_source_files"),
+        can_undo=len(undo_stack) > 0,
+    )
 
 
 @app.get("/api/companies/{company_id}/coa/preview")
 async def get_company_coa_preview(company_id: str, rollup_total_placement: Optional[str] = None):
-    """Returns the live Balance Sheet & Profit and Loss format preview + saved COA telemetry for an existing Company Profile."""
+    """Returns the live Balance Sheet & Profit and Loss format preview + interactive matrix for an existing Company Profile."""
     ctx = get_current_auth_ctx_var()
+    user_scope = ctx.user_id if ctx else "global"
     if ctx is not None:
         assert_company_access(ctx, company_id)
     prof = company_manager.get_company(company_id)
@@ -1633,11 +1899,14 @@ async def get_company_coa_preview(company_id: str, rollup_total_placement: Optio
         if rollup_total_placement and rollup_total_placement.strip().lower() in ("bottom", "top_inline")
         else getattr(prof, "rollup_total_placement", "bottom")
     )
-    if not prof.group_coa:
+    bp = getattr(prof, "statement_format_blueprint", None)
+    if not prof.group_coa and bp is None:
         return {
             "success": True,
             "preview_id": None,
             "filename": prof.coa_filename or "",
+            "has_format_blueprint": False,
+            "format_source_files": [],
             "provenance": prof.coa_extraction_method or "DETERMINISTIC",
             "provenance_label": "AI Agent" if prof.coa_extraction_method == "GEMINI_AI" else "Deterministic Match",
             "is_standard_two_sheet": False,
@@ -1645,15 +1914,37 @@ async def get_company_coa_preview(company_id: str, rollup_total_placement: Optio
             "account_counts": {"total": 0, "level_0": 0, "bs_accounts": 0, "pl_accounts": 0},
             "balance_sheet_format": {"rows": [], "l1_count": 0, "l2_count": 0, "l3_count": 0, "l0_count": 0},
             "profit_and_loss_format": {"rows": [], "l1_count": 0, "l2_count": 0, "l3_count": 0, "l0_count": 0},
+            "hierarchy_matrix": {"max_level": 3, "level_headers": ["Level 3", "Level 2", "Level 1"], "rows": [], "leaf_targets": []},
+            "unmapped_l0_accounts": [],
             "warnings": [],
             "rollup_total_placement": placement,
         }
+    tel = getattr(prof, "format_telemetry", None) or prof.coa_telemetry
+    eff_fn = prof.coa_filename or ((prof.format_source_files or [None])[0]) or "Base Chart of Accounts"
+    # Seed a scoped preview session so user can interactively drag-and-drop edit an existing company profile right away
+    preview_id = DualEngineCOAIngestor.store_preview(
+        coa=prof.group_coa.model_copy(deep=True) if prof.group_coa else ChartOfAccounts(),
+        filename=eff_fn,
+        provenance=(tel or {}).get("provenance") or prof.coa_extraction_method or "DETERMINISTIC",
+        telemetry=tel or {},
+        user_scope=user_scope,
+        extra={
+            "format_blueprint": bp.model_copy(deep=True) if bp is not None else None,
+            "format_source_files": list(getattr(prof, "format_source_files", None) or []),
+            "has_coa_upload": False,
+            "has_fmt_upload": False,
+            "undo_stack": [],
+        },
+    )
     return _build_coa_preview_response(
         prof.group_coa,
-        prof.coa_filename or "Base Chart of Accounts",
-        prof.coa_telemetry,
+        eff_fn,
+        tel,
+        preview_id=preview_id,
         extraction_method=prof.coa_extraction_method,
         rollup_total_placement=placement,
+        format_blueprint=bp,
+        format_source_files=getattr(prof, "format_source_files", None),
     )
 
 
@@ -1709,6 +2000,42 @@ def _extract_profile_subsidiaries_map(prof: Any) -> Dict[str, str]:
     return out
 
 
+def _compute_format_diff(
+    old_bp: Optional[StatementFormatBlueprint],
+    new_bp: Optional[StatementFormatBlueprint],
+    old_files: Optional[List[str]] = None,
+    new_files: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Computes structured before/after Reference Statement Format differences for Audit Ledger persistence."""
+    old_all = (list(old_bp.bs_rows or []) + list(old_bp.pl_rows or [])) if old_bp else []
+    new_all = (list(new_bp.bs_rows or []) + list(new_bp.pl_rows or [])) if new_bp else []
+    old_titles = [f"{r.statement_type}:{r.title}" for r in old_all if r.title]
+    new_titles = [f"{r.statement_type}:{r.title}" for r in new_all if r.title]
+    old_set = set(old_titles)
+    new_set = set(new_titles)
+    added = [t for t in new_titles if t not in old_set]
+    removed = [t for t in old_titles if t not in new_set]
+    old_l0_map = {r.title: set(r.l0_codes or []) for r in old_all if r.title}
+    new_l0_map = {r.title: set(r.l0_codes or []) for r in new_all if r.title}
+    rebound = [
+        f"{t} ({len(old_l0_map.get(t, set()))} -> {len(new_l0_map[t])} L0s)"
+        for t in new_l0_map
+        if t in old_l0_map and old_l0_map[t] != new_l0_map[t]
+    ]
+    return {
+        "previous_files": list(old_files or (old_bp.source_files if old_bp else []) or []),
+        "new_files": list(new_files or (new_bp.source_files if new_bp else []) or []),
+        "previous_row_count": len(old_all),
+        "new_row_count": len(new_all),
+        "added_count": len(added),
+        "removed_count": len(removed),
+        "rebound_count": len(rebound),
+        "added_samples": added[:10],
+        "removed_samples": removed[:10],
+        "rebound_samples": rebound[:10],
+    }
+
+
 def _record_company_profile_audit_event(
     *,
     action: str,
@@ -1718,10 +2045,12 @@ def _record_company_profile_audit_event(
     changes: Optional[List[str]] = None,
     coa_changed: bool = False,
     coa_diff: Optional[Dict[str, Any]] = None,
+    format_changed: bool = False,
+    format_diff: Optional[Dict[str, Any]] = None,
     preview_id: Optional[str] = None,
     replace_preview_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Records a separate Company Profile creation/editing & COA AI usage event into the Audit ledger."""
+    """Records a separate Company Profile creation/editing & COA/Format AI usage event into the Audit ledger."""
     actor_user = getattr(ctx, "username", None) or "system"
     actor_name = getattr(ctx, "display_name", None) or actor_user
     tel = coa_telemetry or {}
@@ -1747,14 +2076,24 @@ def _record_company_profile_audit_event(
     if action == "COMPANY_CREATED":
         action_label = "Company Profile Created"
     elif action == "COA_AI_PREVIEW":
-        action_label = "COA AI Preview Analyzed"
+        action_label = "COA & Format AI Preview Analyzed" if summary.get("format_source_files") else "COA AI Preview Analyzed"
     else:
-        action_label = "Company & COA Updated" if coa_changed else "Company Profile Updated"
+        if coa_changed and format_changed:
+            action_label = "Company, COA & Format Updated"
+        elif format_changed:
+            action_label = "Company & Format Updated"
+        elif coa_changed:
+            action_label = "Company & COA Updated"
+        else:
+            action_label = "Company Profile Updated"
     event = {
         "action": action,
         "action_label": action_label,
         "coa_changed": bool(coa_changed),
         "coa_diff": coa_diff,
+        "format_changed": bool(format_changed),
+        "format_diff": format_diff,
+        "format_source_files": list(summary.get("format_source_files") or []),
         "preview_id": preview_id,
         "company_id": summary.get("company_id"),
         "company_code": summary.get("company_code"),
@@ -1952,10 +2291,11 @@ async def delete_company_logo_endpoint(company_id: str):
 async def create_company(
     profile_json: str = Form(...),
     coa_file: Optional[UploadFile] = File(None),
+    format_files: List[UploadFile] = File(default=[]),
     coa_preview_id: Optional[str] = Form(None),
     logo_file: Optional[UploadFile] = File(None),
 ):
-    """Creates a new company profile with parent metadata, N subsidiaries, mandatory Base COA, and optional logo."""
+    """Creates a new company profile with parent metadata, N subsidiaries, Base COA and/or Reference Format, and optional logo."""
     ctx = get_current_auth_ctx_var()
     user_scope = ctx.user_id if ctx else "global"
     try:
@@ -1972,16 +2312,40 @@ async def create_company(
     coa = None
     safe_coa_name = None
     coa_telemetry = None
+    bp: Optional[StatementFormatBlueprint] = None
+    fmt_names: List[str] = []
     cached = DualEngineCOAIngestor.peek_preview(coa_preview_id, user_scope=user_scope) if coa_preview_id else None
+    valid_fmt_uploads = [uf for uf in (format_files or []) if uf is not None and uf.filename]
+
     if cached:
-        coa = cached["coa"]
-        safe_coa_name = cached["filename"]
-        coa_telemetry = cached["telemetry"]
-    elif coa_file is not None and coa_file.filename:
-        coa_bytes = await coa_file.read()
-        coa, safe_coa_name, coa_telemetry = _read_and_parse_coa_upload(coa_bytes, coa_file.filename or "coa.xlsx")
+        coa = cached.get("coa")
+        safe_coa_name = cached.get("filename")
+        coa_telemetry = cached.get("telemetry")
+        bp = cached.get("format_blueprint")
+        fmt_names = list(cached.get("format_source_files") or (bp.source_files if bp else []) or [])
     else:
-        raise HTTPException(status_code=400, detail="Default Chart of Accounts file is mandatory for creating a profile.")
+        has_coa = bool(coa_file is not None and coa_file.filename)
+        has_fmt = len(valid_fmt_uploads) > 0
+        if not has_coa and not has_fmt:
+            raise HTTPException(status_code=400, detail="Upload a Base Chart of Accounts or Reference Statement Format to create a profile.")
+        coa_tel_part = None
+        fmt_tel_part = None
+        recon_rep = None
+        if has_coa:
+            coa_bytes = await coa_file.read()
+            coa, safe_coa_name, coa_tel_part = await asyncio.to_thread(
+                _read_and_parse_coa_upload, coa_bytes, coa_file.filename or "coa.xlsx"
+            )
+        if has_fmt:
+            fmt_pairs = [(uf.filename or "format.png", await uf.read()) for uf in valid_fmt_uploads]
+            try:
+                bp, fmt_tel_part = await asyncio.to_thread(StatementFormatIngestor.ingest_files, fmt_pairs)
+                fmt_names = list(bp.source_files or [])
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+        if bp is not None:
+            bp, coa, recon_rep = await asyncio.to_thread(COAFormatReconciler.reconcile, bp, coa)
+        coa_telemetry = _merge_coa_and_format_telemetry(coa_tel_part, fmt_tel_part, recon_rep) or coa_tel_part
 
     try:
         summary = company_manager.create_or_update_profile(
@@ -1995,6 +2359,10 @@ async def create_company(
             coa_extraction_method=(coa_telemetry or {}).get("provenance"),
             coa_telemetry=coa_telemetry,
             rollup_total_placement=payload.rollup_total_placement,
+            format_blueprint=bp,
+            format_source_files=fmt_names,
+            format_extraction_method=(bp.extraction_method if bp else None),
+            format_telemetry=coa_telemetry if bp is not None else None,
         )
         if cached and coa_preview_id:
             DualEngineCOAIngestor.pop_preview(coa_preview_id, user_scope=user_scope)
@@ -2002,17 +2370,27 @@ async def create_company(
         audit_changes = [
             f"Created company profile '{summary.get('company_name')}' ({summary.get('company_code')}, {summary.get('reporting_currency')})",
             f"Configured {summary.get('number_of_subsidiaries', 0)} subsidiary entity(ies)",
-            f"Ingested Base COA '{safe_coa_name}' ({summary.get('coa_account_count', 0)} accounts) via {(coa_telemetry or {}).get('provenance_label', 'Deterministic Match')}",
         ]
-        coa_diff_obj = _compute_coa_diff(None, coa, "", safe_coa_name) if coa is not None else None
+        if safe_coa_name:
+            audit_changes.append(
+                f"Ingested Base COA '{safe_coa_name}' ({summary.get('coa_account_count', 0)} accounts) via {(coa_telemetry or {}).get('provenance_label', 'Deterministic Match')}"
+            )
+        if bp is not None:
+            audit_changes.append(
+                f"Ingested Reference Statement Format ({', '.join(fmt_names)}) — {len(bp.bs_rows)} BS rows, {len(bp.pl_rows)} P&L rows"
+            )
+        coa_diff_obj = _compute_coa_diff(None, coa, "", safe_coa_name or "") if coa is not None else None
+        fmt_diff_obj = _compute_format_diff(None, bp, [], fmt_names) if bp is not None else None
         _record_company_profile_audit_event(
             action="COMPANY_CREATED",
             summary=summary,
             ctx=ctx,
             coa_telemetry=coa_telemetry,
             changes=audit_changes,
-            coa_changed=True,
+            coa_changed=(coa is not None),
             coa_diff=coa_diff_obj,
+            format_changed=(bp is not None),
+            format_diff=fmt_diff_obj,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -2026,10 +2404,11 @@ async def update_company(
     company_id: str,
     profile_json: str = Form(...),
     coa_file: Optional[UploadFile] = File(None),
+    format_files: List[UploadFile] = File(default=[]),
     coa_preview_id: Optional[str] = Form(None),
     logo_file: Optional[UploadFile] = File(None),
 ):
-    """Updates an existing company profile, subsidiaries, logo, and optionally replaces its Base COA."""
+    """Updates an existing company profile, subsidiaries, logo, and optionally replaces its Base COA and/or Reference Format."""
     ctx = get_current_auth_ctx_var()
     if ctx is not None:
         assert_company_access(ctx, company_id)
@@ -2045,39 +2424,88 @@ async def update_company(
             detail=f"Expected {payload.number_of_subsidiaries} subsidiary record(s), received {len(payload.subsidiaries)}."
         )
 
+    existing_before = company_manager.get_company(company_id) or company_manager.get_company(payload.company_code)
     coa = None
     safe_coa_name = None
     coa_telemetry = None
-    cached = DualEngineCOAIngestor.peek_preview(coa_preview_id, user_scope=user_scope) if coa_preview_id else None
-    if cached:
-        coa = cached["coa"]
-        safe_coa_name = cached["filename"]
-        coa_telemetry = cached["telemetry"]
-    elif coa_file is not None and coa_file.filename:
-        coa_bytes = await coa_file.read()
-        if len(coa_bytes) > 0:
-            coa, safe_coa_name, coa_telemetry = _read_and_parse_coa_upload(coa_bytes, coa_file.filename)
+    bp: Optional[StatementFormatBlueprint] = None
+    fmt_names: Optional[List[str]] = None
+    coa_updated = False
+    fmt_updated = False
 
-    existing_before = company_manager.get_company(company_id) or company_manager.get_company(payload.company_code)
+    cached = DualEngineCOAIngestor.peek_preview(coa_preview_id, user_scope=user_scope) if coa_preview_id else None
+    valid_fmt_uploads = [uf for uf in (format_files or []) if uf is not None and uf.filename]
+    has_direct_coa = bool(coa_file is not None and coa_file.filename)
+    has_direct_fmt = len(valid_fmt_uploads) > 0
+
+    if cached:
+        coa = cached.get("coa")
+        safe_coa_name = cached.get("filename")
+        coa_telemetry = cached.get("telemetry")
+        bp = cached.get("format_blueprint")
+        fmt_names = list(cached.get("format_source_files") or (bp.source_files if bp else []) or [])
+        coa_updated = bool(cached.get("has_coa_upload")) or (len(cached.get("undo_stack") or []) > 0) or (bp is not None and existing_before and coa is not None and len(getattr(coa, "items", {}) or {}) != len(getattr(existing_before.group_coa, "items", {}) or {}))
+        fmt_updated = bool(cached.get("has_fmt_upload")) or (len(cached.get("undo_stack") or []) > 0 and bp is not None)
+    elif has_direct_coa or has_direct_fmt:
+        coa_tel_part = None
+        fmt_tel_part = None
+        recon_rep = None
+        if has_direct_coa:
+            coa_bytes = await coa_file.read()
+            if len(coa_bytes) > 0:
+                coa, safe_coa_name, coa_tel_part = await asyncio.to_thread(
+                    _read_and_parse_coa_upload, coa_bytes, coa_file.filename
+                )
+                coa_updated = True
+        else:
+            coa = existing_before.group_coa.model_copy(deep=True) if (existing_before and existing_before.group_coa) else None
+            safe_coa_name = existing_before.coa_filename if existing_before else None
+
+        if has_direct_fmt:
+            fmt_pairs = [(uf.filename or "format.png", await uf.read()) for uf in valid_fmt_uploads]
+            try:
+                bp, fmt_tel_part = await asyncio.to_thread(StatementFormatIngestor.ingest_files, fmt_pairs)
+                fmt_names = list(bp.source_files or [])
+                fmt_updated = True
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+        else:
+            bp = (
+                existing_before.statement_format_blueprint.model_copy(deep=True)
+                if (existing_before and getattr(existing_before, "statement_format_blueprint", None) is not None)
+                else None
+            )
+            fmt_names = list(getattr(existing_before, "format_source_files", None) or []) if existing_before else None
+
+        if bp is not None and (coa_updated or fmt_updated):
+            bp, coa, recon_rep = await asyncio.to_thread(COAFormatReconciler.reconcile, bp, coa)
+            coa_updated = True
+        coa_telemetry = _merge_coa_and_format_telemetry(coa_tel_part, fmt_tel_part, recon_rep) or coa_tel_part
+
     try:
         summary = company_manager.create_or_update_profile(
             company_name=payload.company_name,
             company_code=payload.company_code,
             reporting_currency=payload.reporting_currency,
             subsidiaries=[s.model_dump() for s in payload.subsidiaries],
-            coa=coa,
-            coa_filename=safe_coa_name,
+            coa=coa if (coa_updated or cached) else None,
+            coa_filename=safe_coa_name if (coa_updated or cached) else None,
             existing_company_id=company_id,
             website_domain=payload.website_domain,
-            coa_extraction_method=(coa_telemetry or {}).get("provenance") if coa is not None else None,
-            coa_telemetry=coa_telemetry if coa is not None else None,
+            coa_extraction_method=(coa_telemetry or {}).get("provenance") if (coa_updated and coa is not None) else None,
+            coa_telemetry=coa_telemetry if (coa_updated and coa is not None) else None,
             rollup_total_placement=payload.rollup_total_placement,
+            format_blueprint=bp if (fmt_updated or (cached and bp is not None)) else None,
+            format_source_files=fmt_names if (fmt_updated or (cached and bp is not None)) else None,
+            format_extraction_method=(bp.extraction_method if (fmt_updated and bp is not None) else None),
+            format_telemetry=coa_telemetry if (fmt_updated and bp is not None) else None,
         )
         if cached and coa_preview_id:
             DualEngineCOAIngestor.pop_preview(coa_preview_id, user_scope=user_scope)
         summary = await _apply_profile_logo_changes(summary, payload, logo_file, is_create=False)
         audit_changes: List[str] = []
         coa_diff_obj: Optional[Dict[str, Any]] = None
+        fmt_diff_obj: Optional[Dict[str, Any]] = None
         if existing_before:
             if (existing_before.company_name or "") != (summary.get("company_name") or ""):
                 audit_changes.append(f"Renamed company '{existing_before.company_name}' -> '{summary.get('company_name')}'")
@@ -2097,7 +2525,7 @@ async def update_company(
             for sc in old_sub_names:
                 if sc not in new_sub_names:
                     audit_changes.append(f"Removed subsidiary {sc}: {old_sub_names[sc]}")
-        if coa is not None:
+        if coa_updated and coa is not None:
             old_coa = existing_before.group_coa if existing_before else None
             old_fname = (existing_before.coa_filename or "Base COA") if existing_before else ""
             coa_diff_obj = _compute_coa_diff(old_coa, coa, old_fname, safe_coa_name or "Base COA")
@@ -2106,16 +2534,26 @@ async def update_company(
                 f"[+{coa_diff_obj['added_count']} added, -{coa_diff_obj['removed_count']} removed, ~{coa_diff_obj['modified_count']} modified] "
                 f"via {(coa_telemetry or {}).get('provenance_label', 'Deterministic Match')}"
             )
+        if fmt_updated and bp is not None:
+            old_bp = getattr(existing_before, "statement_format_blueprint", None) if existing_before else None
+            old_ff = list(getattr(existing_before, "format_source_files", None) or []) if existing_before else []
+            fmt_diff_obj = _compute_format_diff(old_bp, bp, old_ff, fmt_names)
+            audit_changes.append(
+                f"Updated Statement Format ({', '.join(fmt_names or [])}) — "
+                f"{fmt_diff_obj['new_row_count']} rows (+{fmt_diff_obj['added_count']}, -{fmt_diff_obj['removed_count']}, ~{fmt_diff_obj['rebound_count']} L0 bindings)"
+            )
         if not audit_changes:
             audit_changes.append("Updated company profile metadata / subsidiary details (Base COA unchanged)")
         _record_company_profile_audit_event(
             action="COMPANY_UPDATED",
             summary=summary,
             ctx=ctx,
-            coa_telemetry=coa_telemetry if coa is not None else None,
+            coa_telemetry=coa_telemetry if (coa_updated or fmt_updated) else None,
             changes=audit_changes,
-            coa_changed=(coa is not None),
+            coa_changed=bool(coa_updated),
             coa_diff=coa_diff_obj,
+            format_changed=bool(fmt_updated),
+            format_diff=fmt_diff_obj,
             replace_preview_id=coa_preview_id if cached else None,
         )
     except ValueError as exc:
@@ -2134,7 +2572,14 @@ async def update_company(
                         session.active_run_id = rec["run_id"]
                         session.active_run_name = rec.get("run_name") or active_run_name_prev
                         session.is_launcher_active = False
-                        session.state = _normalize_resumed_state(ConsolidationState(**rec["state"]), rec)
+                        resumed = _normalize_resumed_state(ConsolidationState(**rec["state"]), rec)
+                        # Preserve historical coa_snapshot strictly; sync format_blueprint_snapshot on active unlocked runs when format changed
+                        if fmt_updated and not getattr(resumed, "is_finalized", False) and not getattr(resumed, "is_audit_locked", False):
+                            updated_prof = company_manager.get_company(summary["company_id"])
+                            if updated_prof and getattr(updated_prof, "statement_format_blueprint", None) is not None:
+                                resumed.format_blueprint_snapshot = updated_prof.statement_format_blueprint.model_copy(deep=True)
+                                run_manager.save_run_state(summary["company_id"], rec["run_id"], resumed)
+                        session.state = resumed
                     except Exception:
                         pass
     return {"success": True, "company": summary}
@@ -5166,6 +5611,24 @@ def _resolve_state_coa(state: Optional[ConsolidationState], company_id: Optional
     return _resolve_company_coa(cid) if cid else None
 
 
+def _resolve_state_format_blueprint(
+    state: Optional[ConsolidationState], company_id: Optional[str] = None
+) -> Optional[StatementFormatBlueprint]:
+    """Returns a run's isolated Format Blueprint snapshot if present (preserving locked/prior runs), else company blueprint."""
+    if state is not None:
+        snap = getattr(state, "format_blueprint_snapshot", None)
+        if snap is not None:
+            return snap
+        if getattr(state, "is_finalized", False) or getattr(state, "is_audit_locked", False):
+            return None
+    cid = company_id or (getattr(state, "company_id", None) if state else None)
+    if cid:
+        prof = company_manager.get_company(cid)
+        if prof is not None:
+            return getattr(prof, "statement_format_blueprint", None)
+    return None
+
+
 def _resolve_rollup_placement(state: Optional[ConsolidationState] = None, company_id: Optional[str] = None) -> str:
     if state is not None and getattr(state, "rollup_total_placement", None) in ("bottom", "top_inline"):
         return state.rollup_total_placement
@@ -5182,6 +5645,7 @@ def _build_statements_for_state(state: Optional[ConsolidationState]):
     if not state or not state.consolidated_tb:
         return None, None
     coa = _resolve_state_coa(state)
+    bp = _resolve_state_format_blueprint(state)
     hierarchy = load_entity_hierarchy_for_company(state.company_id) if getattr(state, "company_id", None) else None
     overrides = _get_note_number_overrides(state, state.company_id) if getattr(state, "company_id", None) else None
     legacy_mode = _is_legacy_locked_run(state)
@@ -5197,16 +5661,18 @@ def _build_statements_for_state(state: Optional[ConsolidationState]):
         placement,
         id(coa),
         getattr(coa, "_mutation_seq", 0) if coa is not None else 0,
+        getattr(bp, "blueprint_id", None) if bp is not None else None,
+        getattr(bp, "updated_at", None) if bp is not None else None,
         tuple(sorted((overrides or {}).items())),
     )
     cached = getattr(state, "_stmt_build_cache", None)
     if cached is not None and cached[0] == cache_key:
         return cached[1]
     bs = FinancialStatementBuilder.build_balance_sheet(
-        ctb, coa=coa, entity_hierarchy=hierarchy, note_number_overrides=overrides, legacy_note_mode=legacy_mode, rollup_total_placement=placement
+        ctb, coa=coa, entity_hierarchy=hierarchy, note_number_overrides=overrides, legacy_note_mode=legacy_mode, rollup_total_placement=placement, format_blueprint=bp
     )
     pl = FinancialStatementBuilder.build_profit_and_loss(
-        ctb, coa=coa, entity_hierarchy=hierarchy, note_number_overrides=overrides, rollup_total_placement=placement
+        ctb, coa=coa, entity_hierarchy=hierarchy, note_number_overrides=overrides, rollup_total_placement=placement, format_blueprint=bp
     )
     try:
         object.__setattr__(state, "_stmt_build_cache", (cache_key, (bs, pl)))
@@ -5259,10 +5725,11 @@ async def get_financial_statements():
         }
 
     coa = _resolve_state_coa(session.state, comp_id)
+    bp = _resolve_state_format_blueprint(session.state, comp_id)
     overrides = _get_note_number_overrides(session.state, comp_id)
     placement = _resolve_rollup_placement(session.state, comp_id)
     coa_formats = FinancialStatementBuilder.build_coa_statement_formats(
-        coa, note_number_overrides=overrides, rollup_total_placement=placement
+        coa, note_number_overrides=overrides, rollup_total_placement=placement, format_blueprint=bp
     )
     return {
         "success": True,
@@ -5401,6 +5868,7 @@ async def export_excel():
                     as_on_date=session.state.period,
                     run_name=session.active_run_name,
                     rollup_total_placement=_resolve_rollup_placement(session.state, session.state.company_id),
+                    format_blueprint=_resolve_state_format_blueprint(session.state, session.state.company_id),
                 )
                 def _build_and_write_excel():
                     merged_disclosures = _collect_merged_disclosures(session.state)

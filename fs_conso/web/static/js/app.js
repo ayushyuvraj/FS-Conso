@@ -181,6 +181,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     initDropZone();
     initBatchDropZone();
     initCOADropZone();
+    initFormatDropZone();
 });
 
 function initSidebar() {
@@ -289,12 +290,17 @@ async function syncCachedApiKeyIfAvailable() {
 // Company Profile State, Reference Helpers & Shake Validation
 // -------------------------------------------------------------
 let selectedCOAFile = null;
+let selectedFormatFiles = [];
 let selectedCOAPreviewId = null;
 let activeCOAPreviewData = null;
 let activeCOAPreviewTab = "BS";
 let isCOAPreviewExpanded = false;
 let isCOAPreviewLoading = false;
 let editingProfileHasExistingCOA = false;
+let editingProfileHasExistingFormat = false;
+const expandedFormatRowIds = new Set();
+let draggingMatrixRowInfo = null;
+let draggingMatrixColIdx = null;
 let selectedLogoFile = null;
 let selectedLogoPreviewUrl = null;
 let selectedLogoDataUrl = null;
@@ -825,6 +831,47 @@ function showCOAShakeError(message) {
 
 let coaPreviewAbortCtrl = null;
 
+function sanitizeHexColorJs(c) {
+    if (!c || typeof c !== "string") return null;
+    const s = c.trim();
+    return /^#[0-9A-Fa-f]{6}$/.test(s) ? s.toUpperCase() : null;
+}
+
+function buildBlueprintRowStyleCss(styleObj, indentOverridePx = null) {
+    if (!styleObj || typeof styleObj !== "object") return "";
+    const parts = [];
+    const bg = sanitizeHexColorJs(styleObj.bg_color);
+    const tc = sanitizeHexColorJs(styleObj.text_color);
+    if (bg) parts.push(`background-color: ${bg}`);
+    if (tc) parts.push(`color: ${tc}`);
+    if (styleObj.bold) parts.push("font-weight: 700");
+    if (styleObj.italic) parts.push("font-style: italic");
+    if (styleObj.border_top === "double") parts.push("border-top: 3px double #1E293B");
+    else if (styleObj.border_top === "medium") parts.push("border-top: 2px solid #334155");
+    else if (styleObj.border_top === "thin") parts.push("border-top: 1px solid #94A3B8");
+    if (styleObj.border_bottom === "double") parts.push("border-bottom: 3px double #0F172A");
+    else if (styleObj.border_bottom === "medium") parts.push("border-bottom: 2px solid #334155");
+    else if (styleObj.border_bottom === "thin") parts.push("border-bottom: 1px solid #94A3B8");
+    if (indentOverridePx !== null) parts.push(`padding-left: ${indentOverridePx}px`);
+    return parts.join("; ");
+}
+
+function formatStatementNumber(val, signPres = "positive") {
+    if (val === undefined || val === null || isNaN(val)) return "0.00";
+    let num = Number(val);
+    if (activeDenominationFactor && activeDenominationFactor !== 1.0) {
+        num = num / activeDenominationFactor;
+    }
+    if (Math.abs(num) < 0.005) return "-";
+    if (signPres === "parentheses" && num < 0) {
+        return `(${Math.abs(num).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`;
+    }
+    if (num < 0 && signPres !== "negated") {
+        return `(${Math.abs(num).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`;
+    }
+    return num.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
 function handleCOAFileSelected(input) {
     if (input && input.files && input.files.length > 0) {
         selectedCOAFile = input.files[0];
@@ -836,13 +883,113 @@ function handleCOAFileSelected(input) {
     if (input) input.value = "";
 }
 
+function handleFormatFilesSelected(input) {
+    if (input && input.files && input.files.length > 0) {
+        const added = Array.from(input.files);
+        const existingNames = new Set(selectedFormatFiles.map(f => `${f.name}:${f.size}`));
+        added.forEach(f => {
+            const key = `${f.name}:${f.size}`;
+            if (!existingNames.has(key)) {
+                selectedFormatFiles.push(f);
+                existingNames.add(key);
+            }
+        });
+        selectedCOAPreviewId = null;
+        updateFormatDropZoneLabel();
+        resetCOAError();
+        previewSelectedCOAFile(selectedCOAFile);
+    }
+    if (input) input.value = "";
+}
+
+function removeSelectedFormatFile(idx, event) {
+    if (event && event.stopPropagation) event.stopPropagation();
+    selectedFormatFiles.splice(idx, 1);
+    selectedCOAPreviewId = null;
+    updateFormatDropZoneLabel();
+    if (selectedCOAFile || selectedFormatFiles.length > 0) {
+        previewSelectedCOAFile(selectedCOAFile);
+    } else {
+        const editId = (document.getElementById("profile-edit-company-id")?.value || "").trim();
+        if (editId && (editingProfileHasExistingCOA || editingProfileHasExistingFormat)) {
+            loadExistingCompanyCOAPreview(editId);
+        } else {
+            activeCOAPreviewData = null;
+            hideCOAPreviewPanel();
+        }
+    }
+}
+
+function updateFormatDropZoneLabel(existingFiles = null) {
+    const label = document.getElementById("format-file-label");
+    const sublabel = document.getElementById("format-file-sublabel");
+    const chipsEl = document.getElementById("format-selected-chips");
+    if (!label || !sublabel) return;
+
+    if (selectedFormatFiles.length > 0) {
+        label.innerHTML = `<span class="text-emerald-700">✓ Selected Reference Format:</span> ${selectedFormatFiles.length} file(s)`;
+        sublabel.textContent = "Click or drop additional Images / PDF / Word (.docx) files to append.";
+        if (chipsEl) {
+            chipsEl.classList.remove("hidden");
+            chipsEl.innerHTML = selectedFormatFiles.map((f, idx) => `
+                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-[10.5px] font-mono text-kpmg-navy">
+                    <span>${escapeHtml(f.name)}</span>
+                    <button type="button" onclick="removeSelectedFormatFile(${idx}, event)" class="text-slate-400 hover:text-rose-600 font-bold cursor-pointer" title="Remove file">&times;</button>
+                </span>
+            `).join("");
+        }
+    } else if (existingFiles && existingFiles.length > 0) {
+        label.innerHTML = `<span class="text-kpmg-blue">Current Format Blueprint:</span> ${existingFiles.length} file(s)`;
+        sublabel.textContent = "Upload new Images, PDF, or Word (.docx) only to replace the statement presentation format.";
+        if (chipsEl) {
+            chipsEl.classList.remove("hidden");
+            chipsEl.innerHTML = existingFiles.map(fn => `
+                <span class="inline-flex items-center px-2 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-[10.5px] font-mono text-slate-700">${escapeHtml(fn)}</span>
+            `).join("");
+        }
+    } else {
+        label.innerHTML = `Reference FS Format (.png, .jpg, .pdf, .docx)`;
+        sublabel.textContent = "Optional multi-file BS & P&L template. Replicates exact sequence, bolds, colors & indentation.";
+        if (chipsEl) {
+            chipsEl.classList.add("hidden");
+            chipsEl.innerHTML = "";
+        }
+    }
+}
+
+function initFormatDropZone() {
+    const dropZone = document.getElementById("format-drop-zone");
+    if (!dropZone || dropZone.dataset.initialized) return;
+    dropZone.dataset.initialized = "true";
+    ['dragenter', 'dragover'].forEach(evt => {
+        dropZone.addEventListener(evt, (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            dropZone.classList.add("dragover");
+        });
+    });
+    ['dragleave', 'drop'].forEach(evt => {
+        dropZone.addEventListener(evt, (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            dropZone.classList.remove("dragover");
+        });
+    });
+    dropZone.addEventListener("drop", (e) => {
+        const files = e.dataTransfer?.files;
+        if (files && files.length > 0) {
+            handleFormatFilesSelected({ files });
+        }
+    });
+}
+
 function onProfileRollupPlacementChange() {
-    if (selectedCOAFile) {
+    if (selectedCOAFile || selectedFormatFiles.length > 0) {
         previewSelectedCOAFile(selectedCOAFile);
         return;
     }
     const editId = (document.getElementById("profile-edit-company-id")?.value || "").trim();
-    if (editId && editingProfileHasExistingCOA) {
+    if (editId && (editingProfileHasExistingCOA || editingProfileHasExistingFormat)) {
         loadExistingCompanyCOAPreview(editId);
     }
 }
@@ -898,51 +1045,341 @@ function toggleCOAPreviewPanel() {
 }
 
 function switchCOAPreviewTab(tabKey) {
-    activeCOAPreviewTab = tabKey === "PL" ? "PL" : "BS";
+    if (tabKey === "PL") activeCOAPreviewTab = "PL";
+    else if (tabKey === "MATRIX") activeCOAPreviewTab = "MATRIX";
+    else activeCOAPreviewTab = "BS";
     renderCOAPreviewPanel();
 }
 
-function _renderCOAStatementTableHtml(fmt) {
+function toggleFormatRowExpand(rowId) {
+    if (!rowId) return;
+    if (expandedFormatRowIds.has(rowId)) expandedFormatRowIds.delete(rowId);
+    else expandedFormatRowIds.add(rowId);
+    renderCOAPreviewPanel();
+}
+
+async function mutatePreviewMatrix(action, payload) {
+    if (!selectedCOAPreviewId) {
+        showToast("Preview Session Missing", "Upload or reload the preview first to edit mappings.", "warning");
+        return;
+    }
+    try {
+        const placement = (document.getElementById("profile-rollup-placement")?.value || "bottom").trim();
+        const res = await fetch(`/api/companies/coa/preview/${encodeURIComponent(selectedCOAPreviewId)}/mutate`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action, rollup_total_placement: placement, ...(payload || {}) }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+            showToast("Update Blocked", data.detail || `Could not apply edit (${res.status}).`, "warning");
+            return;
+        }
+        activeCOAPreviewData = data;
+        renderCOAPreviewPanel();
+    } catch (err) {
+        showToast("Network Error", err?.message || "Failed to update hierarchy matrix.", "error");
+    }
+}
+
+function onMatrixColDragStart(colIdx, ev) {
+    draggingMatrixColIdx = colIdx;
+    if (ev.dataTransfer) {
+        ev.dataTransfer.effectAllowed = "move";
+        ev.dataTransfer.setData("text/plain", `col:${colIdx}`);
+    }
+}
+
+function onMatrixColDragOver(ev) {
+    ev.preventDefault();
+    if (ev.currentTarget) ev.currentTarget.classList.add("drag-over");
+}
+
+function onMatrixColDragLeave(ev) {
+    if (ev.currentTarget) ev.currentTarget.classList.remove("drag-over");
+}
+
+function onMatrixColDrop(targetIdx, maxLvl, ev) {
+    ev.preventDefault();
+    if (ev.currentTarget) ev.currentTarget.classList.remove("drag-over");
+    if (draggingMatrixColIdx === null || draggingMatrixColIdx === targetIdx) {
+        draggingMatrixColIdx = null;
+        return;
+    }
+    const order = Array.from({ length: maxLvl }, (_, i) => i);
+    const [moved] = order.splice(draggingMatrixColIdx, 1);
+    order.splice(targetIdx, 0, moved);
+    draggingMatrixColIdx = null;
+    mutatePreviewMatrix("reorder_level_columns", { order });
+}
+
+function moveMatrixLevelCol(colIdx, delta, maxLvl) {
+    const tgt = colIdx + delta;
+    if (tgt < 0 || tgt >= maxLvl) return;
+    const order = Array.from({ length: maxLvl }, (_, i) => i);
+    const [moved] = order.splice(colIdx, 1);
+    order.splice(tgt, 0, moved);
+    mutatePreviewMatrix("reorder_level_columns", { order });
+}
+
+function onMatrixRowDragStart(rowKind, rowId, l0Code, ev) {
+    draggingMatrixRowInfo = { rowKind, rowId, l0Code };
+    if (ev.currentTarget) ev.currentTarget.classList.add("is-dragging");
+    if (ev.dataTransfer) {
+        ev.dataTransfer.effectAllowed = "move";
+        ev.dataTransfer.setData("text/plain", rowId || l0Code || "row");
+    }
+}
+
+function onMatrixRowDragEnd(ev) {
+    if (ev.currentTarget) ev.currentTarget.classList.remove("is-dragging");
+    draggingMatrixRowInfo = null;
+}
+
+function onMatrixRowDragOver(ev) {
+    ev.preventDefault();
+    if (ev.currentTarget) ev.currentTarget.classList.add("drag-over");
+}
+
+function onMatrixRowDragLeave(ev) {
+    if (ev.currentTarget) ev.currentTarget.classList.remove("drag-over");
+}
+
+function onMatrixRowDrop(targetRowKind, targetRowId, targetOrderIdx, ev) {
+    ev.preventDefault();
+    if (ev.currentTarget) ev.currentTarget.classList.remove("drag-over");
+    const info = draggingMatrixRowInfo;
+    draggingMatrixRowInfo = null;
+    if (!info) return;
+    if (info.l0Code && targetRowId && (targetRowKind === "line_item" || targetRowKind === "l0_account")) {
+        mutatePreviewMatrix("reassign_l0", { l0_code: info.l0Code, target_row_id: targetRowId });
+        return;
+    }
+    if (info.rowId && targetOrderIdx !== null && targetOrderIdx !== undefined) {
+        mutatePreviewMatrix("reorder_row", { row_id: info.rowId, target_index: targetOrderIdx });
+    }
+}
+
+function _renderHierarchyMatrixHtml(data) {
+    const matrix = data.hierarchy_matrix || {};
+    const rows = matrix.rows || [];
+    const maxLvl = Math.max(2, Number(matrix.max_level || 3));
+    const lvlHeaders = matrix.level_headers || Array.from({ length: maxLvl }, (_, i) => `Level ${maxLvl - i}`);
+    const leafTargets = matrix.leaf_targets || [];
+    const hasBp = Boolean(matrix.has_blueprint);
+
+    const toolbar = `
+        <div class="px-3 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <span class="text-slate-600">Drag rows to reassign L0 GLs or reorder lines. Drag Level columns (or use &larr;/&rarr;) to reshape hierarchy — headers auto-adjust.</span>
+            <div class="flex items-center gap-1.5">
+                <button type="button" onclick="mutatePreviewMatrix('insert_level_column', { position: 1, label: 'Sub-Group' })"
+                    class="h-6 px-2 rounded bg-white border border-slate-300 hover:bg-blue-50 text-kpmg-navy font-semibold cursor-pointer btn-tactile">
+                    + Insert Level
+                </button>
+            </div>
+        </div>
+    `;
+
+    if (!rows.length) {
+        return `${toolbar}<div class="p-6 text-center text-xs text-slate-500">No hierarchy rows available yet.</div>`;
+    }
+
+    const levelThs = lvlHeaders.map((hdr, idx) => `
+        <th class="coa-matrix-col-hdr cursor-grab select-none"
+            draggable="true"
+            ondragstart="onMatrixColDragStart(${idx}, event)"
+            ondragover="onMatrixColDragOver(event)"
+            ondragleave="onMatrixColDragLeave(event)"
+            ondrop="onMatrixColDrop(${idx}, ${maxLvl}, event)"
+            title="Drag column left/right to reposition hierarchy depth">
+            <div class="flex items-center justify-between gap-1">
+                <span>${escapeHtml(hdr)}</span>
+                <span class="inline-flex items-center gap-0.5">
+                    ${idx > 0 ? `<button type="button" onclick="moveMatrixLevelCol(${idx}, -1, ${maxLvl})" class="px-1 rounded hover:bg-white/20 text-[9px] cursor-pointer" title="Move left">&larr;</button>` : ""}
+                    ${idx < maxLvl - 1 ? `<button type="button" onclick="moveMatrixLevelCol(${idx}, 1, ${maxLvl})" class="px-1 rounded hover:bg-white/20 text-[9px] cursor-pointer" title="Move right">&rarr;</button>` : ""}
+                    ${maxLvl > 2 && idx < maxLvl - 1 ? `<button type="button" onclick="mutatePreviewMatrix('remove_level_column', { position: ${idx} })" class="px-1 rounded hover:bg-rose-500/40 text-[10px] cursor-pointer" title="Remove this level column">&times;</button>` : ""}
+                </span>
+            </div>
+        </th>
+    `).join("");
+
+    const formatOrderById = {};
+    let bsIdx = 0;
+    let plIdx = 0;
+    (data.balance_sheet_format?.rows || []).forEach(r => { if (r.row_id) formatOrderById[r.row_id] = bsIdx++; });
+    (data.profit_and_loss_format?.rows || []).forEach(r => { if (r.row_id) formatOrderById[r.row_id] = plIdx++; });
+
+    const bodyHtml = rows.map(row => {
+        const isL0 = row.row_kind === "l0_account" || row.row_kind === "unmapped_l0";
+        const isUnmapped = row.row_kind === "unmapped_l0";
+        const lvlCells = lvlHeaders.map((_, i) => {
+            const lnum = String(maxLvl - i);
+            const v = (row.level_values && row.level_values[lnum]) || "";
+            return `<td class="${row.bold ? 'font-semibold text-kpmg-navy' : 'text-slate-700'}">${escapeHtml(v || "—")}</td>`;
+        }).join("");
+
+        let targetSelectHtml = `<span class="text-slate-400">—</span>`;
+        if (hasBp && isL0 && leafTargets.length) {
+            const sameStmtTargets = leafTargets.filter(t => t.statement_type === row.statement_type);
+            const opts = (sameStmtTargets.length ? sameStmtTargets : leafTargets).map(t => `
+                <option value="${escapeHtml(t.row_id)}" ${t.row_id === row.format_row_id ? "selected" : ""}>
+                    ${escapeHtml(t.title)} (${escapeHtml(t.account_nature || t.statement_type)})
+                </option>
+            `).join("");
+            targetSelectHtml = `
+                <select onchange="mutatePreviewMatrix('reassign_l0', { l0_code: '${escapeHtml(row.l0_code)}', target_row_id: this.value })"
+                    class="h-6 max-w-[180px] px-1.5 rounded border ${isUnmapped ? 'border-rose-400 bg-rose-50 text-rose-800' : 'border-slate-300 bg-white text-slate-800'} text-[10.5px] cursor-pointer">
+                    ${isUnmapped ? `<option value="" selected>-- Assign Line Item --</option>` : ""}
+                    ${opts}
+                </select>
+            `;
+        } else if (row.format_row_id) {
+            targetSelectHtml = `
+                <div class="inline-flex items-center gap-1">
+                    <button type="button" onclick="mutatePreviewMatrix('reorder_row', { row_id: '${escapeHtml(row.format_row_id)}', direction: 'up' })"
+                        class="px-1.5 py-0.5 rounded border border-slate-200 bg-white hover:bg-slate-100 text-[10px] cursor-pointer" title="Move Up">&uarr;</button>
+                    <button type="button" onclick="mutatePreviewMatrix('reorder_row', { row_id: '${escapeHtml(row.format_row_id)}', direction: 'down' })"
+                        class="px-1.5 py-0.5 rounded border border-slate-200 bg-white hover:bg-slate-100 text-[10px] cursor-pointer" title="Move Down">&darr;</button>
+                </div>
+            `;
+        }
+
+        const bgSty = sanitizeHexColorJs(row.bg_color) ? `background-color: ${sanitizeHexColorJs(row.bg_color)};` : (isUnmapped ? "background-color: #FFF1F2;" : "");
+        const ordIdx = row.format_row_id && formatOrderById[row.format_row_id] !== undefined ? formatOrderById[row.format_row_id] : "null";
+
+        return `
+            <tr class="coa-matrix-row hover:bg-blue-50/40" style="${bgSty}"
+                draggable="${isL0 || Boolean(row.format_row_id)}"
+                ondragstart="onMatrixRowDragStart('${escapeHtml(row.row_kind)}', '${escapeHtml(row.format_row_id || '')}', '${escapeHtml(row.l0_code || '')}', event)"
+                ondragend="onMatrixRowDragEnd(event)"
+                ondragover="onMatrixRowDragOver(event)"
+                ondragleave="onMatrixRowDragLeave(event)"
+                ondrop="onMatrixRowDrop('${escapeHtml(row.row_kind)}', '${escapeHtml(row.format_row_id || '')}', ${ordIdx}, event)">
+                <td class="text-center text-slate-400 cursor-grab select-none" title="Drag row">&#x2630;</td>
+                <td class="text-center font-mono text-[10px] font-bold ${row.statement_type === 'PL' ? 'text-teal-700' : 'text-kpmg-blue'}">${escapeHtml(row.statement_type || "")}</td>
+                ${levelThs ? lvlCells : ""}
+                <td class="font-mono text-slate-700 whitespace-nowrap">${row.l0_code ? escapeHtml(row.l0_code) : `<span class="text-slate-300">—</span>`}</td>
+                <td class="text-slate-800">${row.l0_name ? escapeHtml(row.l0_name) : `<span class="text-slate-400 italic">${escapeHtml(row.format_title || "")}</span>`}</td>
+                <td class="text-center text-[10px] text-slate-600">${escapeHtml(row.account_type || "")}</td>
+                <td class="text-right whitespace-nowrap">${targetSelectHtml}</td>
+            </tr>
+        `;
+    }).join("");
+
+    return `
+        ${toolbar}
+        <table class="coa-matrix-table">
+            <thead>
+                <tr>
+                    <th class="w-7 text-center">#</th>
+                    <th class="w-10 text-center">Stmt</th>
+                    ${levelThs}
+                    <th class="text-left">L0 Code</th>
+                    <th class="text-left">L0 GL Description</th>
+                    <th class="text-center">Nature</th>
+                    <th class="text-right">Action / Target</th>
+                </tr>
+            </thead>
+            <tbody>${bodyHtml}</tbody>
+        </table>
+    `;
+}
+
+function _renderCOAStatementTableHtml(fmt, data = null) {
     const rows = (fmt && fmt.rows) || [];
     if (!rows.length) {
-        return `<div class="p-6 text-center text-xs text-slate-500">No line items detected for this statement. Check Level columns (Level 0..N) or upload the standard 2-sheet template.</div>`;
+        return `<div class="p-6 text-center text-xs text-slate-500">No line items detected for this statement. Check Level columns (Level 0..N) or upload a Reference Format / COA file.</div>`;
     }
     const maxLvl = Math.max(3, Number((fmt && fmt.max_level) || 3));
+    const leafTargets = (data && data.hierarchy_matrix && data.hierarchy_matrix.leaf_targets) || [];
+    const isBlueprint = Boolean(fmt && fmt.is_blueprint_driven);
+
     const bodyHtml = rows.map((r) => {
-        const lvl = Number(r.level || 1);
-        const depth = Math.max(0, maxLvl - lvl);
-        const indentPx = 12 + Math.min(depth, 6) * 14;
-        let rowCls = "coa-preview-row-l1";
-        if (r.is_total) {
-            rowCls = lvl >= maxLvl ? "coa-preview-row-l3-total" : "coa-preview-row-l2-total";
-        } else if (r.is_header) {
-            rowCls = lvl >= maxLvl ? "coa-preview-row-l3" : "coa-preview-row-l2";
+        if (r.is_spacer || r.row_kind === "spacer") {
+            return `<tr class="fmt-spacer-row"><td colspan="5"></td></tr>`;
         }
+        const lvl = Number(r.level || 1);
+        const sty = (r.style && typeof r.style === "object") ? r.style : {};
+        const indentPx = isBlueprint
+            ? 12 + Math.min(Number(sty.indent_level || 0), 6) * 16
+            : 12 + Math.min(Math.max(0, maxLvl - lvl), 6) * 14;
+        let rowCls = "coa-preview-row-l1";
+        if (!isBlueprint) {
+            if (r.is_total) rowCls = lvl >= maxLvl ? "coa-preview-row-l3-total" : "coa-preview-row-l2-total";
+            else if (r.is_header) rowCls = lvl >= maxLvl ? "coa-preview-row-l3" : "coa-preview-row-l2";
+        }
+        const inlineCss = isBlueprint ? buildBlueprintRowStyleCss(sty) : "";
         const lvlBadge = r.is_total
             ? "TOTAL"
             : (r.is_inline_total ? `L${escapeHtml(String(lvl))} · ROLLUP` : `L${escapeHtml(String(lvl))}`);
         const codeCell = r.coa_code ? `<span class="coa-mono text-slate-600">${escapeHtml(String(r.coa_code))}</span>` : `<span class="text-slate-300">—</span>`;
-        const noteCell = r.note ? `<span class="coa-mono px-1.5 py-0.5 rounded bg-slate-100 text-kpmg-navy text-[10px]">${escapeHtml(String(r.note))}</span>` : `<span class="text-slate-300">—</span>`;
-        const isLeaf = !r.is_header && !r.is_total;
+        const isLeaf = !r.is_header && !r.is_total && r.row_kind !== "pat_link" && r.row_kind !== "attribution_row";
+        const l0Cnt = Number(r.l0_count || 0);
+        const isExpanded = Boolean(r.row_id && expandedFormatRowIds.has(r.row_id));
         const l0Cell = isLeaf
-            ? `<span class="coa-mono text-slate-600">${Number(r.l0_count || 0)}</span>`
+            ? (isBlueprint && r.row_id
+                ? `<button type="button" onclick="toggleFormatRowExpand('${escapeHtml(r.row_id)}')"
+                        class="px-1.5 py-0.5 rounded ${l0Cnt > 0 ? 'bg-blue-50 text-kpmg-blue border border-blue-200 hover:bg-blue-100' : 'bg-slate-100 text-slate-500 border border-slate-200'} text-[10.5px] coa-mono cursor-pointer">
+                        ${l0Cnt} GL${l0Cnt === 1 ? '' : 's'} ${isExpanded ? '&#9652;' : '&#9662;'}
+                    </button>`
+                : `<span class="coa-mono text-slate-600">${l0Cnt}</span>`)
             : `<span class="text-slate-300">—</span>`;
-        return `<tr class="${rowCls}">
-            <td style="padding-left: ${indentPx}px;">${escapeHtml(String(r.title || ""))}</td>
+
+        const titleDisplay = r.title ? escapeHtml(String(r.title)) : (r.is_total ? `<span class="text-slate-400 italic">[Unlabeled Summation Row]</span>` : "");
+        const bracketPill = r.sign_presentation === "parentheses"
+            ? `<span class="ml-1.5 px-1 py-0.2 rounded bg-slate-100 text-slate-500 text-[9px] font-mono">( )</span>`
+            : "";
+
+        let mainRow = `<tr class="${rowCls}" style="${inlineCss}">
+            <td style="padding-left: ${indentPx}px;">${titleDisplay}${bracketPill}</td>
             <td class="text-center whitespace-nowrap">${lvlBadge}</td>
             <td class="text-center">${codeCell}</td>
-            <td class="text-center">${noteCell}</td>
             <td class="text-right">${l0Cell}</td>
         </tr>`;
+
+        if (isBlueprint && isExpanded && Array.isArray(r.l0_details)) {
+            const sameTargets = leafTargets.filter(t => t.statement_type === r.statement_type);
+            const l0RowsHtml = r.l0_details.length
+                ? r.l0_details.map(ld => {
+                    const opts = (sameTargets.length ? sameTargets : leafTargets).map(t => `
+                        <option value="${escapeHtml(t.row_id)}" ${t.row_id === r.row_id ? "selected" : ""}>${escapeHtml(t.title)}</option>
+                    `).join("");
+                    return `
+                        <div class="flex flex-wrap items-center justify-between gap-2 py-1 px-2 rounded bg-white border border-slate-200 text-[10.5px]">
+                            <div class="flex items-center gap-2 min-w-0">
+                                <span class="font-mono font-semibold text-kpmg-navy">${escapeHtml(ld.code)}</span>
+                                <span class="text-slate-700 truncate">${escapeHtml(ld.name)}</span>
+                                <span class="px-1.5 py-0.2 rounded bg-slate-100 text-[9px] font-semibold text-slate-600">${ld.provenance === "GEMINI_AI" ? "AI Agent" : (ld.provenance === "USER_EDITED" ? "User" : "Exact")}</span>
+                            </div>
+                            ${selectedCOAPreviewId && opts ? `
+                                <select onchange="mutatePreviewMatrix('reassign_l0', { l0_code: '${escapeHtml(ld.code)}', target_row_id: this.value })"
+                                    class="h-6 px-1.5 rounded border border-slate-300 bg-slate-50 text-[10px] text-slate-700 cursor-pointer">
+                                    ${opts}
+                                </select>
+                            ` : ""}
+                        </div>
+                    `;
+                }).join("")
+                : `<div class="text-[10.5px] text-slate-500 italic">No L0 GL accounts mapped yet (renders as 0.00 placeholder).</div>`;
+
+            mainRow += `
+                <tr class="bg-slate-50/90 border-b border-slate-200">
+                    <td colspan="4" class="px-4 py-2">
+                        <div class="space-y-1">${l0RowsHtml}</div>
+                    </td>
+                </tr>
+            `;
+        }
+        return mainRow;
     }).join("");
+
     return `<table class="coa-preview-table">
         <thead>
             <tr>
                 <th class="text-left">Statement Line Item</th>
-                <th class="text-center w-16">Level</th>
+                <th class="text-center w-20">Level</th>
                 <th class="text-center w-24">COA Code</th>
-                <th class="text-center w-16">Note</th>
-                <th class="text-right w-20">L0 GLs</th>
+                <th class="text-right w-24">L0 GLs</th>
             </tr>
         </thead>
         <tbody>${bodyHtml}</tbody>
@@ -968,7 +1405,10 @@ function renderCOAPreviewPanel() {
     const gateMsg = document.getElementById("coa-preview-gate-msg");
     if (gateMsg) {
         const reasons = (data.gate_reasons || []).join(" ");
-        if (isAI) {
+        if (data.has_format_blueprint) {
+            const filesList = (data.format_source_files || []).join(", ");
+            gateMsg.textContent = `Exact Reference Format active${filesList ? " (" + filesList + ")" : ""} — synced with Excel L0 GLs.`;
+        } else if (isAI) {
             gateMsg.textContent = reasons
                 ? `Extracted via AI Agent: ${reasons}`
                 : "Extracted and structured via COA AI Agent.";
@@ -982,8 +1422,8 @@ function renderCOAPreviewPanel() {
     const bsFmt = data.balance_sheet_format || {};
     const plFmt = data.profit_and_loss_format || {};
     const counts = data.account_counts || {};
-    const bsLeafCnt = (bsFmt.rows || []).filter(r => !r.is_header && !r.is_total).length || Number(bsFmt.l1_count || 0);
-    const plLeafCnt = (plFmt.rows || []).filter(r => !r.is_header && !r.is_total).length || Number(plFmt.l1_count || 0);
+    const bsLeafCnt = (bsFmt.rows || []).filter(r => !r.is_header && !r.is_total && !r.is_spacer).length || Number(bsFmt.l1_count || 0);
+    const plLeafCnt = (plFmt.rows || []).filter(r => !r.is_header && !r.is_total && !r.is_spacer).length || Number(plFmt.l1_count || 0);
     const topMaxLvl = Math.max(Number(bsFmt.max_level || 0), Number(plFmt.max_level || 0), 3);
     const metricsEl = document.getElementById("coa-preview-metrics");
     if (metricsEl) {
@@ -1006,28 +1446,47 @@ function renderCOAPreviewPanel() {
         }
     }
 
+    const unmapped = data.unmapped_l0_accounts || [];
+    const unmappedBadge = document.getElementById("coa-unmapped-badge");
+    if (unmappedBadge) {
+        if (unmapped.length > 0) {
+            unmappedBadge.textContent = `${unmapped.length} Unmapped L0`;
+            unmappedBadge.classList.remove("hidden");
+        } else {
+            unmappedBadge.classList.add("hidden");
+        }
+    }
+    const undoBtn = document.getElementById("btn-coa-matrix-undo");
+    if (undoBtn) {
+        undoBtn.classList.toggle("hidden", !Boolean(data.can_undo));
+    }
+
     const bsCountEl = document.getElementById("coa-bs-count");
     const plCountEl = document.getElementById("coa-pl-count");
     if (bsCountEl) bsCountEl.textContent = String(bsLeafCnt);
     if (plCountEl) plCountEl.textContent = String(plLeafCnt);
 
-    [["BS", "coa-tab-bs"], ["PL", "coa-tab-pl"]].forEach(([key, id]) => {
+    [["BS", "coa-tab-bs"], ["PL", "coa-tab-pl"], ["MATRIX", "coa-tab-matrix"]].forEach(([key, id]) => {
         const btn = document.getElementById(id);
         if (btn) btn.classList.toggle("active", activeCOAPreviewTab === key);
     });
 
     const contentEl = document.getElementById("coa-preview-content");
     if (!contentEl) return;
-    if (activeCOAPreviewTab === "PL") {
-        contentEl.innerHTML = _renderCOAStatementTableHtml(plFmt);
+    if (activeCOAPreviewTab === "MATRIX") {
+        contentEl.innerHTML = _renderHierarchyMatrixHtml(data);
+    } else if (activeCOAPreviewTab === "PL") {
+        contentEl.innerHTML = _renderCOAStatementTableHtml(plFmt, data);
     } else {
-        contentEl.innerHTML = _renderCOAStatementTableHtml(bsFmt);
+        contentEl.innerHTML = _renderCOAStatementTableHtml(bsFmt, data);
     }
     syncCOAPreviewToggleButton();
 }
 
 async function previewSelectedCOAFile(file) {
-    if (!file) return;
+    const hasCoa = Boolean(file || selectedCOAFile);
+    const hasFmt = selectedFormatFiles.length > 0;
+    if (!hasCoa && !hasFmt) return;
     if (coaPreviewAbortCtrl) {
         try { coaPreviewAbortCtrl.abort(); } catch (_) { }
     }
@@ -1040,12 +1499,19 @@ async function previewSelectedCOAFile(file) {
     const body = document.getElementById("coa-preview-body");
     if (body) body.classList.add("hidden");
     if (loading) loading.classList.remove("hidden");
-    if (loadingTxt) loadingTxt.textContent = `Analyzing '${file.name}' (2-Sheet Deterministic Gate -> AI Agent if needed)...`;
+    if (loadingTxt) {
+        const desc = [
+            (file || selectedCOAFile) ? (file || selectedCOAFile).name : null,
+            hasFmt ? `${selectedFormatFiles.length} reference format file(s)` : null,
+        ].filter(Boolean).join(" + ");
+        loadingTxt.textContent = `Analyzing ${desc} (Parallel Multi-Agent Sync)...`;
+    }
     syncCOAPreviewToggleButton();
 
     try {
         const fd = new FormData();
-        fd.append("coa_file", file);
+        if (file || selectedCOAFile) fd.append("coa_file", file || selectedCOAFile);
+        selectedFormatFiles.forEach(ff => fd.append("format_files", ff));
         const editId = (document.getElementById("profile-edit-company-id")?.value || "").trim();
         if (editId) fd.append("company_id", editId);
         const placement = (document.getElementById("profile-rollup-placement")?.value || "bottom").trim();
@@ -1057,19 +1523,20 @@ async function previewSelectedCOAFile(file) {
         if (!res.ok || !data.success) {
             activeCOAPreviewData = null;
             hideCOAPreviewPanel();
-            showCOAShakeError(data.detail || `Failed to analyze COA (${res.status}).`);
+            showCOAShakeError(data.detail || `Failed to analyze COA / Format (${res.status}).`);
             return;
         }
         selectedCOAPreviewId = data.preview_id || null;
         activeCOAPreviewData = data;
         activeCOAPreviewTab = "BS";
+        isCOAPreviewExpanded = true;
         renderCOAPreviewPanel();
     } catch (err) {
         if (err && err.name === "AbortError") return;
         isCOAPreviewLoading = false;
         activeCOAPreviewData = null;
         hideCOAPreviewPanel();
-        showCOAShakeError(err?.message || "Network error analyzing COA format.");
+        showCOAShakeError(err?.message || "Network error analyzing COA / Format.");
     }
 }
 
@@ -1081,7 +1548,7 @@ async function loadExistingCompanyCOAPreview(companyId) {
         const res = await fetch(`/api/companies/${encodeURIComponent(companyId)}/coa/preview${q}`);
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.success && ((data.balance_sheet_format?.rows?.length || 0) > 0 || (data.profit_and_loss_format?.rows?.length || 0) > 0)) {
-            selectedCOAPreviewId = null;
+            selectedCOAPreviewId = data.preview_id || null;
             activeCOAPreviewData = data;
             activeCOAPreviewTab = "BS";
             renderCOAPreviewPanel();
@@ -1384,10 +1851,13 @@ function openCreateProfileModal() {
     renderSubsidiaryRows(0);
 
     selectedCOAFile = null;
+    selectedFormatFiles = [];
+    expandedFormatRowIds.clear();
     selectedCOAPreviewId = null;
     activeCOAPreviewData = null;
     activeCOAPreviewTab = "BS";
     editingProfileHasExistingCOA = false;
+    editingProfileHasExistingFormat = false;
     const placeSel = document.getElementById("profile-rollup-placement");
     if (placeSel) placeSel.value = "bottom";
     const dlCurrBtn = document.getElementById("btn-download-current-coa");
@@ -1397,7 +1867,10 @@ function openCreateProfileModal() {
     }
     const coaInput = document.getElementById("profile-coa-input");
     if (coaInput) coaInput.value = "";
+    const fmtInput = document.getElementById("profile-format-input");
+    if (fmtInput) fmtInput.value = "";
     updateCOADropZoneLabel();
+    updateFormatDropZoneLabel();
     resetCOAError();
     hideCOAPreviewPanel();
     resetProfileLogoState(null, true);
@@ -1447,10 +1920,13 @@ function openEditProfileModal(companyId) {
     renderSubsidiaryRows(subs.length);
 
     selectedCOAFile = null;
+    selectedFormatFiles = [];
+    expandedFormatRowIds.clear();
     selectedCOAPreviewId = null;
     activeCOAPreviewData = null;
     activeCOAPreviewTab = "BS";
     editingProfileHasExistingCOA = (comp.coa_account_count || 0) > 0;
+    editingProfileHasExistingFormat = Boolean(comp.has_format_blueprint);
     const placeSel = document.getElementById("profile-rollup-placement");
     if (placeSel) placeSel.value = (comp.rollup_total_placement === "top_inline") ? "top_inline" : "bottom";
     const dlCurrBtn = document.getElementById("btn-download-current-coa");
@@ -1465,10 +1941,13 @@ function openEditProfileModal(companyId) {
     }
     const coaInput = document.getElementById("profile-coa-input");
     if (coaInput) coaInput.value = "";
+    const fmtInput = document.getElementById("profile-format-input");
+    if (fmtInput) fmtInput.value = "";
     updateCOADropZoneLabel(comp.coa_filename || "Base Chart of Accounts", comp.coa_account_count || 0);
+    updateFormatDropZoneLabel(comp.format_source_files || []);
     resetCOAError();
     hideCOAPreviewPanel();
-    if (editingProfileHasExistingCOA) {
+    if (editingProfileHasExistingCOA || editingProfileHasExistingFormat) {
         loadExistingCompanyCOAPreview(comp.company_id);
     }
 
@@ -1533,8 +2012,8 @@ async function submitCompanyProfile(e) {
         });
     });
 
-    if (!editId && !selectedCOAFile) {
-        showCOAShakeError("Default Chart of Accounts file (.xlsx, .xls, .csv) is mandatory.");
+    if (!editId && !selectedCOAFile && selectedFormatFiles.length === 0 && !selectedCOAPreviewId) {
+        showCOAShakeError("Upload a Base Chart of Accounts (.xlsx/.xls/.csv) and/or Reference Statement Format (.png/.jpg/.pdf/.docx).");
         recordInvalid(document.getElementById("coa-drop-zone"));
     }
 
@@ -1566,8 +2045,11 @@ async function submitCompanyProfile(e) {
     formData.append("profile_json", JSON.stringify(payload));
     if (selectedCOAPreviewId) {
         formData.append("coa_preview_id", selectedCOAPreviewId);
-    } else if (selectedCOAFile) {
-        formData.append("coa_file", selectedCOAFile);
+    } else {
+        if (selectedCOAFile) {
+            formData.append("coa_file", selectedCOAFile);
+        }
+        selectedFormatFiles.forEach(ff => formData.append("format_files", ff));
     }
     if (selectedLogoFile) {
         formData.append("logo_file", selectedLogoFile);
@@ -13035,11 +13517,20 @@ async function renderStep7(el, renderOpts = {}) {
         })
         : stData.rows;
 
+    const isBlueprintStmt = Boolean(stData.is_blueprint_driven);
     const rowsHtml = displayStRows.map(r => {
+        if (r.is_spacer || r.row_kind === "spacer") {
+            return `<tr class="fmt-spacer-row"><td colspan="${isSingleEntityView ? 5 : cols.length + (step7IsComparing ? 1 : 0)}"></td></tr>`;
+        }
         if (r.is_header && !r.is_total && !r.is_inline_total) {
+            const hdrCss = isBlueprintStmt && r.style ? buildBlueprintRowStyleCss(r.style) : "";
+            const hdrIndent = isBlueprintStmt && r.style ? 12 + Math.min(Number(r.style.indent_level || 0), 6) * 16 : 12;
+            const hdrCls = isBlueprintStmt
+                ? "border-t border-b border-slate-200"
+                : "bg-slate-50 border-t border-b border-slate-200";
             return `
-                <tr class="bg-slate-50 border-t border-b border-slate-200">
-                    <td colspan="${isSingleEntityView ? 5 : cols.length + (step7IsComparing ? 1 : 0)}" class="py-2 pl-3 text-xs font-bold uppercase tracking-wider text-kpmg-navy border-l-4 border-kpmg-blue">
+                <tr class="${hdrCls}" style="${hdrCss}">
+                    <td colspan="${isSingleEntityView ? 5 : cols.length + (step7IsComparing ? 1 : 0)}" class="py-2 text-xs ${isBlueprintStmt ? '' : 'font-bold uppercase tracking-wider text-kpmg-navy border-l-4 border-kpmg-blue'}" style="padding-left: ${hdrIndent}px; ${hdrCss}">
                         <span class="statement-sticky-header-span">${escapeHtml(r.title)}</span>
                     </td>
                 </tr>
@@ -13048,17 +13539,27 @@ async function renderStep7(el, renderOpts = {}) {
 
         const isInlineRollup = Boolean(r.is_inline_total);
         const isTotal = Boolean(r.is_total) || isInlineRollup;
+        const bpStyle = (isBlueprintStmt && r.style && typeof r.style === "object") ? r.style : null;
+        const bpRowCss = bpStyle ? buildBlueprintRowStyleCss(bpStyle) : "";
+        const bpBgHex = bpStyle ? sanitizeHexColorJs(bpStyle.bg_color) : null;
+        const bpIndentPx = bpStyle ? (12 + Math.min(Number(bpStyle.indent_level || 0), 6) * 16) : null;
+        const signPres = r.sign_presentation || "positive";
+        const fmtCellNum = (v) => (isBlueprintStmt ? formatStatementNumber(v, signPres) : formatNum(v));
+
         const trAdjV = Number((r.values && (r.values["Trans. Adj"] ?? r.values["transactional_adjustments"])) || 0);
         const rcAdjV = Number((r.values && (r.values["Reclass"] ?? r.values["presentational_reclass"])) || 0);
         const rowJeImpacted = step7HasPostAuditCols && !isTotal && (Math.abs(trAdjV) > 0.001 || Math.abs(rcAdjV) > 0.001);
-        const rowClass = isInlineRollup
-            ? "bg-slate-100/90 font-bold border-t border-b border-slate-300"
-            : (isTotal
-                ? "bg-blue-50/40 font-bold border-t border-b-2 border-kpmg-navy"
-                : (rowJeImpacted ? "bg-blue-50/35 hover:bg-blue-50/60 border-b border-gray-100 transition" : "hover:bg-slate-50/70 border-b border-gray-100 transition"));
+        const rowClass = isBlueprintStmt
+            ? "hover:bg-blue-50/30 transition"
+            : (isInlineRollup
+                ? "bg-slate-100/90 font-bold border-t border-b border-slate-300"
+                : (isTotal
+                    ? "bg-blue-50/40 font-bold border-t border-b-2 border-kpmg-navy"
+                    : (rowJeImpacted ? "bg-blue-50/35 hover:bg-blue-50/60 border-b border-gray-100 transition" : "hover:bg-slate-50/70 border-b border-gray-100 transition")));
 
+        const titleBg = bpBgHex || "#FFFFFF";
         const titleCell = `
-            <td class="col-pinned-line-item py-2 pl-${isTotal ? '3 font-bold text-kpmg-navy' : '6 text-gray-800'} text-xs bg-white" style="position: sticky; left: 0px; width: 260px; min-width: 260px; max-width: 260px; z-index: 20;">
+            <td class="col-pinned-line-item py-2 ${bpIndentPx !== null ? '' : `pl-${isTotal ? '3 font-bold text-kpmg-navy' : '6 text-gray-800'}`} text-xs" style="position: sticky; left: 0px; width: 260px; min-width: 260px; max-width: 260px; z-index: 20; background-color: ${titleBg}; ${bpIndentPx !== null ? `padding-left: ${bpIndentPx}px;` : ''} ${bpRowCss}">
                 <div class="flex items-center justify-between group">
                     <span class="truncate" title="${escapeHtml(r.title)}">${escapeHtml(r.title)}</span>
                     ${!isTotal ? `
@@ -13091,7 +13592,7 @@ async function renderStep7(el, renderOpts = {}) {
         } else {
             noteCellInner = escapeHtml(r.note || '');
         }
-        const noteCell = `<td class="col-pinned-note text-center font-mono text-[11px] text-gray-500 border-r border-slate-100 bg-white" style="position: sticky; left: 260px; width: 60px; min-width: 60px; max-width: 60px; z-index: 20;">${noteCellInner}</td>`;
+        const noteCell = `<td class="col-pinned-note text-center font-mono text-[11px] text-gray-500 border-r border-slate-100" style="position: sticky; left: 260px; width: 60px; min-width: 60px; max-width: 60px; z-index: 20; background-color: ${titleBg}; ${bpRowCss}">${noteCellInner}</td>`;
 
         let valCells = "";
         if (isSingleEntityView) {
@@ -13105,17 +13606,17 @@ async function renderStep7(el, renderOpts = {}) {
             }
 
             valCells = `
-                <td class="num-cell py-2 px-3 text-xs font-mono border-r border-slate-100 ${isTotal ? 'font-bold text-kpmg-navy' : 'formula-interactive'}"
+                <td class="num-cell py-2 px-3 text-xs font-mono border-r border-slate-100 ${isTotal ? 'font-bold text-kpmg-navy' : 'formula-interactive'}" style="${bpRowCss}"
                     ${!isTotal ? `data-formula-expr="=Translated_TB!${escapeHtml(selEnt)}" data-formula-title="${escapeHtml(r.title)} [${escapeHtml(selEnt)}]"` : ''}>
-                    ${formatNum(valStandalone)}
+                    ${fmtCellNum(valStandalone)}
                 </td>
-                <td class="num-cell py-2 px-3 text-xs font-mono border-r border-amber-100 ${isTotal ? 'font-bold text-amber-950' : 'formula-interactive'}"
+                <td class="num-cell py-2 px-3 text-xs font-mono border-r border-amber-100 ${isTotal ? 'font-bold text-amber-950' : 'formula-interactive'}" style="${bpRowCss}"
                     ${!isTotal ? `data-formula-expr="=Elimination for ${escapeHtml(selEnt)}" data-formula-title="${escapeHtml(r.title)} [${escapeHtml(selEnt)} Elim]"` : ''}>
-                    ${formatNum(valElim)}
+                    ${fmtCellNum(valElim)}
                 </td>
-                <td class="num-cell py-2 px-3 text-xs font-mono ${isTotal ? 'font-bold text-kpmg-blue bg-blue-50/20' : 'font-semibold text-kpmg-navy formula-interactive'}"
+                <td class="num-cell py-2 px-3 text-xs font-mono ${isTotal ? 'font-bold text-kpmg-blue bg-blue-50/20' : 'font-semibold text-kpmg-navy formula-interactive'}" style="${bpRowCss}"
                     ${!isTotal ? `data-formula-expr="=${escapeHtml(selEnt)}_Standalone + ${escapeHtml(selEnt)}_Elim" data-formula-title="${escapeHtml(r.title)} [${escapeHtml(selEnt)} Net]"` : ''}>
-                    ${formatNum(valNet)}
+                    ${fmtCellNum(valNet)}
                 </td>
             `;
         } else {
@@ -13138,15 +13639,17 @@ async function renderStep7(el, renderOpts = {}) {
                 const isTr = c === "Trans. Adj";
                 const isRc = c === "Reclass";
                 let cellColorClass = '';
-                if (isConso) cellColorClass = 'font-bold text-kpmg-blue bg-blue-50/20';
-                else if (isTr) cellColorClass = Math.abs(val) > 0.001 ? 'text-kpmg-blue font-bold bg-blue-100/50' : 'text-slate-300';
-                else if (isRc) cellColorClass = Math.abs(val) > 0.001 ? 'text-[#0D9488] font-bold bg-teal-50/80' : 'text-slate-300';
-                else if (isPreA) cellColorClass = 'text-slate-700 font-semibold bg-slate-50/70';
-                else if (isElim && Math.abs(val) > 0.001) cellColorClass = 'text-amber-900 font-bold bg-amber-50/60';
+                if (!isBlueprintStmt) {
+                    if (isConso) cellColorClass = 'font-bold text-kpmg-blue bg-blue-50/20';
+                    else if (isTr) cellColorClass = Math.abs(val) > 0.001 ? 'text-kpmg-blue font-bold bg-blue-100/50' : 'text-slate-300';
+                    else if (isRc) cellColorClass = Math.abs(val) > 0.001 ? 'text-[#0D9488] font-bold bg-teal-50/80' : 'text-slate-300';
+                    else if (isPreA) cellColorClass = 'text-slate-700 font-semibold bg-slate-50/70';
+                    else if (isElim && Math.abs(val) > 0.001) cellColorClass = 'text-amber-900 font-bold bg-amber-50/60';
+                }
                 return `
-                    <td class="num-cell py-2 px-3 text-xs font-mono border-r border-slate-100 ${cellColorClass} ${isTotal ? 'font-bold text-kpmg-navy' : 'formula-interactive'}"
+                    <td class="num-cell py-2 px-3 text-xs font-mono border-r border-slate-100 ${cellColorClass} ${isTotal ? 'font-bold text-kpmg-navy' : 'formula-interactive'}" style="${bpRowCss}"
                         ${!isTotal ? `data-formula-expr="Consolidation value for ${escapeHtml(c)}" data-formula-title="${escapeHtml(r.title)} [${escapeHtml(c)}]"` : ''}>
-                        ${formatNum(val)}
+                        ${fmtCellNum(val)}
                     </td>
                 `;
             }).join("");
@@ -14950,6 +15453,7 @@ function renderCompanyAuditEventsTable() {
             (ev.company_code || "").toLowerCase().includes(auditRunSearchQuery) ||
             (ev.action_label || "").toLowerCase().includes(auditRunSearchQuery) ||
             (ev.coa_filename || "").toLowerCase().includes(auditRunSearchQuery) ||
+            ((ev.format_source_files || []).join(" ").toLowerCase().includes(auditRunSearchQuery)) ||
             (ev.actor_username || "").toLowerCase().includes(auditRunSearchQuery) ||
             (ev.provenance_label || "").toLowerCase().includes(auditRunSearchQuery)
         );
@@ -15033,6 +15537,7 @@ function renderCompanyAuditEventsTable() {
                 </td>
                 <td class="py-2.5 px-3 text-xs text-slate-600">
                     <span class="font-mono text-slate-800">${escapeHtml(ev.coa_filename || "COA Unchanged")}</span>
+                    ${(ev.format_source_files && ev.format_source_files.length) ? `<div class="text-[10px] font-mono text-kpmg-blue truncate max-w-[220px]" title="${escapeHtml(ev.format_source_files.join(', '))}">Fmt: ${escapeHtml(ev.format_source_files.join(', '))}</div>` : ""}
                     <div class="text-[10px] text-slate-400">${Number(ev.coa_account_count || 0)} accounts · ${Number(ev.entity_count || 1)} entities</div>
                 </td>
                 <td class="py-2.5 px-3 font-medium text-xs text-slate-700 whitespace-nowrap">
@@ -15103,7 +15608,28 @@ async function openCompanyEventTelemetryDrawer(eventId, event) {
         const tok = ev.token_usage || {};
         const stages = ev.stages || [];
         const diff = ev.coa_diff || null;
+        const fmtDiff = ev.format_diff || null;
         const changesHtml = (ev.changes || []).map(c => `<li class="flex items-start space-x-1.5"><span class="text-kpmg-blue font-bold">&bull;</span><span>${escapeHtml(c)}</span></li>`).join("");
+        let fmtDiffHtml = "";
+        if (fmtDiff) {
+            const fAdded = (fmtDiff.added_samples || []).map(s => `<li class="font-mono text-[11px] text-emerald-800">+ ${escapeHtml(s)}</li>`).join("");
+            const fRem = (fmtDiff.removed_samples || []).map(s => `<li class="font-mono text-[11px] text-rose-700">- ${escapeHtml(s)}</li>`).join("");
+            const fReb = (fmtDiff.rebound_samples || []).map(s => `<li class="font-mono text-[11px] text-kpmg-blue">~ ${escapeHtml(s)}</li>`).join("");
+            fmtDiffHtml = `
+                <div class="border border-slate-200 rounded-xl bg-white p-4 space-y-2.5">
+                    <div class="flex items-center justify-between gap-2">
+                        <h4 class="font-bold text-xs uppercase tracking-wider text-slate-500">Statement Format Change Audit</h4>
+                        <span class="font-mono text-[11px] text-slate-600 truncate max-w-[260px]">${escapeHtml((fmtDiff.previous_files || []).join(', ') || 'None')} (${Number(fmtDiff.previous_row_count || 0)}) &rarr; ${escapeHtml((fmtDiff.new_files || []).join(', ') || 'Format')} (${Number(fmtDiff.new_row_count || 0)})</span>
+                    </div>
+                    <div class="flex flex-wrap gap-2 text-[11px] font-mono">
+                        <span class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">+${Number(fmtDiff.added_count || 0)} Added</span>
+                        <span class="px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200">-${Number(fmtDiff.removed_count || 0)} Removed</span>
+                        <span class="px-2 py-0.5 rounded bg-blue-50 text-kpmg-blue border border-blue-200">~${Number(fmtDiff.rebound_count || 0)} L0 Rebound</span>
+                    </div>
+                    ${(fAdded || fRem || fReb) ? `<ul class="space-y-0.5 max-h-40 overflow-y-auto bg-slate-50 p-2.5 rounded-lg border border-slate-100">${fAdded}${fRem}${fReb}</ul>` : ""}
+                </div>
+            `;
+        }
         let coaDiffHtml = "";
         if (diff) {
             const addedList = (diff.added_samples || []).map(s => `<li class="font-mono text-[11px] text-emerald-800">+ ${escapeHtml(s)}</li>`).join("");
@@ -15188,6 +15714,7 @@ async function openCompanyEventTelemetryDrawer(eventId, event) {
                     <ul class="text-xs text-slate-700 space-y-1">${changesHtml}</ul>
                 </div>
                 ${coaDiffHtml}
+                ${fmtDiffHtml}
                 <div class="flex items-center justify-between pt-1">
                     <h4 class="font-bold text-xs uppercase tracking-wider text-slate-500">COA Ingestion &amp; Quality Gate Stages (${stages.length})</h4>
                 </div>
@@ -19470,13 +19997,19 @@ function renderCoaStatementFormatTable(stmtData, stmtType, notesMap, companyId, 
     }
 
     const maxLvl = Math.max(3, Number((stmtData && stmtData.max_level) || 3));
+    const isBpPrev = Boolean(stmtData && stmtData.is_blueprint_driven);
     const bodyHtml = rows.map(r => {
+        if (r.is_spacer || r.row_kind === "spacer") {
+            return `<tr class="fmt-spacer-row"><td colspan="4"></td></tr>`;
+        }
         const isTotal = Boolean(r.is_total);
         const isHeader = Boolean(r.is_header);
         const isInline = Boolean(r.is_inline_total);
         const lvl = Number(r.level || 1);
         const depth = Math.max(0, maxLvl - lvl);
-        const padLeftPx = 12 + Math.min(depth, 6) * 14;
+        const bpSty = (isBpPrev && r.style && typeof r.style === "object") ? r.style : null;
+        const padLeftPx = bpSty ? (12 + Math.min(Number(bpSty.indent_level || 0), 6) * 16) : (12 + Math.min(depth, 6) * 14);
+        const bpCss = bpSty ? buildBlueprintRowStyleCss(bpSty) : "";
 
         let trCls = "bg-white hover:bg-blue-50/30 border-b border-slate-200";
         let tdCls = "py-2 px-3 text-xs text-slate-700 font-medium";
@@ -19535,17 +20068,17 @@ function renderCoaStatementFormatTable(stmtData, stmtType, notesMap, companyId, 
         }
 
         return `
-            <tr class="${trCls}">
-                <td class="col-pinned-line-item ${tdCls} bg-inherit" style="position: sticky; left: 0px; width: 380px; min-width: 380px; max-width: 380px; padding-left: ${padLeftPx}px; z-index: 20;">
+            <tr class="${isBpPrev ? '' : trCls}" style="${bpCss}">
+                <td class="col-pinned-line-item ${isBpPrev ? 'py-2 px-3 text-xs' : tdCls} bg-inherit" style="position: sticky; left: 0px; width: 380px; min-width: 380px; max-width: 380px; padding-left: ${padLeftPx}px; z-index: 20; ${bpCss}">
                     <span>${escapeHtml(r.title || "")}</span>${inlineTag}
                 </td>
-                <td class="py-2 px-3 text-center w-[110px] min-w-[110px] border-r border-slate-100">
+                <td class="py-2 px-3 text-center w-[110px] min-w-[110px] border-r border-slate-100" style="${bpCss}">
                     ${codeCell}
                 </td>
-                <td class="py-2 px-3 text-center w-[150px] min-w-[150px] border-r border-slate-100">
+                <td class="py-2 px-3 text-center w-[150px] min-w-[150px] border-r border-slate-100" style="${bpCss}">
                     ${noteCellHtml}
                 </td>
-                <td class="num-cell py-2 px-3 font-mono text-xs ${isInline ? 'text-kpmg-blue font-semibold' : 'text-slate-400'}" title="${isInline ? 'Inline rollup total at header' : 'Populates automatically during consolidation runs'}">
+                <td class="num-cell py-2 px-3 font-mono text-xs ${isInline ? 'text-kpmg-blue font-semibold' : 'text-slate-400'}" style="${bpCss}" title="${isInline ? 'Inline rollup total at header' : 'Populates automatically during consolidation runs'}">
                     ${isHeader && !isTotal && !isInline ? "" : "&mdash;"}
                 </td>
             </tr>

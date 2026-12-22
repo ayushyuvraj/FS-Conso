@@ -254,10 +254,16 @@ class RunManager:
 
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         coa_snap = prof.group_coa.model_copy(deep=True) if (prof.group_coa and prof.group_coa.items) else None
+        bp_snap = (
+            prof.statement_format_blueprint.model_copy(deep=True)
+            if getattr(prof, "statement_format_blueprint", None) is not None
+            else None
+        )
         initial_state = ConsolidationState(
             company_id=prof.company_id,
             period=clean_date,
             coa_snapshot=coa_snap,
+            format_blueprint_snapshot=bp_snap,
             rollup_total_placement=getattr(prof, "rollup_total_placement", "bottom") or "bottom",
             raw_tbs=[],
             current_step=1,
