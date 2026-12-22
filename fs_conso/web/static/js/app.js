@@ -1085,15 +1085,20 @@ function initFormatDropZone() {
 function syncCOAPreviewToggleButton() {
     const btn = document.getElementById("btn-toggle-coa-preview");
     const collapse = document.getElementById("coa-format-preview-collapse");
+    const saveBtn = document.getElementById("btn-save-profile");
     const ready = Boolean(
         isCOAPreviewLoading
         || (activeCOAPreviewData && ((activeCOAPreviewData.balance_sheet_format?.rows?.length || 0) > 0 || (activeCOAPreviewData.profit_and_loss_format?.rows?.length || 0) > 0))
     );
+    if (saveBtn) {
+        saveBtn.disabled = Boolean(isCOAPreviewLoading);
+        saveBtn.classList.toggle("is-ingesting-blur", Boolean(isCOAPreviewLoading));
+    }
     if (btn) {
         btn.disabled = !ready;
         btn.classList.toggle("is-active", isCOAPreviewExpanded && ready);
         btn.setAttribute("aria-expanded", String(Boolean(isCOAPreviewExpanded && ready)));
-        btn.title = isCOAPreviewLoading ? "Analyzing COA & Format..." : "Preview Balance Sheet & Profit & Loss format";
+        btn.title = isCOAPreviewLoading ? "Ingesting COA & Reference Format..." : "Preview Balance Sheet & Profit & Loss format";
     }
     if (collapse) {
         collapse.classList.toggle("is-open", Boolean(isCOAPreviewExpanded && ready));
@@ -1342,29 +1347,449 @@ function onMatrixRowDrop(targetRowKind, targetRowId, targetOrderIdx, ev) {
     }
 }
 
+let _renderedStmtRowsMap = {};
+let _matrixSelectedRowUids = new Set();
+let _matrixActiveCell = null; // { rIdx, cIdx }
+let _matrixEditingCell = null; // { rIdx, cIdx }
+let _matrixFilterQuery = "";
+let _matrixClipboardVal = "";
+let _matrixGridMeta = { visibleRows: [], columns: [], maxLvl: 3, hasBp: false };
+
+function _excelColLetter(idx) {
+    let n = idx + 1;
+    let out = "";
+    while (n > 0) {
+        const rem = (n - 1) % 26;
+        out = String.fromCharCode(65 + rem) + out;
+        n = Math.floor((n - 1) / 26);
+    }
+    return out;
+}
+
+function _restoreExcelGridFocus() {
+    if (!_matrixActiveCell || activeCOAPreviewTab !== "MATRIX") return;
+    const { rIdx, cIdx } = _matrixActiveCell;
+    const cellEl = document.querySelector(`.excel-cell[data-r="${rIdx}"][data-c="${cIdx}"]`);
+    if (cellEl) {
+        document.querySelectorAll(".excel-cell.is-active-cell").forEach(el => el.classList.remove("is-active-cell"));
+        cellEl.classList.add("is-active-cell");
+        const refEl = document.getElementById("coa-excel-cell-ref");
+        const fxEl = document.getElementById("coa-excel-fx-input");
+        if (refEl) refEl.textContent = `${_excelColLetter(cIdx)}${rIdx + 1}`;
+        const row = _matrixGridMeta.visibleRows[rIdx];
+        const col = _matrixGridMeta.columns[cIdx];
+        if (fxEl && row && col) {
+            const val = _getMatrixCellValue(row, col);
+            fxEl.value = val;
+            fxEl.readOnly = !col.editable;
+            fxEl.dataset.r = String(rIdx);
+            fxEl.dataset.c = String(cIdx);
+        }
+        cellEl.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+}
+
+function _getMatrixCellValue(row, col) {
+    if (!row || !col) return "";
+    if (col.kind === "stmt") return row.statement_type || "";
+    if (col.kind === "level") return (row.level_values && row.level_values[String(col.lvlNum)]) || "";
+    if (col.kind === "l0_code") return row.l0_code || row.coa_code || "";
+    if (col.kind === "l0_name") return row.l0_name || row.format_title || "";
+    if (col.kind === "nature") return row.account_type || "";
+    return "";
+}
+
+function selectExcelMatrixCell(rIdx, cIdx, ev) {
+    if (ev && ev.target && ["INPUT", "SELECT", "BUTTON", "OPTION"].includes(ev.target.tagName)) return;
+    _matrixEditingCell = null;
+    _matrixActiveCell = { rIdx, cIdx };
+    _restoreExcelGridFocus();
+    const tbl = document.getElementById("coa-excel-matrix-table");
+    if (tbl && typeof tbl.focus === "function") tbl.focus({ preventScroll: true });
+}
+
+function toggleMatrixRowSelection(rowUid, rIdx, ev) {
+    if (ev) ev.stopPropagation();
+    if (_matrixSelectedRowUids.has(rowUid)) {
+        _matrixSelectedRowUids.delete(rowUid);
+    } else {
+        if (ev && ev.shiftKey && _matrixActiveCell && Number.isInteger(_matrixActiveCell.rIdx)) {
+            const a = Math.min(_matrixActiveCell.rIdx, rIdx);
+            const b = Math.max(_matrixActiveCell.rIdx, rIdx);
+            for (let i = a; i <= b; i++) {
+                const rr = _matrixGridMeta.visibleRows[i];
+                if (rr) _matrixSelectedRowUids.add(rr.row_uid);
+            }
+        } else {
+            _matrixSelectedRowUids.add(rowUid);
+        }
+    }
+    renderCOAPreviewPanel();
+}
+
+function _commitMatrixCellEdit(rIdx, cIdx, newValue, moveDir = null) {
+    const row = _matrixGridMeta.visibleRows[rIdx];
+    const col = _matrixGridMeta.columns[cIdx];
+    _matrixEditingCell = null;
+    if (!row || !col || !col.editable) {
+        renderCOAPreviewPanel();
+        return;
+    }
+    const oldVal = _getMatrixCellValue(row, col);
+    const trimmed = String(newValue ?? "").trim();
+    if (trimmed === String(oldVal ?? "").trim()) {
+        if (moveDir === "down" && rIdx + 1 < _matrixGridMeta.visibleRows.length) _matrixActiveCell = { rIdx: rIdx + 1, cIdx };
+        else if (moveDir === "right" && cIdx + 1 < _matrixGridMeta.columns.length) _matrixActiveCell = { rIdx, cIdx: cIdx + 1 };
+        renderCOAPreviewPanel();
+        return;
+    }
+    if (moveDir === "down" && rIdx + 1 < _matrixGridMeta.visibleRows.length) _matrixActiveCell = { rIdx: rIdx + 1, cIdx };
+    else if (moveDir === "right" && cIdx + 1 < _matrixGridMeta.columns.length) _matrixActiveCell = { rIdx, cIdx: cIdx + 1 };
+
+    let field = col.field;
+    if (col.kind === "l0_name" && !row.l0_name && row.format_row_id) {
+        field = "format_title";
+    }
+    mutatePreviewMatrix("update_cell", {
+        row_uid: row.row_uid,
+        row_id: row.format_row_id || "",
+        l0_code: row.l0_code || "",
+        coa_code: row.coa_code || row.l0_code || "",
+        field,
+        value: trimmed,
+    });
+}
+
+function startExcelCellInlineEdit(rIdx, cIdx, initialChar = null) {
+    const row = _matrixGridMeta.visibleRows[rIdx];
+    const col = _matrixGridMeta.columns[cIdx];
+    if (!row || !col || !col.editable) return;
+    _matrixActiveCell = { rIdx, cIdx };
+    _matrixEditingCell = { rIdx, cIdx };
+
+    const cellEl = document.querySelector(`.excel-cell[data-r="${rIdx}"][data-c="${cIdx}"]`);
+    if (!cellEl) return;
+    const curVal = _getMatrixCellValue(row, col);
+
+    if (col.kind === "stmt" || col.kind === "nature") {
+        const opts = col.kind === "stmt"
+            ? ["BS", "PL"]
+            : ["Asset", "Liability", "Equity", "Income", "Expense"];
+        cellEl.innerHTML = `<select class="excel-inline-input cursor-pointer">${opts.map(o => `<option value="${o}" ${o.toUpperCase() === curVal.toUpperCase() ? "selected" : ""}>${o}</option>`).join("")}</select>`;
+        const sel = cellEl.querySelector("select");
+        if (sel) {
+            sel.focus();
+            sel.addEventListener("change", () => _commitMatrixCellEdit(rIdx, cIdx, sel.value));
+            sel.addEventListener("blur", () => {
+                if (_matrixEditingCell) {
+                    _matrixEditingCell = null;
+                    renderCOAPreviewPanel();
+                }
+            });
+            sel.addEventListener("keydown", (e) => {
+                if (e.key === "Escape") {
+                    e.stopPropagation();
+                    _matrixEditingCell = null;
+                    renderCOAPreviewPanel();
+                }
+            });
+        }
+        return;
+    }
+
+    const startVal = initialChar !== null ? initialChar : curVal;
+    cellEl.innerHTML = `<input type="text" class="excel-inline-input" value="${escapeHtml(startVal)}">`;
+    const inp = cellEl.querySelector("input");
+    if (inp) {
+        inp.focus();
+        if (initialChar === null) inp.select();
+        else inp.setSelectionRange(startVal.length, startVal.length);
+        inp.addEventListener("keydown", (e) => {
+            e.stopPropagation();
+            if (e.key === "Enter") {
+                e.preventDefault();
+                _commitMatrixCellEdit(rIdx, cIdx, inp.value, "down");
+            } else if (e.key === "Tab") {
+                e.preventDefault();
+                _commitMatrixCellEdit(rIdx, cIdx, inp.value, e.shiftKey ? null : "right");
+            } else if (e.key === "Escape") {
+                e.preventDefault();
+                _matrixEditingCell = null;
+                renderCOAPreviewPanel();
+            }
+        });
+        inp.addEventListener("blur", () => {
+            if (_matrixEditingCell && _matrixEditingCell.rIdx === rIdx && _matrixEditingCell.cIdx === cIdx) {
+                _commitMatrixCellEdit(rIdx, cIdx, inp.value);
+            }
+        });
+    }
+}
+
+function commitExcelFormulaBar() {
+    const fxEl = document.getElementById("coa-excel-fx-input");
+    if (!fxEl || fxEl.readOnly || !_matrixActiveCell) return;
+    _commitMatrixCellEdit(_matrixActiveCell.rIdx, _matrixActiveCell.cIdx, fxEl.value);
+}
+
+function deleteSelectedMatrixRows(explicitRowUid = null) {
+    let targetRows = [];
+    if (explicitRowUid) {
+        const hit = _matrixGridMeta.visibleRows.find(r => r.row_uid === explicitRowUid);
+        if (hit) targetRows = [hit];
+    } else if (_matrixSelectedRowUids.size > 0) {
+        targetRows = _matrixGridMeta.visibleRows.filter(r => _matrixSelectedRowUids.has(r.row_uid));
+    } else if (_matrixActiveCell && _matrixGridMeta.visibleRows[_matrixActiveCell.rIdx]) {
+        targetRows = [_matrixGridMeta.visibleRows[_matrixActiveCell.rIdx]];
+    }
+    if (!targetRows.length) {
+        showToast("Select Row", "Select a row or checkbox first to delete.", "info");
+        return;
+    }
+    const items = targetRows.map(r => ({
+        row_id: r.format_row_id || "",
+        l0_code: r.l0_code || "",
+        coa_code: r.coa_code || r.l0_code || "",
+        statement_type: r.statement_type || "",
+        source_tab: "MATRIX",
+        delete_scope: (!r.l0_code && r.format_row_id) ? "format_row" : "",
+    }));
+    _matrixSelectedRowUids.clear();
+    mutatePreviewMatrix("delete_row", { items });
+}
+
+function deleteCOAPreviewStmtRow(rowKey, ev) {
+    if (ev) ev.stopPropagation();
+    const r = _renderedStmtRowsMap[rowKey];
+    if (!r) return;
+    mutatePreviewMatrix("delete_row", {
+        row_id: r.row_id || "",
+        coa_code: r.coa_code || "",
+        l0_codes: r.l0_codes || [],
+        section_path: r.section_path || [],
+        statement_type: r.statement_type || "",
+        is_header: Boolean(r.is_header),
+        title: r.title || "",
+        delete_scope: r.row_id ? "format_row" : "",
+        source_tab: r.statement_type || "BS",
+    });
+}
+
+function deleteCOAPreviewL0Detail(l0Code, stmtType, ev) {
+    if (ev) ev.stopPropagation();
+    mutatePreviewMatrix("delete_row", {
+        l0_code: l0Code,
+        coa_code: l0Code,
+        statement_type: stmtType || "",
+        source_tab: "MATRIX",
+    });
+}
+
+function fillDownMatrixCell() {
+    if (!_matrixActiveCell || _matrixActiveCell.rIdx <= 0) return;
+    const { rIdx, cIdx } = _matrixActiveCell;
+    const col = _matrixGridMeta.columns[cIdx];
+    const aboveRow = _matrixGridMeta.visibleRows[rIdx - 1];
+    if (!col || !col.editable || !aboveRow) return;
+    const aboveVal = _getMatrixCellValue(aboveRow, col);
+    _commitMatrixCellEdit(rIdx, cIdx, aboveVal, "down");
+}
+
+function insertMatrixNewRow() {
+    const activeRow = (_matrixActiveCell && _matrixGridMeta.visibleRows[_matrixActiveCell.rIdx]) || null;
+    mutatePreviewMatrix("insert_row", {
+        statement_type: activeRow?.statement_type || "BS",
+        after_row_id: activeRow?.format_row_id || "",
+        after_coa_code: activeRow?.coa_code || activeRow?.l0_code || "",
+        title: "New Line Item",
+    });
+}
+
+function onExcelMatrixKeyDown(ev) {
+    if (activeCOAPreviewTab !== "MATRIX" || _matrixEditingCell) return;
+    if (ev.target && ["INPUT", "SELECT", "TEXTAREA"].includes(ev.target.tagName)) return;
+    const rowsLen = _matrixGridMeta.visibleRows.length;
+    const colsLen = _matrixGridMeta.columns.length;
+    if (!rowsLen || !colsLen) return;
+
+    if (!_matrixActiveCell) _matrixActiveCell = { rIdx: 0, cIdx: 0 };
+    let { rIdx, cIdx } = _matrixActiveCell;
+    rIdx = Math.max(0, Math.min(rowsLen - 1, rIdx));
+    cIdx = Math.max(0, Math.min(colsLen - 1, cIdx));
+
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "c") {
+        ev.preventDefault();
+        _matrixClipboardVal = _getMatrixCellValue(_matrixGridMeta.visibleRows[rIdx], _matrixGridMeta.columns[cIdx]);
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(_matrixClipboardVal).catch(() => { });
+        }
+        return;
+    }
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "v") {
+        ev.preventDefault();
+        if (_matrixClipboardVal !== undefined) {
+            _commitMatrixCellEdit(rIdx, cIdx, _matrixClipboardVal);
+        }
+        return;
+    }
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "d") {
+        ev.preventDefault();
+        fillDownMatrixCell();
+        return;
+    }
+    if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        _matrixActiveCell = { rIdx: Math.max(0, rIdx - 1), cIdx };
+        _restoreExcelGridFocus();
+    } else if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        _matrixActiveCell = { rIdx: Math.min(rowsLen - 1, rIdx + 1), cIdx };
+        _restoreExcelGridFocus();
+    } else if (ev.key === "ArrowLeft") {
+        ev.preventDefault();
+        _matrixActiveCell = { rIdx, cIdx: Math.max(0, cIdx - 1) };
+        _restoreExcelGridFocus();
+    } else if (ev.key === "ArrowRight" || ev.key === "Tab") {
+        ev.preventDefault();
+        const nextC = ev.key === "Tab" && ev.shiftKey ? Math.max(0, cIdx - 1) : Math.min(colsLen - 1, cIdx + 1);
+        _matrixActiveCell = { rIdx, cIdx: nextC };
+        _restoreExcelGridFocus();
+    } else if (ev.key === "F2" || ev.key === "Enter") {
+        ev.preventDefault();
+        startExcelCellInlineEdit(rIdx, cIdx);
+    } else if (ev.key === "Delete") {
+        ev.preventDefault();
+        deleteSelectedMatrixRows();
+    } else if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        const col = _matrixGridMeta.columns[cIdx];
+        if (col && col.editable) {
+            ev.preventDefault();
+            startExcelCellInlineEdit(rIdx, cIdx, ev.key);
+        }
+    }
+}
+
+let _coaGlobalUndoRedoAttached = false;
+function initCOAPreviewUndoRedoShortcuts() {
+    if (_coaGlobalUndoRedoAttached) return;
+    _coaGlobalUndoRedoAttached = true;
+    document.addEventListener("keydown", (ev) => {
+        const modal = document.getElementById("modal-company-profile");
+        if (!modal || modal.classList.contains("hidden")) return;
+        if (!isCOAPreviewExpanded && !isCOAPreviewFullscreen) return;
+        if (!(ev.ctrlKey || ev.metaKey) || ev.altKey) return;
+        if (_matrixEditingCell) return;
+
+        // Avoid hijacking Ctrl+Z inside unrelated modal inputs (company name, entity fields, etc.)
+        const tgt = ev.target;
+        const insidePreview = Boolean(tgt && tgt.closest && tgt.closest("#coa-format-preview-panel"));
+        const isTypingField = Boolean(tgt && ["INPUT", "TEXTAREA", "SELECT"].includes(tgt.tagName));
+        if (isTypingField && !insidePreview) return;
+
+        const keyLow = ev.key.toLowerCase();
+        if (keyLow === "z" && !ev.shiftKey) {
+            if (activeCOAPreviewData?.can_undo) {
+                ev.preventDefault();
+                mutatePreviewMatrix("undo", {});
+            }
+        } else if (keyLow === "y" || (keyLow === "z" && ev.shiftKey)) {
+            if (activeCOAPreviewData?.can_redo) {
+                ev.preventDefault();
+                mutatePreviewMatrix("redo", {});
+            }
+        }
+    });
+}
+
 function _renderHierarchyMatrixHtml(data) {
     const matrix = data.hierarchy_matrix || {};
-    const rows = matrix.rows || [];
+    const allRows = matrix.rows || [];
     const maxLvl = Math.max(2, Number(matrix.max_level || 3));
     const lvlHeaders = matrix.level_headers || Array.from({ length: maxLvl }, (_, i) => `Level ${maxLvl - i}`);
     const leafTargets = matrix.leaf_targets || [];
     const hasBp = Boolean(matrix.has_blueprint);
 
+    const qLow = (_matrixFilterQuery || "").trim().toLowerCase();
+    const rows = qLow
+        ? allRows.filter(r => {
+            const hay = [
+                r.statement_type,
+                r.l0_code,
+                r.coa_code,
+                r.l0_name,
+                r.format_title,
+                r.account_type,
+                ...Object.values(r.level_values || {}),
+            ].join(" ").toLowerCase();
+            return hay.includes(qLow);
+        })
+        : allRows;
+
+    const columns = [
+        { key: "stmt", kind: "stmt", field: "statement_type", label: "Stmt", editable: true },
+        ...lvlHeaders.map((hdr, idx) => {
+            const lvlNum = maxLvl - idx;
+            return { key: `level_${lvlNum}`, kind: "level", lvlNum, colIdx: idx, field: `level_${lvlNum}`, label: hdr, editable: true };
+        }),
+        { key: "l0_code", kind: "l0_code", field: "l0_code", label: "L0 Code", editable: true },
+        { key: "l0_name", kind: "l0_name", field: "l0_name", label: "Description", editable: true },
+        { key: "nature", kind: "nature", field: "account_type", label: "Nature", editable: true },
+    ];
+    _matrixGridMeta = { visibleRows: rows, columns, maxLvl, hasBp };
+
+    const selCount = Array.from(_matrixSelectedRowUids).filter(uid => allRows.some(r => r.row_uid === uid)).length;
+    const canDel = selCount > 0 || Boolean(_matrixActiveCell && rows[_matrixActiveCell.rIdx]);
+
     const toolbar = `
-        <div class="px-3 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-            <span class="text-slate-600">Drag rows to reassign L0 GLs or reorder lines. Drag Level columns (or use &larr;/&rarr;) to reshape hierarchy — headers auto-adjust.</span>
-            <div class="flex items-center gap-1.5">
+        <div class="excel-ribbon-bar">
+            <div class="flex flex-wrap items-center gap-1.5">
+                <button type="button" onclick="insertMatrixNewRow()"
+                    class="h-6 px-2 rounded bg-white border border-slate-300 hover:bg-emerald-50 hover:border-emerald-400 text-slate-800 font-semibold cursor-pointer btn-tactile" title="Insert Row">
+                    + Row
+                </button>
                 <button type="button" onclick="mutatePreviewMatrix('insert_level_column', { position: 1, label: 'Sub-Group' })"
-                    class="h-6 px-2 rounded bg-white border border-slate-300 hover:bg-blue-50 text-kpmg-navy font-semibold cursor-pointer btn-tactile">
-                    + Insert Level
+                    class="h-6 px-2 rounded bg-white border border-slate-300 hover:bg-blue-50 hover:border-kpmg-blue text-kpmg-navy font-semibold cursor-pointer btn-tactile" title="Insert Hierarchy Level Column">
+                    + Level
+                </button>
+                <button type="button" onclick="fillDownMatrixCell()" ${(_matrixActiveCell && _matrixActiveCell.rIdx > 0) ? "" : "disabled"}
+                    class="h-6 px-2 rounded bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-40 text-slate-700 font-semibold cursor-pointer btn-tactile" title="Copy cell from row above (Ctrl+D)">
+                    Fill Down
+                </button>
+                <button type="button" onclick="deleteSelectedMatrixRows()" ${canDel ? "" : "disabled"}
+                    class="h-6 px-2 rounded bg-white border border-rose-200 hover:bg-rose-50 disabled:opacity-40 text-rose-700 font-semibold cursor-pointer btn-tactile" title="Delete Selected / Active Row(s) (Del)">
+                    Delete${selCount > 0 ? ` (${selCount})` : ""}
                 </button>
             </div>
+            <div class="flex items-center gap-2">
+                <span class="hidden lg:inline text-[10px] font-mono text-slate-500">Dbl-click/F2 edit &bull; Ctrl+C/V/D &bull; Ctrl+Z/Y</span>
+                <input id="coa-excel-filter-input" type="text" value="${escapeHtml(_matrixFilterQuery)}"
+                    oninput="_matrixFilterQuery = this.value; const pos = this.selectionStart; renderCOAPreviewPanel(); const el = document.getElementById('coa-excel-filter-input'); if(el){ el.focus(); try{ el.setSelectionRange(pos, pos); }catch(_){} }"
+                    placeholder="Filter cells..."
+                    class="h-6 w-36 px-2 rounded border border-slate-300 bg-white text-[11px] text-slate-800 focus:outline-none focus:border-kpmg-blue">
+            </div>
+        </div>
+        <div class="excel-fx-bar">
+            <span id="coa-excel-cell-ref" class="excel-fx-ref">A1</span>
+            <span class="excel-fx-badge">fx</span>
+            <input id="coa-excel-fx-input" type="text" value=""
+                placeholder="Select a cell to view or edit..."
+                onkeydown="if(event.key==='Enter'){event.preventDefault();commitExcelFormulaBar();}else if(event.key==='Escape'){_restoreExcelGridFocus();}"
+                onblur="commitExcelFormulaBar()"
+                class="excel-fx-input">
         </div>
     `;
 
     if (!rows.length) {
-        return `${toolbar}<div class="p-6 text-center text-xs text-slate-500">No hierarchy rows available yet.</div>`;
+        return `${toolbar}<div class="p-6 text-center text-xs text-slate-500">No matching rows.</div>`;
     }
+
+    const colLetters = `
+        <tr class="excel-col-letters">
+            <th class="w-12"></th>
+            ${columns.map((_, ci) => `<th>${_excelColLetter(ci)}</th>`).join("")}
+            <th>${_excelColLetter(columns.length)}</th>
+        </tr>
+    `;
 
     const levelThs = lvlHeaders.map((hdr, idx) => `
         <th class="coa-matrix-col-hdr cursor-grab select-none"
@@ -1379,7 +1804,7 @@ function _renderHierarchyMatrixHtml(data) {
                 <span class="inline-flex items-center gap-0.5">
                     ${idx > 0 ? `<button type="button" onclick="moveMatrixLevelCol(${idx}, -1, ${maxLvl})" class="px-1 rounded hover:bg-white/20 text-[9px] cursor-pointer" title="Move left">&larr;</button>` : ""}
                     ${idx < maxLvl - 1 ? `<button type="button" onclick="moveMatrixLevelCol(${idx}, 1, ${maxLvl})" class="px-1 rounded hover:bg-white/20 text-[9px] cursor-pointer" title="Move right">&rarr;</button>` : ""}
-                    ${maxLvl > 2 && idx < maxLvl - 1 ? `<button type="button" onclick="mutatePreviewMatrix('remove_level_column', { position: ${idx} })" class="px-1 rounded hover:bg-rose-500/40 text-[10px] cursor-pointer" title="Remove this level column">&times;</button>` : ""}
+                    ${maxLvl > 2 && idx < maxLvl - 1 ? `<button type="button" onclick="mutatePreviewMatrix('remove_level_column', { position: ${idx} })" class="px-1 rounded hover:bg-rose-500/40 text-[10px] cursor-pointer" title="Remove level">&times;</button>` : ""}
                 </span>
             </div>
         </th>
@@ -1391,75 +1816,97 @@ function _renderHierarchyMatrixHtml(data) {
     (data.balance_sheet_format?.rows || []).forEach(r => { if (r.row_id) formatOrderById[r.row_id] = bsIdx++; });
     (data.profit_and_loss_format?.rows || []).forEach(r => { if (r.row_id) formatOrderById[r.row_id] = plIdx++; });
 
-    const bodyHtml = rows.map(row => {
+    const bodyHtml = rows.map((row, rIdx) => {
         const isL0 = row.row_kind === "l0_account" || row.row_kind === "unmapped_l0";
         const isUnmapped = row.row_kind === "unmapped_l0";
-        const lvlCells = lvlHeaders.map((_, i) => {
-            const lnum = String(maxLvl - i);
-            const v = (row.level_values && row.level_values[lnum]) || "";
-            return `<td class="${row.bold ? 'font-semibold text-kpmg-navy' : 'text-slate-700'}">${escapeHtml(v || "—")}</td>`;
+        const isChecked = _matrixSelectedRowUids.has(row.row_uid);
+
+        const dataCellsHtml = columns.map((col, cIdx) => {
+            const isAct = _matrixActiveCell && _matrixActiveCell.rIdx === rIdx && _matrixActiveCell.cIdx === cIdx;
+            const val = _getMatrixCellValue(row, col);
+            let cls = "excel-cell";
+            if (isAct) cls += " is-active-cell";
+            if (col.kind === "stmt") cls += ` text-center font-mono text-[10px] font-bold ${row.statement_type === 'PL' ? 'text-teal-700' : 'text-kpmg-blue'}`;
+            else if (col.kind === "level") cls += row.bold ? " font-semibold text-kpmg-navy" : " text-slate-700";
+            else if (col.kind === "l0_code") cls += " font-mono text-slate-700 whitespace-nowrap";
+            else if (col.kind === "l0_name") cls += row.l0_name ? " text-slate-800" : " text-slate-400 italic";
+            else if (col.kind === "nature") cls += " text-center text-[10px] text-slate-600 whitespace-nowrap";
+
+            return `<td class="${cls}" data-r="${rIdx}" data-c="${cIdx}"
+                onclick="selectExcelMatrixCell(${rIdx}, ${cIdx}, event)"
+                ondblclick="startExcelCellInlineEdit(${rIdx}, ${cIdx})">${val ? escapeHtml(val) : `<span class="text-slate-300">&mdash;</span>`}</td>`;
         }).join("");
 
-        let targetSelectHtml = `<span class="text-slate-400">—</span>`;
+        let actionInner = "";
         if (hasBp && isL0 && leafTargets.length) {
             const sameStmtTargets = leafTargets.filter(t => t.statement_type === row.statement_type);
             const opts = (sameStmtTargets.length ? sameStmtTargets : leafTargets).map(t => `
                 <option value="${escapeHtml(t.row_id)}" ${t.row_id === row.format_row_id ? "selected" : ""}>
-                    ${escapeHtml(t.title)} (${escapeHtml(t.account_nature || t.statement_type)})
+                    ${escapeHtml(t.title)}
                 </option>
             `).join("");
-            targetSelectHtml = `
+            actionInner += `
                 <select onchange="mutatePreviewMatrix('reassign_l0', { l0_code: '${escapeHtml(row.l0_code)}', target_row_id: this.value })"
-                    class="h-6 max-w-[180px] px-1.5 rounded border ${isUnmapped ? 'border-rose-400 bg-rose-50 text-rose-800' : 'border-slate-300 bg-white text-slate-800'} text-[10.5px] cursor-pointer">
-                    ${isUnmapped ? `<option value="" selected>-- Assign Line Item --</option>` : ""}
+                    class="h-5 max-w-[140px] px-1 rounded border ${isUnmapped ? 'border-rose-400 bg-rose-50 text-rose-800' : 'border-slate-300 bg-white text-slate-800'} text-[10px] cursor-pointer">
+                    ${isUnmapped ? `<option value="" selected>-- Map --</option>` : ""}
                     ${opts}
                 </select>
             `;
         } else if (row.format_row_id) {
-            targetSelectHtml = `
-                <div class="inline-flex items-center gap-1">
-                    <button type="button" onclick="mutatePreviewMatrix('reorder_row', { row_id: '${escapeHtml(row.format_row_id)}', direction: 'up' })"
-                        class="px-1.5 py-0.5 rounded border border-slate-200 bg-white hover:bg-slate-100 text-[10px] cursor-pointer" title="Move Up">&uarr;</button>
-                    <button type="button" onclick="mutatePreviewMatrix('reorder_row', { row_id: '${escapeHtml(row.format_row_id)}', direction: 'down' })"
-                        class="px-1.5 py-0.5 rounded border border-slate-200 bg-white hover:bg-slate-100 text-[10px] cursor-pointer" title="Move Down">&darr;</button>
-                </div>
+            actionInner += `
+                <button type="button" onclick="mutatePreviewMatrix('reorder_row', { row_id: '${escapeHtml(row.format_row_id)}', direction: 'up' })"
+                    class="px-1 py-0.2 rounded border border-slate-200 bg-white hover:bg-slate-100 text-[9.5px] cursor-pointer" title="Move Up">&uarr;</button>
+                <button type="button" onclick="mutatePreviewMatrix('reorder_row', { row_id: '${escapeHtml(row.format_row_id)}', direction: 'down' })"
+                    class="px-1 py-0.2 rounded border border-slate-200 bg-white hover:bg-slate-100 text-[9.5px] cursor-pointer" title="Move Down">&darr;</button>
             `;
         }
+        actionInner += `
+            <button type="button" onclick="deleteSelectedMatrixRows('${escapeHtml(row.row_uid)}')"
+                class="coa-row-delete-btn" title="Delete row (Ctrl+Z to undo)" aria-label="Delete row">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                </svg>
+            </button>
+        `;
 
         const bgSty = sanitizeHexColorJs(row.bg_color) ? `background-color: ${sanitizeHexColorJs(row.bg_color)};` : (isUnmapped ? "background-color: #FFF1F2;" : "");
         const ordIdx = row.format_row_id && formatOrderById[row.format_row_id] !== undefined ? formatOrderById[row.format_row_id] : "null";
 
         return `
-            <tr class="coa-matrix-row hover:bg-blue-50/40" style="${bgSty}"
+            <tr class="coa-matrix-row ${isChecked ? 'is-row-selected' : ''} hover:bg-blue-50/40" style="${bgSty}"
                 draggable="${isL0 || Boolean(row.format_row_id)}"
                 ondragstart="onMatrixRowDragStart('${escapeHtml(row.row_kind)}', '${escapeHtml(row.format_row_id || '')}', '${escapeHtml(row.l0_code || '')}', event)"
                 ondragend="onMatrixRowDragEnd(event)"
                 ondragover="onMatrixRowDragOver(event)"
                 ondragleave="onMatrixRowDragLeave(event)"
                 ondrop="onMatrixRowDrop('${escapeHtml(row.row_kind)}', '${escapeHtml(row.format_row_id || '')}', ${ordIdx}, event)">
-                <td class="text-center text-slate-400 cursor-grab select-none" title="Drag row">&#x2630;</td>
-                <td class="text-center font-mono text-[10px] font-bold ${row.statement_type === 'PL' ? 'text-teal-700' : 'text-kpmg-blue'}">${escapeHtml(row.statement_type || "")}</td>
-                ${levelThs ? lvlCells : ""}
-                <td class="font-mono text-slate-700 whitespace-nowrap">${row.l0_code ? escapeHtml(row.l0_code) : `<span class="text-slate-300">—</span>`}</td>
-                <td class="text-slate-800">${row.l0_name ? escapeHtml(row.l0_name) : `<span class="text-slate-400 italic">${escapeHtml(row.format_title || "")}</span>`}</td>
-                <td class="text-center text-[10px] text-slate-600">${escapeHtml(row.account_type || "")}</td>
-                <td class="text-right whitespace-nowrap">${targetSelectHtml}</td>
+                <td class="excel-row-gutter">
+                    <div class="inline-flex items-center gap-1">
+                        <input type="checkbox" ${isChecked ? "checked" : ""}
+                            onclick="toggleMatrixRowSelection('${escapeHtml(row.row_uid)}', ${rIdx}, event)"
+                            class="w-3 h-3 rounded border-slate-300 text-kpmg-blue cursor-pointer" title="Select row">
+                        <span>${rIdx + 1}</span>
+                    </div>
+                </td>
+                ${dataCellsHtml}
+                <td class="text-right whitespace-nowrap"><div class="inline-flex items-center gap-1">${actionInner}</div></td>
             </tr>
         `;
     }).join("");
 
     return `
         ${toolbar}
-        <table class="coa-matrix-table">
+        <table id="coa-excel-matrix-table" class="coa-matrix-table outline-none" tabindex="0" onkeydown="onExcelMatrixKeyDown(event)">
             <thead>
-                <tr>
-                    <th class="w-7 text-center">#</th>
-                    <th class="w-10 text-center">Stmt</th>
+                ${colLetters}
+                <tr class="excel-col-names">
+                    <th class="w-12 text-center">#</th>
+                    <th class="w-11 text-center">Stmt</th>
                     ${levelThs}
                     <th class="text-left">L0 Code</th>
-                    <th class="text-left">L0 GL Description</th>
+                    <th class="text-left">Description</th>
                     <th class="text-center">Nature</th>
-                    <th class="text-right">Action / Target</th>
+                    <th class="text-right">Action</th>
                 </tr>
             </thead>
             <tbody>${bodyHtml}</tbody>
@@ -1476,10 +1923,12 @@ function _renderCOAStatementTableHtml(fmt, data = null) {
     const leafTargets = (data && data.hierarchy_matrix && data.hierarchy_matrix.leaf_targets) || [];
     const isBlueprint = Boolean(fmt && fmt.is_blueprint_driven);
 
-    const bodyHtml = rows.map((r) => {
+    const bodyHtml = rows.map((r, rIdx) => {
         if (r.is_spacer || r.row_kind === "spacer") {
             return `<tr class="fmt-spacer-row"><td colspan="5"></td></tr>`;
         }
+        const rowKey = `${r.statement_type || "ST"}_${rIdx}`;
+        _renderedStmtRowsMap[rowKey] = r;
         const lvl = Number(r.level || 1);
         const sty = (r.style && typeof r.style === "object") ? r.style : {};
         const indentPx = isBlueprint
@@ -1512,11 +1961,22 @@ function _renderCOAStatementTableHtml(fmt, data = null) {
             ? `<span class="ml-1.5 px-1 py-0.2 rounded bg-slate-100 text-slate-500 text-[9px] font-mono">( )</span>`
             : "";
 
+        const canDeleteRow = Boolean(selectedCOAPreviewId && (r.row_id || r.coa_code || (r.l0_codes && r.l0_codes.length) || r.title));
+        const delBtnHtml = canDeleteRow
+            ? `<button type="button" onclick="deleteCOAPreviewStmtRow('${escapeHtml(rowKey)}', event)"
+                    class="coa-row-delete-btn" title="Delete row (syncs with Hierarchy Editor &amp; Ctrl+Z)" aria-label="Delete row">
+                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                    </svg>
+                </button>`
+            : "";
+
         let mainRow = `<tr class="${rowCls}" style="${inlineCss}">
             <td style="padding-left: ${indentPx}px;">${titleDisplay}${bracketPill}</td>
             <td class="text-center whitespace-nowrap">${lvlBadge}</td>
             <td class="text-center">${codeCell}</td>
             <td class="text-right">${l0Cell}</td>
+            <td class="text-center w-9">${delBtnHtml}</td>
         </tr>`;
 
         if (isBlueprint && isExpanded && Array.isArray(r.l0_details)) {
@@ -1533,12 +1993,22 @@ function _renderCOAStatementTableHtml(fmt, data = null) {
                                 <span class="text-slate-700 truncate">${escapeHtml(ld.name)}</span>
                                 <span class="px-1.5 py-0.2 rounded bg-slate-100 text-[9px] font-semibold text-slate-600">${ld.provenance === "GEMINI_AI" ? "AI Agent" : (ld.provenance === "USER_EDITED" ? "User" : "Exact")}</span>
                             </div>
-                            ${selectedCOAPreviewId && opts ? `
-                                <select onchange="mutatePreviewMatrix('reassign_l0', { l0_code: '${escapeHtml(ld.code)}', target_row_id: this.value })"
-                                    class="h-6 px-1.5 rounded border border-slate-300 bg-slate-50 text-[10px] text-slate-700 cursor-pointer">
-                                    ${opts}
-                                </select>
-                            ` : ""}
+                            <div class="flex items-center gap-1.5">
+                                ${selectedCOAPreviewId && opts ? `
+                                    <select onchange="mutatePreviewMatrix('reassign_l0', { l0_code: '${escapeHtml(ld.code)}', target_row_id: this.value })"
+                                        class="h-6 px-1.5 rounded border border-slate-300 bg-slate-50 text-[10px] text-slate-700 cursor-pointer">
+                                        ${opts}
+                                    </select>
+                                ` : ""}
+                                ${selectedCOAPreviewId ? `
+                                    <button type="button" onclick="deleteCOAPreviewL0Detail('${escapeHtml(ld.code)}', '${escapeHtml(r.statement_type || "")}', event)"
+                                        class="coa-row-delete-btn" title="Delete L0 account" aria-label="Delete L0 account">
+                                        <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M6 18L18 6M6 6l12 12" />
+                                        </svg>
+                                    </button>
+                                ` : ""}
+                            </div>
                         </div>
                     `;
                 }).join("")
@@ -1546,7 +2016,7 @@ function _renderCOAStatementTableHtml(fmt, data = null) {
 
             mainRow += `
                 <tr class="bg-slate-50/90 border-b border-slate-200">
-                    <td colspan="4" class="px-4 py-2">
+                    <td colspan="5" class="px-4 py-2">
                         <div class="space-y-1">${l0RowsHtml}</div>
                     </td>
                 </tr>
@@ -1562,6 +2032,7 @@ function _renderCOAStatementTableHtml(fmt, data = null) {
                 <th class="text-center w-20">Level</th>
                 <th class="text-center w-24">COA Code</th>
                 <th class="text-right w-24">L0 GLs</th>
+                <th class="text-center w-9"></th>
             </tr>
         </thead>
         <tbody>${bodyHtml}</tbody>
@@ -1706,8 +2177,8 @@ function openCOAPreviewInfoPopover(event, pin = false) {
     cancelCloseCOAPreviewInfoPopover();
     const btn = (event && event.currentTarget) || document.getElementById("btn-coa-preview-info");
     if (!btn) return;
-    const { actionable, info, files } = _coaPreviewInsightsCache;
-    if (!actionable.length && !info.length && !files.length) return;
+    const { actionable, info, files, meta } = _coaPreviewInsightsCache;
+    if (!actionable.length && !info.length && !files.length && !meta) return;
     if (pin) _coaPreviewInfoPinned = true;
 
     let pop = document.getElementById("coa-preview-info-popover");
@@ -1728,6 +2199,13 @@ function openCOAPreviewInfoPopover(event, pin = false) {
             if (e.key === "Escape") _hideCOAPreviewInfoPopoverImmediate();
         });
     }
+
+    const metaHtml = meta ? `
+        <div class="flex flex-wrap items-center justify-between gap-1.5 pb-1.5 mb-2 border-b border-slate-100">
+            <span class="coa-provenance-badge ${meta.isAI ? "ai-agent" : "deterministic"}">${meta.isAI ? "AI Agent" : "Deterministic Match"}</span>
+            <span class="text-[10px] font-mono text-slate-500">L${meta.maxLvl}..L0 &middot; BS ${meta.bsCnt} &middot; P&amp;L ${meta.plCnt} &middot; L0 ${meta.l0Cnt}</span>
+        </div>
+    ` : "";
 
     const actionHtml = actionable.length ? `
         <div class="mb-2 last:mb-0">
@@ -1757,7 +2235,7 @@ function openCOAPreviewInfoPopover(event, pin = false) {
         </div>
     ` : "";
 
-    pop.innerHTML = `${actionHtml}${infoHtml}${filesHtml}`;
+    pop.innerHTML = `${metaHtml}${actionHtml}${infoHtml}${filesHtml}`;
     pop.classList.remove("hidden");
     _coaPreviewInfoOpenedAt = Date.now();
     btn.classList.add("is-open");
@@ -1782,66 +2260,40 @@ function renderCOAPreviewPanel() {
     const body = document.getElementById("coa-preview-body");
     if (!body || !activeCOAPreviewData) return;
 
+    initCOAPreviewUndoRedoShortcuts();
     if (loading) loading.classList.add("hidden");
     body.classList.remove("hidden");
     scheduleCloseCOAPreviewInfoPopover(0);
+    _renderedStmtRowsMap = {};
 
     const data = activeCOAPreviewData;
     const isAI = data.provenance === "GEMINI_AI";
-    const badge = document.getElementById("coa-preview-provenance-badge");
-    if (badge) {
-        badge.className = `coa-provenance-badge ${isAI ? "ai-agent" : "deterministic"}`;
-        badge.textContent = isAI ? "AI Agent" : "Deterministic Match";
-    }
-
-    const insights = _buildCOAPreviewInsights(data);
-    _coaPreviewInsightsCache = insights;
-
-    const gateMsg = document.getElementById("coa-preview-gate-msg");
-    if (gateMsg) {
-        const filesCnt = insights.files.length;
-        if (data.has_format_blueprint) {
-            gateMsg.textContent = filesCnt ? `Reference Format (${filesCnt} file${filesCnt === 1 ? "" : "s"})` : "Reference Format Active";
-        } else if (data.is_standard_two_sheet) {
-            gateMsg.textContent = "Standard 2-Sheet COA";
-        } else if (data.filename) {
-            gateMsg.textContent = data.filename;
-        } else {
-            gateMsg.textContent = "";
-        }
-    }
-
     const bsFmt = data.balance_sheet_format || {};
     const plFmt = data.profit_and_loss_format || {};
     const counts = data.account_counts || {};
     const bsLeafCnt = (bsFmt.rows || []).filter(r => !r.is_header && !r.is_total && !r.is_spacer).length || Number(bsFmt.l1_count || 0);
     const plLeafCnt = (plFmt.rows || []).filter(r => !r.is_header && !r.is_total && !r.is_spacer).length || Number(plFmt.l1_count || 0);
     const topMaxLvl = Math.max(Number(bsFmt.max_level || 0), Number(plFmt.max_level || 0), 3);
-    const metricsEl = document.getElementById("coa-preview-metrics");
-    if (metricsEl) {
-        metricsEl.innerHTML = [
-            `<span>Levels: <strong>L${topMaxLvl}..L0</strong></span>`,
-            `<span>BS Items: <strong>${bsLeafCnt}</strong></span>`,
-            `<span>P&amp;L Items: <strong>${plLeafCnt}</strong></span>`,
-            `<span>L0 GLs: <strong>${Number(counts.level_0 || 0)}</strong></span>`,
-        ].join(`<span class="text-slate-300">|</span>`);
-    }
+
+    const insights = _buildCOAPreviewInsights(data);
+    insights.meta = {
+        isAI,
+        maxLvl: topMaxLvl,
+        bsCnt: bsLeafCnt,
+        plCnt: plLeafCnt,
+        l0Cnt: Number(counts.level_0 || 0),
+    };
+    _coaPreviewInsightsCache = insights;
 
     const infoBtn = document.getElementById("btn-coa-preview-info");
     const infoDot = document.getElementById("coa-preview-info-dot");
     if (infoBtn) {
-        const hasAny = insights.actionable.length > 0 || insights.info.length > 0 || insights.files.length > 0;
+        const hasAny = insights.actionable.length > 0 || insights.info.length > 0 || insights.files.length > 0 || Boolean(insights.meta);
         infoBtn.classList.toggle("hidden", !hasAny);
         infoBtn.classList.toggle("has-action", insights.actionable.length > 0);
     }
     if (infoDot) {
         infoDot.classList.toggle("hidden", insights.actionable.length === 0);
-    }
-
-    const warnEl = document.getElementById("coa-preview-warnings");
-    if (warnEl) {
-        warnEl.textContent = "";
-        warnEl.classList.add("hidden");
     }
 
     const unmapped = data.unmapped_l0_accounts || [];
@@ -1855,9 +2307,9 @@ function renderCOAPreviewPanel() {
         }
     }
     const undoBtn = document.getElementById("btn-coa-matrix-undo");
-    if (undoBtn) {
-        undoBtn.classList.toggle("hidden", !Boolean(data.can_undo));
-    }
+    if (undoBtn) undoBtn.disabled = !Boolean(data.can_undo);
+    const redoBtn = document.getElementById("btn-coa-matrix-redo");
+    if (redoBtn) redoBtn.disabled = !Boolean(data.can_redo);
 
     const bsCountEl = document.getElementById("coa-bs-count");
     const plCountEl = document.getElementById("coa-pl-count");
@@ -1873,6 +2325,7 @@ function renderCOAPreviewPanel() {
     if (!contentEl) return;
     if (activeCOAPreviewTab === "MATRIX") {
         contentEl.innerHTML = _renderHierarchyMatrixHtml(data);
+        _restoreExcelGridFocus();
     } else if (activeCOAPreviewTab === "PL") {
         contentEl.innerHTML = _renderCOAStatementTableHtml(plFmt, data);
     } else {
@@ -1892,18 +2345,11 @@ async function previewSelectedCOAFile(file) {
     coaPreviewAbortCtrl = ctrl;
 
     isCOAPreviewLoading = true;
+    isCOAPreviewExpanded = true;
     const loading = document.getElementById("coa-preview-loading");
-    const loadingTxt = document.getElementById("coa-preview-loading-text");
     const body = document.getElementById("coa-preview-body");
     if (body) body.classList.add("hidden");
     if (loading) loading.classList.remove("hidden");
-    if (loadingTxt) {
-        const desc = [
-            (file || selectedCOAFile) ? (file || selectedCOAFile).name : null,
-            hasFmt ? `${selectedFormatFiles.length} reference format file(s)` : null,
-        ].filter(Boolean).join(" + ");
-        loadingTxt.textContent = `Analyzing ${desc} (Parallel Multi-Agent Sync)...`;
-    }
     syncCOAPreviewToggleButton();
 
     try {
@@ -1915,7 +2361,7 @@ async function previewSelectedCOAFile(file) {
         fd.append("rollup_total_placement", "bottom");
         const res = await fetch("/api/companies/coa/preview", { method: "POST", body: fd, signal: ctrl.signal });
         const data = await res.json().catch(() => ({}));
-        if (ctrl.signal.aborted) return;
+        if (ctrl.signal.aborted || coaPreviewAbortCtrl !== ctrl) return;
         isCOAPreviewLoading = false;
         if (!res.ok || !data.success) {
             activeCOAPreviewData = null;
@@ -1927,9 +2373,12 @@ async function previewSelectedCOAFile(file) {
         activeCOAPreviewData = data;
         activeCOAPreviewTab = "BS";
         isCOAPreviewExpanded = true;
+        _matrixSelectedRowUids.clear();
+        _matrixActiveCell = null;
+        _matrixEditingCell = null;
         renderCOAPreviewPanel();
     } catch (err) {
-        if (err && err.name === "AbortError") return;
+        if ((err && err.name === "AbortError") || coaPreviewAbortCtrl !== ctrl) return;
         isCOAPreviewLoading = false;
         activeCOAPreviewData = null;
         hideCOAPreviewPanel();
@@ -2251,6 +2700,10 @@ function openCreateProfileModal() {
     selectedCOAFile = null;
     selectedFormatFiles = [];
     expandedFormatRowIds.clear();
+    _matrixSelectedRowUids.clear();
+    _matrixActiveCell = null;
+    _matrixEditingCell = null;
+    _matrixFilterQuery = "";
     selectedCOAPreviewId = null;
     activeCOAPreviewData = null;
     activeCOAPreviewTab = "BS";
@@ -2323,6 +2776,10 @@ function openEditProfileModal(companyId) {
     selectedCOAFile = null;
     selectedFormatFiles = [];
     expandedFormatRowIds.clear();
+    _matrixSelectedRowUids.clear();
+    _matrixActiveCell = null;
+    _matrixEditingCell = null;
+    _matrixFilterQuery = "";
     selectedCOAPreviewId = null;
     activeCOAPreviewData = null;
     activeCOAPreviewTab = "BS";

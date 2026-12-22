@@ -2226,33 +2226,223 @@ body.modal-resizing * {
     font-variant-numeric: tabular-nums;
 }
 
-/* Interactive Hierarchy & L0 Mapping Matrix Editor */
+/* Interactive Hierarchy & L0 Mapping Matrix Editor — Excel Grid Mode */
+#btn-save-profile {
+    transition: filter 0.24s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.24s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.16s ease, transform 0.12s ease;
+}
+#btn-save-profile.is-ingesting-blur {
+    filter: blur(2px);
+    opacity: 0.45;
+    pointer-events: none;
+    cursor: wait !important;
+}
+
+.coa-shimmer-stage {
+    padding: 0.75rem 1rem 1rem;
+    background: #FFFFFF;
+}
+.coa-shimmer-tabs {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding-bottom: 0.65rem;
+    border-bottom: 1px solid #E2E8F0;
+    margin-bottom: 0.75rem;
+}
+.coa-shimmer-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+}
+.coa-shimmer-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.25rem 0;
+}
+.coa-shimmer-bar {
+    display: inline-block;
+    background: linear-gradient(90deg, #F1F5F9 0%, #E0F2FE 45%, #EFF6FF 65%, #F1F5F9 100%);
+    background-size: 220% 100%;
+    animation: coa-shimmer-sweep 1.25s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+@keyframes coa-shimmer-sweep {
+    0% { background-position: 100% 0; }
+    100% { background-position: -100% 0; }
+}
+
+.coa-row-delete-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.35rem;
+    height: 1.35rem;
+    border-radius: 0.35rem;
+    color: #94A3B8;
+    background: transparent;
+    border: 1px solid transparent;
+    opacity: 0.55;
+    transition: opacity 0.14s ease, color 0.14s ease, background-color 0.14s ease, border-color 0.14s ease;
+    cursor: pointer;
+}
+tr:hover .coa-row-delete-btn,
+.coa-row-delete-btn:focus-visible {
+    opacity: 1;
+}
+.coa-row-delete-btn:hover {
+    color: #DC2626;
+    background: #FEF2F2;
+    border-color: #FECACA;
+}
+
+.excel-ribbon-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.45rem;
+    padding: 0.4rem 0.65rem;
+    background: #F3F4F6;
+    border-bottom: 1px solid #D1D5DB;
+    font-size: 11px;
+}
+.excel-fx-bar {
+    display: flex;
+    align-items: center;
+    gap: 0;
+    background: #FFFFFF;
+    border-bottom: 1px solid #D1D5DB;
+    height: 1.85rem;
+}
+.excel-fx-ref {
+    width: 3.5rem;
+    height: 100%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #0F172A;
+    background: #F8FAFC;
+    border-right: 1px solid #D1D5DB;
+    flex-shrink: 0;
+}
+.excel-fx-badge {
+    width: 1.85rem;
+    height: 100%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-style: italic;
+    font-family: Georgia, serif;
+    font-size: 11px;
+    color: #64748B;
+    border-right: 1px solid #E5E7EB;
+    flex-shrink: 0;
+    user-select: none;
+}
+.excel-fx-input {
+    flex: 1 1 0%;
+    min-width: 0;
+    height: 100%;
+    padding: 0 0.6rem;
+    font-size: 11px;
+    font-family: 'JetBrains Mono', monospace;
+    color: #0F172A;
+    background: #FFFFFF;
+    border: none;
+    outline: none;
+}
+.excel-fx-input:focus {
+    background: #F8FAFC;
+}
+
 .coa-matrix-table {
     width: 100%;
     border-collapse: collapse;
     font-size: 11px;
+    background: #FFFFFF;
+    user-select: none;
 }
-.coa-matrix-table thead th {
+.coa-matrix-table thead tr.excel-col-letters th {
     position: sticky;
     top: 0;
+    z-index: 7;
+    background: #F3F4F6;
+    color: #4B5563;
+    font-size: 9.5px;
+    font-weight: 700;
+    font-family: 'JetBrains Mono', monospace;
+    padding: 0.2rem 0.45rem;
+    border-bottom: 1px solid #D1D5DB;
+    border-right: 1px solid #D1D5DB;
+    text-align: center;
+}
+.coa-matrix-table thead tr.excel-col-names th {
+    position: sticky;
+    top: 1.25rem;
     z-index: 6;
     background: #001D48;
     color: #FFFFFF;
     font-size: 10px;
     font-weight: 700;
-    letter-spacing: 0.04em;
-    padding: 0.45rem 0.6rem;
-    border-right: 1px solid rgba(255, 255, 255, 0.12);
+    letter-spacing: 0.03em;
+    padding: 0.4rem 0.5rem;
+    border-right: 1px solid rgba(255, 255, 255, 0.14);
+    border-bottom: 1px solid #001D48;
     white-space: nowrap;
 }
 .coa-matrix-table tbody td {
-    padding: 0.35rem 0.6rem;
-    border-bottom: 1px solid #E2E8F0;
-    border-right: 1px solid #F1F5F9;
+    padding: 0.28rem 0.5rem;
+    border-bottom: 1px solid #D1D5DB;
+    border-right: 1px solid #E5E7EB;
     vertical-align: middle;
+    position: relative;
+}
+.excel-row-gutter {
+    background: #F3F4F6;
+    color: #4B5563;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    font-weight: 600;
+    text-align: center;
+    width: 3.1rem;
+    border-right: 1px solid #D1D5DB !important;
+    white-space: nowrap;
+}
+.coa-matrix-row.is-row-selected td:not(.excel-row-gutter) {
+    background: rgba(219, 234, 254, 0.55) !important;
+}
+.coa-matrix-row.is-row-selected .excel-row-gutter {
+    background: #DBEAFE;
+    color: #00338D;
+}
+.excel-cell {
+    cursor: cell;
+    min-width: 82px;
+    max-width: 240px;
+}
+.excel-cell.is-active-cell {
+    outline: 2px solid #16A34A;
+    outline-offset: -2px;
+    background: #F0FDF4 !important;
+    z-index: 2;
+}
+.excel-inline-input {
+    width: 100%;
+    min-width: 68px;
+    height: 1.4rem;
+    padding: 0 0.35rem;
+    font-size: 11px;
+    color: #0F172A;
+    background: #FFFFFF;
+    border: 1.5px solid #16A34A;
+    border-radius: 2px;
+    outline: none;
 }
 .coa-matrix-row {
-    transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1);
+    transition: background-color 120ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .coa-matrix-row.is-dragging {
     opacity: 0.45;

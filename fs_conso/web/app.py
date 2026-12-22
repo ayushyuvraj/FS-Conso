@@ -1601,6 +1601,7 @@ def _build_coa_preview_response(
     format_blueprint: Optional[StatementFormatBlueprint] = None,
     format_source_files: Optional[List[str]] = None,
     can_undo: bool = False,
+    can_redo: bool = False,
 ) -> Dict[str, Any]:
     formats = FinancialStatementBuilder.build_coa_statement_formats(
         coa, rollup_total_placement=rollup_total_placement, format_blueprint=format_blueprint
@@ -1676,6 +1677,7 @@ def _build_coa_preview_response(
             "unmapped_count": len(unmapped),
         },
         "can_undo": can_undo,
+        "can_redo": can_redo,
         "warnings": merged_warnings,
     }
 
@@ -1784,6 +1786,7 @@ async def preview_uploaded_coa(
             "has_coa_upload": has_coa_upload,
             "has_fmt_upload": has_fmt_upload,
             "undo_stack": [],
+            "redo_stack": [],
         },
     )
     if company_id and combined_tel.get("rerouted_to_agent"):
@@ -1848,12 +1851,29 @@ async def mutate_coa_preview(
         placement = "bottom"
 
     undo_stack: List[Tuple[Any, Any]] = cached.setdefault("undo_stack", [])
+    redo_stack: List[Tuple[Any, Any]] = cached.setdefault("redo_stack", [])
     if action == "undo":
         if not undo_stack:
             raise HTTPException(status_code=400, detail="Nothing to undo.")
+        cur_bp = cached.get("format_blueprint").model_copy(deep=True) if cached.get("format_blueprint") is not None else None
+        cur_coa = cached.get("coa").model_copy(deep=True) if cached.get("coa") is not None else None
         prev_bp, prev_coa = undo_stack.pop()
+        redo_stack.append((cur_bp, cur_coa))
+        if len(redo_stack) > 30:
+            redo_stack.pop(0)
         cached["format_blueprint"] = prev_bp
         cached["coa"] = prev_coa
+    elif action == "redo":
+        if not redo_stack:
+            raise HTTPException(status_code=400, detail="Nothing to redo.")
+        cur_bp = cached.get("format_blueprint").model_copy(deep=True) if cached.get("format_blueprint") is not None else None
+        cur_coa = cached.get("coa").model_copy(deep=True) if cached.get("coa") is not None else None
+        next_bp, next_coa = redo_stack.pop()
+        undo_stack.append((cur_bp, cur_coa))
+        if len(undo_stack) > 30:
+            undo_stack.pop(0)
+        cached["format_blueprint"] = next_bp
+        cached["coa"] = next_coa
     else:
         snap_bp = cached.get("format_blueprint").model_copy(deep=True) if cached.get("format_blueprint") is not None else None
         snap_coa = cached.get("coa").model_copy(deep=True) if cached.get("coa") is not None else None
@@ -1867,8 +1887,9 @@ async def mutate_coa_preview(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         undo_stack.append((snap_bp, snap_coa))
-        if len(undo_stack) > 20:
+        if len(undo_stack) > 30:
             undo_stack.pop(0)
+        redo_stack.clear()
         cached["format_blueprint"] = new_bp
         cached["coa"] = new_coa
 
@@ -1881,6 +1902,7 @@ async def mutate_coa_preview(
         format_blueprint=cached.get("format_blueprint"),
         format_source_files=cached.get("format_source_files"),
         can_undo=len(undo_stack) > 0,
+        can_redo=len(redo_stack) > 0,
     )
 
 
@@ -1934,6 +1956,7 @@ async def get_company_coa_preview(company_id: str, rollup_total_placement: Optio
             "has_coa_upload": False,
             "has_fmt_upload": False,
             "undo_stack": [],
+            "redo_stack": [],
         },
     )
     return _build_coa_preview_response(

@@ -25,6 +25,7 @@ from fs_conso.models.coa import (
 )
 from fs_conso.models.statement_format import (
     FormatRowSpec,
+    FormatRowStyle,
     StatementFormatBlueprint,
 )
 
@@ -720,6 +721,7 @@ class COAFormatReconciler:
                 "statement_type": stmt_k,
                 "format_row_id": "",
                 "format_title": it.level_1 or it.account_name,
+                "coa_code": it.account_code,
                 "l0_code": it.account_code if it.is_level_0 else "",
                 "l0_name": it.account_name,
                 "account_type": it.account_type.value,
@@ -921,6 +923,377 @@ class COAFormatReconciler:
                     it.level_1 = new_lvls.get(1)
             coa_copy._mutation_seq += 1
             coa_copy._tree_cache = None
+            coa_copy._name_cache = None
+            return None, coa_copy, warnings
+
+        def _invalidate_coa(c: ChartOfAccounts) -> None:
+            c._mutation_seq += 1
+            c._tree_cache = None
+            c._name_cache = None
+
+        def _parse_cls(raw: str, stmt_hint: str = "BS") -> AccountClassification:
+            s = str(raw or "").strip().lower()
+            if "liab" in s:
+                return AccountClassification.LIABILITY
+            if "eq" in s or "oci" in s:
+                return AccountClassification.EQUITY
+            if "inc" in s or "rev" in s:
+                return AccountClassification.INCOME
+            if "exp" in s or "tax" in s or "cost" in s:
+                return AccountClassification.EXPENSE
+            if "asset" in s:
+                return AccountClassification.ASSET
+            return AccountClassification.EXPENSE if stmt_hint == "PL" else AccountClassification.ASSET
+
+        def _cls_to_nature(cls_val: AccountClassification) -> str:
+            return cls_val.value
+
+        if action == "delete_row":
+            targets = payload.get("items") if isinstance(payload.get("items"), list) else [payload]
+            if not targets:
+                raise ValueError("No rows specified for deletion.")
+            deleted_any = False
+
+            for item in targets:
+                if not isinstance(item, dict):
+                    continue
+                rid = str(item.get("row_id") or "").strip()
+                l0c = str(item.get("l0_code") or "").strip()
+                coac = str(item.get("coa_code") or l0c or "").strip()
+                l0_list = [str(x).strip() for x in (item.get("l0_codes") or []) if str(x).strip()]
+                sec_path = [str(x).strip() for x in (item.get("section_path") or []) if str(x).strip()]
+                stmt_k = str(item.get("statement_type") or "").strip().upper()
+                is_hdr = bool(item.get("is_header"))
+                del_scope = str(item.get("delete_scope") or "").strip().lower()
+
+                if bp is not None:
+                    # 1. Deleting an individual L0 row inside Hierarchy Editor
+                    if l0c and del_scope != "format_row" and (not rid or item.get("source_tab") == "MATRIX"):
+                        if l0c in coa_copy.items:
+                            coa_copy.items.pop(l0c, None)
+                            deleted_any = True
+                        for r in bp.bs_rows + bp.pl_rows:
+                            if l0c in (r.l0_codes or []):
+                                r.l0_codes = [c for c in r.l0_codes if c != l0c]
+                                deleted_any = True
+                        rec = dict(bp.reconciliation_summary or {})
+                        prov = dict(rec.get("l0_provenance") or {})
+                        prov.pop(l0c, None)
+                        rec["l0_provenance"] = prov
+                        rec["unmapped_l0_accounts"] = [
+                            u for u in (rec.get("unmapped_l0_accounts") or []) if u.get("account_code") != l0c
+                        ]
+                        bp.reconciliation_summary = rec
+                        continue
+
+                    # 2. Deleting an entire Format row (BS / PL tab or header/subtotal/0-L0 row in Hierarchy Editor)
+                    if rid:
+                        removed_row: Optional[FormatRowSpec] = None
+                        for sk in ("BS", "PL"):
+                            rows_ref = bp.bs_rows if sk == "BS" else bp.pl_rows
+                            hit_idx = next((i for i, r in enumerate(rows_ref) if r.row_id == rid), None)
+                            if hit_idx is not None:
+                                removed_row = rows_ref.pop(hit_idx)
+                                for oi, r in enumerate(rows_ref):
+                                    r.order = oi
+                                deleted_any = True
+                                break
+                        if removed_row is not None:
+                            for rem_r in bp.bs_rows + bp.pl_rows:
+                                if rem_r.rollup_children_ids and rid in rem_r.rollup_children_ids:
+                                    rem_r.rollup_children_ids = [x for x in rem_r.rollup_children_ids if x != rid]
+                                if rem_r.formula_components:
+                                    rem_r.formula_components = [fc for fc in rem_r.formula_components if fc.row_id != rid]
+                            bound_l0s = list(removed_row.l0_codes or [])
+                            if bound_l0s:
+                                rec = dict(bp.reconciliation_summary or {})
+                                prov = dict(rec.get("l0_provenance") or {})
+                                for blc in bound_l0s:
+                                    coa_copy.items.pop(blc, None)
+                                    prov.pop(blc, None)
+                                rec["l0_provenance"] = prov
+                                rec["unmapped_l0_accounts"] = [
+                                    u for u in (rec.get("unmapped_l0_accounts") or []) if u.get("account_code") not in bound_l0s
+                                ]
+                                bp.reconciliation_summary = rec
+                else:
+                    # COA-only deletion (simultaneously removes from BS/PL and Hierarchy Editor)
+                    codes_to_drop: Set[str] = set()
+                    if coac:
+                        codes_to_drop.add(coac)
+                    if l0c:
+                        codes_to_drop.add(l0c)
+                    codes_to_drop.update(l0_list)
+
+                    if is_hdr and sec_path:
+                        for k_code, it in list(coa_copy.items.items()):
+                            it_stmt = "PL" if (it.fs_statement or "").upper() == "PL" else "BS"
+                            if stmt_k and it_stmt != stmt_k:
+                                continue
+                            lvls = it.get_levels_map()
+                            vals_list = [lvls[lk].strip().lower() for lk in sorted(lvls.keys(), reverse=True) if lvls.get(lk)]
+                            if len(vals_list) >= len(sec_path) and all(
+                                vals_list[i] == sec_path[i].strip().lower() for i in range(len(sec_path))
+                            ):
+                                codes_to_drop.add(k_code)
+                    elif not codes_to_drop and sec_path and stmt_k:
+                        leaf_title = str(item.get("title") or "").strip().lower()
+                        for k_code, it in list(coa_copy.items.items()):
+                            it_stmt = "PL" if (it.fs_statement or "").upper() == "PL" else "BS"
+                            if it_stmt != stmt_k:
+                                continue
+                            lvls = it.get_levels_map()
+                            vals_list = [lvls[lk].strip().lower() for lk in sorted(lvls.keys(), reverse=True) if lvls.get(lk)]
+                            if leaf_title and (vals_list == [s.lower() for s in sec_path] + [leaf_title] or it.account_name.strip().lower() == leaf_title):
+                                codes_to_drop.add(k_code)
+
+                    for dc in codes_to_drop:
+                        if dc in coa_copy.items:
+                            coa_copy.items.pop(dc, None)
+                            deleted_any = True
+
+            if not deleted_any:
+                raise ValueError("Selected row could not be found for deletion.")
+            if bp is not None:
+                coa_copy = cls.build_synced_coa(bp, coa_copy)
+                return bp, coa_copy, warnings
+            _invalidate_coa(coa_copy)
+            return None, coa_copy, warnings
+
+        if action == "update_cell":
+            field = str(payload.get("field") or "").strip()
+            new_val = str(payload.get("value") if payload.get("value") is not None else "").strip()
+            rid = str(payload.get("row_id") or "").strip()
+            l0c = str(payload.get("l0_code") or "").strip()
+            coac = str(payload.get("coa_code") or l0c or "").strip()
+            if not field:
+                raise ValueError("Missing 'field' for cell edit.")
+
+            if bp is not None:
+                max_lvl = max(3, bp.max_level())
+                all_rows = bp.bs_rows + bp.pl_rows
+                target_row = next((r for r in all_rows if rid and r.row_id == rid), None)
+                if target_row is None and l0c:
+                    target_row = next((r for r in all_rows if l0c in (r.l0_codes or [])), None)
+                coa_item = coa_copy.get_item(l0c) if l0c else None
+                if target_row is None and coa_item is None:
+                    raise ValueError("Target row not found for edit.")
+
+                m_lvl = re.fullmatch(r"level_(\d+)", field)
+                if m_lvl:
+                    lvl_num = int(m_lvl.group(1))
+                    if lvl_num < 1 or lvl_num > max_lvl:
+                        raise ValueError(f"Invalid level column '{field}'.")
+                    if target_row is not None:
+                        if target_row.row_kind == "line_item":
+                            if lvl_num == 1:
+                                if not new_val:
+                                    raise ValueError("Level 1 line item title cannot be empty.")
+                                target_row.title = new_val
+                            else:
+                                slot_idx = max(0, (max_lvl - lvl_num))
+                                segs = list(target_row.section_path or [])
+                                while len(segs) <= slot_idx:
+                                    segs.append("")
+                                segs[slot_idx] = new_val
+                                while segs and not segs[-1]:
+                                    segs.pop()
+                                target_row.section_path = segs
+                        else:
+                            segs = list(target_row.section_path or [])
+                            own_l = max(1, max_lvl - len(segs))
+                            if lvl_num == own_l:
+                                target_row.title = new_val
+                            else:
+                                slot_idx = max(0, (max_lvl - lvl_num))
+                                while len(segs) <= slot_idx:
+                                    segs.append("")
+                                segs[slot_idx] = new_val
+                                while segs and not segs[-1]:
+                                    segs.pop()
+                                target_row.section_path = segs
+                    elif coa_item is not None:
+                        lvls = coa_item.get_levels_map()
+                        if new_val:
+                            lvls[lvl_num] = new_val
+                        else:
+                            lvls.pop(lvl_num, None)
+                        coa_item.levels = dict(sorted(lvls.items(), reverse=True))
+                elif field == "format_title":
+                    if target_row is not None:
+                        target_row.title = new_val
+                elif field == "l0_name":
+                    if not new_val:
+                        raise ValueError("Account description cannot be empty.")
+                    if coa_item is not None:
+                        coa_item.account_name = new_val
+                        coa_item.level_0_account = new_val
+                    elif target_row is not None:
+                        target_row.title = new_val
+                elif field == "l0_code":
+                    if not new_val:
+                        raise ValueError("L0 Code cannot be empty.")
+                    if coa_item is not None and new_val != coa_item.account_code:
+                        if new_val in coa_copy.items:
+                            raise ValueError(f"L0 Code '{new_val}' already exists.")
+                        coa_copy.items.pop(coa_item.account_code, None)
+                        old_c = coa_item.account_code
+                        coa_item.account_code = new_val
+                        coa_copy.items[new_val] = coa_item
+                        for r in all_rows:
+                            if old_c in (r.l0_codes or []):
+                                r.l0_codes = [new_val if c == old_c else c for c in r.l0_codes]
+                        rec = dict(bp.reconciliation_summary or {})
+                        prov = dict(rec.get("l0_provenance") or {})
+                        if old_c in prov:
+                            prov[new_val] = prov.pop(old_c)
+                        rec["l0_provenance"] = prov
+                        bp.reconciliation_summary = rec
+                elif field == "account_type":
+                    stmt_hint = (target_row.statement_type if target_row else (coa_item.fs_statement if coa_item else "BS")) or "BS"
+                    parsed_cls = _parse_cls(new_val, stmt_hint)
+                    if coa_item is not None:
+                        coa_item.account_type = parsed_cls
+                    if target_row is not None:
+                        target_row.account_nature = _cls_to_nature(parsed_cls)
+                elif field == "statement_type":
+                    st_up = "PL" if new_val.upper() == "PL" else "BS"
+                    if target_row is not None and target_row.statement_type != st_up:
+                        src_list = bp.bs_rows if target_row.statement_type == "BS" else bp.pl_rows
+                        dst_list = bp.pl_rows if st_up == "PL" else bp.bs_rows
+                        if target_row in src_list:
+                            src_list.remove(target_row)
+                            target_row.statement_type = st_up
+                            dst_list.append(target_row)
+                            for oi, r in enumerate(src_list):
+                                r.order = oi
+                            for oi, r in enumerate(dst_list):
+                                r.order = oi
+                    if coa_item is not None:
+                        coa_item.fs_statement = st_up
+                else:
+                    raise ValueError(f"Editable field '{field}' not supported.")
+
+                coa_copy = cls.build_synced_coa(bp, coa_copy)
+                return bp, coa_copy, warnings
+
+            # COA-only inline cell edit
+            coa_item = coa_copy.get_item(coac)
+            if coa_item is None:
+                raise ValueError(f"Account '{coac}' not found.")
+            m_lvl = re.fullmatch(r"level_(\d+)", field)
+            if m_lvl:
+                lvl_num = int(m_lvl.group(1))
+                lvls = coa_item.get_levels_map()
+                if new_val:
+                    lvls[lvl_num] = new_val
+                else:
+                    lvls.pop(lvl_num, None)
+                new_lvls = dict(sorted(lvls.items(), reverse=True))
+                coa_item.levels = new_lvls
+                coa_item.level_4 = new_lvls.get(4)
+                coa_item.level_3 = new_lvls.get(3)
+                coa_item.level_2 = new_lvls.get(2)
+                coa_item.level_1 = new_lvls.get(1)
+            elif field in ("l0_name", "format_title"):
+                if not new_val:
+                    raise ValueError("Account description cannot be empty.")
+                old_name = coa_item.account_name
+                coa_item.account_name = new_val
+                if coa_item.is_level_0:
+                    coa_item.level_0_account = new_val
+                elif coa_item.levels.get(1) == old_name or not coa_item.levels:
+                    coa_item.levels[1] = new_val
+                    coa_item.level_1 = new_val
+            elif field == "l0_code":
+                if not new_val:
+                    raise ValueError("Code cannot be empty.")
+                if new_val != coa_item.account_code:
+                    if new_val in coa_copy.items:
+                        raise ValueError(f"Account code '{new_val}' already exists.")
+                    coa_copy.items.pop(coa_item.account_code, None)
+                    coa_item.account_code = new_val
+                    coa_copy.items[new_val] = coa_item
+            elif field == "account_type":
+                coa_item.account_type = _parse_cls(new_val, coa_item.fs_statement)
+            elif field == "statement_type":
+                coa_item.fs_statement = "PL" if new_val.upper() == "PL" else "BS"
+            else:
+                raise ValueError(f"Editable field '{field}' not supported.")
+            _invalidate_coa(coa_copy)
+            return None, coa_copy, warnings
+
+        if action == "insert_row":
+            stmt_k = "PL" if str(payload.get("statement_type") or "BS").strip().upper() == "PL" else "BS"
+            title = str(payload.get("title") or "New Line Item").strip() or "New Line Item"
+            after_rid = str(payload.get("after_row_id") or "").strip()
+            after_code = str(payload.get("after_coa_code") or "").strip()
+
+            if bp is not None:
+                rows_ref = bp.bs_rows if stmt_k == "BS" else bp.pl_rows
+                ref_idx = next((i for i, r in enumerate(rows_ref) if after_rid and r.row_id == after_rid), None)
+                ref_row = rows_ref[ref_idx] if ref_idx is not None else (rows_ref[-1] if rows_ref else None)
+                existing_ids = {r.row_id for r in (bp.bs_rows + bp.pl_rows)}
+                seq_n = len(rows_ref) + 1
+                new_rid = f"{stmt_k.lower()}_custom_{seq_n}"
+                while new_rid in existing_ids:
+                    seq_n += 1
+                    new_rid = f"{stmt_k.lower()}_custom_{seq_n}"
+                new_spec = FormatRowSpec(
+                    row_id=new_rid,
+                    statement_type=stmt_k,
+                    order=0,
+                    row_kind="line_item",
+                    title=title,
+                    level=1,
+                    section_path=list(ref_row.section_path or []) if ref_row else [],
+                    account_nature=(ref_row.account_nature if ref_row else ("Expense" if stmt_k == "PL" else "Asset")),
+                    style=FormatRowStyle(indent_level=int(ref_row.style.indent_level) if ref_row else 1),
+                )
+                if ref_idx is not None:
+                    rows_ref.insert(ref_idx + 1, new_spec)
+                else:
+                    rows_ref.append(new_spec)
+                for oi, r in enumerate(rows_ref):
+                    r.order = oi
+                coa_copy = cls.build_synced_coa(bp, coa_copy)
+                return bp, coa_copy, warnings
+
+            # COA-only row insertion
+            ref_it = coa_copy.get_item(after_code) if after_code else None
+            if ref_it is None:
+                ref_it = next((it for it in reversed(list(coa_copy.items.values())) if (it.fs_statement or "BS").upper() == stmt_k), None)
+            prefix = "X" if stmt_k == "PL" else "A"
+            n_seq = len(coa_copy.items) + 1
+            new_code = f"{prefix}99{n_seq:03d}"
+            while new_code in coa_copy.items:
+                n_seq += 1
+                new_code = f"{prefix}99{n_seq:03d}"
+            ref_lvls = dict(ref_it.get_levels_map()) if ref_it else {3: ("Expenses" if stmt_k == "PL" else "Assets"), 2: ("Operating" if stmt_k == "PL" else "Current Assets"), 1: title}
+            ref_lvls[1] = title
+            new_item = COAItem(
+                account_code=new_code,
+                account_name=title,
+                levels=dict(sorted(ref_lvls.items(), reverse=True)),
+                level_4=ref_lvls.get(4),
+                level_3=ref_lvls.get(3),
+                level_2=ref_lvls.get(2),
+                level_1=ref_lvls.get(1),
+                level_0_account=title,
+                account_type=(ref_it.account_type if ref_it else (AccountClassification.EXPENSE if stmt_k == "PL" else AccountClassification.ASSET)),
+                fs_statement=stmt_k,
+            )
+            # Preserve insertion order right after after_code if provided
+            if after_code and after_code in coa_copy.items:
+                rebuilt: Dict[str, COAItem] = {}
+                for k_c, v_c in coa_copy.items.items():
+                    rebuilt[k_c] = v_c
+                    if k_c == after_code:
+                        rebuilt[new_code] = new_item
+                coa_copy.items = rebuilt
+            else:
+                coa_copy.items[new_code] = new_item
+            _invalidate_coa(coa_copy)
             return None, coa_copy, warnings
 
         raise ValueError(f"Unsupported matrix mutation action '{action}'.")

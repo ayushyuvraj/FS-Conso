@@ -534,3 +534,117 @@ def test_multi_file_gemini_vision_mixed_rollups_and_custom_subtotals():
     # Custom Gross Profit subtotal = 1000 - 350 = 650
     gp_row = next(r for r in pl["rows"] if r["row_id"] == "pl_gp")
     assert gp_row["values"]["consolidated_net"] == 650.0
+
+
+def test_bidirectional_row_delete_excel_cell_edits_and_undo_redo_api(tmp_path: Path, monkeypatch):
+    """Verifies deleting rows from BS/PL <-> Hierarchy Matrix, Excel cell edits, insert_row, and Undo/Redo."""
+    import fs_conso.web.app as web_app
+    from fs_conso.core.rbac_manager import rbac_manager
+    from fs_conso.models.rbac import AuthContext
+    from fs_conso.core.rbac_catalog import get_all_permission_keys
+
+    # 1. Unit tests on Blueprint mode
+    bp, _ = StatementFormatIngestor.ingest_files([("Client_Format.docx", _build_sample_docx_bytes())])
+    coa = _build_sample_coa()
+    bp, synced_coa, _ = COAFormatReconciler.reconcile(bp, coa)
+    ppe_row = next(r for r in bp.bs_rows if "Property, plant" in r.title)
+    bp, synced_coa, _ = COAFormatReconciler.mutate(bp, synced_coa, "reassign_l0", {"l0_code": "A1299", "target_row_id": ppe_row.row_id})
+    orig_l0s = list(next(r for r in bp.bs_rows if r.row_id == ppe_row.row_id).l0_codes)
+    assert len(orig_l0s) >= 1
+
+    # Delete a single L0 from Hierarchy Matrix -> updates BS l0_count simultaneously
+    bp2, coa2, _ = COAFormatReconciler.mutate(
+        bp, synced_coa, "delete_row",
+        {"l0_code": orig_l0s[0], "statement_type": "BS", "source_tab": "MATRIX"}
+    )
+    ppe_after_l0_del = next(r for r in bp2.bs_rows if r.row_id == ppe_row.row_id)
+    assert orig_l0s[0] not in ppe_after_l0_del.l0_codes
+    assert coa2.get_item(orig_l0s[0]) is None
+
+    # Delete a BS line item row -> removes simultaneously from BS & Hierarchy Matrix
+    cash_row = next(r for r in bp2.bs_rows if "Cash" in r.title)
+    bp3, coa3, _ = COAFormatReconciler.mutate(
+        bp2, coa2, "delete_row",
+        {"row_id": cash_row.row_id, "delete_scope": "format_row", "source_tab": "BS"}
+    )
+    assert all(r.row_id != cash_row.row_id for r in bp3.bs_rows)
+    mat3 = COAFormatReconciler.build_hierarchy_matrix(bp3, coa3)
+    assert all(m.get("format_row_id") != cash_row.row_id for m in mat3["rows"])
+
+    # Inline cell edit (level_1 title & l0_name) + insert_row
+    bp4, coa4, _ = COAFormatReconciler.mutate(
+        bp3, coa3, "update_cell",
+        {"row_id": ppe_row.row_id, "field": "level_1", "value": "PPE Renamed"}
+    )
+    assert any(r.row_id == ppe_row.row_id and r.title == "PPE Renamed" for r in bp4.bs_rows)
+    bp5, coa5, _ = COAFormatReconciler.mutate(
+        bp4, coa4, "insert_row",
+        {"statement_type": "PL", "title": "Custom SaaS Expense"}
+    )
+    assert any(r.title == "Custom SaaS Expense" for r in bp5.pl_rows)
+
+    # 2. COA-only mode (no Reference Format) bidirectional delete & edit
+    coa_only = _build_sample_coa()
+    _, coa_only2, _ = COAFormatReconciler.mutate(
+        None, coa_only, "update_cell",
+        {"coa_code": "A1101", "field": "l0_name", "value": "CNC Machinery"}
+    )
+    assert coa_only2.get_item("A1101").account_name == "CNC Machinery"
+    _, coa_only3, _ = COAFormatReconciler.mutate(
+        None, coa_only2, "delete_row",
+        {"coa_code": "A1101", "l0_codes": ["A1101"], "statement_type": "BS", "source_tab": "BS"}
+    )
+    assert coa_only3.get_item("A1101") is None
+
+    # 3. API Undo/Redo stack verification via /api/companies/coa/preview/{id}/mutate
+    cfo_ctx = AuthContext(
+        session_id="sess_undo",
+        user_id="usr_cfo_undo",
+        username="cfo_undo",
+        display_name="CFO Undo",
+        active_persona_id="cfo",
+        active_persona_name="Product Controller (CFO)",
+        is_master_controller=True,
+        is_preview_active=False,
+        allowed_company_ids=[],
+        effective_permissions={k: True for k in get_all_permission_keys()},
+        csrf_token="tok",
+    )
+    monkeypatch.setattr(rbac_manager, "resolve_auth_context", lambda *a, **kw: cfo_ctx)
+    client = TestClient(web_app.app)
+    excel_bytes = _build_sample_excel_bytes(_build_sample_coa())
+    r_prev = client.post(
+        "/api/companies/coa/preview",
+        files=[("coa_file", ("base_coa.xlsx", excel_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))],
+    )
+    assert r_prev.status_code == 200
+    prev_data = r_prev.json()
+    pid = prev_data["preview_id"]
+    assert prev_data["can_undo"] is False
+    assert prev_data["can_redo"] is False
+
+    # Delete A1101 -> can_undo=True, can_redo=False
+    r_del = client.post(f"/api/companies/coa/preview/{pid}/mutate", json={
+        "action": "delete_row", "coa_code": "A1101", "l0_codes": ["A1101"], "statement_type": "BS", "source_tab": "BS"
+    })
+    assert r_del.status_code == 200, r_del.text
+    del_data = r_del.json()
+    assert del_data["can_undo"] is True
+    assert del_data["can_redo"] is False
+    assert all(m.get("coa_code") != "A1101" for m in del_data["hierarchy_matrix"]["rows"])
+
+    # Undo (Ctrl+Z) -> A1101 restored, can_undo=False, can_redo=True
+    r_undo = client.post(f"/api/companies/coa/preview/{pid}/mutate", json={"action": "undo"})
+    assert r_undo.status_code == 200
+    undo_data = r_undo.json()
+    assert undo_data["can_undo"] is False
+    assert undo_data["can_redo"] is True
+    assert any(m.get("coa_code") == "A1101" for m in undo_data["hierarchy_matrix"]["rows"])
+
+    # Redo (Ctrl+Y) -> A1101 deleted again, can_undo=True, can_redo=False
+    r_redo = client.post(f"/api/companies/coa/preview/{pid}/mutate", json={"action": "redo"})
+    assert r_redo.status_code == 200
+    redo_data = r_redo.json()
+    assert redo_data["can_undo"] is True
+    assert redo_data["can_redo"] is False
+    assert all(m.get("coa_code") != "A1101" for m in redo_data["hierarchy_matrix"]["rows"])

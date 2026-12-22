@@ -2288,6 +2288,7 @@ class FinancialStatementBuilder:
                     "coa_tag": f"COA_{nd_code}" if nd_code else tag_out,
                     "statement_type": stmt,
                     "section_path": list(ancestors),
+                    "l0_codes": l0s,
                     "l0_count": len(l0s),
                 })
 

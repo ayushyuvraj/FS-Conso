@@ -2693,21 +2693,51 @@
                             <div class="coa-preview-collapse-inner">
                                 <span id="coa-preview-panel-anchor" class="hidden" aria-hidden="true"></span>
                                 <div id="coa-format-preview-panel" class="coa-preview-panel">
-                                    <div id="coa-preview-loading" class="hidden p-5 flex items-center justify-center gap-3 text-xs text-slate-600 bg-slate-50">
-                                        <svg class="w-4 h-4 animate-spin text-kpmg-blue" fill="none" viewBox="0 0 24 24">
-                                            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                                            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
-                                        </svg>
-                                        <span id="coa-preview-loading-text">Analyzing Base COA &amp; Reference Format...</span>
+                                    <div id="coa-preview-loading" class="hidden coa-shimmer-stage" aria-busy="true" aria-label="Processing Chart of Accounts and Reference Format">
+                                        <div class="coa-shimmer-tabs">
+                                            <span class="coa-shimmer-bar w-28 h-5 rounded-md"></span>
+                                            <span class="coa-shimmer-bar w-24 h-5 rounded-md"></span>
+                                            <span class="coa-shimmer-bar w-32 h-5 rounded-md"></span>
+                                        </div>
+                                        <div class="coa-shimmer-rows">
+                                            <div class="coa-shimmer-row"><span class="coa-shimmer-bar h-3.5 w-3/5 rounded"></span><span class="coa-shimmer-bar h-3.5 w-16 rounded"></span></div>
+                                            <div class="coa-shimmer-row"><span class="coa-shimmer-bar h-3 w-2/5 rounded ml-4"></span><span class="coa-shimmer-bar h-3 w-12 rounded"></span></div>
+                                            <div class="coa-shimmer-row"><span class="coa-shimmer-bar h-3 w-1/2 rounded ml-4"></span><span class="coa-shimmer-bar h-3 w-12 rounded"></span></div>
+                                            <div class="coa-shimmer-row"><span class="coa-shimmer-bar h-3.5 w-3/5 rounded"></span><span class="coa-shimmer-bar h-3.5 w-16 rounded"></span></div>
+                                            <div class="coa-shimmer-row"><span class="coa-shimmer-bar h-3 w-1/3 rounded ml-4"></span><span class="coa-shimmer-bar h-3 w-12 rounded"></span></div>
+                                        </div>
                                     </div>
                                     <div id="coa-preview-body" class="hidden">
-                                        <div class="coa-preview-header flex flex-wrap items-center justify-between gap-2">
-                                            <div class="flex items-center gap-2 min-w-0">
-                                                <span id="coa-preview-provenance-badge" class="coa-provenance-badge deterministic">Deterministic Match</span>
-                                                <span id="coa-preview-gate-msg" class="text-[11px] font-medium text-slate-600 truncate max-w-[260px]"></span>
+                                        <div class="flex flex-wrap items-center justify-between border-b border-slate-200 bg-slate-50 px-2 gap-2">
+                                            <div class="flex items-center overflow-x-auto">
+                                                <button type="button" id="coa-tab-bs" onclick="switchCOAPreviewTab('BS')" class="coa-preview-tab active whitespace-nowrap">
+                                                    Balance Sheet Format <span id="coa-bs-count" class="ml-1 px-1.5 py-0.5 rounded bg-slate-200/80 text-[10px] coa-mono text-slate-700">0</span>
+                                                </button>
+                                                <button type="button" id="coa-tab-pl" onclick="switchCOAPreviewTab('PL')" class="coa-preview-tab whitespace-nowrap">
+                                                    Profit &amp; Loss Format <span id="coa-pl-count" class="ml-1 px-1.5 py-0.5 rounded bg-slate-200/80 text-[10px] coa-mono text-slate-700">0</span>
+                                                </button>
+                                                <button type="button" id="coa-tab-matrix" onclick="switchCOAPreviewTab('MATRIX')" class="coa-preview-tab whitespace-nowrap">
+                                                    Hierarchy &amp; Mapping Editor <span id="coa-matrix-count" class="ml-1 px-1.5 py-0.5 rounded bg-blue-100 text-[10px] coa-mono text-kpmg-blue">L0..LN</span>
+                                                </button>
                                             </div>
-                                            <div class="flex items-center gap-2 flex-shrink-0">
-                                                <div id="coa-preview-metrics" class="flex flex-wrap items-center gap-2.5 text-[11px] text-slate-700 coa-mono"></div>
+                                            <div class="flex items-center gap-1.5 py-1 pr-1 flex-shrink-0">
+                                                <span id="coa-unmapped-badge" class="hidden px-2 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-200 text-[10px] font-semibold">0 Unmapped</span>
+                                                <button type="button" id="btn-coa-matrix-undo" onclick="mutatePreviewMatrix('undo', {})" disabled
+                                                    title="Undo (Ctrl+Z)"
+                                                    aria-label="Undo (Ctrl+Z)"
+                                                    class="coa-info-trigger disabled:opacity-35 disabled:pointer-events-none">
+                                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h10a5 5 0 015 5v2M3 10l4-4M3 10l4 4" />
+                                                    </svg>
+                                                </button>
+                                                <button type="button" id="btn-coa-matrix-redo" onclick="mutatePreviewMatrix('redo', {})" disabled
+                                                    title="Redo (Ctrl+Y)"
+                                                    aria-label="Redo (Ctrl+Y)"
+                                                    class="coa-info-trigger disabled:opacity-35 disabled:pointer-events-none">
+                                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 10H11a5 5 0 00-5 5v2M21 10l-4-4M21 10l-4 4" />
+                                                    </svg>
+                                                </button>
                                                 <button type="button" id="btn-coa-preview-info"
                                                     onmouseenter="openCOAPreviewInfoPopover(event)"
                                                     onmouseleave="scheduleCloseCOAPreviewInfoPopover(220)"
@@ -2735,27 +2765,6 @@
                                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                                                             d="M9 4v4H5M15 4v4h4M9 20v-4H5M15 20v-4h4" />
                                                     </svg>
-                                                </button>
-                                            </div>
-                                        </div>
-                                        <div id="coa-preview-warnings" class="hidden"></div>
-                                        <div class="flex flex-wrap items-center justify-between border-b border-slate-200 bg-slate-50 px-2 gap-2">
-                                            <div class="flex items-center overflow-x-auto">
-                                                <button type="button" id="coa-tab-bs" onclick="switchCOAPreviewTab('BS')" class="coa-preview-tab active whitespace-nowrap">
-                                                    Balance Sheet Format <span id="coa-bs-count" class="ml-1 px-1.5 py-0.5 rounded bg-slate-200/80 text-[10px] coa-mono text-slate-700">0</span>
-                                                </button>
-                                                <button type="button" id="coa-tab-pl" onclick="switchCOAPreviewTab('PL')" class="coa-preview-tab whitespace-nowrap">
-                                                    Profit &amp; Loss Format <span id="coa-pl-count" class="ml-1 px-1.5 py-0.5 rounded bg-slate-200/80 text-[10px] coa-mono text-slate-700">0</span>
-                                                </button>
-                                                <button type="button" id="coa-tab-matrix" onclick="switchCOAPreviewTab('MATRIX')" class="coa-preview-tab whitespace-nowrap">
-                                                    Hierarchy &amp; Mapping Editor <span id="coa-matrix-count" class="ml-1 px-1.5 py-0.5 rounded bg-blue-100 text-[10px] coa-mono text-kpmg-blue">L0..LN</span>
-                                                </button>
-                                            </div>
-                                            <div class="flex items-center gap-1.5 py-1 pr-1">
-                                                <span id="coa-unmapped-badge" class="hidden px-2 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-200 text-[10px] font-semibold">0 Unmapped</span>
-                                                <button type="button" id="btn-coa-matrix-undo" onclick="mutatePreviewMatrix('undo', {})"
-                                                    class="hidden h-6 px-2 rounded border border-slate-300 bg-white hover:bg-slate-100 text-[10.5px] font-semibold text-slate-700 cursor-pointer btn-tactile">
-                                                    Undo
                                                 </button>
                                             </div>
                                         </div>
