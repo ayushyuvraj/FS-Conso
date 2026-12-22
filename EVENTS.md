@@ -6,6 +6,21 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-22 16:09] Step 2 COA Mapping Nature-Gate Disambiguation & Completeness Recovery Fix
+- **Branch**: `feature/ambient-copilot` (strictly scoped to Step 2 COA mapping logic in `fs_conso/core/mapper.py` and tests in `tests/test_step2_llm_mapping.py`; zero changes to URLs, routes, UI, or unrelated modules)
+- **Root Cause Diagnosed**:
+  1. In `COAMappingEngine._detect_accounting_nature()`, Balance Sheet noun tokens (`" asset "`, `" assets "`, `" equipment "`, `" building "`, `" inventor"`, `"lease liabilit"`, `"borrowing"`, `" cash "`) ran ahead of or without P&L Expense/Income/Equity/Contra-Asset disambiguators. On `mhel_run_6_20250331`, 13 unique P&L Expense descriptions (`48` rows across 5 entities: `Changes in inventories`, `Repairs - medical equipment / building / electrical equipment`, `AMC - medical equipment`, `Depreciation - ROU assets`, `Finance cost - bank borrowing`, `Interest expense - lease liability`, plus `- Unit 2` variants) were misclassified as `ASSET` or `LIABILITY`, causing `_standardize_candidates()` to drop every valid `EXPENSE` candidate returned by Gemini and fall back silently to `999999` (`UNMAPPED_EXCEPTION`, `0%`).
+  2. Additionally, if an LLM batch response omitted an item or returned only a non-leaf rollup code (e.g. `120001 Inventories` for `Inventory - dietary supplies`), no targeted recovery pass retried the missed item, and `standardize_all_trial_balances()` dropped `ai_reas` on `999999` exceptions.
+- **Changes**:
+  - **`fs_conso/core/mapper.py`**:
+    - Reordered `_detect_accounting_nature()` with explicit precedence: (1) Contra-Asset & Prepaid BS items (`accumulated depreciation`, `prepaid `, `deferred tax asset`, etc.) -> (2) Asset/Liability accrued/payable/receivable interest -> (3) BS obligations/provisions/deferred revenue -> (4) P&L Income disambiguators (`gain on sale`, `interest income`, `maintenance income`, etc.) -> (5) P&L Expense disambiguators (`interest expense`, `finance cost`, `depreciation`, `changes in inventor`, `repairs`, `maintenance`, `amc`, `loss on sale`, etc.) -> (6) Equity reserves (`hedge reserve`, `fctr`, etc.) -> (7) Remaining BS `lease liabilit` / `borrowing` / `rou asset` tokens -> (8) General padded fallbacks.
+    - Added `Expected Nature` hints in `_call_gemini_chunk()`, `_standardize_candidates_with_diagnostics()` surfacing explicit `Nature Gate blocked cross-category AI candidates...` reasoning on `999999`, `ai_reas` propagation in `standardize_all_trial_balances()`, and a focused `strict_retry=True` recovery pass in `_call_gemini_mapping_batch()` for items omitted or given non-L0 rollup codes in a healthy batch.
+  - **`tests/test_step2_llm_mapping.py`**: Added 3 regression tests (`test_nature_detection_disambiguates_pnl_contra_and_compound_accounts`, `test_nature_gate_allows_valid_expense_and_blocks_cross_nature_with_diagnostics`, `test_missed_or_rollup_item_triggers_focused_recovery_retry`).
+- **Verification**:
+  - Cross-workspace nature audit across `mhel` (`0` mismatches) and `c1` (`0` mismatches).
+  - `pytest tests/test_step2_llm_mapping.py tests/test_step2_mapping_tabs.py -v`: **22 passed** (`0` failed).
+  - Live Chrome E2E (`http://127.0.0.1:8000` on `mhel` / `mhel_run_6_20250331` after **Refresh Mapping**): Confirmed all `890` rows across all 5 entities (`MHEL`, `MHPL`, `MHDPL`, `MHBPL`, `MHEIPL`) now have Level 0 mappings (`0` remaining `0% / Select Level 0 Mapping...` rows; `MH500124` -> `X51000201` 95%, `MH500137` -> `X51000606` 95%, `MH500138` -> `X51000605` 98%, `MH500158` -> `X51000502` 99%, `MH500162` -> `X51000402` 98%, `MH500163` -> `X51000407` 99%, `MH100031`/`HP100031`/`DW100031`/`BL100031`/`SG100031` -> `A12000806` 85%); verified `<240px` provenance popover, Desktop (`1440px`) and Tablet (`768px`) zero horizontal overflow, `0` JS console errors, and `0` HTTP 4xx/5xx responses.
+
 ### [2026-12-22 13:26] End-to-End Performance Optimization, Ambient AI CSS Seam Transition & Regression Fixes
 - **Branch**: `feature/ambient-copilot`
 - **Root Causes Diagnosed**:

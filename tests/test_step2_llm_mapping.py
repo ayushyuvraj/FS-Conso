@@ -491,3 +491,145 @@ def test_remap_pipeline_endpoint(test_client):
     data = res.json()
     assert data["success"] is True
     assert "mapping_decisions_count" in data
+
+
+def test_nature_detection_disambiguates_pnl_contra_and_compound_accounts():
+    """Verifies P&L expenses, income, equity reserves, and contra-assets are not misclassified by BS noun tokens."""
+    expense_cases = [
+        "Changes in inventories",
+        "Changes in inventories - Unit 2",
+        "Repairs - medical equipment",
+        "Repairs - medical equipment - Unit 2",
+        "Repairs - building",
+        "Repairs - building - Unit 2",
+        "Repairs - electrical equipment",
+        "Repairs - electrical equipment - Unit 2",
+        "AMC - medical equipment",
+        "AMC - medical equipment - Unit 2",
+        "Depreciation - ROU assets",
+        "Finance cost - bank borrowing",
+        "Interest expense - lease liability",
+    ]
+    for desc in expense_cases:
+        norm = COAMappingEngine._normalize_desc_key(desc)
+        assert COAMappingEngine._detect_accounting_nature(norm) == "EXPENSE", f"Expected EXPENSE for '{desc}'"
+
+    assert COAMappingEngine._detect_accounting_nature(COAMappingEngine._normalize_desc_key("Accumulated depreciation - Buildings")) == "ASSET"
+    assert COAMappingEngine._detect_accounting_nature(COAMappingEngine._normalize_desc_key("Interest Accrued on Fixed Deposits")) == "ASSET"
+    assert COAMappingEngine._detect_accounting_nature(COAMappingEngine._normalize_desc_key("Interest accrued but not due on borrowings")) == "LIABILITY"
+    assert COAMappingEngine._detect_accounting_nature(COAMappingEngine._normalize_desc_key("Asset Retirement Obligation")) == "LIABILITY"
+    assert COAMappingEngine._detect_accounting_nature(COAMappingEngine._normalize_desc_key("Cash Flow Hedge Reserve")) == "EQUITY"
+    assert COAMappingEngine._detect_accounting_nature(COAMappingEngine._normalize_desc_key("Gain on Sale of Fixed Assets")) == "INCOME"
+    assert COAMappingEngine._detect_accounting_nature(COAMappingEngine._normalize_desc_key("Prepaid medical equipment AMC")) == "ASSET"
+    assert COAMappingEngine._detect_accounting_nature(COAMappingEngine._normalize_desc_key("Prepaid Insurance & AMC")) == "ASSET"
+    assert COAMappingEngine._detect_accounting_nature(COAMappingEngine._normalize_desc_key("Prepaid Maintenance Contracts")) == "ASSET"
+    assert COAMappingEngine._detect_accounting_nature(COAMappingEngine._normalize_desc_key("Deferred Revenue - AMC Contracts")) == "LIABILITY"
+    assert COAMappingEngine._detect_accounting_nature(COAMappingEngine._normalize_desc_key("Provision for Warranty Repairs")) == "LIABILITY"
+    assert COAMappingEngine._detect_accounting_nature(COAMappingEngine._normalize_desc_key("After-Sales Maintenance Income")) == "INCOME"
+
+
+def test_nature_gate_allows_valid_expense_and_blocks_cross_nature_with_diagnostics():
+    """Verifies valid Expense candidates pass while cross-category Asset suggestions for Liabilities remain strictly blocked."""
+    coa = ChartOfAccounts()
+    coa.add_item(COAItem(account_code="A120101", account_name="Deposit to Related Party", level_0_account="Other Assets", account_type=AccountClassification.ASSET))
+    coa.add_item(COAItem(account_code="X51000407", account_name="Interest on Lease Liabilities", level_0_account="Finance Costs", account_type=AccountClassification.EXPENSE))
+    coa.add_item(COAItem(account_code="X51000605", account_name="Repairs and Maintenance - Building", level_0_account="Repairs & Maintenance", account_type=AccountClassification.EXPENSE))
+    coa.add_item(COAItem(account_code="L31000201", account_name="Lease Liabilities", level_0_account="Lease Liabilities", account_type=AccountClassification.LIABILITY))
+
+    mock_json = json.dumps([
+        {
+            "item_id": "U1",
+            "local_code": "MH500163",
+            "top_matches": [
+                {"group_account_code": "X51000407", "confidence": 0.98, "reasoning": "Lease liability interest expense."}
+            ],
+        },
+        {
+            "item_id": "U2",
+            "local_code": "MH500138",
+            "top_matches": [
+                {"group_account_code": "X51000605", "confidence": 0.97, "reasoning": "Building repair expense."}
+            ],
+        },
+        {
+            "item_id": "U3",
+            "local_code": "MH200010",
+            "top_matches": [
+                {"group_account_code": "A120101", "confidence": 0.91, "reasoning": "Invalid cross-nature suggestion."}
+            ],
+        },
+    ])
+
+    engine = COAMappingEngine(coa)
+    COAMappingEngine.clear_cache()
+    raw_tb = RawTrialBalance(
+        entity_code="MHEL",
+        period="2025-03-31",
+        currency="INR",
+        rows=[
+            RawTBRow(account_code="MH500163", account_description="Interest expense - lease liability", amount=100.0),
+            RawTBRow(account_code="MH500138", account_description="Repairs - building", amount=200.0),
+            RawTBRow(account_code="MH200010", account_description="Lease Liability - Current", amount=-300.0),
+        ],
+    )
+    _, decisions = engine.standardize_trial_balance(raw_tb, use_ai=True, gemini_client=MockGeminiClient(mock_json))
+    by_code = {d.local_code: d for d in decisions}
+
+    assert by_code["MH500163"].method == "GEMINI_AI"
+    assert by_code["MH500163"].group_code == "X51000407"
+    assert by_code["MH500163"].needs_review is False
+
+    assert by_code["MH500138"].method == "GEMINI_AI"
+    assert by_code["MH500138"].group_code == "X51000605"
+    assert by_code["MH500138"].needs_review is False
+
+    assert by_code["MH200010"].method == "UNMAPPED_EXCEPTION"
+    assert by_code["MH200010"].group_code == "999999"
+    assert by_code["MH200010"].candidates == []
+    assert by_code["MH200010"].needs_review is True
+    assert "Nature Gate blocked cross-category AI candidates" in (by_code["MH200010"].reasoning or "")
+
+
+def test_missed_or_rollup_item_triggers_focused_recovery_retry():
+    """Verifies items omitted or mapped to non-L0 rollups in the primary batch are recovered on focused retry."""
+    coa = ChartOfAccounts()
+    coa.add_item(COAItem(account_code="120001", account_name="Inventories", level_1="Inventories", level_0_account=None, account_type=AccountClassification.ASSET))
+    coa.add_item(COAItem(account_code="A12000806", account_name="Other current assets", level_0_account="Other current assets", account_type=AccountClassification.ASSET))
+
+    class TwoPassModels:
+        def __init__(self):
+            self.calls = 0
+
+        def generate_content(self, model: str, contents: str, config: Any = None):
+            self.calls += 1
+            if self.calls == 1:
+                return MockGeminiResponse(json.dumps([{
+                    "item_id": "U1",
+                    "local_code": "MH100031",
+                    "top_matches": [{"group_account_code": "120001", "confidence": 0.90, "reasoning": "Rollup header"}]
+                }]))
+            return MockGeminiResponse(json.dumps([{
+                "item_id": "U1",
+                "local_code": "MH100031",
+                "top_matches": [{"group_account_code": "A12000806", "confidence": 0.88, "reasoning": "Dietary inventory under other current assets."}]
+            }]))
+
+    class TwoPassClient:
+        def __init__(self):
+            self.models = TwoPassModels()
+
+    engine = COAMappingEngine(coa)
+    COAMappingEngine.clear_cache()
+    client = TwoPassClient()
+    raw_tb = RawTrialBalance(
+        entity_code="MHEL",
+        period="2025-03-31",
+        currency="INR",
+        rows=[RawTBRow(account_code="MH100031", account_description="Inventory - dietary supplies", amount=100.0)],
+    )
+    _, decisions = engine.standardize_trial_balance(raw_tb, use_ai=True, gemini_client=client)
+    assert client.models.calls == 2
+    assert len(decisions) == 1
+    assert decisions[0].method == "GEMINI_AI"
+    assert decisions[0].group_code == "A12000806"
+    assert decisions[0].needs_review is False

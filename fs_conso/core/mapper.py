@@ -110,22 +110,84 @@ class COAMappingEngine:
 
     @staticmethod
     def _detect_accounting_nature(desc_norm: str) -> Optional[str]:
-        """Infers primary accounting nature from unambiguous account tokens to prevent invalid cross-category mappings."""
-        cleaned = re.sub(r"[^a-z0-9\s]", " ", (desc_norm or "").lower())
-        d = f" {cleaned} "
-        d = re.sub(r"\s+", " ", d)
+        """Infers primary accounting nature from unambiguous account tokens to prevent invalid cross-category mappings.
 
-        # Explicit composite disambiguators first
-        if any(k in d for k in ("deferred tax asset", "mat credit", "advance tax", "prepaid expense", "prepaid expenses", "security deposit given", "deposit to related")):
+        Precedence order ensures contra-assets, P&L expenses/income, and equity reserves are classified
+        before generic Balance Sheet noun tokens (e.g. 'building', 'equipment', 'assets', 'borrowing').
+        """
+        cleaned = re.sub(r"[^a-z0-9\s]", " ", (desc_norm or "").lower())
+        collapsed = re.sub(r"\s+", " ", cleaned).strip()
+        d = f" {collapsed} "
+
+        # 1. Contra-Asset & Prepaid Balance Sheet items (must run before Expense tokens like depreciation/maintenance/amc)
+        if any(k in d for k in (
+            " accumulated depreciation", " accumulated amorti", " accum depreciation",
+            " deferred tax asset", " mat credit", " advance tax", " prepaid ",
+            " security deposit given", " deposit to related"
+        )):
             return "ASSET"
-        if any(k in d for k in ("deferred tax liabilit", "lease liabilit", "provisions", "provision for", "trade payable", "accounts payable", "accrued liabilit", "accrued expense", "borrowing", "term loan", "bank overdraft", "unearned revenue", "deferred revenue", "gst payable", "tds payable", "pf payable", "esi payable")):
+
+        # 2. Asset-side accrued/receivable interest (must run before general interest expense/liability checks)
+        if any(k in d for k in (
+            " interest receivable", " interest accrued on fixed deposit", " interest accrued on deposit",
+            " interest accrued on commercial", " interest accrued on inter corporate", " interest accrued on loan given"
+        )):
+            return "ASSET"
+
+        # 3. Liability-side accrued/payable interest & Balance Sheet obligations/provisions/deferred revenue
+        #    (must run before Expense tokens like repairs/amc/maintenance, EXCEPT when explicitly Interest/Finance Expense)
+        if any(k in d for k in (
+            " interest payable", " interest accrued but not due", " interest accrued on borrowing",
+            " interest accrued on loan", " interest accrued on debenture",
+            " asset retirement obligation", " decommissioning liability",
+            " deferred tax liabilit", " unearned revenue", " deferred revenue",
+            " provisions", " provision for",
+            " trade payable", " accounts payable", " accrued liabilit", " accrued expense",
+            " gst payable", " tds payable", " pf payable", " esi payable"
+        )):
             return "LIABILITY"
 
+        # 4. Explicit P&L Income disambiguators (must run before Expense/BS nouns like maintenance/fixed assets/interest)
+        if any(k in d for k in (
+            " gain on sale", " gain on disposal", " profit on sale", " interest income",
+            " dividend income", " rental income", " maintenance income", " revenue from", " income from", " fees earned"
+        )) or d.endswith(" income "):
+            return "INCOME"
+
+        # 5. Explicit P&L Expense disambiguators (must run before BS nouns like equipment, building, inventor, borrowing, lease liabilit)
+        if any(k in d for k in (
+            " interest expense", " finance cost", " finance charge", " interest on ", " bank charge",
+            " depreciation", " amortisation", " amortization",
+            " changes in inventor", " change in inventor", " change in stock", " changes in stock",
+            " consumption of ", " consumed ", " cost of goods", " cost of material",
+            " repair ", " repairs ", " maintenance ", " amc ", " annual maintenance", " upkeep ", " servicing ",
+            " loss on sale", " loss on disposal", " write off", " written off", " impairment loss",
+            " deferred tax expense", " income tax expense", " current tax expense", " tax expense"
+        )):
+            return "EXPENSE"
+
+        # 6. Explicit Equity disambiguators (must run before 'cash' / 'asset' tokens)
+        if any(k in d for k in (
+            " hedge reserve", " cash flow hedge", " translation reserve", " fctr ",
+            " revaluation reserve", " capital reserve", " securities premium",
+            " retained earning", " share capital", " other equity", " equity "
+        )):
+            return "EQUITY"
+
+        # 7. Remaining composite Balance Sheet Liability & Asset tokens (after P&L depreciation/interest/finance checks)
+        if any(k in d for k in (
+            " lease liabilit", " borrowing", " term loan", " bank overdraft"
+        )):
+            return "LIABILITY"
+        if any(k in d for k in (" rou asset", " right of use asset")):
+            return "ASSET"
+
+        # 8. General padded keyword fallbacks
         liability_keywords = [" liability ", " liabilities ", " payable ", " payables ", " borrowing ", " borrowings ", " creditor ", " creditors ", " loan from ", " dues to "]
         asset_keywords = [" asset ", " assets ", " receivable ", " receivables ", " debtor ", " debtors ", " cash ", " bank balance", " prepaid ", " inventor", " equipment ", " plant ", " machinery ", " building ", " land ", " cwip ", " goodwill "]
-        equity_keywords = [" equity ", " share capital ", " general reserve", " retained earning", " securities premium", " capital reserve", " fctr ", " translation reserve"]
-        income_keywords = [" revenue from", " sales ", " turnover ", " fees earned", " dividend income", " interest income"]
-        expense_keywords = [" expense ", " expenses ", " salary ", " salaries ", " wages ", " depreciation ", " amortisation ", " amortization ", " interest on ", " finance cost", " purchases ", " consumed "]
+        equity_keywords = [" general reserve"]
+        income_keywords = [" sales ", " turnover "]
+        expense_keywords = [" expense ", " expenses ", " salary ", " salaries ", " wages ", " purchases "]
 
         for kw in liability_keywords:
             if kw in d:
@@ -160,10 +222,13 @@ class COAMappingEngine:
             return tgt == "EXPENSE"
         return True
 
-    def _standardize_candidates(self, raw_matches: List[Dict[str, Any]], desc_norm: str) -> List[Dict[str, Any]]:
-        """Normalizes confidence scale, applies nature gating, deduplicates, sorts deterministically, and caps to 3."""
+    def _standardize_candidates_with_diagnostics(
+        self, raw_matches: List[Dict[str, Any]], desc_norm: str
+    ) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+        """Normalizes confidence scale, applies nature gating, deduplicates, sorts deterministically, caps to 3, and reports nature-gate rejections."""
         detected_nature = self._detect_accounting_nature(desc_norm)
         deduped: Dict[str, Dict[str, Any]] = {}
+        rejected_notes: List[str] = []
 
         for m in (raw_matches or []):
             g_code = str(m.get("group_account_code") or "").strip()
@@ -174,6 +239,7 @@ class COAMappingEngine:
                 continue
             if not self._is_nature_compatible(detected_nature, coa_it):
                 logger.info(f"Nature gate rejected candidate '{g_code}' ({coa_it.account_type.value}) for '{desc_norm}' (detected: {detected_nature})")
+                rejected_notes.append(f"{g_code} ({coa_it.account_type.value.upper()})")
                 continue
 
             raw_conf = float(m.get("confidence", 0.0) or 0.0)
@@ -196,19 +262,40 @@ class COAMappingEngine:
             deduped.values(),
             key=lambda c: (-float(c["confidence"]), str(c["group_account_code"]))
         )
-        return ordered[:3]
+        rejection_reason = None
+        if not ordered and rejected_notes and detected_nature:
+            blocked_sample = ", ".join(rejected_notes[:2])
+            rejection_reason = (
+                f"Nature Gate blocked cross-category AI candidates (expected {detected_nature}; "
+                f"AI suggested {blocked_sample}). Auditor review required."
+            )
+        return ordered[:3], rejection_reason
+
+    def _standardize_candidates(self, raw_matches: List[Dict[str, Any]], desc_norm: str) -> List[Dict[str, Any]]:
+        """Normalizes confidence scale, applies nature gating, deduplicates, sorts deterministically, and caps to 3."""
+        ordered, _ = self._standardize_candidates_with_diagnostics(raw_matches, desc_norm)
+        return ordered
 
     def _call_gemini_chunk(
         self,
         chunk_items: List[Tuple[str, str, str, str]],  # (batch_id, ent_hint, code_hint, desc)
         ai_client: Any,
         coa_reference: str,
+        strict_retry: bool = False,
     ) -> Tuple[Dict[str, Dict[str, Any]], Optional[str]]:
         """Executes a single deterministic-temperature Gemini mapping chunk with transient retry."""
-        accounts_list = "\n".join([
-            f"- Item ID: {bid} | Sample Local Code: {code} | Account Description: {desc}"
-            for bid, _ent, code, desc in chunk_items
-        ])
+        account_lines = []
+        for bid, _ent, code, desc in chunk_items:
+            detected_nature = self._detect_accounting_nature(self._normalize_desc_key(desc))
+            nature_hint = f" | Expected Nature: {detected_nature}" if detected_nature else ""
+            account_lines.append(f"- Item ID: {bid} | Sample Local Code: {code} | Account Description: {desc}{nature_hint}")
+        accounts_list = "\n".join(account_lines)
+        retry_note = (
+            "\n6. STRICT COMPLETENESS: A previous pass omitted these items or selected a non-leaf rollup code. "
+            "You MUST return an entry for EVERY Item ID above using ONLY leaf Level 0 codes listed in the Group Chart of Accounts "
+            "(map specialized items to the closest leaf Level 0 'Other...' category if no dedicated sub-account exists)."
+            if strict_retry else ""
+        )
 
         prompt = f"""You are an elite Enterprise Financial Accounting Auditor specializing in IND AS 110 / IFRS 10 group consolidation.
 Your role is to act as an expert accounting judge to standardize trial balance account descriptions to the Group Chart of Accounts.
@@ -220,11 +307,11 @@ Your role is to act as an expert accounting judge to standardize trial balance a
 {accounts_list}
 
 === AUDIT INSTRUCTIONS ===
-1. Examine each account's fundamental accounting nature (Asset, Liability, Equity, Income, Expense) strictly from its description and sample code. NEVER cross Asset <-> Liability or Income <-> Expense.
+1. Examine each account's fundamental accounting nature (Asset, Liability, Equity, Income, Expense) strictly from its description and sample code. When Expected Nature is specified, strictly select candidates from that section. NEVER cross Asset <-> Liability or Income <-> Expense.
 2. Select up to 3 top matching leaf Level 0 Group Account Codes from the Group Chart of Accounts above, ordered strictly by best fit descending.
 3. CRITICAL REQUIREMENT: You MUST map ONLY to the leaf Level 0 accounts listed above. NEVER select higher-level rollups, sub-headers, or summary groups.
 4. Confidence scoring rule: Assign an independent probabilistic fit score (0.00 to 1.00) to EACH candidate option (do NOT artificially split 1.00 across options; if Option A is an 85% fit and Option B is a plausible 78% alternative, score them 0.85 and 0.78).
-5. Return ONLY a valid JSON array matching this schema (echo back the exact `item_id` or `local_code`):
+5. Return ONLY a valid JSON array matching this schema (echo back the exact `item_id` or `local_code`):{retry_note}
 
 [
   {{
@@ -330,7 +417,7 @@ Your role is to act as an expert accounting judge to standardize trial balance a
                             "reasoning": item.get("reasoning", "")
                         }]
 
-                    valid_l0_matches = self._standardize_candidates(matches, desc_by_id[target_key])
+                    valid_l0_matches, rejection_reason = self._standardize_candidates_with_diagnostics(matches, desc_by_id[target_key])
                     if valid_l0_matches:
                         top = valid_l0_matches[0]
                         parsed_out[target_key] = {
@@ -340,6 +427,15 @@ Your role is to act as an expert accounting judge to standardize trial balance a
                             "candidates": valid_l0_matches,
                             "method": "GEMINI_AI",
                             "provenance_origin": "GEMINI_AI",
+                        }
+                    elif rejection_reason:
+                        parsed_out[target_key] = {
+                            "group_code": "999999",
+                            "confidence": 0.0,
+                            "reasoning": rejection_reason,
+                            "candidates": [],
+                            "method": "UNMAPPED_EXCEPTION",
+                            "provenance_origin": "UNMAPPED_EXCEPTION",
                         }
                 return parsed_out, None
             except Exception as exc:
@@ -456,6 +552,18 @@ Your role is to act as an expert accounting judge to standardize trial balance a
                 nkey = id_to_norm.get(bid)
                 if nkey:
                     norm_results[nkey] = res_obj
+
+        # Single focused recovery pass for any items omitted or given only non-leaf rollup codes by the LLM
+        missed_items = [item for item in unique_items if id_to_norm[item[0]] not in norm_results]
+        if missed_items:
+            for start in range(0, len(missed_items), 15):
+                retry_chunk = missed_items[start:start + 15]
+                retry_parsed, retry_err = self._call_gemini_chunk(retry_chunk, ai_client, coa_reference, strict_retry=True)
+                if not retry_err:
+                    for bid, res_obj in retry_parsed.items():
+                        nkey = id_to_norm.get(bid)
+                        if nkey:
+                            norm_results[nkey] = res_obj
 
         # Fan out identical standardized decision to every row sharing that normalized description
         for nkey, rows_for_key in norm_to_rows.items():
@@ -667,6 +775,8 @@ Your role is to act as an expert accounting judge to standardize trial balance a
                             method = ai_method
                             confidence = float(top_cand.get("confidence", 0.90))
                             reasoning = top_cand.get("reasoning", "Inferred via Gemini LLM judge.")
+                        elif ai_reas:
+                            reasoning = ai_reas
                 elif target_item is not None and not candidates:
                     candidates = [{
                         "group_account_code": target_item.account_code,
