@@ -3489,6 +3489,9 @@ function initToolbarDropdowns() {
         if (!(e.target && e.target.closest && e.target.closest("[data-audit-version-wrap='true']"))) {
             closeAuditVersionDropdowns();
         }
+        if (!(e.target && e.target.closest && e.target.closest("[data-step7-more-wrap='true']"))) {
+            closeStep7MoreMenu();
+        }
     });
 
     document.addEventListener("keydown", (e) => {
@@ -13802,6 +13805,7 @@ function toggleCfsCompanyFormatPopover(e) {
     if (e) e.stopPropagation();
     closeAuditSealPopover();
     closeAuditVersionDropdowns();
+    closeStep7MoreMenu();
     const pop = document.getElementById("cfs-company-format-popover");
     if (!pop) return;
     const willOpen = pop.classList.contains("hidden");
@@ -13821,10 +13825,48 @@ function closeAuditSealPopover() {
     }
 }
 
+function closeStep7MoreMenu() {
+    const menu = document.getElementById("step7-more-menu-dropdown");
+    const btn = document.getElementById("btn-step7-more");
+    if (menu) menu.classList.add("hidden");
+    if (btn) {
+        btn.setAttribute("aria-expanded", "false");
+        btn.classList.remove("bg-slate-100", "text-kpmg-navy");
+    }
+}
+
+function toggleStep7MoreMenu(e) {
+    if (e) e.stopPropagation();
+    closeCfsCompanyFormatPopover();
+    closeAuditSealPopover();
+    closeAuditVersionDropdowns();
+    if (typeof closeDisclosuresDropdown === "function") closeDisclosuresDropdown();
+    const menu = document.getElementById("step7-more-menu-dropdown");
+    const btn = document.getElementById("btn-step7-more");
+    if (!menu || !btn) return;
+    const willOpen = menu.classList.contains("hidden");
+    if (willOpen) {
+        const rect = btn.getBoundingClientRect();
+        if (rect.right < 300) {
+            menu.classList.remove("right-0");
+            menu.classList.add("left-0");
+        } else {
+            menu.classList.remove("left-0");
+            menu.classList.add("right-0");
+        }
+        menu.classList.remove("hidden");
+        btn.setAttribute("aria-expanded", "true");
+        btn.classList.add("bg-slate-100", "text-kpmg-navy");
+    } else {
+        closeStep7MoreMenu();
+    }
+}
+
 function closeStep7Popovers() {
     closeCfsCompanyFormatPopover();
     closeAuditSealPopover();
     closeAuditVersionDropdowns();
+    closeStep7MoreMenu();
     if (typeof closeDisclosuresDropdown === 'function') closeDisclosuresDropdown();
     if (typeof closeSlashPalette === 'function') closeSlashPalette();
     if (typeof closeTokenChipInspector === 'function') closeTokenChipInspector();
@@ -13834,8 +13876,12 @@ function toggleAuditSealPopover(e, metaKey) {
     if (e) e.stopPropagation();
     closeCfsCompanyFormatPopover();
     closeAuditVersionDropdowns();
+    closeStep7MoreMenu();
     const meta = _auditSealMetaRegistry[metaKey];
-    const btn = e && e.currentTarget ? e.currentTarget : null;
+    let btn = e && e.currentTarget ? e.currentTarget : null;
+    if (btn && btn.offsetParent === null) {
+        btn = document.getElementById("btn-step7-more") || btn;
+    }
     if (!meta || !btn) return;
 
     let pop = document.getElementById("audit-seal-floating-popover");
@@ -13877,11 +13923,27 @@ function toggleAuditSealPopover(e, metaKey) {
     pop.style.top = `${Math.round(top)}px`;
 }
 
-function _buildCommentsGhostBtnHtml({ runId, count = 0, sizeClass = "w-8 h-8", iconClass = "w-4 h-4", idAttr = "", stopPropagation = false }) {
+function _buildCommentsGhostBtnHtml({ runId, count = 0, sizeClass = "w-8 h-8", iconClass = "w-4 h-4", idAttr = "", stopPropagation = false, variant = "icon", onMenuClickPrefix = "" }) {
     if (!runId) return "";
     const n = Number(count || 0);
     const idStr = idAttr ? `id="${escapeHtml(idAttr)}"` : "";
     const stopStr = stopPropagation ? "event.stopPropagation(); " : "";
+    if (variant === "menu") {
+        return `
+            <button type="button" ${idStr} role="menuitem"
+                onclick="${stopStr}${onMenuClickPrefix}openRunCommentsDrawer('${escapeHtml(runId)}')"
+                class="w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-kpmg-navy transition cursor-pointer"
+                title="Audit &amp; Review Comments${n > 0 ? ` (${n})` : ''}">
+                <span class="flex items-center space-x-2 min-w-0">
+                    <svg class="w-3.5 h-3.5 text-slate-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"/>
+                    </svg>
+                    <span>Reviewer Comments</span>
+                </span>
+                <span class="step7-comment-badge px-1.5 py-0.5 rounded-full bg-blue-50 text-kpmg-blue font-mono text-[10px] font-bold ${n > 0 ? '' : 'hidden'}">${n}</span>
+            </button>
+        `;
+    }
     const badgeCls = sizeClass === "w-7 h-7"
         ? "step7-comment-badge absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-kpmg-blue text-white font-mono text-[9px] font-bold flex items-center justify-center leading-none shadow-xs"
         : "step7-comment-badge absolute top-0.5 right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-kpmg-blue text-white font-mono text-[9px] font-bold flex items-center justify-center leading-none shadow-xs";
@@ -13910,6 +13972,8 @@ function _buildAuditLockGhostBtnHtml({
     idAttr = "",
     metaKey = "",
     stopPropagation = false,
+    variant = "icon",
+    onMenuClickPrefix = "",
 }) {
     if (!runId) return "";
     const idStr = idAttr ? `id="${escapeHtml(idAttr)}"` : "";
@@ -13924,6 +13988,22 @@ function _buildAuditLockGhostBtnHtml({
             lockedAt: lockedAt || "",
             lockComment: lockComment || "",
         };
+        if (variant === "menu") {
+            return `
+                <button type="button" ${idStr} role="menuitem" data-audit-seal-btn="true" data-lock-state="AUDITOR"
+                    onclick="${stopStr}${onMenuClickPrefix}toggleAuditSealPopover(event, '${escapeHtml(key)}')"
+                    class="w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-xs font-medium text-teal-800 hover:bg-teal-50 transition cursor-pointer"
+                    title="Locked by Auditor (${escapeHtml(lockedBy || 'Auditor')}) — Click for Seal Details">
+                    <span class="flex items-center space-x-2 min-w-0">
+                        <svg class="w-3.5 h-3.5 text-teal-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/>
+                        </svg>
+                        <span>Audit Lock</span>
+                    </span>
+                    <span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-teal-50 text-teal-700 shrink-0">Sealed</span>
+                </button>
+            `;
+        }
         return `
             <button type="button" ${idStr} data-audit-seal-btn="true" data-lock-state="AUDITOR"
                 onclick="${stopStr}toggleAuditSealPopover(event, '${escapeHtml(key)}')"
@@ -13938,6 +14018,22 @@ function _buildAuditLockGhostBtnHtml({
     }
 
     if (isFinalized) {
+        if (variant === "menu") {
+            return `
+                <button type="button" ${idStr} role="menuitem" data-lock-state="EDITOR"
+                    onclick="${stopStr}${onMenuClickPrefix}openAuditLockModal('${safeRunId}', '${safeRunName}')"
+                    class="w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-xs font-medium text-kpmg-navy hover:bg-blue-50 hover:text-kpmg-blue transition cursor-pointer"
+                    title="Locked by Editor (Finish pressed) — Click to apply Auditor Seal">
+                    <span class="flex items-center space-x-2 min-w-0">
+                        <svg class="w-3.5 h-3.5 text-kpmg-blue shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/>
+                        </svg>
+                        <span>Audit Lock</span>
+                    </span>
+                    <span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-blue-50 text-kpmg-blue shrink-0">Apply Seal</span>
+                </button>
+            `;
+        }
         return `
             <button type="button" ${idStr} data-lock-state="EDITOR"
                 onclick="${stopStr}openAuditLockModal('${safeRunId}', '${safeRunName}')"
@@ -13947,6 +14043,23 @@ function _buildAuditLockGhostBtnHtml({
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/>
                 </svg>
                 <span class="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-kpmg-blue ring-1 ring-white"></span>
+            </button>
+        `;
+    }
+
+    if (variant === "menu") {
+        return `
+            <button type="button" ${idStr} role="menuitem" data-lock-state="UNLOCKED"
+                onclick="${stopStr}${onMenuClickPrefix}openAuditLockModal('${safeRunId}', '${safeRunName}')"
+                class="w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-kpmg-navy transition cursor-pointer"
+                title="Unlocked (Draft) — Click to apply Official Audit Lock Seal">
+                <span class="flex items-center space-x-2 min-w-0">
+                    <svg class="w-3.5 h-3.5 text-slate-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z"/>
+                    </svg>
+                    <span>Audit Lock</span>
+                </span>
+                <span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-500 shrink-0">Unlocked</span>
             </button>
         `;
     }
@@ -14034,6 +14147,198 @@ async function refreshStep7NotesStatusMap(force = true) {
     }
 }
 
+function _buildStep7MoreMenuHtml({
+    isPreview = false,
+    isFinalized = false,
+    isAuditLocked = false,
+    activeRunIdCur = "",
+    commentCnt = 0,
+    canManageVersions = true,
+    canManageJEs = true,
+    canStep7Export = true,
+    canAuditLockPerm = true,
+    canAuditCommentsPerm = true,
+    auditVerMeta = null,
+}) {
+    const meta = auditVerMeta || _getAuditVersionMeta();
+    const { versions, activeVer, draftVer } = meta;
+    const hasVersions = Boolean(versions && versions.length > 0);
+
+    let versionSectionHtml = "";
+    if (!isPreview) {
+        let verListHtml = "";
+        if (!hasVersions) {
+            verListHtml = `
+                <button type="button" id="step7-version-switcher" role="menuitem" onclick="closeStep7MoreMenu()"
+                    class="w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 bg-blue-50/70 text-kpmg-blue font-semibold cursor-pointer transition">
+                    <div class="min-w-0">
+                        <div class="text-xs font-semibold truncate">Pre-Audit (Active)</div>
+                        <div class="text-[10px] text-slate-500 font-normal">Current consolidated baseline</div>
+                    </div>
+                    <svg class="w-3.5 h-3.5 text-kpmg-blue shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
+                    </svg>
+                </button>
+            `;
+        } else {
+            const verItems = versions.map(v => {
+                const vNum = Number(v.version_num);
+                const isSel = vNum === activeVer;
+                const stLbl = v.status === "FROZEN" ? "Locked" : "Draft";
+                const stCls = v.status === "FROZEN" ? "bg-teal-50 text-teal-700" : "bg-blue-50 text-kpmg-blue";
+                return `
+                    <button type="button" role="menuitem" data-audit-version-option="${vNum}"
+                        onclick="closeStep7MoreMenu(); handleSelectAuditVersion(${vNum})"
+                        class="w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 transition cursor-pointer ${isSel ? 'bg-blue-50/70 text-kpmg-blue font-semibold' : 'text-slate-700 hover:bg-slate-100 hover:text-kpmg-navy font-medium'}">
+                        <div class="flex items-center space-x-2 min-w-0">
+                            <span class="truncate text-xs">${escapeHtml(v.version_label)}</span>
+                            <span class="px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${stCls}">${stLbl}</span>
+                        </div>
+                        ${isSel ? `<svg class="w-3.5 h-3.5 text-kpmg-blue shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" /></svg>` : ''}
+                    </button>
+                `;
+            }).join("");
+
+            let verLifecycleHtml = "";
+            if (!isFinalized && canManageVersions) {
+                if (draftVer !== null && Number(draftVer) === activeVer) {
+                    verLifecycleHtml = `
+                        <div class="flex items-center gap-1.5 pt-1 px-1">
+                            <button type="button" role="menuitem" onclick="closeStep7MoreMenu(); handleFreezeAuditVersion()"
+                                class="flex-1 h-7 px-2 rounded bg-kpmg-navy hover:bg-kpmg-blue text-white text-[11px] font-semibold transition flex items-center justify-center space-x-1 cursor-pointer">
+                                <svg class="w-3 h-3 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+                                <span>Freeze v${Number(draftVer)}.0</span>
+                            </button>
+                            <button type="button" role="menuitem" onclick="closeStep7MoreMenu(); handleDiscardDraftVersion()"
+                                class="h-7 px-2 rounded bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-semibold border border-slate-200 hover:border-rose-200 transition cursor-pointer">
+                                Discard
+                            </button>
+                        </div>
+                    `;
+                } else if (draftVer === null) {
+                    const maxNum = versions.reduce((m, v) => Math.max(m, Number(v.version_num || 0)), 0);
+                    const nextVer = maxNum + 1;
+                    verLifecycleHtml = `
+                        <button type="button" role="menuitem" onclick="closeStep7MoreMenu(); handleStartNextAuditVersion()"
+                            class="w-full text-left px-2.5 py-1.5 rounded-lg flex items-center space-x-2 text-xs font-medium text-kpmg-navy hover:bg-slate-100 transition cursor-pointer">
+                            <svg class="w-3.5 h-3.5 text-kpmg-blue shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+                            <span>New Version (v${nextVer}.0)</span>
+                        </button>
+                    `;
+                }
+            }
+
+            verListHtml = `
+                <div id="step7-version-switcher" class="max-h-40 overflow-y-auto space-y-0.5">${verItems}</div>
+                ${verLifecycleHtml}
+            `;
+        }
+
+        const postAuditEntryMenuHtml = (!isFinalized && canManageJEs) ? `
+            <button type="button" id="step7-post-audit-entry-btn" role="menuitem"
+                onclick="closeStep7MoreMenu(); openStep6JournalEntryComposer()"
+                class="w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-xs font-medium text-kpmg-navy hover:bg-blue-50 hover:text-kpmg-blue transition cursor-pointer">
+                <span class="flex items-center space-x-2 min-w-0">
+                    <svg class="w-3.5 h-3.5 text-kpmg-blue shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 13h6m-3-3v6m5 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                    </svg>
+                    <span>Post-Audit Entry</span>
+                </span>
+                <span class="text-[10px] text-slate-400 font-mono shrink-0">${hasVersions && draftVer !== null ? `v${Number(draftVer)}.0` : '6B'}</span>
+            </button>
+        ` : "";
+
+        versionSectionHtml = `
+            <div class="px-3 py-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider">Audit Baseline &amp; Entries</div>
+            <div class="space-y-0.5 px-1">
+                ${verListHtml}
+                ${postAuditEntryMenuHtml}
+            </div>
+        `;
+    }
+
+    const commentsMenuHtml = (activeRunIdCur && canAuditCommentsPerm)
+        ? _buildCommentsGhostBtnHtml({
+            runId: activeRunIdCur,
+            count: commentCnt,
+            idAttr: "btn-step7-comments",
+            variant: "menu",
+            onMenuClickPrefix: "closeStep7MoreMenu(); ",
+        })
+        : "";
+
+    const downloadMenuHtml = !canStep7Export ? "" : (isPreview
+        ? `<button type="button" role="menuitem" disabled
+               class="w-full text-left px-2.5 py-2 rounded-lg flex items-center space-x-2 text-xs font-medium text-slate-300 cursor-not-allowed select-none"
+               title="Run consolidation first to export formula-linked Excel deliverable">
+               <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+               </svg>
+               <span>Download Excel (.xlsx)</span>
+           </button>`
+        : `<a href="/api/export-excel" role="menuitem" onclick="closeStep7MoreMenu()"
+               class="w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-xs font-medium text-slate-700 hover:bg-blue-50 hover:text-kpmg-blue transition cursor-pointer">
+               <span class="flex items-center space-x-2 min-w-0">
+                   <svg class="w-3.5 h-3.5 text-kpmg-blue shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                       <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                   </svg>
+                   <span>Download Excel (.xlsx)</span>
+               </span>
+               <span class="text-[10px] font-mono text-slate-400 shrink-0">.xlsx</span>
+           </a>`);
+
+    const auditLockMenuHtml = (!isPreview && activeRunIdCur && canAuditLockPerm)
+        ? _buildAuditLockGhostBtnHtml({
+            runId: activeRunIdCur,
+            runName: appStatus?.active_run_name || activeRunIdCur,
+            isFinalized,
+            isAuditLocked,
+            lockedBy: appStatus?.audit_locked_by || "",
+            lockedAt: appStatus?.audit_locked_at || "",
+            lockComment: appStatus?.audit_lock_comment || "",
+            idAttr: "btn-step7-audit-lock",
+            metaKey: `step7_${activeRunIdCur}`,
+            variant: "menu",
+            onMenuClickPrefix: "closeStep7MoreMenu(); ",
+        })
+        : "";
+
+    const actionsGroupHtml = [commentsMenuHtml, downloadMenuHtml, auditLockMenuHtml].filter(Boolean).join("");
+    if (!versionSectionHtml && !actionsGroupHtml) return "";
+
+    const hasNotifDot = isAuditLocked || Number(commentCnt || 0) > 0 || (hasVersions && activeVer >= 1);
+    const notifDotCls = isAuditLocked ? "bg-[#D4AF37]" : "bg-kpmg-blue";
+
+    return `
+        <div class="relative inline-flex items-center shrink-0" id="step7-more-menu-wrap" data-step7-more-wrap="true">
+            <button type="button" id="btn-step7-more"
+                onclick="toggleStep7MoreMenu(event)"
+                aria-haspopup="menu" aria-expanded="false"
+                class="w-8 h-8 rounded text-slate-500 hover:text-kpmg-navy hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none shrink-0"
+                title="Pre-Audit / Versions, Post-Audit Entry, Reviewer Comments, Download &amp; Audit Lock"
+                aria-label="Statement Actions Menu">
+                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <circle cx="12" cy="5" r="1.65" />
+                    <circle cx="12" cy="12" r="1.65" />
+                    <circle cx="12" cy="19" r="1.65" />
+                </svg>
+                ${hasNotifDot ? `<span class="absolute top-1 right-1 w-1.5 h-1.5 rounded-full ${notifDotCls} ring-1 ring-white"></span>` : ""}
+            </button>
+            <div id="step7-more-menu-dropdown" role="menu"
+                class="hidden absolute right-0 top-full mt-1.5 w-72 popover-menu-spring py-1.5 z-[85] text-xs text-slate-800 select-none">
+                ${versionSectionHtml}
+                ${(versionSectionHtml && actionsGroupHtml) ? `<div class="my-1.5 border-t border-slate-100"></div>` : ""}
+                ${actionsGroupHtml ? `
+                    <div class="px-3 py-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider">Review, Export &amp; Lock</div>
+                    <div class="space-y-0.5 px-1">
+                        ${actionsGroupHtml}
+                    </div>
+                ` : ""}
+            </div>
+        </div>
+    `;
+}
+
 async function renderStep7(el, renderOpts = {}) {
     if (typeof window.hasPerm === "function" && !window.hasPerm("pipeline.step_7.view")) {
         el.innerHTML = `<div class="p-10 text-center rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-500">Financial Statements &amp; Deliverables viewing is restricted for your active persona.</div>`;
@@ -14093,36 +14398,12 @@ async function renderStep7(el, renderOpts = {}) {
     const canStep7Export = (typeof window.hasPerm !== "function") || window.hasPerm("pipeline.step_7.export");
     const canAuditLockPerm = (typeof window.hasPerm !== "function") || window.hasPerm("audit.lock");
     const canAuditCommentsPerm = (typeof window.hasPerm !== "function") || window.hasPerm("audit.comments");
-
-    const commentsGhostBtnHtml = (activeRunIdCur && canAuditCommentsPerm)
-        ? _buildCommentsGhostBtnHtml({
-            runId: activeRunIdCur,
-            count: commentCnt,
-            sizeClass: "w-8 h-8",
-            iconClass: "w-4 h-4",
-            idAttr: "btn-step7-comments",
-        })
-        : "";
-
-    const auditLockBtnHtml = (!isPreview && activeRunIdCur && canAuditLockPerm)
-        ? _buildAuditLockGhostBtnHtml({
-            runId: activeRunIdCur,
-            runName: appStatus?.active_run_name || activeRunIdCur,
-            isFinalized,
-            isAuditLocked,
-            lockedBy: appStatus?.audit_locked_by || "",
-            lockedAt: appStatus?.audit_locked_at || "",
-            lockComment: appStatus?.audit_lock_comment || "",
-            sizeClass: "w-8 h-8",
-            iconClass: "w-4 h-4",
-            idAttr: "btn-step7-audit-lock",
-            metaKey: `step7_${activeRunIdCur}`,
-        })
-        : "";
+    const canManageVersions = (typeof window.hasPerm !== "function") || window.hasPerm("pipeline.step_6.versions");
+    const canManageJEs = (typeof window.hasPerm !== "function") || window.hasPerm("pipeline.step_6.journal_entries");
 
     const finishButtonHtml = !canStep7Finalize ? "" : (isFinalized
         ? `<button id="btn-finish-pipeline" onclick="handleUnlockPrompt()"
-               class="h-7 px-3 rounded bg-white hover:bg-slate-50 text-slate-700 hover:text-kpmg-navy text-[11px] font-semibold border border-slate-200 shadow-2xs transition flex items-center space-x-1.5 btn-tactile cursor-pointer"
+               class="h-7 px-3 rounded bg-white hover:bg-slate-50 text-slate-700 hover:text-kpmg-navy text-[11px] font-semibold border border-slate-200 shadow-2xs transition flex items-center space-x-1.5 btn-tactile cursor-pointer whitespace-nowrap shrink-0"
                title="${isAuditLocked ? 'Audit-Locked Run is permanently preserved. Click to Branch a separate editable Draft Revision.' : 'Consolidation Finalized & Locked (Click to Unlock & Create Revision)'}">
                <svg class="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z" />
@@ -14131,35 +14412,19 @@ async function renderStep7(el, renderOpts = {}) {
            </button>`
         : (isPreview
             ? `<button onclick="triggerRunPipeline()"
-                   class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
+                   class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer whitespace-nowrap shrink-0"
                    title="Run consolidation pipeline to populate live numbers">
                    <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"></path></svg>
                    <span>Consolidate</span>
                </button>`
             : `<button id="btn-finish-pipeline" onclick="handleFinishPipeline()"
-                   class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer"
+                   class="h-7 px-3 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold transition flex items-center space-x-1.5 shadow-xs btn-tactile cursor-pointer whitespace-nowrap shrink-0"
                    title="Finalize and Lock Consolidation">
                    <svg class="w-3.5 h-3.5 text-[#ACEAFF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
                    </svg>
                    <span>Finish</span>
                </button>`));
-
-    const excelGhostButtonHtml = !canStep7Export ? "" : (isPreview
-        ? `<button type="button" disabled
-               class="w-8 h-8 rounded text-slate-300 flex items-center justify-center cursor-not-allowed select-none"
-               title="Run consolidation first to export formula-linked Excel deliverable">
-               <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-               </svg>
-           </button>`
-        : `<a href="/api/export-excel"
-               class="w-8 h-8 rounded text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition flex items-center justify-center cursor-pointer btn-tactile relative select-none"
-               title="Download 100% Formula Excel Deliverable">
-               <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-               </svg>
-           </a>`);
 
     const auditSealedBannerHtml = isAuditLocked
         ? `<div id="step7-audit-seal-banner" class="px-3.5 py-2 rounded-lg bg-teal-50/90 border border-teal-200 flex flex-wrap items-center justify-between gap-2 text-xs text-teal-900">
@@ -14173,9 +14438,19 @@ async function renderStep7(el, renderOpts = {}) {
         : "";
 
     const step7AuditVerMeta = _getAuditVersionMeta();
-    const step7VersionControlsHtml = !isPreview
-        ? _buildAuditVersionSwitcherHtml("step7")
-        : "";
+    const step7MoreMenuHtml = _buildStep7MoreMenuHtml({
+        isPreview,
+        isFinalized,
+        isAuditLocked,
+        activeRunIdCur,
+        commentCnt,
+        canManageVersions,
+        canManageJEs,
+        canStep7Export,
+        canAuditLockPerm,
+        canAuditCommentsPerm,
+        auditVerMeta: step7AuditVerMeta,
+    });
     const step7VersionBannerHtml = (!isPreview && !isAuditLocked && step7AuditVerMeta.versions.length > 0 && step7AuditVerMeta.isViewingFrozen)
         ? `<div class="px-3.5 py-2 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
                <div class="flex items-center space-x-2">
@@ -14217,42 +14492,39 @@ async function renderStep7(el, renderOpts = {}) {
         el.innerHTML = `
             <div id="step7-persistent-shell" class="space-y-3 w-full min-w-0">
                 <div id="step7-banner-slot">${previewBannerHtml}</div>
-                <div id="step7-toolbar" class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-kpmg-border pb-3 min-w-0">
-                    <div id="step7-tab-bar" class="flex flex-wrap items-center gap-2 min-w-0">
-                        <button type="button" data-stmt-tab="BS" onclick="switchStatementTab('BS')" class="px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile">
-                            Consolidated Balance Sheet
-                        </button>
-                        <button type="button" data-stmt-tab="PL" onclick="switchStatementTab('PL')" class="px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile">
-                            Statement of Profit and Loss
-                        </button>
-                        <button type="button" data-stmt-tab="CFS" onclick="switchStatementTab('CFS')" class="px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile">
-                            Cash Flow Statement
-                        </button>
-                        <button type="button" data-stmt-tab="SOCIE" onclick="switchStatementTab('SOCIE')" class="px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile">
-                            Statement of Changes in Equity
-                        </button>
-                        <div id="step7-disclosures-tab-wrap" class="relative inline-flex items-center shrink-0">
-                            <button type="button" data-stmt-tab="DISCLOSURES" onclick="toggleDisclosuresDropdown(event)" class="px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile inline-flex items-center space-x-1.5 whitespace-nowrap">
-                                <span id="disc-tab-btn-label">Disclosures</span>
-                                <svg class="w-3.5 h-3.5 opacity-80 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
-                                </svg>
+                <div id="step7-header-wrap">
+                    <div id="step7-toolbar" class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-kpmg-border pb-2.5 min-w-0">
+                        <div id="step7-tab-bar" class="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <button type="button" data-stmt-tab="BS" onclick="switchStatementTab('BS')" title="Consolidated Balance Sheet" class="px-2.5 py-1.5 rounded text-[11px] font-semibold transition cursor-pointer btn-tactile whitespace-nowrap">
+                                Balance Sheet
                             </button>
-                            <div id="step7-disclosures-dropdown" class="hidden absolute left-0 top-full mt-1.5 w-80 popover-menu-spring z-[75] overflow-hidden"></div>
+                            <button type="button" data-stmt-tab="PL" onclick="switchStatementTab('PL')" title="Statement of Profit and Loss" class="px-2.5 py-1.5 rounded text-[11px] font-semibold transition cursor-pointer btn-tactile whitespace-nowrap">
+                                Profit and Loss
+                            </button>
+                            <button type="button" data-stmt-tab="CFS" onclick="switchStatementTab('CFS')" title="Cash Flow Statement" class="px-2.5 py-1.5 rounded text-[11px] font-semibold transition cursor-pointer btn-tactile whitespace-nowrap">
+                                Cash Flow
+                            </button>
+                            <button type="button" data-stmt-tab="SOCIE" onclick="switchStatementTab('SOCIE')" title="Statement of Changes in Equity" class="px-2.5 py-1.5 rounded text-[11px] font-semibold transition cursor-pointer btn-tactile whitespace-nowrap">
+                                Changes in Equity
+                            </button>
+                            <div id="step7-disclosures-tab-wrap" class="relative inline-flex items-center shrink-0">
+                                <button type="button" data-stmt-tab="DISCLOSURES" onclick="toggleDisclosuresDropdown(event)" class="px-2.5 py-1.5 rounded text-[11px] font-semibold transition cursor-pointer btn-tactile inline-flex items-center space-x-1 whitespace-nowrap">
+                                    <span id="disc-tab-btn-label">Disclosures</span>
+                                    <svg class="w-3 h-3 opacity-80 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
+                                    </svg>
+                                </button>
+                                <div id="step7-disclosures-dropdown" class="hidden absolute left-0 top-full mt-1.5 w-80 popover-menu-spring z-[75] overflow-hidden"></div>
+                            </div>
                         </div>
-                    </div>
-                    <div class="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
-                        <div id="step7-baseline-indicator" class="hidden"></div>
-                        <div id="step7-contextual-slot" class="flex flex-wrap items-center gap-1.5" data-ctx-mode="NONE"></div>
-                        <div id="step7-toolbar-divider" class="hidden h-4 w-px bg-slate-200 mx-0.5"></div>
-                        <div id="step7-persistent-actions" class="flex flex-wrap items-center gap-1.5">
-                            ${step7VersionControlsHtml}
-                            ${commentsGhostBtnHtml}
-                            ${excelGhostButtonHtml}
-                            ${auditLockBtnHtml}
+                        <div id="step7-persistent-actions" class="flex flex-wrap items-center justify-end gap-1.5 shrink-0 min-w-0">
+                            <div id="step7-aux-slot" class="hidden flex items-center gap-1.5" data-aux-mode="NONE"></div>
+                            ${step7MoreMenuHtml}
+                            <div id="step7-contextual-slot" class="hidden flex flex-wrap items-center gap-1.5" data-ctx-mode="NONE"></div>
                             ${finishButtonHtml}
                         </div>
                     </div>
+                    <div id="step7-baseline-indicator" class="hidden flex items-center justify-end pt-1.5"></div>
                 </div>
                 <div id="step7-statement-body" class="w-full"></div>
             </div>
@@ -14267,13 +14539,13 @@ async function renderStep7(el, renderOpts = {}) {
         tabBar.querySelectorAll("[data-stmt-tab]").forEach(btn => {
             const tabKey = btn.getAttribute("data-stmt-tab");
             const active = tabKey === currentStatementTab;
-            const layoutCls = tabKey === "DISCLOSURES" ? "inline-flex items-center space-x-1.5 whitespace-nowrap" : "whitespace-nowrap";
-            btn.className = `px-3.5 py-1.5 rounded text-xs font-semibold transition cursor-pointer btn-tactile ${layoutCls} ${active ? 'bg-kpmg-blue text-white shadow-xs' : 'bg-white hover:bg-gray-100 text-kpmg-navy border border-kpmg-border'}`;
+            const layoutCls = tabKey === "DISCLOSURES" ? "inline-flex items-center space-x-1 whitespace-nowrap" : "whitespace-nowrap";
+            btn.className = `px-2.5 py-1.5 rounded text-[11px] font-semibold transition cursor-pointer btn-tactile ${layoutCls} ${active ? 'bg-kpmg-blue text-white shadow-xs' : 'bg-white hover:bg-gray-100 text-kpmg-navy border border-kpmg-border'}`;
         });
     }
 
+    const auxSlot = shell.querySelector("#step7-aux-slot");
     const ctxSlot = shell.querySelector("#step7-contextual-slot");
-    const ctxDivider = shell.querySelector("#step7-toolbar-divider");
     const bodyEl = shell.querySelector("#step7-statement-body");
 
     if (typeof _syncStep7BaselineIndicator === "function") {
@@ -14293,17 +14565,27 @@ async function renderStep7(el, renderOpts = {}) {
         restoreNoteWorkspaceToModal();
     }
     if (isCFS) {
-        if (ctxSlot && ctxSlot.dataset.ctxMode !== "CFS_TOOLS") {
-            ctxSlot.innerHTML = `
-                <span id="cfs-autosave-indicator" class="hidden inline-flex items-center space-x-1.5 px-2 py-0.5 rounded bg-blue-50 text-kpmg-blue text-[11px] font-medium border border-blue-200">
-                    <span class="w-1.5 h-1.5 rounded-full bg-kpmg-electric animate-pulse"></span>
-                    <span>Saving...</span>
-                </span>
-                ${_buildCfsCompanyFormatControlHtml()}
-            `;
-            ctxSlot.dataset.ctxMode = "CFS_TOOLS";
+        if (ctxSlot) {
+            if (ctxSlot.dataset.ctxMode !== "NONE") {
+                ctxSlot.innerHTML = "";
+                ctxSlot.dataset.ctxMode = "NONE";
+                ctxSlot.dataset.entitySig = "";
+            }
+            ctxSlot.classList.add("hidden");
         }
-        if (ctxDivider) ctxDivider.classList.remove("hidden");
+        if (auxSlot) {
+            if (auxSlot.dataset.auxMode !== "CFS_TOOLS") {
+                auxSlot.innerHTML = `
+                    <span id="cfs-autosave-indicator" class="hidden inline-flex items-center space-x-1.5 px-2 py-0.5 rounded bg-blue-50 text-kpmg-blue text-[11px] font-medium border border-blue-200">
+                        <span class="w-1.5 h-1.5 rounded-full bg-kpmg-electric animate-pulse"></span>
+                        <span>Saving...</span>
+                    </span>
+                    ${_buildCfsCompanyFormatControlHtml()}
+                `;
+                auxSlot.dataset.auxMode = "CFS_TOOLS";
+            }
+            auxSlot.classList.toggle("hidden", !auxSlot.innerHTML.trim());
+        }
         if (bodyEl) {
             bodyEl.innerHTML = `
                 <div id="step7-cfs-container" class="w-full">
@@ -14316,11 +14598,21 @@ async function renderStep7(el, renderOpts = {}) {
     }
 
     if (isSOCIE) {
-        if (ctxSlot && ctxSlot.dataset.ctxMode !== "SOCIE_TOOLS") {
-            ctxSlot.innerHTML = typeof _buildSocieToolbarSlotHtml === "function" ? _buildSocieToolbarSlotHtml() : "";
-            ctxSlot.dataset.ctxMode = "SOCIE_TOOLS";
+        if (ctxSlot) {
+            if (ctxSlot.dataset.ctxMode !== "NONE") {
+                ctxSlot.innerHTML = "";
+                ctxSlot.dataset.ctxMode = "NONE";
+                ctxSlot.dataset.entitySig = "";
+            }
+            ctxSlot.classList.add("hidden");
         }
-        if (ctxDivider) ctxDivider.classList.remove("hidden");
+        if (auxSlot) {
+            if (auxSlot.dataset.auxMode !== "SOCIE_TOOLS") {
+                auxSlot.innerHTML = typeof _buildSocieToolbarSlotHtml === "function" ? _buildSocieToolbarSlotHtml() : "";
+                auxSlot.dataset.auxMode = "SOCIE_TOOLS";
+            }
+            auxSlot.classList.toggle("hidden", !auxSlot.innerHTML.trim());
+        }
         if (bodyEl) {
             bodyEl.innerHTML = `
                 <div id="step7-socie-container" class="w-full">
@@ -14335,12 +14627,22 @@ async function renderStep7(el, renderOpts = {}) {
     }
 
     if (isDISCLOSURES) {
-        const slotHtml = typeof _buildDisclosuresToolbarSlotHtml === "function" ? _buildDisclosuresToolbarSlotHtml() : "";
-        if (ctxSlot && ctxSlot.dataset.ctxMode !== "DISCLOSURES_TOOLS") {
-            ctxSlot.innerHTML = slotHtml;
-            ctxSlot.dataset.ctxMode = "DISCLOSURES_TOOLS";
+        if (ctxSlot) {
+            if (ctxSlot.dataset.ctxMode !== "NONE") {
+                ctxSlot.innerHTML = "";
+                ctxSlot.dataset.ctxMode = "NONE";
+                ctxSlot.dataset.entitySig = "";
+            }
+            ctxSlot.classList.add("hidden");
         }
-        if (ctxDivider) ctxDivider.classList.toggle("hidden", !slotHtml);
+        const slotHtml = typeof _buildDisclosuresToolbarSlotHtml === "function" ? _buildDisclosuresToolbarSlotHtml() : "";
+        if (auxSlot) {
+            if (auxSlot.dataset.auxMode !== "DISCLOSURES_TOOLS") {
+                auxSlot.innerHTML = slotHtml;
+                auxSlot.dataset.auxMode = "DISCLOSURES_TOOLS";
+            }
+            auxSlot.classList.toggle("hidden", !auxSlot.innerHTML.trim());
+        }
         if (bodyEl) {
             bodyEl.innerHTML = `
                 <div id="step7-disclosures-container" class="w-full">
@@ -14349,10 +14651,10 @@ async function renderStep7(el, renderOpts = {}) {
             `;
             if (typeof renderStep7CustomDisclosures === "function") {
                 await renderStep7CustomDisclosures(document.getElementById("step7-disclosures-container"));
-                if (ctxSlot) {
-                    const updatedSlotHtml = typeof _buildDisclosuresToolbarSlotHtml === "function" ? _buildDisclosuresToolbarSlotHtml() : "";
-                    ctxSlot.innerHTML = updatedSlotHtml;
-                    if (ctxDivider) ctxDivider.classList.toggle("hidden", !updatedSlotHtml);
+                if (auxSlot) {
+                    const updatedHtml = typeof _buildDisclosuresToolbarSlotHtml === "function" ? _buildDisclosuresToolbarSlotHtml() : "";
+                    auxSlot.innerHTML = updatedHtml;
+                    auxSlot.classList.toggle("hidden", !updatedHtml.trim());
                 }
             }
         }
@@ -14371,11 +14673,18 @@ async function renderStep7(el, renderOpts = {}) {
     }
 
     if (isPreview) {
+        if (auxSlot) {
+            auxSlot.innerHTML = "";
+            auxSlot.dataset.auxMode = "NONE";
+            auxSlot.dataset.auxSig = "";
+            auxSlot.classList.add("hidden");
+        }
         if (ctxSlot) {
             ctxSlot.innerHTML = "";
             ctxSlot.dataset.ctxMode = "NONE";
+            ctxSlot.dataset.entitySig = "";
+            ctxSlot.classList.add("hidden");
         }
-        if (ctxDivider) ctxDivider.classList.add("hidden");
         const previewSt = isBS ? statementsData.balance_sheet : statementsData.profit_and_loss;
         const previewBodyHtml = renderCoaStatementFormatTable(previewSt, isBS ? "BS" : "PL", step7NotesStatusMap, statementsData.company_id || null, "RUN_PREVIEW");
         if (bodyEl) bodyEl.innerHTML = previewBodyHtml;
@@ -14413,19 +14722,18 @@ async function renderStep7(el, renderOpts = {}) {
         .map(v => `<option value="${Number(v.version_num)}" ${String(step7CompareVer) === String(v.version_num) ? 'selected' : ''}>vs ${escapeHtml(v.version_label)}</option>`)
         .join("");
 
-    if (ctxSlot) {
-        const entSig = [
-            entities.join(","),
+    if (auxSlot) {
+        const auxSig = [
             step7HasPostAuditCols ? "1" : "0",
             step7ChangesOnly ? "1" : "0",
             step7CompareVer,
             step7AuditVerMeta.versions.length,
         ].join("|");
-        if (ctxSlot.dataset.ctxMode !== "ENTITY_FILTER" || ctxSlot.dataset.entitySig !== entSig) {
-            ctxSlot.innerHTML = `
+        if (auxSlot.dataset.auxMode !== "BS_PL_TOOLS" || auxSlot.dataset.auxSig !== auxSig) {
+            auxSlot.innerHTML = `
                 ${step7HasPostAuditCols ? `
                     <button type="button" onclick="step7ChangesOnly = !step7ChangesOnly; renderStep7(document.getElementById('step-content'));"
-                        class="h-7 px-2.5 rounded text-[11px] font-semibold border transition cursor-pointer ${step7ChangesOnly ? 'bg-blue-50 text-kpmg-blue border-blue-200' : 'bg-white hover:bg-slate-50 text-kpmg-navy border-slate-300'}"
+                        class="h-7 px-2 rounded text-[11px] font-semibold border transition cursor-pointer whitespace-nowrap ${step7ChangesOnly ? 'bg-blue-50 text-kpmg-blue border-blue-200' : 'bg-white hover:bg-slate-50 text-kpmg-navy border-slate-300'}"
                         title="Show only statement lines impacted by Step 6B entries">
                         Changes Only
                     </button>
@@ -14437,10 +14745,21 @@ async function renderStep7(el, renderOpts = {}) {
                         ${step7CmpOpts}
                     </select>
                 ` : ""}
+            `;
+            auxSlot.dataset.auxMode = "BS_PL_TOOLS";
+            auxSlot.dataset.auxSig = auxSig;
+        }
+        auxSlot.classList.toggle("hidden", !auxSlot.innerHTML.trim());
+    }
+
+    if (ctxSlot) {
+        const entSig = entities.join(",");
+        if (ctxSlot.dataset.ctxMode !== "ENTITY_FILTER" || ctxSlot.dataset.entitySig !== entSig) {
+            ctxSlot.innerHTML = `
                 <select id="step7-entity-filter" onchange="onStep7EntityFilterChange(this.value)"
-                    class="h-7 px-2.5 rounded bg-white hover:bg-slate-50 text-kpmg-navy text-[11px] font-semibold border border-slate-300 shadow-2xs transition cursor-pointer focus:outline-none focus:ring-1 focus:ring-kpmg-blue"
-                    title="Filter by Entity or Consolidated Group">
-                    <option value="ALL" ${step7SelectedEntity === 'ALL' ? 'selected' : ''}>Consolidated Group (All Entities)</option>
+                    class="h-7 px-2.5 rounded bg-white hover:bg-slate-50 text-kpmg-navy text-[11px] font-semibold border border-slate-300 shadow-2xs transition cursor-pointer focus:outline-none focus:ring-1 focus:ring-kpmg-blue whitespace-nowrap"
+                    title="Filter by Entity or Consolidated Group (All Entities)">
+                    <option value="ALL" ${step7SelectedEntity === 'ALL' ? 'selected' : ''}>Consolidated Group</option>
                     ${entityOptionsHtml}
                 </select>
             `;
@@ -14450,8 +14769,8 @@ async function renderStep7(el, renderOpts = {}) {
             const selEl = document.getElementById("step7-entity-filter");
             if (selEl) selEl.value = isSingleEntityView ? step7SelectedEntity : "ALL";
         }
+        ctxSlot.classList.remove("hidden");
     }
-    if (ctxDivider) ctxDivider.classList.remove("hidden");
 
     let headersHtml = "";
     if (isSingleEntityView) {

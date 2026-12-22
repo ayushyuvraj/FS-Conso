@@ -6,6 +6,21 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-23 00:39] Step 7 Single-Line Toolbar, Three-Dots Actions Menu & Baseline Footer
+- **Branch**: `feature/ambient-copilot` (strictly scoped to Step 7 toolbar consolidation and baseline footer placement)
+- **Changes**:
+  - **`fs_conso/web/static/js/app.js`**:
+    - Added `_buildStep7MoreMenuHtml()`, `toggleStep7MoreMenu()`, and `closeStep7MoreMenu()` (integrated into `closeStep7Popovers()`, `initToolbarDropdowns()`, `toggleCfsCompanyFormatPopover()`, `toggleAuditSealPopover()`, and `toggleDisclosuresDropdown()`) to place **Pre-Audit / Audit Versions** (`#step7-version-switcher`), **Post-Audit Entry** (`#step7-post-audit-entry-btn`), **Reviewer Comments** (`#btn-step7-comments`), **Download Excel (.xlsx)** (`/api/export-excel`), and **Audit Lock** (`#btn-step7-audit-lock`) inside a single three-vertical-dots ghost button (`#btn-step7-more`) with `.popover-menu-spring` dropdown (`#step7-more-menu-dropdown`).
+    - Extended `_buildCommentsGhostBtnHtml()` and `_buildAuditLockGhostBtnHtml()` with `variant = "menu"` and updated `toggleAuditSealPopover()` to anchor cleanly on `#btn-step7-more` when invoked from inside the dropdown menu.
+    - Reordered Step 7 right-side actions so `#btn-step7-more`, `#step7-entity-filter` (`Consolidated Group`), and `#btn-finish-pipeline` (`Finish`) sit left-to-right on the same single line (`43px` toolbar height) alongside the 5 statement tabs (`Balance Sheet`, `Profit and Loss`, `Cash Flow`, `Changes in Equity`, `Disclosures`).
+    - Moved `#step7-baseline-indicator` out of the main toolbar row into a right-aligned footer strip (`pt-1.5`) directly beneath `Finish`.
+  - **`fs_conso/web/static/js/custom_disclosures.js`**: Closed `#step7-more-menu-dropdown` inside `toggleDisclosuresDropdown()`.
+  - **`fs_conso/web/templates/index.html`**: Bumped cache-buster query params for `app.js?v=20261223d` and `custom_disclosures.js?v=20261223b`.
+- **Verification**:
+  - `node --check fs_conso\web\static\js\app.js fs_conso\web\static\js\custom_disclosures.js`: Passed (`0` errors).
+  - `pytest tests/test_finalize_lock.py tests/test_step6_journal_entries_and_versioning.py -q`: **10 passed** (`0` failed).
+  - Live Chrome E2E (`http://127.0.0.1:8000` on `mhel` / `mhel_run_7_20250331`): Verified at `1440×900` with default expanded sidebar that all 5 statement tabs (`x=288..795`) plus `#btn-step7-more` (`x=1141.48`), `#step7-entity-filter` (`x=1179.48`), and `#btn-finish-pipeline` (`x=1320.16`) sit on one horizontal row (`#step7-toolbar` height `43px`), `#step7-baseline-indicator` renders directly below `Finish` on the right (`x=1149.57, y=200`), all 5 items in `#step7-more-menu-dropdown` open/trigger cleanly (Comments drawer, Audit Lock modal, Step 6B JE composer), Tablet (`768×900`) wraps cleanly with zero overflow (`753 <= 768`), `0` JS console errors, and `0` HTTP `4xx/5xx` responses.
+
 ### [2026-12-23 00:21] Step 6 & Step 7 Ghost Audit Controls (Pre-Audit Ghost Dropdown & Post-Audit Entry Ghost Icon)
 - **Branch**: `feature/ambient-copilot` (strictly scoped to Step 6 & Step 7 audit version switcher and Post-Audit Entry controls)
 - **Changes**:
