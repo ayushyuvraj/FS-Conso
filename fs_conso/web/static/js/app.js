@@ -985,7 +985,6 @@ function initFormatDropZone() {
 
 function syncCOAPreviewToggleButton() {
     const btn = document.getElementById("btn-toggle-coa-preview");
-    const lbl = document.getElementById("coa-preview-btn-label");
     const collapse = document.getElementById("coa-format-preview-collapse");
     const ready = Boolean(
         isCOAPreviewLoading
@@ -995,17 +994,47 @@ function syncCOAPreviewToggleButton() {
         btn.disabled = !ready;
         btn.classList.toggle("is-active", isCOAPreviewExpanded && ready);
         btn.setAttribute("aria-expanded", String(Boolean(isCOAPreviewExpanded && ready)));
-    }
-    if (lbl) {
-        if (isCOAPreviewLoading) {
-            lbl.textContent = "Analyzing...";
-        } else {
-            lbl.textContent = "Preview";
-        }
+        btn.title = isCOAPreviewLoading ? "Analyzing COA & Format..." : "Preview Balance Sheet & Profit & Loss format";
     }
     if (collapse) {
         collapse.classList.toggle("is-open", Boolean(isCOAPreviewExpanded && ready));
         collapse.setAttribute("aria-hidden", String(!(isCOAPreviewExpanded && ready)));
+    }
+}
+
+let _coaDownloadDocListenerAttached = false;
+function closeCOADownloadDropdown() {
+    const menu = document.getElementById("coa-download-dropdown");
+    const btn = document.getElementById("btn-coa-download-menu");
+    if (menu) {
+        menu.classList.remove("is-open");
+        menu.setAttribute("aria-hidden", "true");
+    }
+    if (btn) {
+        btn.classList.remove("is-active");
+        btn.setAttribute("aria-expanded", "false");
+    }
+}
+
+function toggleCOADownloadDropdown(ev) {
+    if (ev) ev.stopPropagation();
+    const menu = document.getElementById("coa-download-dropdown");
+    const btn = document.getElementById("btn-coa-download-menu");
+    if (!menu || !btn) return;
+    const willOpen = !menu.classList.contains("is-open");
+    menu.classList.toggle("is-open", willOpen);
+    menu.setAttribute("aria-hidden", String(!willOpen));
+    btn.classList.toggle("is-active", willOpen);
+    btn.setAttribute("aria-expanded", String(willOpen));
+    if (!_coaDownloadDocListenerAttached) {
+        _coaDownloadDocListenerAttached = true;
+        document.addEventListener("click", (e) => {
+            const wrap = document.getElementById("coa-download-menu-wrap");
+            if (wrap && !wrap.contains(e.target)) closeCOADownloadDropdown();
+        });
+        document.addEventListener("keydown", (e) => {
+            if (e.key === "Escape") closeCOADownloadDropdown();
+        });
     }
 }
 
@@ -1843,9 +1872,12 @@ function openCreateProfileModal() {
     activeCOAPreviewTab = "BS";
     editingProfileHasExistingCOA = false;
     editingProfileHasExistingFormat = false;
+    closeCOADownloadDropdown();
     const dlCurrBtn = document.getElementById("btn-download-current-coa");
     if (dlCurrBtn) {
-        dlCurrBtn.classList.add("hidden");
+        dlCurrBtn.classList.add("is-disabled");
+        dlCurrBtn.setAttribute("aria-disabled", "true");
+        dlCurrBtn.title = "Save a company with a Base COA first";
         dlCurrBtn.href = "#";
     }
     const coaInput = document.getElementById("profile-coa-input");
@@ -1910,14 +1942,19 @@ function openEditProfileModal(companyId) {
     activeCOAPreviewTab = "BS";
     editingProfileHasExistingCOA = (comp.coa_account_count || 0) > 0;
     editingProfileHasExistingFormat = Boolean(comp.has_format_blueprint);
+    closeCOADownloadDropdown();
     const dlCurrBtn = document.getElementById("btn-download-current-coa");
     if (dlCurrBtn) {
         if (editingProfileHasExistingCOA) {
             dlCurrBtn.href = `/api/companies/${encodeURIComponent(comp.company_id)}/coa/download`;
-            dlCurrBtn.classList.remove("hidden");
+            dlCurrBtn.classList.remove("is-disabled");
+            dlCurrBtn.setAttribute("aria-disabled", "false");
+            dlCurrBtn.title = "Download Existing Saved COA";
         } else {
             dlCurrBtn.href = "#";
-            dlCurrBtn.classList.add("hidden");
+            dlCurrBtn.classList.add("is-disabled");
+            dlCurrBtn.setAttribute("aria-disabled", "true");
+            dlCurrBtn.title = "No saved Base COA on this profile yet";
         }
     }
     const coaInput = document.getElementById("profile-coa-input");

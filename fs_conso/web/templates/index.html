@@ -2573,52 +2573,64 @@
                     <!-- Section 3: Base Chart of Accounts Upload -->
                     <div class="space-y-3">
                         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
-                            <div>
-                                <h3 class="text-xs font-bold uppercase tracking-wider text-kpmg-navy">Default Chart of
-                                    Accounts (Base COA)</h3>
-                                <p class="text-[10.5px] text-slate-500 mt-0.5">Standard 2-sheet Excel (<span class="font-semibold text-slate-700">Balance Sheet</span> &amp; <span class="font-semibold text-slate-700">Profit and Loss</span>) supporting <span class="font-semibold text-slate-700">Level 0..N</span> columns. Custom layouts auto-route to the COA AI Agent.</p>
-                            </div>
-                            <div class="flex flex-wrap items-center gap-1.5 flex-shrink-0">
-                                <a id="btn-download-current-coa" href="#" download
-                                    title="Download Existing Saved COA for Edit & Re-Upload"
-                                    aria-label="Download Current COA"
-                                    class="hidden inline-flex items-center space-x-1 px-2.5 h-7 rounded-md border border-kpmg-blue/30 bg-blue-50/70 hover:bg-blue-100 text-kpmg-blue text-[11px] font-semibold transition cursor-pointer btn-tactile">
-                                    <svg class="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                            d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                                    </svg>
-                                    <span>Download Current COA</span>
-                                </a>
-                                <a id="btn-download-coa-template" href="/api/companies/coa-template"
-                                    title="Download Blank 2-Sheet COA Onboarding Template (Level 6..Level 0)"
-                                    aria-label="Download 2-Sheet COA Template"
-                                    class="btn-coa-ghost-icon">
-                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                            d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                                    </svg>
-                                </a>
+                            <h3 class="text-xs font-bold uppercase tracking-wider text-kpmg-navy">Default Chart of
+                                Accounts</h3>
+                            <div class="flex items-center gap-1 flex-shrink-0">
                                 <button type="button" id="btn-toggle-coa-preview"
                                     onclick="toggleCOAPreviewPanel()"
                                     disabled
                                     aria-expanded="false"
                                     aria-controls="coa-format-preview-collapse"
-                                    title="Preview Balance Sheet &amp; Profit &amp; Loss format derived from Base COA"
-                                    class="btn-coa-preview-toggle">
-                                    <svg class="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    aria-label="Toggle Format Preview"
+                                    title="Preview Balance Sheet &amp; Profit &amp; Loss format"
+                                    class="btn-coa-ghost-icon">
+                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                                             d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                                             d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
                                     </svg>
-                                    <span id="coa-preview-btn-label">Preview</span>
-                                    <svg id="coa-preview-chevron" class="w-3 h-3 coa-preview-chevron flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
-                                    </svg>
                                 </button>
+                                <div class="coa-download-menu-wrap" id="coa-download-menu-wrap">
+                                    <button type="button" id="btn-coa-download-menu"
+                                        onclick="toggleCOADownloadDropdown(event)"
+                                        aria-expanded="false"
+                                        aria-haspopup="menu"
+                                        aria-controls="coa-download-dropdown"
+                                        aria-label="Download COA"
+                                        title="Download COA"
+                                        class="btn-coa-ghost-icon">
+                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                                        </svg>
+                                    </button>
+                                    <div id="coa-download-dropdown" class="coa-download-dropdown" role="menu" aria-hidden="true">
+                                        <a id="btn-download-current-coa" href="#" download role="menuitem"
+                                            onclick="closeCOADownloadDropdown()"
+                                            title="Download Existing Saved COA"
+                                            class="coa-download-item is-disabled" aria-disabled="true">
+                                            <svg class="w-3.5 h-3.5 text-kpmg-blue flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
+                                                    d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                                            </svg>
+                                            <span>Existing COA</span>
+                                        </a>
+                                        <a id="btn-download-coa-template" href="/api/companies/coa-template" download role="menuitem"
+                                            onclick="closeCOADownloadDropdown()"
+                                            title="Download Blank 2-Sheet COA Onboarding Template"
+                                            class="coa-download-item">
+                                            <svg class="w-3.5 h-3.5 text-slate-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
+                                                    d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                                            </svg>
+                                            <span>Template</span>
+                                        </a>
+                                    </div>
+                                </div>
                             </div>
                         </div>
-                        <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                        <div class="grid grid-cols-2 gap-3">
                             <div id="coa-drop-zone" class="luxury-dropzone p-4 text-center cursor-pointer"
                                 onclick="document.getElementById('profile-coa-input').click()">
                                 <div

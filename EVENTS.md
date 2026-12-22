@@ -2338,3 +2338,13 @@ This document tracks all autonomous verification runs, edge-case hardening audit
   - `node --check fs_conso/web/static/js/app.js`: **0 syntax errors**.
   - `pytest tests/test_coa_levels_ingestion_and_dates.py tests/test_format_blueprint_and_reconciler.py -v`: **13/13 PASSED**.
   - Live Chrome E2E (`http://127.0.0.1:8000` across `1440x900` & `768x1024`): Verified both dropdowns are absent, Create modal dual dropzones & Statement Formats modal tabs (`Consolidated Balance Sheet`, `Statement of Profit and Loss`, `Cash Flow Statement`, `Statement of Changes in Equity`) render cleanly with zero page horizontal overflow, `0` JS console errors, and `0` unexpected HTTP 4xx/5xx responses.
+
+---
+
+### [2026-12-22 22:48] Milestone: Streamlined COA Header Ghost Actions, Soft Download Menu & Single-Row Dropzones
+- **Scope**:
+  - Updated Section 3 in [index.html](fs_conso/web/templates/index.html) (`Default Chart of Accounts`): removed `(Base COA)` and the explanatory subtitle paragraph, replaced the text `Preview` toggle & `Download Current COA` pill with two compact `.btn-coa-ghost-icon` icon buttons (`#btn-toggle-coa-preview` on the left, `#btn-coa-download-menu` on the right), and locked the two upload dropzones into a side-by-side `grid-cols-2 gap-3` single row.
+  - Added spring-animated `.coa-download-dropdown` CSS ([style.css](fs_conso/web/static/css/style.css)) and `toggleCOADownloadDropdown` / `closeCOADownloadDropdown` / `.is-disabled` menu state logic ([app.js](fs_conso/web/static/js/app.js)) for `Existing COA` and `Template`.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js`: **0 syntax errors**.
+  - Live Chrome E2E (`http://127.0.0.1:8000` at `1440x900` and `768x1024`): Verified both Create and Edit Profile (`MHEL`) modals render strictly `Default Chart of Accounts`, both ghost icons (`32x32` side-by-side), `#btn-toggle-coa-preview` open/close toggle, animated 2-item dropdown (`Existing COA` disabled on Create / enabled on Edit + `Template` download `Base_Chart_of_Accounts_Template.xlsx`), side-by-side dropzones on the same `y` row across `1440px` and `768px` with zero horizontal overflow, **0 JS console errors**, and **0 HTTP 4xx/5xx responses**.
