@@ -1542,6 +1542,18 @@ def _build_coa_preview_response(
     for w in list(tel.get("soft_warnings") or []) + list(formats.get("warnings", []) or []):
         if w and w not in merged_warnings:
             merged_warnings.append(w)
+    bs_cnt = tel.get("bs_account_count", sum(1 for it in (coa.items.values() if coa else []) if it.fs_statement != "PL"))
+    pl_cnt = tel.get("pl_account_count", sum(1 for it in (coa.items.values() if coa else []) if it.fs_statement == "PL"))
+    l0_cnt = len(coa.get_level_0_items()) if coa else 0
+    max_lvl = max((formats["balance_sheet"].get("max_level") or 0), (formats["profit_and_loss"].get("max_level") or 0))
+    summary_bullets = list(tel.get("summary_bullets") or (tel.get("verification") or {}).get("summary_bullets") or [])
+    if not summary_bullets:
+        prov_lbl = tel.get("provenance_label", "Deterministic Match")
+        summary_bullets = [
+            f"Summary: Parsed via {prov_lbl} — {bs_cnt} BS / {pl_cnt} P&L items, {l0_cnt} L0 GLs (L{max_lvl}..L0).",
+            "Resolution: " + ("; ".join((tel.get("gate_reasons") or [])[:2]) if tel.get("gate_reasons") else "Standard hierarchy columns mapped cleanly."),
+            "Completeness: " + ("Review unresolved warnings below." if merged_warnings else "100% of COA rows and active columns verified."),
+        ]
     return {
         "success": True,
         "preview_id": preview_id,
@@ -1551,12 +1563,13 @@ def _build_coa_preview_response(
         "is_standard_two_sheet": bool(tel.get("is_standard_two_sheet", is_two_sheet_file)),
         "gate_reasons": tel.get("gate_reasons") or [],
         "soft_warnings": tel.get("soft_warnings") or [],
+        "summary_bullets": summary_bullets[:3],
         "verification": tel.get("verification") or {},
         "account_counts": {
             "total": len(coa.items) if coa else 0,
-            "level_0": len(coa.get_level_0_items()) if coa else 0,
-            "bs_accounts": tel.get("bs_account_count", sum(1 for it in (coa.items.values() if coa else []) if it.fs_statement != "PL")),
-            "pl_accounts": tel.get("pl_account_count", sum(1 for it in (coa.items.values() if coa else []) if it.fs_statement == "PL")),
+            "level_0": l0_cnt,
+            "bs_accounts": bs_cnt,
+            "pl_accounts": pl_cnt,
         },
         "balance_sheet_format": formats["balance_sheet"],
         "profit_and_loss_format": formats["profit_and_loss"],

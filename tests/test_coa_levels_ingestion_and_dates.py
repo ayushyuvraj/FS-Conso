@@ -511,8 +511,10 @@ def test_missing_header_dynamic_ai_completeness_no_l0_fabrication_and_pnl_sequen
 
     coa, tel = DualEngineCOAIngestor.ingest(buf.getvalue(), "mhel_v2.xlsx", gemini_client=_FakeClient())
 
-    # 1. Soft warning emitted for missing Col D header without blocking
-    assert any("Column D header is missing" in w for w in tel.get("soft_warnings", []))
+    # 1. Resolved Col D header stays out of noisy warnings banner and appears in concise 3-bullet summary
+    assert tel.get("soft_warnings", []) == []
+    assert len(tel.get("summary_bullets", [])) == 3
+    assert any("L3" in b for b in tel.get("summary_bullets", []))
     # 2. Completeness audit recovered missed row I41000102 across BS & P&L
     assert coa.get_item("I41000102") is not None
     assert tel["verification"]["has_discrepancy"] is False
@@ -585,4 +587,166 @@ def test_missing_header_dynamic_ai_completeness_no_l0_fabrication_and_pnl_sequen
         wb_out.close()
         assert pbt_f and isinstance(pbt_f[0], str) and pbt_f[0].startswith("=")
         assert pat_f and isinstance(pat_f[0], str) and pat_f[0].startswith("=")
+
+
+def test_mhel_shifted_pnl_schema_architect_trailing_cols_and_pre_exceptional_subtotal(tmp_path: Path):
+    """Verifies exact MHEL COA shape:
+    - Trailing scratchpad cols M/N/O ignored cleanly (no 78 unmapped cell false warnings)
+    - Col B ('Level 4' banner 'Income Statement') -> L5 divider
+    - Col C ('Level 3' 'Profit for the Year') -> L4
+    - Col D (blank header 'Profit Before Tax' / 'Tax Expense') -> L3 even if chunk LLM shifts it to L1
+    - Col E ('Income', 'Expenses', 'Profit before share of loss of equity accounted investee, exceptional') -> L2
+    - Pre-exceptional running subtotal math exact in both bottom and top_inline modes + Excel formulas.
+    """
+    from fs_conso.core.coa_ingestor import DualEngineCOAIngestor
+
+    wb = openpyxl.Workbook()
+    ws_bs = wb.active
+    ws_bs.title = "Balance Sheet"
+    ws_bs.append(["Account Code", "Level 4", "Level 3", "Level 2", "Level 1", "Level 0", "Account Type"])
+    ws_bs.append(["BS", "Balance Sheet", None, None, None, None, None])
+    ws_bs.append(["100000", None, "ASSETS", None, None, None, "Asset"])
+    ws_bs.append(["110000", None, None, "Non-current assets", "Property, plant and equipment", None, "Asset"])
+    ws_bs.append(["A11000101", None, None, None, None, "Freehold Land", "Asset"])
+    ws_bs.append(["200000", None, "Equity", "Owners Equity", "Equity share capital", None, "Equity"])
+    ws_bs.append(["E21000101", None, None, None, None, "Equity share capital", "Equity"])
+
+    ws_pl = wb.create_sheet("Profit and Loss")
+    # Replicate exact MHEL sheet: blank Col D header + trailing scratchpad cols M, N, O!
+    hdr = ["Account Code", "Level 4", "Level 3", None, "Level 2", "Level 1", "Level 0", "Account Type", None, None, None, None, None, None, None]
+    ws_pl.append(hdr)
+    ws_pl.cell(row=2, column=1, value="IS"); ws_pl.cell(row=2, column=2, value="Income Statement")
+    ws_pl.cell(row=3, column=1, value="P&L"); ws_pl.cell(row=3, column=3, value="Profit for the Year"); ws_pl.cell(row=3, column=8, value="Income")
+    ws_pl.cell(row=4, column=1, value="PBT"); ws_pl.cell(row=4, column=4, value="Profit Before Tax"); ws_pl.cell(row=4, column=8, value="Income")
+    ws_pl.cell(row=5, column=1, value="400000"); ws_pl.cell(row=5, column=5, value="Income"); ws_pl.cell(row=5, column=8, value="Income")
+    ws_pl.cell(row=6, column=1, value="410001"); ws_pl.cell(row=6, column=6, value="Revenue from operations"); ws_pl.cell(row=6, column=8, value="Income")
+    ws_pl.cell(row=7, column=1, value="I41000101"); ws_pl.cell(row=7, column=7, value="Hospital Services"); ws_pl.cell(row=7, column=8, value="Income")
+    ws_pl.cell(row=8, column=1, value="500000"); ws_pl.cell(row=8, column=5, value="Expenses"); ws_pl.cell(row=8, column=8, value="Expense")
+    ws_pl.cell(row=9, column=1, value="510001"); ws_pl.cell(row=9, column=6, value="Operating supplies"); ws_pl.cell(row=9, column=8, value="Expense")
+    ws_pl.cell(row=10, column=1, value="X51000101"); ws_pl.cell(row=10, column=7, value="Medical Consumables"); ws_pl.cell(row=10, column=8, value="Expense")
+    ws_pl.cell(row=11, column=1, value="PL600000"); ws_pl.cell(row=11, column=5, value="Profit before share of loss of equity accounted investee, exceptional"); ws_pl.cell(row=11, column=8, value="Expense")
+    ws_pl.cell(row=12, column=1, value="510007"); ws_pl.cell(row=12, column=6, value="Share of loss of equity accounted investee"); ws_pl.cell(row=12, column=8, value="Expense")
+    ws_pl.cell(row=13, column=1, value="X51000701"); ws_pl.cell(row=13, column=7, value="Share of profit/(loss) of equity accounted investee"); ws_pl.cell(row=13, column=8, value="Expense")
+    ws_pl.cell(row=14, column=1, value="510008"); ws_pl.cell(row=14, column=6, value="Exceptional items"); ws_pl.cell(row=14, column=8, value="Expense")
+    ws_pl.cell(row=15, column=1, value="X51000801"); ws_pl.cell(row=15, column=7, value="Impairment Reversal"); ws_pl.cell(row=15, column=8, value="Expense")
+    ws_pl.cell(row=16, column=1, value="R86"); ws_pl.cell(row=16, column=4, value="Tax Expense"); ws_pl.cell(row=16, column=8, value="Expense")
+    ws_pl.cell(row=17, column=1, value="510009"); ws_pl.cell(row=17, column=6, value="Current tax"); ws_pl.cell(row=17, column=8, value="Expense")
+    ws_pl.cell(row=18, column=1, value="X51000901"); ws_pl.cell(row=18, column=7, value="Current Income Tax"); ws_pl.cell(row=18, column=8, value="Expense")
+    # Populate trailing scratchpad notes in columns M (13), N (14), O (15) across multiple rows!
+    for r_i in range(2, 19):
+        ws_pl.cell(row=r_i, column=13, value=f"Scratchpad note {r_i}")
+        ws_pl.cell(row=r_i, column=14, value="Internal Check")
+        ws_pl.cell(row=r_i, column=15, value="v2")
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    wb.close()
+
+    bs_accounts = [
+        {"account_code": "BS", "account_name": "Balance Sheet", "is_divider": True, "fs_statement": "BS", "is_level_0": False},
+        {"account_code": "100000", "account_name": "ASSETS", "levels": {"3": "ASSETS"}, "account_type": "Asset", "fs_statement": "BS", "is_level_0": False},
+        {"account_code": "110000", "account_name": "Non-current assets", "levels": {"2": "Non-current assets", "1": "Property, plant and equipment"}, "account_type": "Asset", "fs_statement": "BS", "is_level_0": False},
+        {"account_code": "A11000101", "account_name": "Freehold Land", "level_0_account": "Freehold Land", "account_type": "Asset", "fs_statement": "BS", "is_level_0": True},
+        {"account_code": "200000", "account_name": "Equity", "levels": {"3": "Equity", "2": "Owners Equity", "1": "Equity share capital"}, "account_type": "Equity", "fs_statement": "BS", "is_level_0": False},
+        {"account_code": "E21000101", "account_name": "Equity share capital", "level_0_account": "Equity share capital", "account_type": "Equity", "fs_statement": "BS", "is_level_0": True},
+    ]
+    # Intentionally scramble LLM chunk level numbers (e.g. putting PBT at L1!) to prove Schema Architect overrides them cleanly!
+    pl_accounts = [
+        {"account_code": "IS", "account_name": "Income Statement", "is_divider": True, "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "P&L", "account_name": "Profit for the Year", "levels": {"3": "Profit for the Year"}, "account_type": "Income", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "PBT", "account_name": "Profit Before Tax", "levels": {"1": "Profit Before Tax"}, "account_type": "Income", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "400000", "account_name": "Income", "levels": {"3": "Income"}, "account_type": "Income", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "410001", "account_name": "Revenue from operations", "levels": {"1": "Revenue from operations"}, "account_type": "Income", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "I41000101", "account_name": "Hospital Services", "level_0_account": "Hospital Services", "account_type": "Income", "fs_statement": "PL", "is_level_0": True},
+        {"account_code": "500000", "account_name": "Expenses", "levels": {"3": "Expenses"}, "account_type": "Expense", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "510001", "account_name": "Operating supplies", "levels": {"1": "Operating supplies"}, "account_type": "Expense", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "X51000101", "account_name": "Medical Consumables", "level_0_account": "Medical Consumables", "account_type": "Expense", "fs_statement": "PL", "is_level_0": True},
+        {"account_code": "PL600000", "account_name": "Profit before share of loss of equity accounted investee, exceptional", "levels": {"2": "Profit before share of loss of equity accounted investee, exceptional"}, "account_type": "Expense", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "510007", "account_name": "Share of loss of equity accounted investee", "levels": {"1": "Share of loss of equity accounted investee"}, "account_type": "Expense", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "X51000701", "account_name": "Share of profit/(loss) of equity accounted investee", "level_0_account": "Share of profit/(loss) of equity accounted investee", "account_type": "Expense", "fs_statement": "PL", "is_level_0": True},
+        {"account_code": "510008", "account_name": "Exceptional items", "levels": {"1": "Exceptional items"}, "account_type": "Expense", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "X51000801", "account_name": "Impairment Reversal", "level_0_account": "Impairment Reversal", "account_type": "Expense", "fs_statement": "PL", "is_level_0": True},
+        {"account_code": "R86", "account_name": "Tax Expense", "levels": {"1": "Tax Expense"}, "account_type": "Expense", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "510009", "account_name": "Current tax", "levels": {"1": "Current tax"}, "account_type": "Expense", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "X51000901", "account_name": "Current Income Tax", "level_0_account": "Current Income Tax", "account_type": "Expense", "fs_statement": "PL", "is_level_0": True},
+    ]
+
+    class _FakeResp:
+        def __init__(self, payload):
+            self.text = json.dumps(payload)
+            self.usage_metadata = None
+
+    class _FakeModels:
+        def generate_content(self, model: str, contents: str, config=None):
+            if "Chart of Accounts Schema Architect" in contents:
+                return _FakeResp({
+                    "columns": {
+                        "A": {"role": "account_code", "level": None, "is_divider_only": False},
+                        "B": {"role": "divider_level", "level": 5, "is_divider_only": True},
+                        "C": {"role": "level_4", "level": 4, "is_divider_only": False},
+                        "D": {"role": "level_3", "level": 3, "is_divider_only": False},
+                        "E": {"role": "level_2", "level": 2, "is_divider_only": False},
+                        "F": {"role": "level_1", "level": 1, "is_divider_only": False},
+                        "G": {"role": "level_0_account", "level": 0, "is_divider_only": False},
+                        "H": {"role": "account_type", "level": None, "is_divider_only": False},
+                    },
+                    "resolution_note": "Mapped Profit and Loss Col D->L3, shifted C->L4 and B->L5 (IS divider).",
+                })
+            if "Worksheet: 'Balance Sheet'" in contents:
+                return _FakeResp({"accounts": bs_accounts})
+            return _FakeResp({"accounts": pl_accounts})
+
+    class _FakeClient:
+        models = _FakeModels()
+
+    coa, tel = DualEngineCOAIngestor.ingest(buf.getvalue(), "MHEL_COA.xlsx", gemini_client=_FakeClient())
+
+    # 1. Trailing cols M, N, O ignored -> ZERO missed_data_cells, ZERO noisy soft warnings
+    assert tel["soft_warnings"] == []
+    assert tel["verification"]["has_discrepancy"] is False
+    pl_rep = next(r for r in tel["verification"]["sheets"] if r["sheet"] == "Profit and Loss")
+    assert pl_rep["missed_data_cells"] == 0
+    assert len(tel["summary_bullets"]) == 3
+    assert any("M" in b for b in tel["summary_bullets"])
+
+    # 2. Enforced AI Schema Architect levels: P&L=L4, PBT=L3, Income=L2 (never PBT=L1!)
+    assert coa.get_item("P&L").get_levels_map() == {4: "Profit for the Year"}
+    assert coa.get_item("PBT").get_levels_map() == {3: "Profit Before Tax"}
+    assert coa.get_item("400000").get_levels_map() == {2: "Income"}
+    assert coa.get_item("PL600000").get_levels_map() == {2: "Profit before share of loss of equity accounted investee, exceptional"}
+    assert coa.get_item("R86").get_levels_map() == {3: "Tax Expense"}
+    assert coa.get_item("IS") is None  # IS banner skipped as L5 divider
+
+    # 3. Verify pre-exceptional subtotal math & ordering in BOTH bottom and top_inline modes!
+    ctb = ConsolidatedTrialBalance(
+        period="2026-03-31",
+        currency="INR",
+        entity_codes=["P1"],
+        rows=[
+            ConsolidatedRow(account_code="A11000101", account_description="Land", classification=AccountClassification.ASSET, entity_translated_amounts={"P1": 420.0}, total_entities=420.0, consolidated_total=420.0),
+            ConsolidatedRow(account_code="E21000101", account_description="Capital", classification=AccountClassification.EQUITY, entity_translated_amounts={"P1": 0.0}, total_entities=0.0, consolidated_total=0.0),
+            ConsolidatedRow(account_code="I41000101", account_description="Hospital Services", classification=AccountClassification.INCOME, entity_translated_amounts={"P1": -1000.0}, total_entities=-1000.0, consolidated_total=-1000.0),
+            ConsolidatedRow(account_code="X51000101", account_description="Medical Consumables", classification=AccountClassification.EXPENSE, entity_translated_amounts={"P1": 400.0}, total_entities=400.0, consolidated_total=400.0),
+            ConsolidatedRow(account_code="X51000701", account_description="Share of profit/(loss)", classification=AccountClassification.EXPENSE, entity_translated_amounts={"P1": 50.0}, total_entities=50.0, consolidated_total=50.0),
+            ConsolidatedRow(account_code="X51000801", account_description="Impairment Reversal", classification=AccountClassification.EXPENSE, entity_translated_amounts={"P1": 30.0}, total_entities=30.0, consolidated_total=30.0),
+            ConsolidatedRow(account_code="X51000901", account_description="Current Income Tax", classification=AccountClassification.EXPENSE, entity_translated_amounts={"P1": 100.0}, total_entities=100.0, consolidated_total=100.0),
+        ],
+        net_consolidated_total=0.0,
+    )
+
+    for mode in ("bottom", "top_inline"):
+        pl = FinancialStatementBuilder.build_profit_and_loss(ctb, coa=coa, rollup_total_placement=mode)
+        titles = [r["title"] for r in pl["rows"]]
+        pre_exc_row = next(r for r in pl["rows"] if "Profit before share of loss" in r["title"])
+        pbt_row = next(r for r in pl["rows"] if r.get("tag") == "PBT")
+        pat_row = next(r for r in pl["rows"] if r.get("tag") == "PAT")
+        # Income (1000) - Operating Expenses (400) = 600; PBT = 600 - 50 - 30 = 520; PAT = 520 - 100 = 420
+        assert pre_exc_row["values"]["consolidated_net"] == 600.0
+        assert pbt_row["values"]["consolidated_net"] == 520.0
+        assert pat_row["values"]["consolidated_net"] == 420.0
+        if mode == "top_inline":
+            assert titles.index("Profit for the Year") < titles.index("Profit Before Tax") < titles.index("Income") < titles.index("Revenue from operations")
+        else:
+            assert titles.index("Income") < titles.index("Profit before share of loss of equity accounted investee, exceptional") < titles.index("Share of loss of equity accounted investee") < titles.index("Profit Before Tax") < titles.index("Profit for the Year")
+
 

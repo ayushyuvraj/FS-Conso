@@ -499,7 +499,7 @@ class FinancialStatementBuilder:
         children = node.get("children") or []
         if "comprehensive" in tl or bool(re.search(r"\boci\b", tl)) or cls_str == "OCI":
             return "OCI"
-        if children and (cls._is_pl_profit_subtotal_title(tl) or cls._subtree_mixes_income_and_expense(node)):
+        if (children or not (node.get("direct_l0_codes") or [])) and (cls._is_pl_profit_subtotal_title(tl) or (children and cls._subtree_mixes_income_and_expense(node))):
             return "PROFIT_SUBTOTAL"
         if cls._is_income_tax_l1(tl) or ("tax" in tl and "before tax" not in tl and "after tax" not in tl):
             return "TAX"
@@ -1413,7 +1413,8 @@ class FinancialStatementBuilder:
                 parent_role: str,
                 path_idx: str,
                 is_root: bool = False,
-            ) -> Tuple[str, Dict[str, float], str]:
+                prior_parent_terms: Optional[List[List[Any]]] = None,
+            ) -> Tuple[str, Dict[str, float], str, Optional[List[List[Any]]]]:
                 nonlocal captured_pbt_vals, captured_pat_vals
                 children = node.get("children") or []
                 direct_l0 = node.get("direct_l0_codes") or []
@@ -1422,14 +1423,16 @@ class FinancialStatementBuilder:
                 lvl = int(node.get("level") or 1)
                 node_code = str(node.get("code") or "")
                 role = cls._classify_pl_node_role(node)
-                if not children and parent_role in ("INCOME", "EXPENSE", "TAX", "OCI"):
+                if not children and not direct_l0 and role == "PROFIT_SUBTOTAL":
+                    pass
+                elif not children and parent_role in ("INCOME", "EXPENSE", "TAX", "OCI"):
                     # Inherit section role for leaves unless explicitly Tax under Expense
                     if parent_role == "EXPENSE" and cls._is_income_tax_l1(title, l2_title=(ancestors[-1] if ancestors else "")):
                         role = "TAX"
                     elif role != "TAX":
                         role = parent_role
 
-                if not children:
+                if not children and role != "PROFIT_SUBTOTAL":
                     is_tax = (role == "TAX")
                     negate_pres = (role in ("INCOME", "OCI"))
                     r_dict, vals = _make_pl_leaf_row(node, ancestors, negate_pres, is_tax=is_tax)
@@ -1442,7 +1445,7 @@ class FinancialStatementBuilder:
                         cls._add_accum(oci_accum, vals)
                     else:
                         cls._add_accum(exp_accum, vals)
-                    return r_dict["tag"], vals, role
+                    return r_dict["tag"], vals, role, None
 
                 subtree_l0s: Set[str] = set()
                 _collect_subtree_l0s(node, subtree_l0s)
@@ -1455,69 +1458,108 @@ class FinancialStatementBuilder:
                     else:
                         sub_tag = f"SUM_PL_L{lvl}_{path_idx}_" + re.sub(r"[^A-Z0-9]+", "_", title.upper()).strip("_")
                     used_tags_out.add(sub_tag)
-                    sub_vals = cls._sum_exact_codes(conso_tb, subtree_l0s, negate=True, row_index=row_index)
-                    rounded_sub = {k: round(v, 2) for k, v in sub_vals.items()}
-                    if sub_tag == "PBT":
-                        captured_pbt_vals = rounded_sub
-                    elif sub_tag == "PAT":
-                        captured_pat_vals = rounded_sub
 
-                    hdr_row: Dict[str, Any] = {
+                    is_wrapper_with_income = bool(children) and cls._subtree_mixes_income_and_expense(node)
+                    if is_wrapper_with_income:
+                        sub_vals = cls._sum_exact_codes(conso_tb, subtree_l0s, negate=True, row_index=row_index)
+                        rounded_sub = {k: round(v, 2) for k, v in sub_vals.items()}
+                        if sub_tag == "PBT":
+                            captured_pbt_vals = rounded_sub
+                        elif sub_tag == "PAT":
+                            captured_pat_vals = rounded_sub
+
+                        hdr_row: Dict[str, Any] = {
+                            "title": title,
+                            "coa_code": node_code,
+                            "level": lvl,
+                            "is_header": True,
+                            "is_total": False,
+                            "is_inline_total": is_top_inline,
+                            "is_profit_subtotal": True,
+                            "note": "",
+                            "formula": "=SUM(CHILDREN)" if is_top_inline else None,
+                            "tag": sub_tag,
+                            "statement_type": "PL",
+                            "section_path": ["Statement of Profit and Loss"] + list(ancestors) + [title],
+                            "values": rounded_sub if is_top_inline else {},
+                        }
+                        if is_top_inline:
+                            computed_rows.append(hdr_row)
+
+                        formula_terms: List[List[Any]] = []
+                        if direct_l0:
+                            d_row, _d_vals = _make_pl_leaf_row(
+                                {"title": title, "code": node_code, "level": lvl, "direct_l0_codes": direct_l0},
+                                ancestors + [title],
+                                negate_pres=True,
+                                is_tax=False,
+                            )
+                            computed_rows.append(d_row)
+                            formula_terms.append([d_row["tag"], 1])
+
+                        for c_idx, ch in enumerate(children, start=1):
+                            ch_tag, _ch_vals, ch_role, expanded_terms = _walk_structured_pl(
+                                ch, ancestors + [title], role, f"{path_idx}_{c_idx}", is_root=False, prior_parent_terms=formula_terms
+                            )
+                            if expanded_terms is not None:
+                                formula_terms.extend(expanded_terms)
+                            else:
+                                term_sign = 1 if ch_role in ("INCOME", "OCI", "PROFIT_SUBTOTAL") else -1
+                                formula_terms.append([ch_tag, term_sign])
+
+                        if is_top_inline:
+                            hdr_row["formula_terms"] = formula_terms
+                        else:
+                            computed_rows.append({
+                                "title": cls._format_total_title(title, is_root=is_root, is_profit_subtotal=True),
+                                "coa_code": node_code,
+                                "level": lvl,
+                                "is_header": True,
+                                "is_total": True,
+                                "is_inline_total": False,
+                                "is_profit_subtotal": True,
+                                "note": "",
+                                "formula": "=SIGNED_SUM",
+                                "formula_terms": formula_terms,
+                                "tag": sub_tag,
+                                "statement_type": "PL",
+                                "section_path": ["Statement of Profit and Loss"] + list(ancestors) + [title],
+                                "values": rounded_sub,
+                            })
+                        return sub_tag, rounded_sub, role, None
+
+                    # Pre-exceptional / pre-share-of-loss running subtotal (has no Income inside its own subtree):
+                    # Equals exact accumulated Income - Operating Expenses prior to this node, then renders any
+                    # post-expense adjustments (Share of loss, Exceptional items) underneath it cleanly.
+                    pre_vals = {k: round(inc_accum[k] - exp_accum[k], 2) for k in inc_accum}
+                    pre_terms = [list(t) for t in (prior_parent_terms or [])]
+                    computed_rows.append({
                         "title": title,
                         "coa_code": node_code,
                         "level": lvl,
                         "is_header": True,
-                        "is_total": False,
+                        "is_total": not is_top_inline,
                         "is_inline_total": is_top_inline,
                         "is_profit_subtotal": True,
                         "note": "",
-                        "formula": "=SUM(CHILDREN)" if is_top_inline else None,
+                        "formula": "=SIGNED_SUM",
+                        "formula_terms": pre_terms,
                         "tag": sub_tag,
                         "statement_type": "PL",
                         "section_path": ["Statement of Profit and Loss"] + list(ancestors) + [title],
-                        "values": rounded_sub if is_top_inline else {},
-                    }
-                    if is_top_inline:
-                        computed_rows.append(hdr_row)
-
-                    formula_terms: List[List[Any]] = []
-                    if direct_l0:
-                        d_row, _d_vals = _make_pl_leaf_row(
-                            {"title": title, "code": node_code, "level": lvl, "direct_l0_codes": direct_l0},
-                            ancestors + [title],
-                            negate_pres=True,
-                            is_tax=False,
-                        )
-                        computed_rows.append(d_row)
-                        formula_terms.append([d_row["tag"], 1])
-
+                        "values": pre_vals,
+                    })
+                    child_terms_for_parent: List[List[Any]] = []
                     for c_idx, ch in enumerate(children, start=1):
-                        ch_tag, _ch_vals, ch_role = _walk_structured_pl(
-                            ch, ancestors + [title], role, f"{path_idx}_{c_idx}", is_root=False
+                        ch_tag, _ch_vals, ch_role, nested_exp = _walk_structured_pl(
+                            ch, ancestors + [title], "EXPENSE", f"{path_idx}_{c_idx}", is_root=False, prior_parent_terms=pre_terms
                         )
-                        term_sign = 1 if ch_role in ("INCOME", "OCI", "PROFIT_SUBTOTAL") else -1
-                        formula_terms.append([ch_tag, term_sign])
-
-                    if is_top_inline:
-                        hdr_row["formula_terms"] = formula_terms
-                    else:
-                        computed_rows.append({
-                            "title": cls._format_total_title(title, is_root=is_root, is_profit_subtotal=True),
-                            "coa_code": node_code,
-                            "level": lvl,
-                            "is_header": True,
-                            "is_total": True,
-                            "is_inline_total": False,
-                            "is_profit_subtotal": True,
-                            "note": "",
-                            "formula": "=SIGNED_SUM",
-                            "formula_terms": formula_terms,
-                            "tag": sub_tag,
-                            "statement_type": "PL",
-                            "section_path": ["Statement of Profit and Loss"] + list(ancestors) + [title],
-                            "values": rounded_sub,
-                        })
-                    return sub_tag, rounded_sub, role
+                        if nested_exp is not None:
+                            child_terms_for_parent.extend(nested_exp)
+                        else:
+                            term_sign = 1 if ch_role in ("INCOME", "OCI") else -1
+                            child_terms_for_parent.append([ch_tag, term_sign])
+                    return sub_tag, pre_vals, role, child_terms_for_parent
 
                 # Standard INCOME / EXPENSE / TAX / OCI group node
                 if role == "INCOME" and "TOTAL_INCOME" not in used_tags_out:
@@ -1575,8 +1617,8 @@ class FinancialStatementBuilder:
                     formula_terms.append([d_row["tag"], 1])
 
                 for c_idx, ch in enumerate(children, start=1):
-                    ch_tag, _ch_vals, _ch_role = _walk_structured_pl(
-                        ch, ancestors + [title], role, f"{path_idx}_{c_idx}", is_root=False
+                    ch_tag, _ch_vals, _ch_role, _nested = _walk_structured_pl(
+                        ch, ancestors + [title], role, f"{path_idx}_{c_idx}", is_root=False, prior_parent_terms=formula_terms
                     )
                     formula_terms.append([ch_tag, 1])
 
@@ -1598,7 +1640,7 @@ class FinancialStatementBuilder:
                         "section_path": ["Statement of Profit and Loss"] + list(ancestors) + [title],
                         "values": rounded_sec,
                     })
-                return tot_tag, rounded_sec, role
+                return tot_tag, rounded_sec, role, None
 
             for r_idx, root_nd in enumerate(non_oci_roots, start=1):
                 _walk_structured_pl(root_nd, [], "", str(r_idx), is_root=True)
@@ -2261,6 +2303,23 @@ class FinancialStatementBuilder:
                 tl_low = title.strip().lower()
 
                 if not children:
+                    if stmt == "PL" and cls._classify_pl_node_role(nd) == "PROFIT_SUBTOTAL" and not direct_l0:
+                        _bump_lvl(lvl_num)
+                        rows.append({
+                            "title": title,
+                            "coa_code": nd.get("code") or "",
+                            "level": lvl_num,
+                            "is_header": True,
+                            "is_total": not is_top_inline,
+                            "is_inline_total": is_top_inline,
+                            "is_profit_subtotal": True,
+                            "note": "",
+                            "tag": f"COA_L{lvl_num}_{stmt}_{path_idx}",
+                            "statement_type": stmt,
+                            "section_path": list(ancestors) + [title],
+                            "l0_count": 0,
+                        })
+                        return
                     _append_leaf(nd, ancestors)
                     return
 
@@ -2278,8 +2337,9 @@ class FinancialStatementBuilder:
                     return
 
                 is_pl_profit_sub = (stmt == "PL") and (cls._classify_pl_node_role(nd) == "PROFIT_SUBTOTAL")
+                is_pre_item_running_sub = is_pl_profit_sub and (not cls._subtree_mixes_income_and_expense(nd))
                 is_bs_eq_liab_wrap = (stmt == "BS") and tl_low.startswith("total ") and ("equity" in tl_low and "liabilit" in tl_low)
-                suppress_bottom_hdr = (not is_top_inline) and (not direct_l0) and (is_pl_profit_sub or is_bs_eq_liab_wrap)
+                suppress_bottom_hdr = (not is_top_inline) and (not direct_l0) and not is_pre_item_running_sub and (is_pl_profit_sub or is_bs_eq_liab_wrap)
 
                 _bump_lvl(lvl_num)
                 hdr_tag = f"COA_L{lvl_num}_{stmt}_{path_idx}"
@@ -2289,7 +2349,7 @@ class FinancialStatementBuilder:
                         "coa_code": nd.get("code") or "",
                         "level": lvl_num,
                         "is_header": True,
-                        "is_total": False,
+                        "is_total": False if not is_pre_item_running_sub else (not is_top_inline),
                         "is_inline_total": is_top_inline,
                         "is_profit_subtotal": is_pl_profit_sub,
                         "note": "",
@@ -2308,7 +2368,7 @@ class FinancialStatementBuilder:
                 for c_idx, ch in enumerate(children, start=1):
                     _walk_fmt(ch, ancestors + [title], f"{path_idx}_{c_idx}", is_root=suppress_bottom_hdr)
 
-                if not is_top_inline:
+                if not is_top_inline and not is_pre_item_running_sub:
                     rows.append({
                         "title": cls._format_total_title(title, is_root=(is_root or is_bs_eq_liab_wrap), is_profit_subtotal=is_pl_profit_sub),
                         "coa_code": nd.get("code") or "" if is_pl_profit_sub else "",
