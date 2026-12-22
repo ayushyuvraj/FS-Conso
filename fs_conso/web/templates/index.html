@@ -7,7 +7,7 @@
     <title>Enterprise Financial Consolidation Portal | Luxury Edition</title>
     <link rel="stylesheet" href="/static/css/tailwind.generated.css?v=20261222b">
     <link rel="icon" href="/static/img/kpmg-logo.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="/static/css/style.css?v=20261222c">
+    <link rel="stylesheet" href="/static/css/style.css?v=20261222b">
     <link rel="stylesheet" href="/static/css/multi_period.css?v=20261222b">
     <link rel="stylesheet" href="/static/css/dashboards.css?v=20261222b">
     <link rel="stylesheet" href="/static/css/copilot.css?v=20261222b">
@@ -2666,26 +2666,12 @@
                                         <span id="coa-preview-loading-text">Validating 2-sheet standard &amp; extracting Balance Sheet / P&amp;L formats...</span>
                                     </div>
                                     <div id="coa-preview-body" class="hidden">
-                                        <div class="coa-preview-header relative flex flex-wrap items-center justify-between gap-2">
+                                        <div class="coa-preview-header flex flex-wrap items-center justify-between gap-2">
                                             <div class="flex flex-wrap items-center gap-2">
                                                 <span id="coa-preview-provenance-badge" class="coa-provenance-badge deterministic">Deterministic Match</span>
-                                                <span id="coa-preview-gate-msg" class="text-[11px] font-medium text-slate-600"></span>
+                                                <span id="coa-preview-gate-msg" class="text-[11px] text-slate-600"></span>
                                             </div>
-                                            <div class="flex items-center gap-2.5 ml-auto">
-                                                <div id="coa-preview-metrics" class="flex flex-wrap items-center gap-3 text-[11px] text-slate-700 coa-mono"></div>
-                                                <div class="relative">
-                                                    <button type="button" id="btn-coa-preview-info" onclick="toggleCOAPreviewInfoPopover(event)"
-                                                        aria-label="View COA analysis summary" aria-expanded="false"
-                                                        class="coa-preview-info-btn" title="View analysis summary">i</button>
-                                                    <div id="coa-preview-info-popover" class="coa-preview-info-popover hidden" role="dialog" aria-label="COA Agent Summary">
-                                                        <div class="flex items-center justify-between pb-1.5 mb-2 border-b border-slate-100">
-                                                            <span class="text-[11px] font-bold uppercase tracking-wider text-kpmg-navy">COA Extraction Summary</span>
-                                                            <button type="button" onclick="closeCOAPreviewInfoPopover()" class="text-slate-400 hover:text-slate-700 text-xs leading-none px-1 cursor-pointer" aria-label="Close summary">&times;</button>
-                                                        </div>
-                                                        <ul id="coa-preview-info-bullets" class="space-y-1.5 text-[11px] text-slate-700 leading-snug list-disc pl-4"></ul>
-                                                    </div>
-                                                </div>
-                                            </div>
+                                            <div id="coa-preview-metrics" class="flex flex-wrap items-center gap-3 text-[11px] text-slate-700 coa-mono"></div>
                                         </div>
                                         <div id="coa-preview-warnings" class="hidden px-4 py-2 bg-amber-50 border-b border-amber-200 text-[11px] text-amber-800 font-medium"></div>
                                         <div class="flex items-center border-b border-slate-200 bg-slate-50 px-2 overflow-x-auto">
@@ -2769,7 +2755,7 @@
     <script src="/static/js/reference_data.js?v=20261222b"></script>
     <script src="/static/js/rbac.js?v=20261222b"></script>
     <script src="/static/js/excel_grid_engine.js?v=20261222b"></script>
-    <script src="/static/js/app.js?v=20261222c"></script>
+    <script src="/static/js/app.js?v=20261222b"></script>
     <script src="/static/js/socie.js?v=20261222b"></script>
     <script src="/static/js/custom_disclosures.js?v=20261222b"></script>
     <script src="/static/js/multi_period.js?v=20261222b"></script>

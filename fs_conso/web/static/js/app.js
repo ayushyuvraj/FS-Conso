@@ -847,51 +847,6 @@ function onProfileRollupPlacementChange() {
     }
 }
 
-function syncSaveProfileButtonLock() {
-    const saveBtn = document.getElementById("btn-save-profile");
-    if (!saveBtn) return;
-    if (isCOAPreviewLoading) {
-        saveBtn.disabled = true;
-        saveBtn.classList.add("coa-save-locked");
-        saveBtn.setAttribute("aria-disabled", "true");
-        saveBtn.title = "Analyzing Chart of Accounts with AI Agent...";
-    } else {
-        saveBtn.disabled = false;
-        saveBtn.classList.remove("coa-save-locked");
-        saveBtn.removeAttribute("aria-disabled");
-        saveBtn.removeAttribute("title");
-    }
-}
-
-function closeCOAPreviewInfoPopover() {
-    const pop = document.getElementById("coa-preview-info-popover");
-    const btn = document.getElementById("btn-coa-preview-info");
-    if (pop) pop.classList.add("hidden");
-    if (btn) btn.setAttribute("aria-expanded", "false");
-}
-
-function toggleCOAPreviewInfoPopover(e) {
-    if (e) e.stopPropagation();
-    const pop = document.getElementById("coa-preview-info-popover");
-    const btn = document.getElementById("btn-coa-preview-info");
-    if (!pop) return;
-    const willOpen = pop.classList.contains("hidden");
-    pop.classList.toggle("hidden", !willOpen);
-    if (btn) btn.setAttribute("aria-expanded", String(willOpen));
-}
-
-if (!window._coaPreviewPopoverOutsideBound) {
-    window._coaPreviewPopoverOutsideBound = true;
-    document.addEventListener("click", (e) => {
-        const pop = document.getElementById("coa-preview-info-popover");
-        const btn = document.getElementById("btn-coa-preview-info");
-        if (!pop || pop.classList.contains("hidden")) return;
-        if (!pop.contains(e.target) && (!btn || !btn.contains(e.target))) {
-            closeCOAPreviewInfoPopover();
-        }
-    });
-}
-
 function syncCOAPreviewToggleButton() {
     const btn = document.getElementById("btn-toggle-coa-preview");
     const lbl = document.getElementById("coa-preview-btn-label");
@@ -916,13 +871,11 @@ function syncCOAPreviewToggleButton() {
         collapse.classList.toggle("is-open", Boolean(isCOAPreviewExpanded && ready));
         collapse.setAttribute("aria-hidden", String(!(isCOAPreviewExpanded && ready)));
     }
-    syncSaveProfileButtonLock();
 }
 
 function hideCOAPreviewPanel() {
     isCOAPreviewExpanded = false;
     isCOAPreviewLoading = false;
-    closeCOAPreviewInfoPopover();
     const loading = document.getElementById("coa-preview-loading");
     const body = document.getElementById("coa-preview-body");
     if (loading) loading.classList.add("hidden");
@@ -1014,12 +967,15 @@ function renderCOAPreviewPanel() {
 
     const gateMsg = document.getElementById("coa-preview-gate-msg");
     if (gateMsg) {
+        const reasons = (data.gate_reasons || []).join(" ");
         if (isAI) {
-            gateMsg.textContent = "Structured hierarchy resolved";
+            gateMsg.textContent = reasons
+                ? `Extracted via AI Agent: ${reasons}`
+                : "Extracted and structured via COA AI Agent.";
         } else if (data.is_standard_two_sheet) {
-            gateMsg.textContent = "2-Sheet Standard";
+            gateMsg.textContent = "Verified standard 2-sheet Balance Sheet & Profit and Loss layout.";
         } else {
-            gateMsg.textContent = data.filename ? String(data.filename) : "Base COA";
+            gateMsg.textContent = `Derived from Base Chart of Accounts${data.filename ? " (" + data.filename + ")" : ""}.`;
         }
     }
 
@@ -1038,21 +994,6 @@ function renderCOAPreviewPanel() {
             `<span>L0 GLs: <strong>${Number(counts.level_0 || 0)}</strong></span>`,
         ].join(`<span class="text-slate-300">|</span>`);
     }
-
-    const bulletsEl = document.getElementById("coa-preview-info-bullets");
-    if (bulletsEl) {
-        let bullets = Array.isArray(data.summary_bullets) ? data.summary_bullets.filter(Boolean).slice(0, 3) : [];
-        if (!bullets.length) {
-            const reasonsTxt = (data.gate_reasons || []).slice(0, 2).join("; ");
-            bullets = [
-                `Summary: Parsed via ${isAI ? "AI Agent" : "Deterministic Match"} (${bsLeafCnt} BS / ${plLeafCnt} P&L items, ${Number(counts.level_0 || 0)} L0 GLs).`,
-                `Resolution: ${reasonsTxt || "Matched worksheet hierarchy columns cleanly."}`,
-                `Completeness: ${(data.warnings || []).length ? "Review unresolved warnings highlighted below." : "100% of COA rows and active hierarchy columns captured."}`,
-            ];
-        }
-        bulletsEl.innerHTML = bullets.map((b) => `<li>${escapeHtml(String(b))}</li>`).join("");
-    }
-    closeCOAPreviewInfoPopover();
 
     const warnEl = document.getElementById("coa-preview-warnings");
     if (warnEl) {
@@ -1541,20 +1482,12 @@ function openEditProfileModal(companyId) {
 }
 
 function closeCompanyProfileModal() {
-    if (coaPreviewAbortCtrl) {
-        try { coaPreviewAbortCtrl.abort(); } catch (_) { }
-        coaPreviewAbortCtrl = null;
-    }
-    isCOAPreviewLoading = false;
-    closeCOAPreviewInfoPopover();
-    syncSaveProfileButtonLock();
     const modal = document.getElementById("modal-company-profile");
     if (modal) modal.classList.add("hidden");
 }
 
 async function submitCompanyProfile(e) {
     e.preventDefault();
-    if (isCOAPreviewLoading) return;
     const editId = document.getElementById("profile-edit-company-id").value.trim();
     const nameEl = document.getElementById("profile-company-name");
     const codeEl = document.getElementById("profile-company-code");

@@ -6,26 +6,6 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
-### [2026-12-22 15:26] COA AI Schema Architect, Pre-Exceptional P&L Subtotal Math, Save-Lock UX & Compact `(i)` Summary Popover
-- **Branch**: `feature/ambient-copilot`
-- **Scope**: Strictly scoped to the COA ingestion P&L sequencing/header fixes, Save-button lock while AI analyzes, and compact `(i)` summary UI (`implementation_plan.md`).
-- **Changes**:
-  - **COA Boundary Detection & AI Schema Architect (`fs_conso/core/coa_parser.py`, `fs_conso/core/coa_ingestor.py`)**:
-    - Added `_find_contiguous_coa_columns()` and applied it in both deterministic and agent paths so trailing non-COA notes/scratchpad columns (e.g., `M, N, O`) are excluded before header inspection, prompts, and completeness audits.
-    - Added `_needs_ai_schema_architect()` and `_infer_sheet_schema_with_ai()` with right-to-left monotonic hierarchy enforcement and pure divider-column detection (`_is_divider_only_column()`): resolves unlabeled columns (`Profit and Loss!D -> L3`), shifts `Profit for the Year` cleanly to `L4`, and treats pure `Income Statement` (`IS`) banner column as an `L5` divider column.
-    - Emitted concise 3-item `summary_bullets` (`Summary`, `Resolution`, `Completeness`) while keeping `soft_warnings` reserved strictly for genuine unresolved discrepancies.
-  - **Pre-Exceptional P&L Subtotal Math (`fs_conso/core/statement_builder.py`)**:
-    - Updated `_classify_pl_node_role()`, `_walk_structured_pl()`, and `build_coa_statement_formats()` so `"Profit before share of loss of equity accounted investee, exceptional"` computes running `Income - Operating Expenses` (`inc_accum - exp_accum`) and renders prior to `Share of loss` / `Exceptional items` in both `bottom` and `top_inline` modes without double-counting into `PBT`.
-  - **Company Profile Modal Save-Lock & Compact `(i)` Info Popover (`fs_conso/web/app.py`, `fs_conso/web/templates/index.html`, `fs_conso/web/static/js/app.js`, `fs_conso/web/static/css/style.css`)**:
-    - Exposed `summary_bullets` from `_build_coa_preview_response()`.
-    - Added `syncSaveProfileButtonLock()` + `.coa-save-locked` (`opacity: 0.4; filter: blur(1.6px)`) to disable and visually blur `#btn-save-profile` (and block Enter submits) whenever `isCOAPreviewLoading` is active.
-    - Replaced the multi-paragraph inline `gateMsg` wall with a compact single-line label and top-right `(i)` button (`#btn-coa-preview-info`) opening `#coa-preview-info-popover` with 3 concise bullets (`?v=20261222c`).
-- **Verification**:
-  - Added `test_mhel_shifted_pnl_schema_architect_trailing_cols_and_pre_exceptional_subtotal` in `tests/test_coa_levels_ingestion_and_dates.py`.
-  - `node --check fs_conso/web/static/js/app.js`: Passed (`0` errors).
-  - Full `pytest -q`: **282 passed, 1 skipped in 104.27s**.
-  - Live Chrome E2E (`http://127.0.0.1:8000` on Manipal Health Enterprises Limited): Verified `#btn-save-profile` blurred/disabled lock (`coa-save-locked`) during `/api/companies/coa/preview` (`"Analyzing..."`) and clean unlock on `200 OK`, compact `(i)` popover showing 3 bullets, `#coa-preview-warnings` suppressed when clean, P&L hierarchy (`L4 Profit for the Year` > `L3 Profit Before Tax` > `L2 Income` > `L1 Revenue from operations`, `Profit before share of loss...` at `L2` before `Share of loss`), `Line Item` headers across formats and Step 7 (`0` `(L3 -> L2 -> L1 format)` strings), `1440px` and `768px` responsive bounds, `0` JS console errors, and `0` unexpected HTTP `>=400` responses.
-
 ### [2026-12-22 13:26] End-to-End Performance Optimization, Ambient AI CSS Seam Transition & Regression Fixes
 - **Branch**: `feature/ambient-copilot`
 - **Root Causes Diagnosed**:

@@ -18,7 +18,7 @@ import re
 import threading
 import time
 import uuid
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from openpyxl.utils import get_column_letter
 
@@ -27,7 +27,6 @@ from fs_conso.core.coa_parser import (
     COAParser,
     _classify_sheet_role,
     _detect_headers_and_rows,
-    _find_contiguous_coa_columns,
     _parse_account_type,
     _parse_rollup,
     _strip_numeric_dot_zero,
@@ -209,7 +208,6 @@ class DualEngineCOAIngestor:
         agent_chunks: int = 0,
         soft_warnings: Optional[List[str]] = None,
         verification_summary: Optional[Dict[str, Any]] = None,
-        summary_bullets: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         stage1_cost = step_registry.calculate_cost(prompt_tokens=0, completion_tokens=0, model_name=model_name)
         stages: List[Dict[str, Any]] = [
@@ -290,16 +288,6 @@ class DualEngineCOAIngestor:
             completion_tokens=completion_tokens,
             model_name=model_name,
         )
-        ver_dict = dict(verification_summary or {})
-        resolved_bullets = list(summary_bullets or ver_dict.get("summary_bullets") or [])
-        if not resolved_bullets:
-            prov_text = "Deterministic Match" if is_standard else f"AI Agent ({model_name})"
-            resolved_bullets = [
-                f"Summary: Parsed via {prov_text} ({len(sheet_names)} sheet(s), {bs_count} BS / {pl_count} P&L items).",
-                "Schema: " + ("; ".join(gate_reasons[:2]) if gate_reasons else "Standard 2-sheet template headers matched cleanly."),
-                "Completeness: " + (ver_dict.get("details") or "Verified row and hierarchy column capture."),
-            ]
-        ver_dict["summary_bullets"] = resolved_bullets[:3]
         return {
             "provenance": "DETERMINISTIC" if is_standard else "GEMINI_AI",
             "provenance_label": "Deterministic Match" if is_standard else "AI Agent",
@@ -307,8 +295,7 @@ class DualEngineCOAIngestor:
             "rerouted_to_agent": not is_standard,
             "gate_reasons": gate_reasons,
             "soft_warnings": list(soft_warnings or []),
-            "summary_bullets": resolved_bullets[:3],
-            "verification": ver_dict,
+            "verification": verification_summary or {},
             "sheet_names": sheet_names,
             "total_accounts": total_accounts,
             "bs_account_count": bs_count,
@@ -336,11 +323,8 @@ class DualEngineCOAIngestor:
         start_row: int,
         raw_hdr: List[Any],
         active_cols: List[int],
-        divider_cols: Optional[Set[int]] = None,
     ) -> Dict[str, Any]:
         """Verifies row completeness, active-column capture, and absence of self-generated phantom levels."""
-        div_cols = divider_cols or set()
-        audit_cols = [ci for ci in active_cols if ci not in div_cols]
         code_ci = col_map.get("account_code", 0)
         l0_ci = col_map.get("level_0_account")
         non_hier_cols = {
@@ -348,7 +332,7 @@ class DualEngineCOAIngestor:
             for k in ("account_code", "account_name", "account_type", "fs_statement", "level_0_account", "rollup_operator")
             if k in col_map
         }
-        expected_hier_col_count = len([ci for ci in audit_cols if ci not in non_hier_cols])
+        expected_hier_col_count = len([ci for ci in active_cols if ci not in non_hier_cols])
         data_rows = [r for r in raw_rows[start_row:] if any(c is not None and str(c).strip() for c in r)]
 
         expected_codes: List[str] = []
@@ -379,7 +363,7 @@ class DualEngineCOAIngestor:
                 )
                 if v
             }
-            for ci in audit_cols:
+            for ci in active_cols:
                 if ci in non_hier_cols and ci != l0_ci:
                     continue
                 val = _clean_cell_text(r[ci]) if ci < len(r) else ""
@@ -402,208 +386,13 @@ class DualEngineCOAIngestor:
             "captured_rows": len(expected_codes) - len(missing_codes),
             "missing_codes": missing_codes,
             "row_by_code": row_by_code,
-            "active_columns": len(audit_cols),
+            "active_columns": len(active_cols),
             "expected_hier_col_count": expected_hier_col_count,
             "distinct_levels_extracted": sorted(distinct_levels),
             "extra_levels_count": extra_levels_count,
             "max_level_extracted": max_lvl_in_sheet,
             "missed_data_cells": missed_data_cells,
         }
-
-    @staticmethod
-    def _is_divider_only_column(ci: int, data_rows: List[List[Any]]) -> bool:
-        """Returns True iff every populated cell in column `ci` is a pure statement banner (BS / IS / P&L)."""
-        banners = {
-            "bs", "is", "pl", "p&l",
-            "balance sheet", "income statement", "profit and loss", "profit & loss", "statement of profit and loss",
-        }
-        vals = [
-            _clean_cell_text(r[ci]).strip().lower()
-            for r in data_rows
-            if ci < len(r) and _clean_cell_text(r[ci])
-        ]
-        return bool(vals) and all(v in banners for v in vals)
-
-    @staticmethod
-    def _needs_ai_schema_architect(
-        active_cols: List[int],
-        raw_hdr: List[Any],
-        col_map: Dict[str, int],
-        data_rows: List[List[Any]],
-    ) -> bool:
-        """Triggers the pre-pass AI Schema Architect whenever active COA columns have missing or shifted headers."""
-        for ci in active_cols:
-            raw_h = _clean_cell_text(raw_hdr[ci]) if ci < len(raw_hdr) else ""
-            if not raw_h:
-                return True
-        known_meta = {"account_code", "account_name", "account_type", "fs_statement", "level_0_account", "rollup_operator"}
-        mapped_vals = set(col_map.values())
-        hier_nums: List[Tuple[int, int]] = []
-        for ci in active_cols:
-            if ci not in mapped_vals:
-                return True
-            matched_keys = [k for k, v in col_map.items() if v == ci]
-            for k in matched_keys:
-                m = re.fullmatch(r"level_([1-9]\d*)", k)
-                if m:
-                    hier_nums.append((ci, int(m.group(1))))
-                elif k not in known_meta:
-                    return True
-        if hier_nums:
-            hier_nums.sort(key=lambda x: x[0])
-            # Check strict descending order with step 1 down to level 1
-            for i in range(len(hier_nums) - 1):
-                if hier_nums[i][1] <= hier_nums[i + 1][1]:
-                    return True
-            if hier_nums[-1][1] != 1:
-                return True
-        return False
-
-    @classmethod
-    def _infer_sheet_schema_with_ai(
-        cls,
-        gemini_client: Any,
-        types_mod: Any,
-        model_name: str,
-        sname: str,
-        active_cols: List[int],
-        raw_hdr: List[Any],
-        data_rows: List[List[Any]],
-        col_map: Dict[str, int],
-    ) -> Tuple[Dict[int, Dict[str, Any]], Set[int], str, int, int]:
-        """Runs a lightweight Gemini Schema Architect pass + deterministic monotonicity normalization."""
-        col_descriptions: List[str] = []
-        for ci in active_cols:
-            col_let = get_column_letter(ci + 1)
-            raw_h = _clean_cell_text(raw_hdr[ci]) if ci < len(raw_hdr) else ""
-            col_descriptions.append(f"Col {col_let}: {repr(raw_h) if raw_h else '<MISSING HEADER>'}")
-
-        sample_rows: List[str] = []
-        seen_signatures: Set[str] = set()
-        for r in data_rows:
-            row_dict = {}
-            for ci in active_cols:
-                val = _clean_cell_text(r[ci]) if ci < len(r) else ""
-                if val:
-                    row_dict[f"Col {get_column_letter(ci + 1)}"] = val
-            if not row_dict:
-                continue
-            # Prioritize rows with higher-level or subtotal content, plus early samples
-            sig = "|".join(sorted(row_dict.keys()))
-            is_interesting = any(
-                any(k in v.lower() for k in ("balance sheet", "income statement", "profit", "tax", "income", "expense", "asset", "liabilit", "equity"))
-                for v in row_dict.values()
-            )
-            if len(sample_rows) < 12 or (is_interesting and len(sample_rows) < 30 and sig not in seen_signatures) or (len(sample_rows) < 28 and sig not in seen_signatures):
-                seen_signatures.add(sig)
-                sample_rows.append(json.dumps(row_dict, ensure_ascii=False))
-            if len(sample_rows) >= 30:
-                break
-
-        schema_prompt = (
-            "You are a Senior Ind AS / IFRS Chart of Accounts Schema Architect.\n"
-            f"Worksheet: '{_clean_cell_text(sname)[:80]}'\n"
-            f"ACTIVE COA COLUMNS: {', '.join(col_descriptions)}\n\n"
-            "Inspect the column headers and representative rows below. Some header(s) may be missing or shifted by 1 column "
-            "(for example, a pure statement divider 'Income Statement'/'BS'/'IS' occupying the leftmost level column, pushing 'Profit for the Year' up to Level 4, an unlabeled column holding 'Profit Before Tax' at Level 3, etc.).\n"
-            "Assign EVERY active column its exact structural role from left to right:\n"
-            "- 'account_code', 'level_0_account', 'account_type', 'fs_statement', 'rollup_operator', 'account_name'\n"
-            "- 'level_N' (with integer 'level': 1..N from deepest grouping L1 up to root L3/L4/L5)\n"
-            "- 'divider_level' (when a column ONLY contains statement banner markers like 'Income Statement' / 'Balance Sheet' with 'is_divider_only': true)\n"
-            "Return compact JSON: {\"columns\": {\"<COL_LETTER>\": {\"role\": str, \"level\": int|null, \"is_divider_only\": bool}}, \"resolution_note\": str}.\n\n"
-            "SAMPLE ROWS:\n" + "\n".join(sample_rows)
-        )
-
-        gen_cfg_kwargs: Dict[str, Any] = {"response_mime_type": "application/json", "temperature": 0.0}
-        if hasattr(types_mod, "ThinkingConfig"):
-            gen_cfg_kwargs["thinking_config"] = types_mod.ThinkingConfig(thinking_budget=0)
-
-        p_tok = 0
-        c_tok = 0
-        ai_columns_raw: Dict[str, Any] = {}
-        resolution_note = ""
-        try:
-            resp = gemini_client.models.generate_content(
-                model=model_name,
-                contents=schema_prompt,
-                config=types_mod.GenerateContentConfig(**gen_cfg_kwargs),
-            )
-            um = getattr(resp, "usage_metadata", None)
-            if um is not None:
-                p_tok = int(getattr(um, "prompt_token_count", 0) or 0)
-                c_tok = int(getattr(um, "candidates_token_count", 0) or 0)
-            parsed = _extract_json_payload(getattr(resp, "text", "") or "{}")
-            if isinstance(parsed.get("columns"), dict):
-                ai_columns_raw = parsed["columns"]
-            resolution_note = str(parsed.get("resolution_note") or "").strip()
-        except Exception:
-            ai_columns_raw = {}
-
-        col_roles: Dict[int, Dict[str, Any]] = {}
-        divider_cols: Set[int] = set()
-        let_to_idx = {get_column_letter(ci + 1): ci for ci in active_cols}
-        for col_let, spec in ai_columns_raw.items():
-            norm_let = str(col_let).strip().upper().replace("COL ", "")
-            ci = let_to_idx.get(norm_let)
-            if ci is None or not isinstance(spec, dict):
-                continue
-            role = str(spec.get("role") or "").strip().lower()
-            lvl = spec.get("level")
-            try:
-                lvl_int = int(lvl) if lvl is not None else None
-            except (TypeError, ValueError):
-                lvl_int = None
-            is_div = bool(spec.get("is_divider_only")) or role == "divider_level"
-            if is_div and cls._is_divider_only_column(ci, data_rows):
-                divider_cols.add(ci)
-            else:
-                is_div = False
-            col_roles[ci] = {"role": role, "level": lvl_int, "is_divider_only": is_div}
-
-        # Deterministic backfill from col_map + strict right-to-left monotonic level normalization
-        for ci in active_cols:
-            if ci in col_roles:
-                continue
-            matched = [k for k, v in col_map.items() if v == ci]
-            if matched:
-                k = matched[0]
-                m = re.fullmatch(r"level_([1-9]\d*)", k)
-                col_roles[ci] = {
-                    "role": k,
-                    "level": int(m.group(1)) if m else (0 if k == "level_0_account" else None),
-                    "is_divider_only": cls._is_divider_only_column(ci, data_rows) if m else False,
-                }
-                if col_roles[ci]["is_divider_only"]:
-                    divider_cols.add(ci)
-
-        # Ensure contiguous hierarchy columns (between account_code and level_0_account / non-hier metadata)
-        # step strictly as ..., L5 (or divider), L4, L3, L2, L1 from right to left.
-        l0_ci = next((ci for ci, s in col_roles.items() if s.get("role") == "level_0_account"), col_map.get("level_0_account"))
-        meta_roles = {"account_code", "account_name", "account_type", "fs_statement", "level_0_account", "rollup_operator"}
-        hier_cis = [
-            ci for ci in sorted(active_cols)
-            if (l0_ci is None or ci < l0_ci)
-            and col_roles.get(ci, {}).get("role") not in meta_roles
-        ]
-        # Force any divider-only column in hier_cis to highest level, and monotonically assign L1..Lk for visible hierarchy cols
-        visible_hier_cis = [ci for ci in hier_cis if ci not in divider_cols and not cls._is_divider_only_column(ci, data_rows)]
-        for offset_rev, ci in enumerate(reversed(visible_hier_cis), start=1):
-            cur = col_roles.get(ci) or {}
-            col_roles[ci] = {"role": f"level_{offset_rev}", "level": offset_rev, "is_divider_only": False}
-        next_lvl = len(visible_hier_cis) + 1
-        for ci in reversed([c for c in hier_cis if c not in visible_hier_cis]):
-            divider_cols.add(ci)
-            col_roles[ci] = {"role": "divider_level", "level": next_lvl, "is_divider_only": True}
-            next_lvl += 1
-
-        if not resolution_note:
-            inferred_parts = [
-                f"{get_column_letter(ci + 1)}→L{col_roles[ci]['level']}" + (" (divider)" if ci in divider_cols else "")
-                for ci in sorted(hier_cis)
-                if ci in col_roles and col_roles[ci].get("level")
-            ]
-            resolution_note = f"{sname}: " + ", ".join(inferred_parts) if inferred_parts else ""
-        return col_roles, divider_cols, resolution_note, p_tok, c_tok
 
     @classmethod
     def _run_gemini_agent_on_sheets(
@@ -636,8 +425,6 @@ class DualEngineCOAIngestor:
         verify_prompt = 0
         verify_comp = 0
         soft_warnings: List[str] = []
-        schema_resolutions: List[str] = []
-        ignored_trailing_notes: List[str] = []
         sheet_audit_reports: List[Dict[str, Any]] = []
         t_start = time.perf_counter()
 
@@ -648,10 +435,7 @@ class DualEngineCOAIngestor:
             l0_col_idx: Optional[int],
             has_level_cols: bool,
             row_lookup: Dict[str, List[Any]],
-            ai_col_roles: Optional[Dict[int, Dict[str, Any]]] = None,
-            divider_cols: Optional[Set[int]] = None,
         ) -> None:
-            div_cols_set = divider_cols or set()
             for entry in entries:
                 if not isinstance(entry, dict):
                     continue
@@ -660,42 +444,25 @@ class DualEngineCOAIngestor:
                 if not code or code.strip().upper() in _SKIP_TOTAL_CODES:
                     continue
 
-                src_row = row_lookup.get(code)
                 row_levels: Dict[int, str] = {}
-                if ai_col_roles and src_row is not None:
-                    for ci, spec in ai_col_roles.items():
-                        if ci in div_cols_set or spec.get("is_divider_only"):
+                raw_lvls = entry.get("levels")
+                if isinstance(raw_lvls, dict):
+                    for lk, lv in raw_lvls.items():
+                        try:
+                            lnum = int(str(lk).strip())
+                        except (TypeError, ValueError):
                             continue
-                        lvl_num = spec.get("level")
-                        if lvl_num is not None and lvl_num >= 1 and ci < len(src_row):
-                            s_lv = _unescape_formula_cell(_clean_cell_text(src_row[ci]))
-                            if s_lv:
-                                row_levels[int(lvl_num)] = s_lv
-                else:
-                    raw_lvls = entry.get("levels")
-                    if isinstance(raw_lvls, dict):
-                        for lk, lv in raw_lvls.items():
-                            try:
-                                lnum = int(str(lk).strip())
-                            except (TypeError, ValueError):
-                                continue
-                            if lnum >= 1 and lv is not None:
-                                s_lv = _unescape_formula_cell(str(lv).strip())
-                                if s_lv and s_lv.lower() != "nan":
-                                    row_levels[lnum] = s_lv
-                    for lnum, key in ((4, "level_4"), (3, "level_3"), (2, "level_2"), (1, "level_1")):
-                        lv = entry.get(key)
-                        if lv is not None and str(lv).strip() and str(lv).strip().lower() != "nan":
-                            row_levels.setdefault(lnum, _unescape_formula_cell(str(lv).strip()))
+                        if lnum >= 1 and lv is not None:
+                            s_lv = _unescape_formula_cell(str(lv).strip())
+                            if s_lv and s_lv.lower() != "nan":
+                                row_levels[lnum] = s_lv
+                for lnum, key in ((4, "level_4"), (3, "level_3"), (2, "level_2"), (1, "level_1")):
+                    lv = entry.get(key)
+                    if lv is not None and str(lv).strip() and str(lv).strip().lower() != "nan":
+                        row_levels.setdefault(lnum, _unescape_formula_cell(str(lv).strip()))
 
-                div_texts = []
-                if src_row is not None and div_cols_set:
-                    for dci in div_cols_set:
-                        if dci < len(src_row) and _clean_cell_text(src_row[dci]):
-                            div_texts.append(_clean_cell_text(src_row[dci]))
                 cand_lbl = (
                     (row_levels.get(max(row_levels.keys())) if row_levels else None)
-                    or (div_texts[0] if div_texts else None)
                     or entry.get("account_name")
                     or ""
                 ).strip().lower()
@@ -706,15 +473,14 @@ class DualEngineCOAIngestor:
                 if entry.get("is_divider") or (
                     code.upper() in _DIVIDER_CODES
                     and is_pure_stmt_banner
-                    and not any(k in row_levels for k in (1, 2, 3, 4))
+                    and not any(k in row_levels for k in (1, 2, 3))
                 ):
-                    l4_div = (div_texts[0] if div_texts else None) or row_levels.get(max(row_levels.keys(), default=4)) or entry.get("account_name") or ""
-                    l4_div = str(l4_div).strip()
+                    l4_div = (row_levels.get(4) or entry.get("account_name") or "").strip()
                     if any(k in l4_div.lower() for k in ("income", "profit", "p&l")) or code.upper() in ("IS", "PL", "P&L"):
                         carry_ctx["fs_statement"] = "PL"
                     elif "balance" in l4_div.lower() or code.upper() == "BS":
                         carry_ctx["fs_statement"] = "BS"
-                    carry_ctx["levels"] = {}
+                    carry_ctx["levels"] = {4: l4_div} if l4_div else {}
                     continue
 
                 l4_v = row_levels.get(4)
@@ -725,11 +491,12 @@ class DualEngineCOAIngestor:
 
                 # Strict L0 Fidelity: if the uploaded sheet has a Level 0 column and that cell is empty,
                 # NEVER fabricate/promote L1/L2 into L0.
+                src_row = row_lookup.get(code)
                 if l0_col_idx is not None and src_row is not None:
                     raw_l0_cell = _clean_cell_text(src_row[l0_col_idx]) if l0_col_idx < len(src_row) else ""
                     if not raw_l0_cell:
                         l0_v = None
-                    elif not l0_v or ai_col_roles:
+                    elif not l0_v:
                         l0_v = _unescape_formula_cell(raw_l0_cell)
                 elif has_level_cols and not l0_v:
                     l0_v = None
@@ -805,75 +572,43 @@ class DualEngineCOAIngestor:
                 raw_hdr = non_empty[0]
                 data_rows = non_empty[1:] if len(non_empty) > 1 else non_empty
             sheet_role = _classify_sheet_role(sname)
-            active_cols, ignored_trailing = _find_contiguous_coa_columns(raw_hdr, data_rows, col_map)
-            if ignored_trailing:
-                ign_lets = [get_column_letter(ci + 1) for ci in ignored_trailing]
-                ign_span = f"{ign_lets[0]}–{ign_lets[-1]}" if len(ign_lets) > 1 else ign_lets[0]
-                ignored_trailing_notes.append(f"{sname}: {ign_span}")
-
-            ai_col_roles: Optional[Dict[int, Dict[str, Any]]] = None
-            divider_cols: Set[int] = set()
-            effective_col_map = dict(col_map)
-            if cls._needs_ai_schema_architect(active_cols, raw_hdr, col_map, data_rows):
-                ai_col_roles, divider_cols, res_note, sp_tok, sc_tok = cls._infer_sheet_schema_with_ai(
-                    gemini_client=gemini_client,
-                    types_mod=types,
-                    model_name=model_name,
-                    sname=sname,
-                    active_cols=active_cols,
-                    raw_hdr=raw_hdr,
-                    data_rows=data_rows,
-                    col_map=col_map,
+            max_col = max((i for r in ([raw_hdr] + data_rows) for i, c in enumerate(r) if c is not None and str(c).strip()), default=0)
+            active_cols = [
+                ci for ci in range(max_col + 1)
+                if any(
+                    ci < len(r) and r[ci] is not None and str(r[ci]).strip() and str(r[ci]).strip().lower() != "nan"
+                    for r in ([raw_hdr] + data_rows)
                 )
-                total_prompt += sp_tok
-                total_comp += sc_tok
-                if res_note:
-                    schema_resolutions.append(res_note)
-                for ci, spec in ai_col_roles.items():
-                    rname = spec.get("role")
-                    if rname and rname != "divider_level" and spec.get("level") != 0:
-                        effective_col_map[rname] = ci
-                    elif rname == "level_0_account":
-                        effective_col_map["level_0_account"] = ci
-
+            ]
             hdr_labels: Dict[int, str] = {}
             col_layout_parts: List[str] = []
             for ci in active_cols:
                 col_let = get_column_letter(ci + 1)
                 raw_h = _clean_cell_text(raw_hdr[ci]) if ci < len(raw_hdr) else ""
-                if ai_col_roles and ci in ai_col_roles:
-                    spec = ai_col_roles[ci]
-                    r_role = spec.get("role") or ""
-                    if ci in divider_cols:
-                        hdr_labels[ci] = f"Divider_Level_{spec.get('level') or 'Banner'}_Col_{col_let}"
-                        col_layout_parts.append(f"Col {col_let}=Divider Level {spec.get('level') or ''} (statement banner only)")
-                    elif r_role.startswith("level_") and spec.get("level"):
-                        hdr_labels[ci] = f"Level {spec['level']}"
-                        col_layout_parts.append(f"Col {col_let}='Level {spec['level']}' (resolved from {repr(raw_h) if raw_h else 'unlabeled'})")
-                    else:
-                        hdr_labels[ci] = raw_h or r_role or f"Col_{col_let}"
-                        col_layout_parts.append(f"Col {col_let}='{hdr_labels[ci]}'")
-                elif raw_h:
+                if raw_h:
                     hdr_labels[ci] = raw_h
                     col_layout_parts.append(f"Col {col_let}='{raw_h}'")
                 else:
                     hdr_labels[ci] = f"Unlabeled_Col_{col_let}"
                     col_layout_parts.append(f"Col {col_let}=(MISSING HEADER - dynamically infer level/role from row values and adjacent columns)")
+                    warn_msg = f"Sheet '{sname}': Column {col_let} header is missing; its hierarchy level was dynamically inferred by the COA Agent."
+                    if warn_msg not in soft_warnings:
+                        soft_warnings.append(warn_msg)
 
-            l0_col_idx = effective_col_map.get("level_0_account")
+            l0_col_idx = col_map.get("level_0_account")
             if l0_col_idx is None:
                 for ci, lbl in hdr_labels.items():
                     if re.fullmatch(r"(?:level|lvl|l)\s*0(?:\s+account)?", lbl.strip(), re.IGNORECASE):
                         l0_col_idx = ci
                         break
-            has_level_cols = bool(ai_col_roles) or any(
-                k.startswith("level_") and k != "level_0_account" for k in effective_col_map
+            has_level_cols = any(
+                k.startswith("level_") and k != "level_0_account" for k in col_map
             ) or any(
                 re.match(r"^(?:level|lvl|l)\s*[1-9]\d*$", lbl.strip(), re.IGNORECASE)
                 for lbl in hdr_labels.values()
             )
 
-            code_ci = effective_col_map.get("account_code", 0)
+            code_ci = col_map.get("account_code", 0)
             row_lookup: Dict[str, List[Any]] = {}
             for r in data_rows:
                 rc = _clean_cell_text(r[code_ci]) if code_ci < len(r) else ""
@@ -944,12 +679,10 @@ class DualEngineCOAIngestor:
                     l0_col_idx,
                     has_level_cols,
                     row_lookup,
-                    ai_col_roles=ai_col_roles,
-                    divider_cols=divider_cols,
                 )
 
             # Completeness & Column-Fidelity Audit (with targeted recovery pass for any missed rows)
-            audit = cls._inspect_sheet_completeness(coa, sname, raw_rows, effective_col_map, start_row, raw_hdr, active_cols, divider_cols=divider_cols)
+            audit = cls._inspect_sheet_completeness(coa, sname, raw_rows, col_map, start_row, raw_hdr, active_cols)
             if audit["missing_codes"]:
                 missed_numbered = []
                 for mc in audit["missing_codes"][:80]:
@@ -959,7 +692,7 @@ class DualEngineCOAIngestor:
                     robj = {
                         hdr_labels[ci]: _clean_cell_text(mr[ci])
                         for ci in active_cols
-                        if ci not in divider_cols and ci < len(mr) and _clean_cell_text(mr[ci])
+                        if ci < len(mr) and _clean_cell_text(mr[ci])
                     }
                     if robj:
                         missed_numbered.append(json.dumps(robj, ensure_ascii=False))
@@ -990,8 +723,6 @@ class DualEngineCOAIngestor:
                         l0_col_idx,
                         has_level_cols,
                         row_lookup,
-                        ai_col_roles=ai_col_roles,
-                        divider_cols=divider_cols,
                     )
                     # Preserve exact uploaded Excel row order after recovery pass
                     ordered_items = ChartOfAccounts()
@@ -1008,7 +739,7 @@ class DualEngineCOAIngestor:
                         if rem_c not in seen_reordered:
                             ordered_items.add_item(rem_it)
                     coa = ordered_items
-                    audit = cls._inspect_sheet_completeness(coa, sname, raw_rows, effective_col_map, start_row, raw_hdr, active_cols, divider_cols=divider_cols)
+                    audit = cls._inspect_sheet_completeness(coa, sname, raw_rows, col_map, start_row, raw_hdr, active_cols)
 
             if audit["missing_codes"]:
                 soft_warnings.append(
@@ -1044,30 +775,9 @@ class DualEngineCOAIngestor:
             f"{r['sheet']}: {r['captured_rows']}/{r['expected_rows']} rows, {r['active_columns']} cols"
             for r in sheet_audit_reports
         ]
-        # Build concise 3-bullet summary (never raw multi-paragraph dumps)
-        bs_items_cnt = sum(1 for it in coa.items.values() if it.fs_statement != "PL")
-        pl_items_cnt = sum(1 for it in coa.items.values() if it.fs_statement == "PL")
-        l0_cnt = len(coa.get_level_0_items())
-        max_lvl_all = max((max(it.get_levels_map().keys(), default=0) for it in coa.items.values()), default=0)
-        b1 = f"Summary: Parsed {len(selected_sheets)} sheet(s) via AI Agent ({model_name}) — {bs_items_cnt} BS / {pl_items_cnt} P&L items, {l0_cnt} L0 GLs (L{max_lvl_all}..L0)."
-        res_parts: List[str] = []
-        if schema_resolutions:
-            res_parts.append("Resolved schema: " + "; ".join(schema_resolutions[:2]))
-        elif gate_reasons:
-            res_parts.append("Auto-routed due to custom workbook structure")
-        if ignored_trailing_notes:
-            res_parts.append("Ignored trailing notes cols (" + "; ".join(ignored_trailing_notes) + ")")
-        b2 = "Resolution: " + (" · ".join(res_parts) if res_parts else "Mapped column hierarchy left-to-right cleanly.")
-        if not has_disc:
-            b3 = "Completeness: 100% of COA rows and active hierarchy cells verified cleanly."
-        else:
-            b3 = "Completeness: " + "; ".join(soft_warnings[:2]) if soft_warnings else "Completeness: Review unresolved column gaps below."
-        summary_bullets = [b1, b2, b3]
-
         verification_summary = {
             "has_discrepancy": has_disc,
             "sheets": sheet_audit_reports,
-            "summary_bullets": summary_bullets,
             "token_usage": {
                 "prompt_tokens": verify_prompt,
                 "completion_tokens": verify_comp,
@@ -1086,7 +796,6 @@ class DualEngineCOAIngestor:
             "completion_tokens": total_comp,
             "chunks": total_chunks,
             "soft_warnings": soft_warnings,
-            "summary_bullets": summary_bullets,
             "verification": verification_summary,
         }
 
@@ -1117,7 +826,11 @@ class DualEngineCOAIngestor:
                 hdr_idx, col_map, start_row = _detect_headers_and_rows(srows)
                 raw_hdr = srows[hdr_idx] if (hdr_idx is not None and hdr_idx < len(srows)) else []
                 data_rows = [r for r in srows[start_row:] if any(c is not None and str(c).strip() for c in r)]
-                active_cols, _ign = _find_contiguous_coa_columns(raw_hdr, data_rows, col_map)
+                max_col = max((i for r in ([raw_hdr] + data_rows) for i, c in enumerate(r) if c is not None and str(c).strip()), default=0)
+                active_cols = [
+                    ci for ci in range(max_col + 1)
+                    if any(ci < len(r) and r[ci] is not None and str(r[ci]).strip() and str(r[ci]).strip().lower() != "nan" for r in ([raw_hdr] + data_rows))
+                ]
                 a = cls._inspect_sheet_completeness(coa, sname, srows, col_map, start_row, raw_hdr, active_cols)
                 det_audits.append({
                     "sheet": sname,
@@ -1178,6 +891,5 @@ class DualEngineCOAIngestor:
             agent_chunks=agent_meta["chunks"],
             soft_warnings=merged_soft_warnings,
             verification_summary=agent_meta.get("verification"),
-            summary_bullets=agent_meta.get("summary_bullets"),
         )
         return coa, telemetry

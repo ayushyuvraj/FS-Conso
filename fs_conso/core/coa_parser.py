@@ -257,46 +257,6 @@ def _detect_headers_and_rows(rows: List[List[object]]) -> Tuple[Optional[int], D
     return None, col_map, first_non_empty
 
 
-def _find_contiguous_coa_columns(
-    raw_hdr: List[object],
-    data_rows: List[List[object]],
-    col_map: Dict[str, int],
-) -> Tuple[List[int], List[int]]:
-    """Returns (coa_active_cols, ignored_trailing_cols), excluding scratchpad/note columns outside the COA table."""
-    max_col = max(
-        (ci for r in ([raw_hdr] + data_rows) for ci, c in enumerate(r) if c is not None and str(c).strip() and str(c).strip().lower() != "nan"),
-        default=-1,
-    )
-    if max_col < 0:
-        return [], []
-    rightmost_known = max(col_map.values(), default=-1)
-    coa_cols: List[int] = []
-    ignored_cols: List[int] = []
-    hit_trailing_boundary = False
-
-    for ci in range(max_col + 1):
-        hdr_s = str(raw_hdr[ci]).strip() if (ci < len(raw_hdr) and raw_hdr[ci] is not None) else ""
-        if hdr_s.lower() == "nan":
-            hdr_s = ""
-        has_data = any(
-            ci < len(r) and r[ci] is not None and str(r[ci]).strip() and str(r[ci]).strip().lower() != "nan"
-            for r in data_rows
-        )
-        if not hdr_s and not has_data:
-            if rightmost_known >= 0 and ci > rightmost_known:
-                hit_trailing_boundary = True
-            continue
-        if hit_trailing_boundary:
-            ignored_cols.append(ci)
-            continue
-        if rightmost_known >= 0 and ci > rightmost_known and not hdr_s:
-            hit_trailing_boundary = True
-            ignored_cols.append(ci)
-            continue
-        coa_cols.append(ci)
-    return coa_cols, ignored_cols
-
-
 def _parse_sheet_rows_into_coa(
     coa: ChartOfAccounts,
     rows: List[List[object]],
@@ -528,8 +488,6 @@ class COAParser:
         parsed_counts: Dict[str, int] = {}
         seen_codes_by_sheet: Dict[str, set] = {}
         soft_warnings: List[str] = []
-        schema_notes: List[str] = []
-        ignored_trailing_by_sheet: Dict[str, List[str]] = {}
         for role_key, sname in (("BS", bs_sheet), ("PL", pl_sheet)):
             srows = sheets[sname]
             hdr_idx, col_map, start_row = _detect_headers_and_rows(srows)
@@ -537,10 +495,11 @@ class COAParser:
                 reasons.append(f"Sheet '{sname}' is missing standard column headers (requires 'Account Code' + description/level columns).")
                 continue
             hdr_row = srows[hdr_idx] if hdr_idx < len(srows) else []
-            coa_cols, ignored_cols = _find_contiguous_coa_columns(hdr_row, srows[start_row:], col_map)
-            if ignored_cols:
-                ignored_trailing_by_sheet[sname] = [openpyxl.utils.get_column_letter(ci + 1) for ci in ignored_cols]
-            for ci in coa_cols:
+            max_active_col = max(
+                (ci for r in srows[start_row:] for ci, c in enumerate(r) if c is not None and str(c).strip()),
+                default=-1,
+            )
+            for ci in range(max_active_col + 1):
                 has_data = any(
                     ci < len(r) and r[ci] is not None and str(r[ci]).strip() and str(r[ci]).strip().lower() != "nan"
                     for r in srows[start_row:]
@@ -550,9 +509,9 @@ class COAParser:
                 hdr_val = str(hdr_row[ci]).strip() if (ci < len(hdr_row) and hdr_row[ci] is not None) else ""
                 if not hdr_val or hdr_val.lower() == "nan":
                     col_let = openpyxl.utils.get_column_letter(ci + 1)
-                    msg = f"Sheet '{sname}': missing header in Column {col_let}; routed to AI Schema Architect."
+                    msg = f"Sheet '{sname}': Column {col_let} header is missing; dynamically inferred via COA AI Agent."
                     reasons.append(msg)
-                    schema_notes.append(f"{sname}!Col {col_let} (unlabeled)")
+                    soft_warnings.append(msg)
             temp_coa = ChartOfAccounts()
             cnt = _parse_sheet_rows_into_coa(temp_coa, srows, col_map, start_row, forced_stmt=role_key)
             if cnt == 0:
@@ -579,8 +538,6 @@ class COAParser:
             "sheets": sheets,
             "counts": parsed_counts,
             "soft_warnings": soft_warnings,
-            "schema_notes": schema_notes,
-            "ignored_trailing_by_sheet": ignored_trailing_by_sheet,
         }
 
     @staticmethod
