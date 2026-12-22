@@ -18,6 +18,7 @@ class TargetMappingEntry(BaseModel):
     needs_review: bool = False
     approved: bool = False
     user_overridden: bool = False
+    from_prior_run: bool = False
 
 
 class GoodwillAdjustmentItem(BaseModel):
@@ -41,12 +42,14 @@ class GoodwillEntityData(BaseModel):
     share_capital_l0_code: Optional[str] = Field(None, description="Selected Level 0 account code")
     share_capital_l0_name: Optional[str] = Field(None, description="Selected Level 0 account name")
     share_capital_amount: float = Field(0.0, description="Sum of mapped TB balances in reporting currency")
+    share_capital_from_prior_run: bool = Field(False, description="True if Share Capital L0 was auto-populated from a prior run")
 
     # Row 3: Retained earnings and addition
     retained_earnings_l0_code: Optional[str] = Field(None, description="Level 0 code for Pre-Acquisition Retained Earnings")
     retained_earnings_l0_name: Optional[str] = Field(None, description="Level 0 account name for Pre-Acquisition Retained Earnings")
     retained_earnings_amount: float = Field(0.0, description="Manual retained earnings at acquisition input")
     retained_earnings_remarks: str = Field("", description="Remarks for retained earnings")
+    retained_earnings_from_prior_run: bool = Field(False, description="True if Retained Earnings L0 was auto-populated from a prior run")
 
     # Ownership & NCI split
     holding_percentage: float = Field(1.0, description="Parent ownership share (0.0 to 1.0)")
@@ -67,6 +70,7 @@ class GoodwillEntityData(BaseModel):
     investment_confidence: float = Field(1.0, description="Matching confidence score (0.0 to 1.0)")
     investment_remarks: str = Field("", description="Remarks for investment line")
     needs_hitl: bool = Field(False, description="Flagged for user review when auto-matching confidence is low")
+    investment_from_prior_run: bool = Field(False, description="True if investment GL selection was auto-populated from a prior run")
 
     # Row 6: Goodwill (positive difference)
     goodwill_amount: float = Field(0.0, description="Goodwill amount (Investment - Net Assets > 0)")

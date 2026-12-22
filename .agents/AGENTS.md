@@ -73,11 +73,12 @@ Once a UX interaction, styling choice, button layout, or component behavior is e
 1. **Balance Sheet Nature Gating**:
    - Accounts must strictly map within their fundamental accounting nature (Liabilities/Equity <-> Liabilities/Equity, Assets <-> Assets, Income <-> Income, Expense <-> Expense).
    - Under no circumstances may a Liability line (e.g., Lease Liability, Provision, Borrowing, Payable) be matched or suggested to an Asset account (e.g., Deposit to Related Party, Prepayments), and vice versa.
-2. **Pure Two-Path Provenance Invariant (Deterministic Match vs AI Agent)**:
-   - All account mappings in Step 2, HITL drawers, and provenance popovers must strictly belong to one of EXACTLY TWO categories:
-     a. **Deterministic Match** (`DETERMINISTIC`): An account is categorized as Deterministic Match IF AND ONLY IF it matches via **Direct Code Match** (local GL code directly equals a leaf Level 0 Group COA code) or **Exact Normalized Name Match** (local title directly equals a leaf Level 0 Group COA title). Hardcoded canonical synonym tables and historical learning memory pre-assignments are strictly prohibited.
-     b. **AI Agent** (`AI_AGENT` / `GEMINI_AI`): Any account with a differing code or description is routed directly to the Gemini LLM judge to evaluate candidate Level 0 accounts from the active company's Group COA.
-   - Under no circumstances shall third categories (such as `Auditor Verified Rule`, `LLM as a Judge`, or `Fallback Mechanism`) be displayed or introduced into the UI, filters, or badges.
+2. **Pure Two-Path Provenance Invariant (Deterministic Match vs AI Agent) & Cross-Run Persistence**:
+   - All account mappings in Step 2, HITL drawers, and provenance popovers must strictly belong to one of EXACTLY TWO top-level categories:
+     a. **Deterministic Match** (`DETERMINISTIC`): Matches via **Direct Code Match** (local GL code directly equals a leaf Level 0 Group COA code) or **Exact Normalized Name Match** (local title directly equals a leaf Level 0 Group COA title). Hardcoded canonical synonym tables are strictly prohibited.
+     b. **AI Agent** (`AI_AGENT` / `GEMINI_AI`): Any account with a differing code or description is routed to the Gemini LLM judge (cached per company + Group COA signature + normalized description to prevent contender drift across identical runs).
+   - **Persisted Prior-Run User Inputs**: When an auditor accepts or manually maps an account in Step 2 (`USER_APPROVED_RULE`), that decision persists on the company profile (guarded by `(entity_code, local_code, normalized_description)` with a changed-code exact `normalized_description` fallback). Subsequent runs auto-apply it at `100%` confidence (`needs_review = False`) while retaining the existing two-path badge (`Deterministic Match` / `AI Agent` + `Auditor Confirmed`) and showing *"Previous run input provided by user — auto-applied"* in the `(i)` provenance popover.
+   - Under no circumstances shall third top-level provenance categories (such as `LLM as a Judge` or `Fallback Mechanism`) be displayed or introduced into the UI, filters, or badges.
    - If the AI agent is offline or encounters an API error, the account is tagged as `Unmapped Exception (Review Required)` with zero confidence, never as a third category.
 3. **Step 2 Popover Zero-Scrollbar Constraint**:
    - The provenance popover must be concise and compact, fitting comfortably within viewport height without internal vertical scrolling (<240px).

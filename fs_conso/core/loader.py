@@ -69,6 +69,11 @@ def load_mappings_for_company(company_id: str = "company-p") -> Dict[Tuple[str, 
     return prof.get_mappings_dict()
 
 
+def load_historical_mapping_entries(company_id: str = "company-p") -> List[Dict[str, str]]:
+    prof = get_active_profile(company_id)
+    return list(prof.historical_mappings or [])
+
+
 def load_trial_balance(
     file_path_or_bytes: Union[Path, str, bytes],
     entity_code: str,

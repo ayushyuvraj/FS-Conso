@@ -6360,6 +6360,7 @@ function openCandidatePopover(event, entityCode, localCode) {
     );
     const isGemini = !isDeterministic && !isUnmapped && !isManualOverride;
     const isUserApproved = (method === 'USER_APPROVED_RULE' || !m.needs_review);
+    const isFromPriorRun = Boolean(m.from_prior_run || (m.reasoning && String(m.reasoning).includes('Previous run input provided by user')));
     const confPct = Math.round((m.confidence || 0) * 100);
 
     let methodBadgeHtml = '';
@@ -6376,7 +6377,7 @@ function openCandidatePopover(event, entityCode, localCode) {
         methodExplainHtml = `
             <div class="px-2 py-1 rounded bg-purple-50/80 border border-purple-200/70 text-[10px] text-purple-900 font-medium mb-1.5 flex items-center space-x-1.5">
                 <svg class="w-3 h-3 text-purple-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-                <span>${isUserApproved ? 'Evaluated semantically by AI agent (Gemini LLM) and confirmed by auditor.' : 'Evaluated semantically by AI agent (Gemini LLM) with candidate ranking.'}</span>
+                <span>${isFromPriorRun ? 'Previous run input provided by user — auto-applied at 100%.' : (isUserApproved ? 'Evaluated semantically by AI agent (Gemini LLM) and confirmed by auditor.' : 'Evaluated semantically by AI agent (Gemini LLM) with candidate ranking.')}</span>
             </div>
         `;
     } else if (isManualOverride) {
@@ -6384,16 +6385,22 @@ function openCandidatePopover(event, entityCode, localCode) {
         methodExplainHtml = `
             <div class="px-2 py-1 rounded bg-slate-50 border border-slate-200/80 text-[10px] text-slate-800 font-medium mb-1.5 flex items-center space-x-1.5">
                 <svg class="w-3 h-3 text-emerald-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-                <span>Assigned directly to Group COA by auditor.</span>
+                <span>${isFromPriorRun ? 'Previous run input provided by user — auto-applied at 100%.' : 'Assigned directly to Group COA by auditor.'}</span>
             </div>
         `;
     } else if (isDeterministic) {
         const detLabel = (origin === 'EXACT_NAME_MATCH' || method === 'EXACT_NAME_MATCH') ? 'Exact Title Match' : 'Direct GL Code Match';
-        methodBadgeHtml = `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">Deterministic Match</span>`;
+        const priorBadge = isFromPriorRun ? '<span class="text-[9px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">Auditor Confirmed</span>' : '';
+        methodBadgeHtml = `
+            <div class="flex items-center space-x-1.5">
+                <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">Deterministic Match</span>
+                ${priorBadge}
+            </div>
+        `;
         methodExplainHtml = `
             <div class="px-2 py-1 rounded bg-emerald-50/80 border border-emerald-200/70 text-[10px] text-emerald-900 font-medium mb-1.5 flex items-center space-x-1.5">
                 <svg class="w-3 h-3 text-emerald-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-                <span>Matched deterministically via Group COA rules (${detLabel}).</span>
+                <span>${isFromPriorRun ? 'Previous run input provided by user — auto-applied at 100%.' : `Matched deterministically via Group COA rules (${detLabel}).`}</span>
             </div>
         `;
     } else {
@@ -7518,7 +7525,7 @@ async function renderStep5(el) {
                 <button type="button" ${isFinalized ? 'disabled' : ''}
                     onclick="openGoodwillL0Dropdown(event, '${escapeHtml(ent)}')"
                     class="w-full max-w-[130px] ml-auto h-6 px-2 text-left text-[11px] font-mono rounded border ${l0Code ? 'border-slate-200 bg-white hover:bg-slate-50 text-kpmg-blue font-semibold' : 'border-amber-300 bg-amber-50 text-amber-900 font-semibold'} flex items-center justify-between transition cursor-pointer shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
-                    title="${escapeHtml(isFinalized ? 'Run is finalized and locked' : (l0Code ? `${l0Code} - ${l0Name}` : 'Select Group Level 0 Code'))}">
+                    title="${escapeHtml(isFinalized ? 'Run is finalized and locked' : (l0Code ? `${l0Code} - ${l0Name}${d.share_capital_from_prior_run ? ' (Auto-populated from previous run)' : ''}` : 'Select Group Level 0 Code'))}">
                     <span class="truncate font-mono">${escapeHtml(l0Code || 'Select Code')}</span>
                     <svg class="w-3 h-3 text-slate-400 shrink-0 ml-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" /></svg>
                 </button>
@@ -7591,7 +7598,7 @@ async function renderStep5(el) {
                     <button type="button" ${isFinalized ? 'disabled' : ''}
                         onclick="openGoodwillL0Dropdown(event, '${escapeHtml(ent)}', 'retained_earnings')"
                         class="w-full max-w-[145px] ml-auto h-6 px-2 text-left text-[11px] font-mono rounded border ${reCode ? (isReSyn ? 'border-amber-300 bg-amber-50/70 hover:bg-amber-50 text-amber-900 font-semibold' : 'border-slate-200 bg-white hover:bg-slate-50 text-kpmg-blue font-semibold') : 'border-amber-300 bg-amber-50 text-amber-900 font-semibold'} flex items-center justify-between transition cursor-pointer shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
-                        title="${escapeHtml(isFinalized ? 'Run is finalized and locked' : (reCode ? `${reCode} - ${reName}${isReSyn ? ' (Dynamically Configured if used)' : ''}` : 'Select Group Retained Earnings L0 Code'))}">
+                        title="${escapeHtml(isFinalized ? 'Run is finalized and locked' : (reCode ? `${reCode} - ${reName}${isReSyn ? ' (Dynamically Configured if used)' : ''}${d.retained_earnings_from_prior_run ? ' (Auto-populated from previous run)' : ''}` : 'Select Group Retained Earnings L0 Code'))}">
                         <span class="truncate font-mono">${escapeHtml(reCode || 'Select RE L0')}${isReSyn ? ' · Dyn' : ''}</span>
                         <svg class="w-3 h-3 text-slate-400 shrink-0 ml-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" /></svg>
                     </button>
@@ -7644,7 +7651,7 @@ async function renderStep5(el) {
                     <button type="button" ${isFinalized ? 'disabled' : ''}
                         onclick="openGoodwillInvestDropdown(event, '${escapeHtml(ent)}')"
                         class="w-full max-w-[145px] ml-auto h-6 px-2 text-left text-[11px] font-mono rounded border ${d.investment_account_code ? 'border-slate-200 bg-white hover:bg-slate-50 text-kpmg-blue font-semibold' : 'border-amber-300 bg-amber-50 text-amber-900 font-semibold'} flex items-center justify-between transition cursor-pointer shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
-                        title="${escapeHtml(isFinalized ? 'Run is finalized and locked' : (d.investment_account_code ? `${d.investment_account_code}${d.investment_local_code && d.investment_local_code !== d.investment_account_code ? ` (${d.investment_local_code})` : ''} - ${d.investment_local_description || d.investment_account_name || ''}` : 'Select Parent TB Account'))}">
+                        title="${escapeHtml(isFinalized ? 'Run is finalized and locked' : (d.investment_account_code ? `${d.investment_account_code}${d.investment_local_code && d.investment_local_code !== d.investment_account_code ? ` (${d.investment_local_code})` : ''} - ${d.investment_local_description || d.investment_account_name || ''}${d.investment_from_prior_run ? ' (Auto-populated from previous run)' : ''}` : 'Select Parent TB Account'))}">
                         <span class="truncate font-mono">${escapeHtml(d.investment_account_code ? (d.investment_local_code && d.investment_local_code !== d.investment_account_code ? `${d.investment_account_code} · ${d.investment_local_code}` : d.investment_account_code) : 'Select Code')}</span>
                         <svg class="w-3 h-3 text-slate-400 shrink-0 ml-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" /></svg>
                     </button>
@@ -8687,6 +8694,9 @@ function showStep5TargetProvenancePopover(event, concept) {
         : (isAi
             ? `<span class="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 border border-purple-200 text-[10px] font-bold">AI Agent</span>`
             : `<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-200 text-[10px] font-bold">Deterministic Match</span>`);
+    const priorPill = m.from_prior_run
+        ? `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-bold">Prior Run Input</span>`
+        : '';
     const candList = (m.candidates || []).slice(0, 3);
     const candsHtml = candList.map((c, idx) => `
         <div class="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-50 border border-slate-100 text-[10px]">
@@ -8697,7 +8707,7 @@ function showStep5TargetProvenancePopover(event, concept) {
 
     pop.innerHTML = `
         <div class="flex items-center justify-between gap-2 border-b border-slate-100 pb-1.5">
-            ${badgeHtml}
+            <div class="flex items-center gap-1 min-w-0">${badgeHtml}${priorPill}</div>
             <span class="font-mono text-[10px] font-bold ${confPct >= thresh ? 'text-emerald-700' : 'text-amber-700'}">${isCustom ? 'Dynamic' : `${confPct}%`} (Min ${thresh}%)</span>
         </div>
         <div class="text-[11px] text-slate-700 line-clamp-2">${escapeHtml(m.reasoning || `Mapped to ${m.code} (${m.name})`)}</div>

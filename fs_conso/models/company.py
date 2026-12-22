@@ -3,12 +3,90 @@
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
+import re
 from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel, Field
 
 from fs_conso.models.coa import ChartOfAccounts
 from fs_conso.models.entity import EntityHierarchy
 from fs_conso.models.fx import FXRateTable
+
+
+def normalize_mapping_description(desc: str) -> str:
+    """Normalizes an account description for deterministic cross-run lookup."""
+    s = (desc or "").strip().lower()
+    s = s.replace("&", " and ")
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def resolve_user_mapping_entry(
+    entries: List[Dict[str, str]],
+    entity_code: str,
+    local_code: str,
+    local_description: str = "",
+    group_coa: Optional[ChartOfAccounts] = None,
+) -> Optional[Dict[str, str]]:
+    """Resolves a prior user-approved mapping with description-guard and changed-code fallback."""
+    if not entries:
+        return None
+    ent_up = (entity_code or "").strip().upper()
+    loc = (local_code or "").strip()
+    in_norm = normalize_mapping_description(local_description)
+
+    def _is_valid_l0(grp_code: str) -> bool:
+        if not grp_code:
+            return False
+        if group_coa and getattr(group_coa, "items", None):
+            it = group_coa.get_item(grp_code)
+            return bool(it and it.is_level_0)
+        return True
+
+    # 1. Exact (entity, local_code) match guarded by normalized_description
+    code_matches = [
+        m for m in entries
+        if isinstance(m, dict)
+        and (m.get("entity") or "").strip().upper() == ent_up
+        and (m.get("local_code") or "").strip() == loc
+    ]
+    if code_matches:
+        m = code_matches[-1]
+        stored_norm = (m.get("normalized_description") or normalize_mapping_description(m.get("local_description", ""))).strip()
+        if stored_norm and in_norm and stored_norm != in_norm:
+            return None
+        grp = (m.get("group_code") or "").strip()
+        if _is_valid_l0(grp):
+            return dict(m)
+        return None
+
+    if not in_norm:
+        return None
+
+    # 2. Changed-code fallback within same entity on exact normalized description
+    ent_desc_matches = [
+        m for m in entries
+        if isinstance(m, dict)
+        and (m.get("entity") or "").strip().upper() == ent_up
+        and (m.get("normalized_description") or normalize_mapping_description(m.get("local_description", ""))).strip() == in_norm
+        and _is_valid_l0((m.get("group_code") or "").strip())
+    ]
+    if ent_desc_matches:
+        unique_grps = {(m.get("group_code") or "").strip() for m in ent_desc_matches}
+        if len(unique_grps) == 1:
+            return dict(ent_desc_matches[-1])
+
+    # 3. Unambiguous company-wide normalized description fallback
+    comp_desc_matches = [
+        m for m in entries
+        if isinstance(m, dict)
+        and (m.get("normalized_description") or normalize_mapping_description(m.get("local_description", ""))).strip() == in_norm
+        and _is_valid_l0((m.get("group_code") or "").strip())
+    ]
+    if comp_desc_matches:
+        unique_grps = {(m.get("group_code") or "").strip() for m in comp_desc_matches}
+        if len(unique_grps) == 1:
+            return dict(comp_desc_matches[-1])
+
+    return None
 
 
 class PeriodStatus(str, Enum):
@@ -51,9 +129,12 @@ class CompanyProfile(BaseModel):
     # Date-effective FX rates: { "31-Mar-2024": FXRateTable, "31-May-2026": FXRateTable }
     fx_tables_by_date: Dict[str, FXRateTable] = Field(default_factory=dict)
     
-    # Learning Memory: (entity_code, local_code) -> group_code
+    # Learning Memory: (entity_code, local_code, normalized_description) -> group_code
     # Serialized as list of dicts for clean JSON persistence
     historical_mappings: List[Dict[str, str]] = Field(default_factory=list)
+
+    # Step 5 Goodwill & Target Mapping Memory (dropdowns & targets only; never manual numbers)
+    step5_mapping_memory: Dict[str, Any] = Field(default_factory=dict)
     
     # Period states: { "31-Mar-2024": "LOCKED", "31-May-2026": "OPEN" }
     period_statuses: Dict[str, PeriodStatus] = Field(default_factory=dict)
@@ -89,35 +170,78 @@ class CompanyProfile(BaseModel):
                 result[(ent, loc)] = grp
         return result
 
-    def add_mapping(self, entity_code: str, local_code: str, group_code: str) -> None:
-        """Adds or updates a mapping in the learning memory store, requiring Level 0 accounts."""
+    def add_mapping(
+        self,
+        entity_code: str,
+        local_code: str,
+        group_code: str,
+        local_description: str = "",
+        provenance_origin: Optional[str] = None,
+    ) -> None:
+        """Adds or updates a user-approved mapping in company memory, requiring Level 0 accounts."""
         ent = entity_code.strip()
         loc = local_code.strip()
         grp = group_code.strip()
+        desc = (local_description or "").strip()
+        norm_desc = normalize_mapping_description(desc)
         if self.group_coa:
             it = self.group_coa.get_item(grp)
             if it and not it.is_level_0:
                 raise ValueError(f"Cannot add mapping to '{grp}': only Level 0 leaf accounts are permitted.")
-        
-        # Remove existing if present
+
+        ent_up = ent.upper()
+        # Preserve prior provenance/description if updating same (entity, local_code) without new values
+        prev_entry = next(
+            (
+                m for m in self.historical_mappings
+                if (m.get("entity") or "").strip().upper() == ent_up and (m.get("local_code") or "").strip() == loc
+            ),
+            None,
+        )
+        if not desc and prev_entry:
+            desc = (prev_entry.get("local_description") or "").strip()
+            norm_desc = normalize_mapping_description(desc)
+        eff_origin = provenance_origin or (prev_entry.get("provenance_origin") if prev_entry else None) or "MANUAL"
+
+        # Remove existing if present (case-insensitive entity match)
         self.historical_mappings = [
             m for m in self.historical_mappings
-            if not (m.get("entity") == ent and m.get("local_code") == loc)
+            if not ((m.get("entity") or "").strip().upper() == ent_up and (m.get("local_code") or "").strip() == loc)
         ]
-        self.historical_mappings.append({
+        entry: Dict[str, str] = {
             "entity": ent,
             "local_code": loc,
             "group_code": grp,
-            "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        })
+            "provenance_origin": eff_origin,
+            "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        if desc:
+            entry["local_description"] = desc
+            entry["normalized_description"] = norm_desc
+        self.historical_mappings.append(entry)
         self.updated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    def find_user_mapping(
+        self,
+        entity_code: str,
+        local_code: str,
+        local_description: str = "",
+    ) -> Optional[Dict[str, str]]:
+        """Resolves a prior user-approved mapping with description-guard and changed-code fallback."""
+        return resolve_user_mapping_entry(
+            self.historical_mappings,
+            entity_code=entity_code,
+            local_code=local_code,
+            local_description=local_description,
+            group_coa=self.group_coa,
+        )
 
     def get_mapping(self, entity_code: str, local_code: str) -> Optional[str]:
         """Looks up a specific approved mapping for an entity code and local GL code (Level 0 only)."""
-        ent = entity_code.strip()
+        ent_up = entity_code.strip().upper()
         loc = local_code.strip()
         for m in self.historical_mappings:
-            if m.get("entity") == ent and m.get("local_code") == loc:
+            if (m.get("entity") or "").strip().upper() == ent_up and (m.get("local_code") or "").strip() == loc:
                 grp = m.get("group_code")
                 if self.group_coa and grp:
                     it = self.group_coa.get_item(grp)

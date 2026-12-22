@@ -12,6 +12,7 @@ from fs_conso.core.loader import (
     load_coa_for_company,
     load_entity_hierarchy_for_company,
     load_fx_rates_for_company,
+    load_historical_mapping_entries,
     load_mappings_for_company,
 )
 from fs_conso.core.mapper import COAMappingEngine
@@ -227,6 +228,9 @@ def mapper_node(state: ConsolidationState) -> ConsolidationState:
         else load_coa_for_company(state.company_id)
     )
     hist_mappings = load_mappings_for_company(state.company_id)
+    hist_entries = load_historical_mapping_entries(state.company_id)
+    from fs_conso.core.company_manager import company_manager as _cm_map
+    ai_cache = _cm_map.load_step2_ai_cache(state.company_id) if state.company_id else {}
     # Purge any non-Level 0 items from global cache to ensure universal Level 0 compliance
     with COAMappingEngine._cache_lock:
         COAMappingEngine._global_decision_cache = {
@@ -237,13 +241,21 @@ def mapper_node(state: ConsolidationState) -> ConsolidationState:
                 isinstance(v, (tuple, list)) and len(v) > 0 and coa.get_item(v[0]) and coa.get_item(v[0]).is_level_0
             )
         }
-    mapper = COAMappingEngine(coa, hist_mappings, company_id=state.company_id)
+    mapper = COAMappingEngine(
+        coa,
+        hist_mappings,
+        company_id=state.company_id,
+        historical_entries=hist_entries,
+        persistent_ai_cache=ai_cache,
+    )
 
     tb_results = mapper.standardize_all_trial_balances(
         state.raw_tbs,
         company_id=state.company_id,
         use_ai=True,
     )
+    if state.company_id and mapper.ai_cache_dirty:
+        _cm_map.save_step2_ai_cache(state.company_id, mapper.persistent_ai_cache)
 
     std_tbs = [r[0] for r in tb_results]
     all_decisions = []
@@ -338,6 +350,7 @@ def mapper_node(state: ConsolidationState) -> ConsolidationState:
         output_summary={
             "standardized_tbs_count": len(std_tbs),
             "exact_rule_matches": exact_count,
+            "prior_user_applied": len([d for d in all_decisions if getattr(d, "from_prior_run", False)]),
             "gemini_ai_inferred": ai_count,
             "flagged_for_review": len(unmapped)
         },

@@ -3363,31 +3363,8 @@ async def resolve_hitl_item(req: HITLResolveRequest):
             detail=f"Cannot map to '{req.group_code}' ({resolved_item.account_name}) because it is a higher-level rollup header. Universal consolidation rules require selecting Level 0 leaf accounts only."
         )
 
-    if prof:
-        prof.add_mapping(req.entity_code, req.local_code, req.group_code)
-        company_manager.save_company(prof)
-
-    # Also update in-memory mapping engine cache
-    from fs_conso.core.mapper import COAMappingEngine
-    comp_scope = (session.active_company_id or "").strip().lower() or "__default__"
-    with COAMappingEngine._cache_lock:
-        COAMappingEngine._global_decision_cache[(comp_scope, "ENTITY", req.entity_code, req.local_code)] = {
-            "group_code": req.group_code,
-            "confidence": 1.0,
-            "method": "USER_APPROVED_RULE",
-            "provenance_origin": "MANUAL",
-            "reasoning": req.reasoning,
-            "candidates": [{
-                "group_account_code": resolved_item.account_code if resolved_item else req.group_code,
-                "group_account_name": resolved_item.account_name if resolved_item else req.group_code,
-                "level_0_account": (resolved_item.level_0_account or resolved_item.account_name) if resolved_item else req.group_code,
-                "confidence": 1.0,
-                "reasoning": req.reasoning,
-            }],
-            "is_ambiguous": False,
-        }
-
     resolved_prov_origin = "MANUAL"
+    resolved_local_desc = ""
     async with pipeline_lock:
         if session.state:
             for d in session.state.mapping_decisions:
@@ -3402,6 +3379,7 @@ async def resolve_hitl_item(req: HITLResolveRequest):
                     else:
                         d.provenance_origin = "MANUAL"
                     resolved_prov_origin = d.provenance_origin
+                    resolved_local_desc = getattr(d, "local_description", "") or resolved_local_desc
                     d.group_code = req.group_code
                     if resolved_item:
                         d.group_description = resolved_item.account_name
@@ -3411,7 +3389,41 @@ async def resolve_hitl_item(req: HITLResolveRequest):
                     d.confidence = 1.0
                     d.needs_review = False
                     d.is_ambiguous = False
+                    d.from_prior_run = False
                     d.reasoning = req.reasoning
+
+            if not resolved_local_desc and session.state.raw_tbs:
+                req_ent_up = (req.entity_code or "").strip().upper()
+                req_loc_s = str(req.local_code or "").strip()
+                for _tb in session.state.raw_tbs:
+                    if not req_ent_up or (_tb.entity_code or "").strip().upper() == req_ent_up:
+                        for _r in _tb.rows:
+                            if (_r.account_code or "").strip() == req_loc_s:
+                                resolved_local_desc = (_r.account_description or "").strip()
+                                break
+                        if resolved_local_desc:
+                            break
+
+            # Also update in-memory mapping engine cache
+            from fs_conso.core.mapper import COAMappingEngine
+            comp_scope = (session.active_company_id or "").strip().lower() or "__default__"
+            with COAMappingEngine._cache_lock:
+                COAMappingEngine._global_decision_cache[(comp_scope, "ENTITY", req.entity_code, req.local_code)] = {
+                    "group_code": req.group_code,
+                    "confidence": 1.0,
+                    "method": "USER_APPROVED_RULE",
+                    "provenance_origin": resolved_prov_origin,
+                    "reasoning": req.reasoning,
+                    "candidates": [{
+                        "group_account_code": resolved_item.account_code if resolved_item else req.group_code,
+                        "group_account_name": resolved_item.account_name if resolved_item else req.group_code,
+                        "level_0_account": (resolved_item.level_0_account or resolved_item.account_name) if resolved_item else req.group_code,
+                        "confidence": 1.0,
+                        "reasoning": req.reasoning,
+                    }],
+                    "is_ambiguous": False,
+                    "from_prior_run": False,
+                }
 
             # Also synchronize standardized_tbs if already created
             if session.state.standardized_tbs:
@@ -3443,6 +3455,16 @@ async def resolve_hitl_item(req: HITLResolveRequest):
 
             if session.active_company_id and session.active_run_id and session.state:
                 run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
+
+    if prof:
+        prof.add_mapping(
+            req.entity_code,
+            req.local_code,
+            req.group_code,
+            local_description=resolved_local_desc,
+            provenance_origin=resolved_prov_origin,
+        )
+        company_manager.save_company(prof)
 
     return {
         "success": True,
@@ -3494,7 +3516,13 @@ async def batch_resolve_hitl(req: HITLBatchResolveRequest):
                                             row.account_description = d.group_description
 
                     if prof and d.entity_code:
-                        prof.add_mapping(d.entity_code, d.local_code, d.group_code)
+                        prof.add_mapping(
+                            d.entity_code,
+                            d.local_code,
+                            d.group_code,
+                            local_description=getattr(d, "local_description", "") or "",
+                            provenance_origin=d.provenance_origin,
+                        )
                     if d.entity_code:
                         with COAMappingEngine._cache_lock:
                             COAMappingEngine._global_decision_cache[(comp_scope, "ENTITY", d.entity_code, d.local_code)] = {
@@ -3786,8 +3814,8 @@ async def run_pipeline(payload: Optional[PipelineRunRequest] = None):
     }
 
 @app.post("/api/pipeline/remap")
-async def remap_trial_balances():
-    """Forces re-execution of the COA Mapping Agent on active trial balances, updating decisions and state."""
+async def remap_trial_balances(force_fresh_ai: bool = False):
+    """Re-executes the COA Mapping Agent on active trial balances while preserving persisted user & COA-cached decisions."""
     _assert_run_not_finalized()
     async with pipeline_lock:
         if not session.state or not session.state.raw_tbs:
@@ -3797,6 +3825,8 @@ async def remap_trial_balances():
         from fs_conso.config import config
         config.reload_environment()
         COAMappingEngine.clear_cache()
+        if force_fresh_ai and session.active_company_id:
+            company_manager.save_step2_ai_cache(session.active_company_id, {})
         session.state.active_model = getattr(config, "gemini_model", None) or "gemini-1.5-flash"
         _invalidate_downstream_steps(session.state, 2)
         session.state.is_blocked = False
@@ -4674,6 +4704,14 @@ async def update_goodwill_schedule(payload: GoodwillUpdatePayload):
         session.state.goodwill_schedule = sched
         _invalidate_downstream_steps(session.state, 6)
 
+        if session.active_company_id:
+            prof_gw = company_manager.get_company(session.active_company_id)
+            if prof_gw:
+                prof_gw.step5_mapping_memory = GoodwillEngine.extract_memory_from_schedule(
+                    sched, getattr(prof_gw, "step5_mapping_memory", None) or {}
+                )
+                company_manager.save_company(prof_gw)
+
         if session.active_company_id and session.active_run_id:
             run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
 
@@ -4839,6 +4877,14 @@ async def update_consolidation_target_mapping(payload: TargetMappingUpdatePayloa
         sched = GoodwillEngine.recalculate_schedule(sched)
         session.state.goodwill_schedule = sched
 
+        if session.active_company_id:
+            prof_tm = company_manager.get_company(session.active_company_id)
+            if prof_tm:
+                prof_tm.step5_mapping_memory = GoodwillEngine.extract_memory_from_schedule(
+                    sched, getattr(prof_tm, "step5_mapping_memory", None) or {}
+                )
+                company_manager.save_company(prof_tm)
+
         if payload.refresh_step6 and session.state.consolidated_tb is not None:
             from fs_conso.agent.nodes import aggregator_node
             session.state.completed_steps = [s for s in session.state.completed_steps if s < 6]
@@ -4950,6 +4996,14 @@ async def confirm_goodwill_schedule():
         session.state.halted_node = None
         session.state.halted_stage = None
         session.state.remediation_items = []
+
+        if session.active_company_id:
+            prof_cf = company_manager.get_company(session.active_company_id)
+            if prof_cf:
+                prof_cf.step5_mapping_memory = GoodwillEngine.extract_memory_from_schedule(
+                    sched, getattr(prof_cf, "step5_mapping_memory", None) or {}
+                )
+                company_manager.save_company(prof_cf)
 
         if 5 not in session.state.completed_steps:
             session.state.completed_steps.append(5)

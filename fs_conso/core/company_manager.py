@@ -612,6 +612,9 @@ class CompanyManager:
                     code_rename_map[prev_code] = new_sub_codes[idx_s]
 
             resolved_mappings = self._rewrite_historical_mappings(existing.historical_mappings, code_rename_map)
+            resolved_step5_mem = self._rewrite_step5_mapping_memory(
+                getattr(existing, "step5_mapping_memory", None) or {}, code_rename_map
+            )
             resolved_coa = coa if coa is not None else existing.group_coa
             resolved_coa_fn = coa_filename if coa is not None else existing.coa_filename
             resolved_coa_ts = now_ts if coa is not None else existing.coa_uploaded_at
@@ -642,6 +645,7 @@ class CompanyManager:
                 entity_hierarchy=hierarchy,
                 fx_tables_by_date=existing.fx_tables_by_date,
                 historical_mappings=resolved_mappings,
+                step5_mapping_memory=resolved_step5_mem,
                 period_statuses=existing.period_statuses,
                 created_at=existing.created_at,
                 updated_at=now_ts,
@@ -692,6 +696,67 @@ class CompanyManager:
         return self._build_company_summary(cdir, pdata)
 
     @staticmethod
+    def _rewrite_step5_mapping_memory(
+        memory: Dict[str, Any],
+        code_rename_map: Dict[str, str],
+    ) -> Dict[str, Any]:
+        if not memory or not isinstance(memory, dict):
+            return {}
+        out = dict(memory)
+        entities = out.get("entities")
+        if isinstance(entities, dict) and code_rename_map:
+            upper_map = {k.strip().upper(): v.strip() for k, v in code_rename_map.items() if k and v}
+            new_entities: Dict[str, Any] = {}
+            for k, v in entities.items():
+                if not isinstance(v, dict):
+                    continue
+                item = dict(v)
+                k_up = str(k or "").strip().upper()
+                ent_code = str(item.get("entity_code") or k or "").strip()
+                new_code = upper_map.get(ent_code.upper()) or upper_map.get(k_up)
+                if new_code:
+                    item["entity_code"] = new_code
+                    new_entities[new_code.upper()] = item
+                else:
+                    new_entities[k_up or ent_code.upper()] = item
+            out["entities"] = new_entities
+        return out
+
+    def load_step2_ai_cache(self, company_id: str) -> Dict[str, Dict[str, Any]]:
+        """Loads company-scoped Step 2 AI contender cache from step2_ai_cache.json."""
+        prof = self.get_company(company_id)
+        cid = prof.company_id if prof else company_id
+        if not cid:
+            return {}
+        try:
+            cdir = self._company_dir(cid).resolve()
+            fpath = (cdir / "step2_ai_cache.json").resolve()
+            if not fpath.is_relative_to(cdir) or not fpath.exists():
+                return {}
+            data = json.loads(fpath.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def save_step2_ai_cache(self, company_id: str, cache: Dict[str, Dict[str, Any]]) -> None:
+        """Atomically persists company-scoped Step 2 AI contender cache to step2_ai_cache.json."""
+        prof = self.get_company(company_id)
+        cid = prof.company_id if prof else company_id
+        if not cid or not isinstance(cache, dict):
+            return
+        try:
+            cdir = self._company_dir(cid).resolve()
+            cdir.mkdir(parents=True, exist_ok=True)
+            fpath = (cdir / "step2_ai_cache.json").resolve()
+            if not fpath.is_relative_to(cdir):
+                return
+            tmp_path = fpath.with_suffix(".json.tmp")
+            tmp_path.write_text(json.dumps(cache, indent=2), encoding="utf-8")
+            os.replace(tmp_path, fpath)
+        except Exception:
+            pass
+
+    @staticmethod
     def _rewrite_historical_mappings(
         mappings: List[Dict[str, str]],
         code_rename_map: Dict[str, str],
@@ -708,7 +773,7 @@ class CompanyManager:
             ent = str(item.get("entity") or "").strip()
             if ent.upper() in upper_map:
                 item["entity"] = upper_map[ent.upper()]
-            key = (item.get("entity", ""), item.get("local_code", ""))
+            key = ((item.get("entity", "") or "").strip().upper(), item.get("local_code", ""))
             if key in seen:
                 continue
             seen.add(key)

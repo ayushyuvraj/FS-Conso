@@ -4,6 +4,7 @@ Features single-shot batched AI inference, complete multi-category COA candidate
 and normalized accounting heuristics for sub-second execution.
 """
 
+import hashlib
 import json
 import logging
 import os
@@ -37,6 +38,7 @@ class MappingDecision(BaseModel):
     level_0_name: Optional[str] = None
     candidates: List[Dict[str, Any]] = Field(default_factory=list)
     is_ambiguous: bool = False
+    from_prior_run: bool = False
 
 
 # Pure Two-Path Architecture: Only Direct Code Match & Exact Name Match evaluate deterministically.
@@ -49,14 +51,67 @@ class COAMappingEngine:
     _global_decision_cache: Dict[Any, Dict[str, Any]] = {}
     _cache_lock = threading.Lock()
 
-    def __init__(self, coa: ChartOfAccounts, historical_mappings: Optional[Dict[Tuple[str, str], str]] = None, company_id: Optional[str] = None):
+    def __init__(
+        self,
+        coa: ChartOfAccounts,
+        historical_mappings: Optional[Dict[Tuple[str, str], str]] = None,
+        company_id: Optional[str] = None,
+        historical_entries: Optional[List[Dict[str, str]]] = None,
+        persistent_ai_cache: Optional[Dict[str, Dict[str, Any]]] = None,
+    ):
         self.coa = coa
         self.historical_mappings = historical_mappings or {}
+        self.historical_entries: List[Dict[str, str]] = list(historical_entries or [])
+        self.persistent_ai_cache: Dict[str, Dict[str, Any]] = dict(persistent_ai_cache or {})
+        self.ai_cache_dirty: bool = False
         self.company_id = (company_id or "").strip().lower()
         self._gemini_client = None
         self._client_lock = threading.Lock()
         self.last_token_usage: Dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         self.last_ai_error: Optional[str] = None
+
+    def _coa_signature(self) -> str:
+        """Deterministic signature of the active Group COA for cache invalidation."""
+        if not self.coa or not getattr(self.coa, "items", None):
+            return "empty"
+        parts = sorted(
+            f"{it.account_code}|{it.account_name}|{it.level_0_account or ''}|{it.account_type.value}"
+            for it in self.coa.items.values()
+        )
+        return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:24]
+
+    def _lookup_persisted_user_rule(
+        self,
+        entity_code: str,
+        local_code: str,
+        local_description: str,
+    ) -> Optional[Dict[str, str]]:
+        """Resolves prior user-approved mapping from rich historical_entries or legacy dict."""
+        if self.historical_entries:
+            from fs_conso.models.company import resolve_user_mapping_entry
+            hit = resolve_user_mapping_entry(
+                self.historical_entries,
+                entity_code=entity_code,
+                local_code=local_code,
+                local_description=local_description,
+                group_coa=self.coa,
+            )
+            if hit:
+                return hit
+        if self.historical_mappings:
+            ent_up = (entity_code or "").strip().upper()
+            loc = (local_code or "").strip()
+            for (h_ent, h_loc), grp in self.historical_mappings.items():
+                if (h_ent or "").strip().upper() == ent_up and (h_loc or "").strip() == loc and grp:
+                    it = self.coa.get_item(grp)
+                    if it and it.is_level_0:
+                        return {
+                            "entity": h_ent,
+                            "local_code": h_loc,
+                            "group_code": grp,
+                            "provenance_origin": "MANUAL",
+                        }
+        return None
 
     @staticmethod
     def _normalize_desc_key(desc: str) -> str:
@@ -631,6 +686,7 @@ Your role is to act as an expert accounting judge to standardize trial balance a
         if not raw_tbs:
             return []
 
+        coa_sig = self._coa_signature()
         per_tb_pending: List[Tuple[RawTrialBalance, List[Tuple[Any, ...]], Dict[int, RawTBRow]]] = []
         pooled_unmapped: List[Tuple[str, str, str]] = []
         seen_norm_descs: set = set()
@@ -652,7 +708,7 @@ Your role is to act as an expert accounting judge to standardize trial balance a
                 else:
                     signed_amount = row.amount or 0.0
 
-                # 0a. Per-entity explicit user override cache
+                # 0a. Per-entity explicit in-memory user override cache
                 with self._cache_lock:
                     ent_cached = self._global_decision_cache.get((self._cache_scope(), "ENTITY", raw_tb.entity_code, local_code))
                     if not ent_cached:
@@ -675,6 +731,21 @@ Your role is to act as an expert accounting judge to standardize trial balance a
                             target_item, ent_cached["method"], float(ent_cached.get("confidence", 1.0)),
                             ent_cached.get("reasoning"), ent_cached.get("candidates") or [],
                             bool(ent_cached.get("is_ambiguous", False)), ent_cached.get("provenance_origin") or ent_cached["method"],
+                            bool(ent_cached.get("from_prior_run", False)),
+                        ))
+                        continue
+
+                # 0b. Persisted prior-run user-accepted mapping (description-guarded + changed-code fallback)
+                persisted_rule = self._lookup_persisted_user_rule(raw_tb.entity_code, local_code, local_desc)
+                if persisted_rule:
+                    target_item = self.coa.get_item(persisted_rule["group_code"])
+                    if target_item and target_item.is_level_0:
+                        prior_origin = persisted_rule.get("provenance_origin") or "MANUAL"
+                        pending_rows.append((
+                            idx, local_code, local_desc, norm_desc, signed_amount,
+                            target_item, "USER_APPROVED_RULE", 1.0,
+                            "Previous run input provided by user — auto-applied at 100% confidence.",
+                            [], False, prior_origin, True,
                         ))
                         continue
 
@@ -685,7 +756,7 @@ Your role is to act as an expert accounting judge to standardize trial balance a
                         pending_rows.append((
                             idx, local_code, local_desc, norm_desc, signed_amount,
                             target_item, "DIRECT_CODE_MATCH", 1.0,
-                            "Local GL code directly matches Group COA code.", [], False, "DIRECT_CODE_MATCH",
+                            "Local GL code directly matches Group COA code.", [], False, "DIRECT_CODE_MATCH", False,
                         ))
                         continue
 
@@ -695,30 +766,40 @@ Your role is to act as an expert accounting judge to standardize trial balance a
                     pending_rows.append((
                         idx, local_code, local_desc, norm_desc, signed_amount,
                         found, "EXACT_NAME_MATCH", 1.0,
-                        f"Account description matched '{found.account_name}'.", [], False, "EXACT_NAME_MATCH",
+                        f"Account description matched '{found.account_name}'.", [], False, "EXACT_NAME_MATCH", False,
                     ))
                     continue
 
-                # 3. Cross-entity normalized-description cache (AI decisions)
+                # 3. Deterministic COA-keyed AI contender cache (prevents contender drift across runs)
+                ai_cache_key = norm_desc or f"__code__{local_code.lower()}"
+                persist_key = f"{coa_sig}::{ai_cache_key}"
                 with self._cache_lock:
-                    desc_cached = self._global_decision_cache.get((self._cache_scope(), "DESC", norm_desc)) if norm_desc else None
-                if desc_cached:
-                    target_item = self.coa.get_item(desc_cached["group_code"])
+                    desc_cached = self._global_decision_cache.get((self._cache_scope(), "DESC", coa_sig, ai_cache_key))
+                if not desc_cached:
+                    desc_cached = self.persistent_ai_cache.get(persist_key)
+                if isinstance(desc_cached, dict) and desc_cached.get("method") == "GEMINI_AI":
+                    target_item = self.coa.get_item(desc_cached.get("group_code", ""))
+                    valid_cands = [
+                        dict(c) for c in (desc_cached.get("candidates") or [])
+                        if self.coa.get_item(c.get("group_account_code", "")) and self.coa.get_item(c.get("group_account_code", "")).is_level_0
+                    ]
                     if target_item and target_item.is_level_0:
                         pending_rows.append((
                             idx, local_code, local_desc, norm_desc, signed_amount,
                             target_item, desc_cached["method"], float(desc_cached.get("confidence", 0.0)),
-                            desc_cached.get("reasoning"), [dict(c) for c in (desc_cached.get("candidates") or [])],
+                            desc_cached.get("reasoning"), valid_cands,
                             bool(desc_cached.get("is_ambiguous", False)), desc_cached.get("provenance_origin") or desc_cached["method"],
+                            False,
                         ))
                         continue
                     with self._cache_lock:
-                        self._global_decision_cache.pop((self._cache_scope(), "DESC", norm_desc), None)
+                        self._global_decision_cache.pop((self._cache_scope(), "DESC", coa_sig, ai_cache_key), None)
+                    self.persistent_ai_cache.pop(persist_key, None)
 
                 # 4. Route to pooled Gemini LLM batch
                 pending_rows.append((
                     idx, local_code, local_desc, norm_desc, signed_amount,
-                    None, "PENDING_AI", 0.0, None, [], False, "GEMINI_AI",
+                    None, "PENDING_AI", 0.0, None, [], False, "GEMINI_AI", False,
                 ))
                 dedup_key = norm_desc or f"__code__{raw_tb.entity_code}::{local_code}"
                 if dedup_key not in seen_norm_descs:
@@ -747,7 +828,7 @@ Your role is to act as an expert accounting judge to standardize trial balance a
             for item in pending_rows:
                 (
                     idx, local_code, local_desc, norm_desc, signed_amount,
-                    target_item, method, confidence, reasoning, candidates, is_ambiguous, prov_origin,
+                    target_item, method, confidence, reasoning, candidates, is_ambiguous, prov_origin, from_prior_run,
                 ) = item
 
                 if target_item is None and method == "PENDING_AI":
@@ -830,18 +911,24 @@ Your role is to act as an expert accounting judge to standardize trial balance a
                     else:
                         needs_rev = True
 
-                    # Cache AI decision by normalized description (preserving full candidates & ambiguity)
-                    if method == "GEMINI_AI" and norm_desc and target_item.is_level_0:
+                    # Cache AI decision by COA signature + normalized description (preserving full candidates & ambiguity)
+                    if method == "GEMINI_AI" and target_item.is_level_0:
+                        ai_cache_key = norm_desc or f"__code__{local_code.lower()}"
+                        persist_key = f"{coa_sig}::{ai_cache_key}"
+                        cached_payload = {
+                            "group_code": target_code,
+                            "confidence": confidence,
+                            "method": method,
+                            "provenance_origin": prov_origin,
+                            "reasoning": reasoning,
+                            "candidates": [dict(c) for c in candidates],
+                            "is_ambiguous": is_ambiguous,
+                        }
                         with self._cache_lock:
-                            self._global_decision_cache[(self._cache_scope(), "DESC", norm_desc)] = {
-                                "group_code": target_code,
-                                "confidence": confidence,
-                                "method": method,
-                                "provenance_origin": prov_origin,
-                                "reasoning": reasoning,
-                                "candidates": [dict(c) for c in candidates],
-                                "is_ambiguous": is_ambiguous,
-                            }
+                            self._global_decision_cache[(self._cache_scope(), "DESC", coa_sig, ai_cache_key)] = cached_payload
+                        if self.persistent_ai_cache.get(persist_key) != cached_payload:
+                            self.persistent_ai_cache[persist_key] = cached_payload
+                            self.ai_cache_dirty = True
 
                 decisions.append(MappingDecision(
                     local_code=local_code,
@@ -860,6 +947,7 @@ Your role is to act as an expert accounting judge to standardize trial balance a
                     level_0_name=l0_name,
                     candidates=candidates,
                     is_ambiguous=is_ambiguous,
+                    from_prior_run=from_prior_run,
                 ))
 
                 src_row = row_by_idx.get(idx)
