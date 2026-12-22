@@ -18949,15 +18949,34 @@ function _syncStep7BaselineIndicator() {
     const el = document.getElementById("step7-baseline-indicator");
     if (!el) return;
     const pb = (statementsData && statementsData.prior_baseline) || null;
-    if (!pb || !pb.has_baseline) {
-        el.innerHTML = `<span class="step7-baseline-whisper text-slate-400" title="No Step 7 baseline selected">Baseline: <span class="text-slate-500">None</span></span>`;
-        el.classList.remove("hidden");
+    if (!pb || !pb.has_baseline || !pb.prior_run_id) {
+        el.innerHTML = "";
+        el.classList.add("hidden");
         return;
     }
     const nameTxt = pb.prior_run_name || pb.prior_run_id || "Baseline";
     const perTxt = pb.prior_run_period ? ` (${pb.prior_run_period})` : "";
-    el.innerHTML = `<span class="step7-baseline-whisper" title="Active Step 7 Prior Baseline Run"><span class="w-1.5 h-1.5 rounded-full bg-indigo-500 inline-block"></span><span>Baseline: <strong class="text-kpmg-navy font-semibold">${escapeHtml(nameTxt)}</strong>${escapeHtml(perTxt)}</span></span>`;
+    el.innerHTML = `<span class="step7-baseline-whisper" title="Active Cash Flow Prior Baseline Run"><span class="w-1.5 h-1.5 rounded-full bg-indigo-500 inline-block"></span><span>Baseline: <strong class="text-kpmg-navy font-semibold">${escapeHtml(nameTxt)}</strong>${escapeHtml(perTxt)}</span></span>`;
     el.classList.remove("hidden");
+}
+
+function _syncStep7BaselineFromCfsPayload(data) {
+    if (typeof cfsWorkspace !== "undefined" && cfsWorkspace.contextMode === "COMPANY_PROFILE") return;
+    if (typeof syncStep7BaselineIndicatorFromLocal !== "function") return;
+    const cf = (data && data.cash_flow) || null;
+    const cfPriorId = (cf && cf.prior_run_id) ? String(cf.prior_run_id).trim() : null;
+    if (!cfPriorId) {
+        syncStep7BaselineIndicatorFromLocal(null, null);
+        return;
+    }
+    const runsList = (data && data.baseline_runs) || (typeof cfsWorkspace !== "undefined" ? cfsWorkspace.baselineRuns : []) || [];
+    const meta = runsList.find(r => r.run_id === cfPriorId) || {
+        run_id: cfPriorId,
+        run_name: cf.prior_run_name || cfPriorId,
+        run_date: cf.prior_run_period || "",
+        is_audit_locked: Boolean(cf.prior_run_locked),
+    };
+    syncStep7BaselineIndicatorFromLocal(cfPriorId, meta);
 }
 
 function syncStep7BaselineIndicatorFromLocal(priorRunId, runMeta) {
@@ -19548,6 +19567,7 @@ async function reloadCfsFromCompanyTemplate() {
         cfsWorkspace.state = data.cash_flow;
         cfsWorkspace.hasCompanyTemplate = Boolean(data.has_company_template);
         cfsWorkspace.companyTemplateUpdatedAt = data.company_template_updated_at || null;
+        _syncStep7BaselineFromCfsPayload(data);
         _syncCfsTemplateToolbar();
         _paintStep7CashFlowTable(document.getElementById(cfsWorkspace.containerId || "step7-cfs-container"));
         showToast("Format Reloaded", "Loaded Company Profile Cash Flow format with this run's figures.", "info");
@@ -19588,6 +19608,7 @@ async function renderStep7CashFlow(containerEl) {
         cfsWorkspace.hasCompanyTemplate = Boolean(data.has_company_template);
         cfsWorkspace.companyTemplateUpdatedAt = data.company_template_updated_at || null;
 
+        _syncStep7BaselineFromCfsPayload(data);
         _syncCfsTemplateToolbar();
         _paintStep7CashFlowTable(containerEl);
         if (data.auto_hydrated_now) {
@@ -19652,6 +19673,7 @@ async function _persistCfsState(seq, reRender = true) {
                 cfsWorkspace.hasCompanyTemplate = Boolean(data.has_company_template);
                 cfsWorkspace.companyTemplateUpdatedAt = data.company_template_updated_at || null;
             }
+            _syncStep7BaselineFromCfsPayload(data);
         }
         _syncCfsTemplateToolbar();
         _cfsSetSaveBadge("saved");

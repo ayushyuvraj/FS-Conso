@@ -1248,10 +1248,6 @@ async function saveSocieWorkspace(showToastMsg = false) {
 function onSociePriorBaselineChange(priorRunId) {
     if (!socieWorkspace.state) return;
     socieWorkspace.state.prior_run_id = priorRunId || null;
-    if (typeof syncStep7BaselineIndicatorFromLocal === "function") {
-        const meta = (socieWorkspace.baselineRuns || []).find(r => r.run_id === priorRunId) || null;
-        syncStep7BaselineIndicatorFromLocal(priorRunId || null, meta);
-    }
     saveSocieWorkspace(false);
 }
 

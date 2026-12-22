@@ -5709,7 +5709,7 @@ async def get_financial_statements():
     """Returns structured IND AS Consolidated Balance Sheet & P&L matrices, or COA Format Preview before consolidation."""
     if session.state and session.state.consolidated_tb:
         bs, pl = _build_statements_for_state(session.state)
-        base_ctx = resolve_active_step7_baseline(
+        base_ctx = _resolve_cfs_prior_baseline(
             session.state,
             session.state.company_id,
             exclude_run_id=session.active_run_id,
@@ -5720,7 +5720,7 @@ async def get_financial_statements():
             "prior_run_name": base_ctx.get("prior_run_name"),
             "prior_run_period": base_ctx.get("prior_run_period"),
             "prior_run_locked": bool(base_ctx.get("prior_run_locked", False)),
-            "explicit_none": bool(getattr(session.state, "step7_baseline_explicit_none", False)),
+            "explicit_none": not bool(base_ctx.get("prior_run_id")),
         }
         return {
             "success": True,
@@ -7077,6 +7077,35 @@ def _load_prior_baseline_data(
     }
 
 
+def _resolve_cfs_prior_baseline(
+    state: Optional[ConsolidationState],
+    company_id: str,
+    exclude_run_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Resolves strictly the baseline selected in the Cash Flow Statement tab (Prior Baseline Run)."""
+    if not state or not company_id:
+        return _load_prior_baseline_data(company_id, None)
+    raw_cf = getattr(state, "cash_flow_statement", None) or {}
+    cfs_prior_id: Optional[str] = None
+    if isinstance(raw_cf, dict) and (raw_cf.get("initialized") or raw_cf.get("items") or "prior_run_id" in raw_cf):
+        val = (raw_cf.get("prior_run_id") or "").strip()
+        cfs_prior_id = val or None
+    elif not getattr(state, "step7_baseline_explicit_none", False):
+        tpl_state = cash_flow_template_manager.instantiate_run_state(company_id)
+        if tpl_state:
+            val = (tpl_state.prior_run_id or "").strip()
+            cfs_prior_id = val or None
+            if not cfs_prior_id and _template_uses_period_rules(tpl_state):
+                locked_baselines = _list_company_baseline_runs(
+                    company_id,
+                    exclude_run_id=exclude_run_id,
+                    include_non_sealed=False,
+                )
+                if locked_baselines:
+                    cfs_prior_id = locked_baselines[0]["run_id"]
+    return _load_prior_baseline_data(company_id, cfs_prior_id)
+
+
 def resolve_active_step7_baseline(
     state: Optional[ConsolidationState],
     company_id: str,
@@ -7108,25 +7137,31 @@ def resolve_active_step7_baseline(
     return _load_prior_baseline_data(company_id, prior_id)
 
 
-def _apply_step7_baseline_sync(state: ConsolidationState, raw_prior_id: Optional[str]) -> Optional[str]:
+def _apply_step7_baseline_sync(
+    state: ConsolidationState,
+    raw_prior_id: Optional[str],
+    sync_cfs: bool = True,
+) -> Optional[str]:
     """Syncs Step 7 baseline selection consistently across state, CFS, and SOCIE, honoring explicit '-- None --' clear."""
     if raw_prior_id is None:
         return getattr(state, "step7_prior_run_id", None)
     cleaned = str(raw_prior_id).strip()
     if cleaned in ("", "__NONE__"):
-        state.step7_prior_run_id = None
-        state.step7_baseline_explicit_none = True
-        if isinstance(getattr(state, "cash_flow_statement", None), dict) and state.cash_flow_statement:
-            state.cash_flow_statement["prior_run_id"] = None
-            state.cash_flow_statement["prior_run_name"] = None
-            state.cash_flow_statement["prior_run_period"] = None
+        if sync_cfs:
+            state.step7_prior_run_id = None
+            state.step7_baseline_explicit_none = True
+            if isinstance(getattr(state, "cash_flow_statement", None), dict) and state.cash_flow_statement:
+                state.cash_flow_statement["prior_run_id"] = None
+                state.cash_flow_statement["prior_run_name"] = None
+                state.cash_flow_statement["prior_run_period"] = None
         if isinstance(getattr(state, "equity_changes_statement", None), dict) and state.equity_changes_statement:
             state.equity_changes_statement["prior_run_id"] = None
             state.equity_changes_statement["prior_run_name"] = None
             state.equity_changes_statement["prior_run_period"] = None
         return None
-    state.step7_prior_run_id = cleaned
-    state.step7_baseline_explicit_none = False
+    if sync_cfs:
+        state.step7_prior_run_id = cleaned
+        state.step7_baseline_explicit_none = False
     return cleaned
 
 
@@ -8263,7 +8298,7 @@ async def save_step7_equity_changes(req: SaveSocieRequest):
 
     prev_socie = getattr(session.state, "equity_changes_statement", None) or {}
     if req.prior_run_id is not None:
-        selected_prior_id = _apply_step7_baseline_sync(session.state, req.prior_run_id)
+        selected_prior_id = _apply_step7_baseline_sync(session.state, req.prior_run_id, sync_cfs=False)
     elif getattr(session.state, "step7_baseline_explicit_none", False):
         selected_prior_id = None
     else:

@@ -272,6 +272,30 @@ def test_step7_dual_note_download_and_baseline_sync_api(tmp_path: Path):
         r_clr = client.post("/api/step7/baseline", json={"prior_run_id": "__NONE__", "explicit_none": True})
         assert r_clr.status_code == 200
         assert r_clr.json()["prior_baseline"]["has_baseline"] is False
+
+        # /api/financial-statements baseline stays strictly in sync with Cash Flow prior_run_id
+        session.state.step7_baseline_explicit_none = False
+        session.state.step7_prior_run_id = None
+        session.state.consolidated_tb = ConsolidatedTrialBalance(
+            period="2025-03-31",
+            currency="INR",
+            entity_codes=["P"],
+            rows=[ConsolidatedTBRow(account_code="A1", account_description="Cash", entity_balances={"P": 100.0}, total_entities=100.0, consolidated_total=100.0)],
+            net_consolidated_total=0.0,
+        )
+        session.state.cash_flow_statement = {"initialized": True, "items": [], "prior_run_id": None}
+        r_fs_none = client.get("/api/financial-statements")
+        assert r_fs_none.status_code == 200
+        assert r_fs_none.json()["prior_baseline"]["has_baseline"] is False
+        assert r_fs_none.json()["prior_baseline"]["prior_run_id"] is None
+
+        runs = r_fs_none.json().get("baseline_runs") or []
+        if runs:
+            session.state.cash_flow_statement = {"initialized": True, "items": [], "prior_run_id": runs[0]["run_id"]}
+            r_fs_set = client.get("/api/financial-statements")
+            assert r_fs_set.status_code == 200
+            assert r_fs_set.json()["prior_baseline"]["has_baseline"] is True
+            assert r_fs_set.json()["prior_baseline"]["prior_run_id"] == runs[0]["run_id"]
     finally:
         session.state = orig_state
         session.active_company_id = orig_comp

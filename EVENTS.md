@@ -6,6 +6,19 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-23 00:48] Step 7 Baseline Footer Strictly Synced with Cash Flow Prior Baseline Run
+- **Branch**: `feature/ambient-copilot` (strictly scoped to Step 7 baseline footer synchronization with Cash Flow Statement)
+- **Changes**:
+  - **`fs_conso/web/app.py`**: Added `_resolve_cfs_prior_baseline()` and wired `GET /api/financial-statements` to resolve `prior_baseline` strictly from Cash Flow Statement's `prior_run_id` (or Cash Flow template resolution when uninitialized) rather than blindly falling back to `locked[0]` when Cash Flow has `-- None (Current Period Only) --`; added `sync_cfs: bool = True` to `_apply_step7_baseline_sync()` so `save_step7_socie` (`sync_cfs=False`) never overwrites Cash Flow's baseline selection.
+  - **`fs_conso/web/static/js/app.js`**: Updated `_syncStep7BaselineIndicator()` to completely clear and hide `#step7-baseline-indicator` (`el.innerHTML = ""; el.classList.add("hidden")`) whenever no Cash Flow baseline is selected; added `_syncStep7BaselineFromCfsPayload()` called from `renderStep7CashFlow()`, `_persistCfsState()`, and `reloadCfsFromCompanyTemplate()`.
+  - **`fs_conso/web/static/js/socie.js`**: Removed `syncStep7BaselineIndicatorFromLocal()` from `onSociePriorBaselineChange()` so SOCIE baseline changes do not override the Cash Flow-synced footer below `Finish`.
+  - **`fs_conso/web/templates/index.html`**: Bumped cache-buster query params for `app.js?v=20261223e` and `socie.js?v=20261223a`.
+  - **`tests/test_step6_pat_routing_and_statements.py`**: Extended `test_step7_dual_note_download_and_baseline_sync_api` to verify `/api/financial-statements` returns `has_baseline: False` when `cash_flow_statement.prior_run_id` is `None` and `has_baseline: True` matching `cash_flow_statement.prior_run_id` when set.
+- **Verification**:
+  - `node --check fs_conso\web\static\js\app.js fs_conso\web\static\js\socie.js` & `python -m py_compile fs_conso\web\app.py`: Passed (`0` errors).
+  - `pytest tests/test_step6_pat_routing_and_statements.py tests/test_finalize_lock.py tests/test_step6_journal_entries_and_versioning.py tests/test_step7_cash_flow.py -q`: **20 passed** (`0` failed).
+  - Live Chrome E2E (`http://127.0.0.1:8000` on `mhel` / `mhel_run_7_20250331`): Verified `#step7-baseline-indicator` is hidden when Cash Flow's `#cfs-prior-baseline-select` is `-- None --`; selecting `Manipal_31032025 (2025-03-31)` immediately displays `Baseline: Manipal_31032025 (2025-03-31)` below `Finish` across Balance Sheet, Changes in Equity, and full page reload; switching back to `-- None --` immediately hides `#step7-baseline-indicator` across tabs and page reload; `0` JS console errors and `0` unexpected HTTP `4xx/5xx` responses.
+
 ### [2026-12-23 00:39] Step 7 Single-Line Toolbar, Three-Dots Actions Menu & Baseline Footer
 - **Branch**: `feature/ambient-copilot` (strictly scoped to Step 7 toolbar consolidation and baseline footer placement)
 - **Changes**:
