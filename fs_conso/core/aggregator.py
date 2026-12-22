@@ -145,6 +145,7 @@ class TBAggregator:
         re_default_code, re_default_name, re_syn = "E210102", "Pre-Acquisition Retained Earnings Elimination", True
         nci_code, nci_name, nci_syn = "E210301", "Non-Controlling Interests (NCI)", True
         fctr_code, fctr_name, fctr_syn = "O620102", "Foreign Currency Translation Reserve (FCTR)", True
+        adj_default_code, adj_default_name, adj_syn = "A119902", "Fair Value & PPA Adjustments", True
 
         synthetic_meta: Dict[str, Tuple[str, int]] = {}
         custom_new_codes: set = set()
@@ -161,6 +162,12 @@ class TBAggregator:
                 )
             nci_code, nci_name, nci_syn = t_bundle.nci_equity.code, t_bundle.nci_equity.name, t_bundle.nci_equity.is_synthetic
             fctr_code, fctr_name, fctr_syn = t_bundle.fctr.code, t_bundle.fctr.name, t_bundle.fctr.is_synthetic
+            if getattr(t_bundle, "adjustment", None) is not None:
+                adj_default_code, adj_default_name, adj_syn = (
+                    t_bundle.adjustment.code,
+                    t_bundle.adjustment.name,
+                    t_bundle.adjustment.is_synthetic,
+                )
 
         sched_tm = (getattr(goodwill_schedule, "target_mappings", None) or {}) if goodwill_schedule else {}
         fctr_overridden = False
@@ -186,6 +193,10 @@ class TBAggregator:
                 fctr_name = sched_tm["fctr"].name
                 fctr_syn = bool(sched_tm["fctr"].is_custom_new_line)
                 fctr_overridden = True
+            if "adjustment" in sched_tm and sched_tm["adjustment"].user_overridden:
+                adj_default_code = sched_tm["adjustment"].code
+                adj_default_name = sched_tm["adjustment"].name
+                adj_syn = bool(sched_tm["adjustment"].is_custom_new_line)
 
         # Only pre-add non-synthetic COA accounts; synthetic / '+ Add New Line Item' rows are added conditionally when non-zero
         for c_code, c_name, c_syn, c_step in (
@@ -194,6 +205,7 @@ class TBAggregator:
             (re_default_code, re_default_name, re_syn, 5),
             (nci_code, nci_name, nci_syn, 5),
             (fctr_code, fctr_name, fctr_syn, 3),
+            (adj_default_code, adj_default_name, adj_syn, 5),
         ):
             if not c_syn:
                 all_accounts.setdefault(c_code, c_name)
@@ -297,6 +309,7 @@ class TBAggregator:
             cr_target_code = _resolve_target_code(getattr(goodwill_schedule, "capital_reserve_l0_code", None), cr_code, ("E210103", "SYN_CR_01"))
             nci_target_code = _resolve_target_code(getattr(goodwill_schedule, "nci_equity_l0_code", None), nci_code, ("E210301", "SYN_NCI_01"))
             sched_re_default = _resolve_target_code(getattr(goodwill_schedule, "retained_earnings_l0_code", None), re_default_code, ("E210102", "SYN_RE_01"))
+            sched_adj_default = _resolve_target_code(getattr(goodwill_schedule, "adjustment_l0_code", None), adj_default_code, ("A119902", "A110999", "SYN_ADJ_01"))
             step5_primary_codes.update({gw_target_code, cr_target_code, nci_target_code})
 
             # Sync resolved targets back onto schedule when schedule held stale non-COA placeholders (unless user overrode)
@@ -317,6 +330,10 @@ class TBAggregator:
                     goodwill_schedule.retained_earnings_l0_code = sched_re_default
                     goodwill_schedule.retained_earnings_l0_name = re_default_name if sched_re_default == re_default_code else getattr(goodwill_schedule, "retained_earnings_l0_name", re_default_name)
                     goodwill_schedule.retained_earnings_l0_is_synthetic = re_syn if sched_re_default == re_default_code else False
+                if not (sched_tm.get("adjustment") and sched_tm["adjustment"].user_overridden):
+                    goodwill_schedule.adjustment_l0_code = sched_adj_default
+                    goodwill_schedule.adjustment_l0_name = adj_default_name if sched_adj_default == adj_default_code else getattr(goodwill_schedule, "adjustment_l0_name", adj_default_name)
+                    goodwill_schedule.adjustment_l0_is_synthetic = adj_syn if sched_adj_default == adj_default_code else False
 
             for ent_code, d in goodwill_schedule.data_by_entity.items():
                 if not d.is_parent:
@@ -357,6 +374,24 @@ class TBAggregator:
                     inv_code = d.investment_account_code or "A110502"
                     if abs(d.investment_amount) >= 0.005 or inv_code in all_accounts:
                         _record_step5_adj(inv_code, gw_parent_code, -d.investment_amount, f"Eliminate Parent Investment in {ent_code}", "Parent")
+
+                    # 3b. Dynamic Fair Value / PPA Adjustments (Debit uplift to Net Assets balances Goodwill/CapReserve/NCI delta)
+                    for adj_item in (getattr(goodwill_schedule, "adjustments", None) or []):
+                        adj_ent_val = float((getattr(adj_item, "amounts_by_entity", None) or {}).get(ent_code, 0.0) or 0.0)
+                        if abs(adj_ent_val) >= 0.005:
+                            adj_code_item = _resolve_target_code(getattr(adj_item, "target_l0_code", None), sched_adj_default, ("A119902", "A110999", "SYN_ADJ_01"))
+                            if adj_code_item == adj_default_code and adj_syn:
+                                synthetic_meta.setdefault(adj_code_item, (adj_default_name, 5))
+                                step5_primary_codes.add(adj_code_item)
+                            adj_label = getattr(adj_item, "name", None) or adj_default_name
+                            _record_step5_adj(
+                                adj_code_item,
+                                ent_code,
+                                adj_ent_val,
+                                f"{adj_label} ({ent_code})",
+                                "Subsidiary",
+                                desc_hint=adj_default_name,
+                            )
 
                     # 4. Recognize Goodwill (Debit asset) or Capital Reserve (Credit equity)
                     if d.goodwill_amount > 0:

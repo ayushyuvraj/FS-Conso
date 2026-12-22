@@ -51,6 +51,7 @@ class ResolvedCOATargets(BaseModel):
     goodwill: ResolvedCOATarget
     capital_reserve: ResolvedCOATarget
     retained_earnings: Optional[ResolvedCOATarget] = None
+    adjustment: Optional[ResolvedCOATarget] = None
     nci_equity: ResolvedCOATarget
     fctr: ResolvedCOATarget
     fctr_oci: Optional[ResolvedCOATarget] = None
@@ -61,6 +62,7 @@ class ResolvedCOATargets(BaseModel):
             "goodwill": self.goodwill.model_dump(mode="json"),
             "capital_reserve": self.capital_reserve.model_dump(mode="json"),
             "retained_earnings": self.retained_earnings.model_dump(mode="json") if self.retained_earnings else None,
+            "adjustment": self.adjustment.model_dump(mode="json") if self.adjustment else None,
             "nci_equity": self.nci_equity.model_dump(mode="json"),
             "fctr": self.fctr.model_dump(mode="json"),
             "fctr_oci": self.fctr_oci.model_dump(mode="json") if self.fctr_oci else None,
@@ -98,6 +100,13 @@ class COATargetResolver:
             "Equity",
             "BS",
             "BS › Equity › Other Equity › Pre-Acquisition Retained Earnings (Dynamically Configured — Step 5)",
+        ),
+        "adjustment": (
+            ["A119902", "A110999", "SYN_ADJ_01"],
+            "Fair Value & PPA Adjustments (Dynamically Configured — Step 5)",
+            "Asset",
+            "BS",
+            "BS › Non-Current Assets › Fair Value & PPA Adjustments (Dynamically Configured — Step 5)",
         ),
         "nci_equity": (
             ["E210301", "E219902", "SYN_NCI_01"],
@@ -250,6 +259,9 @@ class COATargetResolver:
                 return True
             return False
 
+        if concept == "adjustment":
+            return stmt == "BS" and cls_str in ("asset", "liability", "equity")
+
         return True
 
     @classmethod
@@ -312,6 +324,14 @@ class COATargetResolver:
                     score = 95
                 elif "retained" in p:
                     score = 90
+                else:
+                    continue
+
+            elif concept == "adjustment":
+                if "fair value" in n and ("adjustment" in n or "ppa" in n or "uplift" in n or "reserve" in n):
+                    score = 130
+                elif "purchase price allocation" in n or " ppa " in n:
+                    score = 125
                 else:
                     continue
 
@@ -459,6 +479,7 @@ class COATargetResolver:
             "goodwill": ("Goodwill on Consolidation", "Asset", "BS", "Non-Current Assets › Intangible Assets / Goodwill"),
             "capital_reserve": ("Capital Reserve on Bargain Purchase", "Equity", "BS", "Equity › Other Equity › Capital Reserve"),
             "retained_earnings": ("Pre-Acquisition Retained Earnings Elimination", "Equity", "BS", "Equity › Other Equity › Retained Earnings"),
+            "adjustment": ("Fair Value & PPA Adjustments", "Asset", "BS", "Non-Current Assets › Fair Value & PPA Adjustments"),
             "nci_equity": ("Non-Controlling Interests (NCI)", "Equity", "BS", "Equity › Non-Controlling Interests"),
             "fctr": ("Foreign Currency Translation Reserve (FCTR)", "Equity", "BS", "Equity › Other Equity › FCTR"),
         }
@@ -693,7 +714,7 @@ class COATargetResolver:
         fctr_oci_target: Optional[ResolvedCOATarget] = None
         missing: List[str] = []
 
-        for concept in ("goodwill", "capital_reserve", "retained_earnings", "nci_equity", "fctr"):
+        for concept in ("goodwill", "capital_reserve", "retained_earnings", "adjustment", "nci_equity", "fctr"):
             det, oci_alt = cls._deterministic_match(concept, candidates)
             if concept == "fctr" and oci_alt is not None:
                 fctr_oci_target = oci_alt
@@ -707,7 +728,7 @@ class COATargetResolver:
             for concept, target in ai_hits.items():
                 resolved_map[concept] = target
 
-        for concept in ("goodwill", "capital_reserve", "retained_earnings", "nci_equity", "fctr"):
+        for concept in ("goodwill", "capital_reserve", "retained_earnings", "adjustment", "nci_equity", "fctr"):
             if concept not in resolved_map:
                 resolved_map[concept] = cls._build_synthetic_target(concept, existing_codes)
 
@@ -715,6 +736,7 @@ class COATargetResolver:
             goodwill=resolved_map["goodwill"],
             capital_reserve=resolved_map["capital_reserve"],
             retained_earnings=resolved_map["retained_earnings"],
+            adjustment=resolved_map["adjustment"],
             nci_equity=resolved_map["nci_equity"],
             fctr=resolved_map["fctr"],
             fctr_oci=fctr_oci_target,

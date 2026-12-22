@@ -6,6 +6,18 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-22 20:42] Step 5 Code-Only Target Button Preview & Replicating Adjustments Target Mapper
+- **Branch**: `feature/ambient-copilot` (strictly scoped to Step 5 `Consolidated TB Target` preview formatting and adding a replicating Target Mapper on Row 2 `Adjustments` & incremental rows)
+- **Changes**:
+  - **`fs_conso/core/coa_resolver.py`, `fs_conso/models/goodwill.py`, `fs_conso/core/goodwill_engine.py`**: Added `adjustment` consolidation target resolution (`SYNTHETIC_SPECS` `A119902` "Fair Value & PPA Adjustments (Dynamically Configured — Step 5)", BS Asset/Liability/Equity validation in `_is_candidate_nature_valid`, deterministic & custom suggestion support) and `target_l0_code` / `target_l0_name` fields on `GoodwillAdjustmentItem` plus `adjustment_*` fields on `GoodwillSchedule`; updated `GoodwillEngine.sync_coa_targets()` to sync `"adjustment"` targets onto `schedule.adjustments`.
+  - **`fs_conso/core/aggregator.py`, `fs_conso/core/journal_entry_engine.py`, `fs_conso/excel/report_writer.py`**: Wired non-zero `GoodwillAdjustmentItem` amounts into Ind AS 103 double-entry elimination (`Dr/Cr adjustment target` balancing Goodwill/CapReserve/NCI delta to `0.00`), reconstructed adjustment rows in `JournalEntryEngine.build_row_lineage_breakdown()`, and emitted dynamic formula-linked `Goodwill_and_NCI` adjustment elimination rows (`={col}{adj_xl_row}`) into `ExcelReportWriter`.
+  - **`fs_conso/web/app.py`, `fs_conso/web/static/js/app.js`, `fs_conso/web/templates/index.html`**: Added `"adjustment"` target handling to `/api/pipeline/targets/update`, `/api/pipeline/goodwill/update`, and `/api/pipeline/goodwill/add-adjustment` so any target selection, approval, or `+ Add New Line Item` override replicates across all existing Adjustment rows and inherits automatically onto newly added incremental Adjustment rows; updated `_renderStep5TargetCell()` so every `Consolidated TB Target` trigger button displays **code only** (while keeping both code and description inside the searchable dropdown popover) and replaced `none` with `adjustment` on Row 2 `Adjustments` and incremental rows; bumped `app.js?v=20261222h`.
+  - **`tests/test_goodwill_engine.py`**: Added `test_adjustment_target_mapper_replicates_and_balances`.
+- **Verification**:
+  - `node --check fs_conso\web\static\js\app.js` & `python -m py_compile`: Passed (`0` errors).
+  - `pytest tests/test_goodwill_engine.py tests/test_step5_goodwill_fctr_coa.py tests/test_step6_journal_entries_and_versioning.py tests/test_consolidation_matrix_l0_and_eliminations.py tests/test_excel_sync_and_hydration.py tests/test_step7_and_matrix_enhancements.py -v`: **32 passed** (`0` failed).
+  - Live Chrome E2E (`http://127.0.0.1:8000` on `mhel` / `mhel_run_4_20260331_v2`, `app.js?v=20261222h`): Verified every `Consolidated TB Target` trigger button shows code only (`A119902`, `E21000205`, `A11000401`, `E21000204`) while the searchable dropdown shows both `account_code` and `account_name` (`210` L0 + `+ Add New Line Item`); verified selecting `E21000203` on Row 2 (`Adjustments`) and clicking `+` automatically replicated `E21000203` onto `Adjustment 2`, then restored Row 2 cleanly; verified Step 6 `Consolidated_TB`, Desktop (`1440x900`) & Tablet (`768x1024`) `scrollWidth <= clientWidth`, `0` JS console errors, and `0` HTTP `4xx/5xx` responses.
+
 ### [2026-12-22 20:15] Generalized Step 5/6 Target Mapper, Retained Earnings Auto-Detection & FCTR Unification
 - **Branch**: `feature/ambient-copilot` (generalized across all future runs, strictly adhering to `config.ai_confidence_threshold` and Pure Two-Path provenance)
 - **Changes**:

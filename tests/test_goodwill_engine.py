@@ -443,3 +443,84 @@ async def test_target_mapper_add_new_edit_select_approve_and_threshold_sync():
             assert sel_res.json()["target_mapping"]["needs_review"] is False
     finally:
         app_cfg.ai_confidence_threshold = prev_thresh
+
+
+@pytest.mark.anyio
+async def test_adjustment_target_mapper_replicates_and_balances():
+    """Verify 'adjustment' target selection replicates onto incremental rows & balances Step 6 Consolidated TB."""
+    from fs_conso.core.coa_resolver import COATargetResolver
+    from fs_conso.models.goodwill import GoodwillAdjustmentItem
+
+    COATargetResolver.clear_cache()
+    session.initialize_company("company-p", load_samples=True)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        gw_res = await client.get("/api/pipeline/goodwill")
+        assert gw_res.status_code == 200
+        sched = gw_res.json()["schedule"]
+        assert "adjustment" in sched["target_mappings"]
+
+        # Map adjustment target to an existing COA account
+        target_acc = "A110101"
+        sel_res = await client.post(
+            "/api/pipeline/targets/update",
+            json={"concept": "adjustment", "mode": "SELECT", "account_code": target_acc, "approved": True, "refresh_step6": True},
+        )
+        assert sel_res.status_code == 200
+        s_after_sel = sel_res.json()["schedule"]
+        assert s_after_sel["adjustment_l0_code"] == target_acc
+        assert all(a["target_l0_code"] == target_acc for a in s_after_sel["adjustments"])
+
+        # Add incremental Adjustment 2 -> inherits selected target automatically
+        add_res = await client.post(
+            "/api/pipeline/goodwill/add-adjustment",
+            json={"name": "PPA Revaluation", "remarks": "Testing replication"},
+        )
+        assert add_res.status_code == 200
+        s_after_add = add_res.json()["schedule"]
+        assert len(s_after_add["adjustments"]) >= 2
+        assert s_after_add["adjustments"][-1]["target_l0_code"] == target_acc
+
+    # Pure unit balance check with non-zero Adjustment amount in TBAggregator
+    coa = ChartOfAccounts()
+    coa.add_item(COAItem(account_code="A110301", account_name="Goodwill on Consolidation", account_type=AccountClassification.ASSET, fs_statement="BS"))
+    coa.add_item(COAItem(account_code="E210101", account_name="Share Capital", account_type=AccountClassification.EQUITY, fs_statement="BS"))
+    coa.add_item(COAItem(account_code="E210102", account_name="Retained Earnings", account_type=AccountClassification.EQUITY, fs_statement="BS"))
+    coa.add_item(COAItem(account_code="E210103", account_name="Capital Reserve", account_type=AccountClassification.EQUITY, fs_statement="BS"))
+    coa.add_item(COAItem(account_code="E210301", account_name="NCI", account_type=AccountClassification.EQUITY, fs_statement="BS"))
+    coa.add_item(COAItem(account_code="A110502", account_name="Investment in Sub", account_type=AccountClassification.ASSET, fs_statement="BS"))
+    coa.add_item(COAItem(account_code="A119902", account_name="Fair Value Adjustments", account_type=AccountClassification.ASSET, fs_statement="BS"))
+
+    sched_bal = GoodwillSchedule(
+        company_id="test-co",
+        period="31-Mar-2025",
+        parent_entity_code="Parent",
+        entities=["Parent", "Sub1"],
+        adjustment_l0_code="A119902",
+        adjustment_l0_name="Fair Value Adjustments",
+        adjustments=[
+            GoodwillAdjustmentItem(id="adj-1", name="FV Uplift", amounts_by_entity={"Parent": 0.0, "Sub1": 250.0}, target_l0_code="A119902"),
+            GoodwillAdjustmentItem(id="adj-2", name="PPA Uplift", amounts_by_entity={"Parent": 0.0, "Sub1": 150.0}, target_l0_code="A119902"),
+        ],
+        data_by_entity={
+            "Parent": GoodwillEntityData(entity_code="Parent", is_parent=True, holding_percentage=1.0),
+            "Sub1": GoodwillEntityData(
+                entity_code="Sub1",
+                is_parent=False,
+                holding_percentage=0.8,
+                share_capital_l0_code="E210101",
+                share_capital_amount=1000.0,
+                retained_earnings_l0_code="E210102",
+                retained_earnings_amount=600.0,
+                investment_account_code="A110502",
+                investment_amount=1800.0,
+            ),
+        },
+    )
+    from fs_conso.core.goodwill_engine import GoodwillEngine
+    sched_bal = GoodwillEngine.recalculate_schedule(sched_bal)
+    conso_tb = TBAggregator.aggregate(coa=coa, translated_tbs=[], goodwill_schedule=sched_bal)
+    assert round(sum(r.consolidated_total for r in conso_tb.rows), 2) == 0.0
+    adj_row = next((r for r in conso_tb.rows if r.account_code == "A119902"), None)
+    assert adj_row is not None
+    assert round(adj_row.adjustments, 2) == 400.0
+    assert round(sum(r.adjustments for r in conso_tb.rows), 2) == 0.0

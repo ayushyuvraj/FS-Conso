@@ -4607,13 +4607,17 @@ async def update_goodwill_schedule(payload: GoodwillUpdatePayload):
 
         # 4. Update Adjustments
         if payload.adjustments:
+            def_adj_code = getattr(sched, "adjustment_l0_code", None)
+            def_adj_name = getattr(sched, "adjustment_l0_name", None)
             new_adjs = []
             for a in payload.adjustments:
                 new_adjs.append(GoodwillAdjustmentItem(
                     id=str(a.get("id", f"adj-{len(new_adjs)+1}")),
                     name=str(a.get("name", "Adjustment")),
                     amounts_by_entity={k: float(v or 0.0) for k, v in a.get("amounts_by_entity", {}).items()},
-                    remarks=str(a.get("remarks", ""))
+                    remarks=str(a.get("remarks", "")),
+                    target_l0_code=a.get("target_l0_code") or def_adj_code,
+                    target_l0_name=a.get("target_l0_name") or def_adj_name,
                 ))
             sched.adjustments = new_adjs
 
@@ -4627,6 +4631,7 @@ async def update_goodwill_schedule(payload: GoodwillUpdatePayload):
                 "retained_earnings": ("retained_earnings_l0_code", "retained_earnings_l0_name", "retained_earnings_l0_is_synthetic", "retained_earnings_resolution_method"),
                 "nci_equity": ("nci_equity_l0_code", "nci_equity_l0_name", "nci_equity_l0_is_synthetic", "nci_equity_resolution_method"),
                 "fctr": ("fctr_l0_code", "fctr_l0_name", "fctr_l0_is_synthetic", "fctr_resolution_method"),
+                "adjustment": ("adjustment_l0_code", "adjustment_l0_name", "adjustment_l0_is_synthetic", "adjustment_resolution_method"),
             }
             for c_key, ov in payload.target_overrides.items():
                 if c_key not in c_map_attrs or not isinstance(ov, dict):
@@ -4642,7 +4647,7 @@ async def update_goodwill_schedule(payload: GoodwillUpdatePayload):
                 new_entry = TargetMappingEntry(
                     code=new_code,
                     name=new_name,
-                    classification=str(ov.get("classification") or (cur.classification if cur else ("Asset" if c_key == "goodwill" else "Equity"))),
+                    classification=str(ov.get("classification") or (cur.classification if cur else ("Asset" if c_key in ("goodwill", "adjustment") else "Equity"))),
                     statement_type="BS",
                     is_custom_new_line=new_syn,
                     resolution_method=new_method,
@@ -4658,6 +4663,10 @@ async def update_goodwill_schedule(payload: GoodwillUpdatePayload):
                 setattr(sched, n_attr, new_entry.name)
                 setattr(sched, s_attr, new_entry.is_custom_new_line)
                 setattr(sched, m_attr, new_entry.resolution_method)
+                if c_key == "adjustment":
+                    for adj_it in (sched.adjustments or []):
+                        adj_it.target_l0_code = new_entry.code
+                        adj_it.target_l0_name = new_entry.name
             sched.target_mappings = tm
 
         # 6. Recalculate
@@ -4688,6 +4697,7 @@ async def update_consolidation_target_mapping(payload: TargetMappingUpdatePayloa
         "retained_earnings": ("retained_earnings_l0_code", "retained_earnings_l0_name", "retained_earnings_l0_is_synthetic", "retained_earnings_resolution_method"),
         "nci_equity": ("nci_equity_l0_code", "nci_equity_l0_name", "nci_equity_l0_is_synthetic", "nci_equity_resolution_method"),
         "fctr": ("fctr_l0_code", "fctr_l0_name", "fctr_l0_is_synthetic", "fctr_resolution_method"),
+        "adjustment": ("adjustment_l0_code", "adjustment_l0_name", "adjustment_l0_is_synthetic", "adjustment_resolution_method"),
     }
     if concept not in c_map_attrs:
         raise HTTPException(status_code=400, detail=f"Unsupported target concept: {concept}")
@@ -4812,6 +4822,11 @@ async def update_consolidation_target_mapping(payload: TargetMappingUpdatePayloa
         setattr(sched, s_attr, entry.is_custom_new_line)
         setattr(sched, m_attr, entry.resolution_method)
 
+        if concept == "adjustment":
+            for adj_it in (sched.adjustments or []):
+                adj_it.target_l0_code = entry.code
+                adj_it.target_l0_name = entry.name
+
         if concept == "fctr" and session.state.translated_tbs:
             COATargetResolver.reconcile_translated_fctr_codes(
                 session.state.translated_tbs,
@@ -4868,7 +4883,9 @@ async def add_goodwill_adjustment(payload: GoodwillAddAdjustmentPayload):
         id=new_id,
         name=payload.name or f"Adjustment {len(sched.adjustments) + 1}",
         amounts_by_entity={e: 0.0 for e in sched.entities},
-        remarks=payload.remarks or ""
+        remarks=payload.remarks or "",
+        target_l0_code=getattr(sched, "adjustment_l0_code", None),
+        target_l0_name=getattr(sched, "adjustment_l0_name", None),
     ))
     sched = GoodwillEngine.recalculate_schedule(sched)
     session.state.goodwill_schedule = sched

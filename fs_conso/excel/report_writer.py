@@ -816,22 +816,30 @@ class ExcelReportWriter:
             c.font = self.font_formula
 
         # Adjustment rows
+        _gw_get = (lambda k, dft: (goodwill_schedule.get(k) if isinstance(goodwill_schedule, dict) else getattr(goodwill_schedule, k, None)) or dft)
+        _gw_bool = (lambda k: bool(goodwill_schedule.get(k) if isinstance(goodwill_schedule, dict) else getattr(goodwill_schedule, k, False)))
+        adj_default_code = str(_gw_get("adjustment_l0_code", "A119902"))
+        adj_is_syn = _gw_bool("adjustment_l0_is_synthetic")
         curr_row = 5
         adj_start = curr_row
+        adj_row_map = []
         for adj in adjs:
+            adj_c_row = str(adj.get("target_l0_code") or adj_default_code or "A119902").strip()
+            adj_syn_row = bool(adj_is_syn and adj_c_row == adj_default_code)
             ws.cell(row=curr_row, column=1, value=escape_csv_formula_injection(str(adj.get("name") or "Fair Value Adjustment")))
-            ws.cell(row=curr_row, column=len(entities) + 2, value=escape_csv_formula_injection(str(adj.get("remarks") or "")))
+            rem_adj = str(adj.get("remarks") or "").strip()
+            tgt_tag = f"[Dynamically Configured — Step 5: {adj_c_row}]" if adj_syn_row else f"[Group COA: {adj_c_row}]"
+            ws.cell(row=curr_row, column=len(entities) + 2, value=escape_csv_formula_injection(f"{rem_adj} {tgt_tag}".strip()))
             by_e = adj.get("amounts_by_entity") or {}
             for idx, ent in enumerate(entities):
                 c = ws.cell(row=curr_row, column=2 + idx, value=float(by_e.get(ent, 0.0) or 0.0))
                 c.number_format = "#,##0.00"
+            adj_row_map.append((curr_row, adj))
             curr_row += 1
         adj_end = curr_row - 1
 
         # Retained Earnings at Acquisition
         re_row = curr_row
-        _gw_get = (lambda k, dft: (goodwill_schedule.get(k) if isinstance(goodwill_schedule, dict) else getattr(goodwill_schedule, k, None)) or dft)
-        _gw_bool = (lambda k: bool(goodwill_schedule.get(k) if isinstance(goodwill_schedule, dict) else getattr(goodwill_schedule, k, False)))
         re_default_code = str(_gw_get("retained_earnings_l0_code", "E210102"))
         re_is_syn = _gw_bool("retained_earnings_l0_is_synthetic")
         ws.cell(row=re_row, column=1, value="Pre-Acquisition Retained Earnings & Additions").font = self.font_regular
@@ -1057,6 +1065,20 @@ class ExcelReportWriter:
                 (cr_target_code, f"Capital Reserve on Acquisition of {ent}", ent, f"=-{col_l}{cr_row}", cr_prov),
                 (nci_target_code, f"Recognize NCI Share of Net Assets ({ent})", ent, f"=-{col_l}{nci_eq_row}", nci_prov),
             ]
+            for adj_xl_row, adj in adj_row_map:
+                adj_ent_amt = float(((adj.get("amounts_by_entity") or {}).get(ent, 0.0)) or 0.0)
+                if abs(adj_ent_amt) >= 0.005:
+                    adj_code_sub = str(adj.get("target_l0_code") or adj_default_code or "A119902").strip()
+                    adj_name_sub = str(adj.get("target_l0_name") or _gw_get("adjustment_l0_name", "") or adj.get("name") or "Fair Value & PPA Adjustments")
+                    adj_syn_sub = bool(adj_is_syn and adj_code_sub == adj_default_code)
+                    expected_nonzero[adj_code_sub] = (adj_name_sub, adj_syn_sub)
+                    adj_prov = (
+                        f"Dynamically Configured — Step 5 (Goodwill_and_NCI!{col_l}{adj_xl_row})"
+                        if adj_syn_sub
+                        else f"Step 5 Adjustment -> Group COA ({adj_code_sub})"
+                    )
+                    adj_title = str(adj.get("name") or "Fair Value Adjustment")
+                    entries_for_sub.append((adj_code_sub, f"{adj_title} ({ent})", ent, f"={col_l}{adj_xl_row}", adj_prov))
             if float(d.get("retained_earnings_amount", 0.0) or 0.0) != 0.0:
                 re_code = d.get("retained_earnings_l0_code") or re_default_code
                 re_prov = f"Dynamically Configured — Step 5 (Goodwill_and_NCI!{col_l}{re_row})" if (re_is_syn and re_code == re_default_code) else f"Step 5 Retained Earnings -> Group COA ({re_code})"

@@ -26,6 +26,8 @@ class GoodwillAdjustmentItem(BaseModel):
     name: str = Field("Fair Value Adjustment", description="Display name / particulars for this adjustment")
     amounts_by_entity: Dict[str, float] = Field(default_factory=dict, description="Amount keyed by entity_code")
     remarks: str = Field("", description="Recordkeeping remarks for this adjustment row")
+    target_l0_code: Optional[str] = Field(None, description="Replicated Consolidated TB target code for adjustment rows")
+    target_l0_name: Optional[str] = Field(None, description="Replicated Consolidated TB target description")
 
 
 class GoodwillEntityData(BaseModel):
@@ -98,6 +100,10 @@ class GoodwillSchedule(BaseModel):
     retained_earnings_l0_name: str = Field("Pre-Acquisition Retained Earnings", description="Resolved Group COA name for Pre-Acquisition Retained Earnings")
     retained_earnings_l0_is_synthetic: bool = Field(False, description="True if Retained Earnings line was synthesized")
     retained_earnings_resolution_method: str = Field("DETERMINISTIC", description="DETERMINISTIC, AI_AGENT, or SYNTHETIC")
+    adjustment_l0_code: str = Field("A119902", description="Resolved Group COA / new line code for Fair Value & PPA Adjustments")
+    adjustment_l0_name: str = Field("Fair Value & PPA Adjustments", description="Resolved description for Fair Value & PPA Adjustments")
+    adjustment_l0_is_synthetic: bool = Field(True, description="True if Adjustment line was synthesized")
+    adjustment_resolution_method: str = Field("SYNTHETIC", description="DETERMINISTIC, AI_AGENT, or SYNTHETIC")
     nci_equity_l0_code: str = Field("E210301", description="Resolved Group COA code for NCI Equity")
     nci_equity_l0_name: str = Field("Non-Controlling Interests (NCI)", description="Resolved Group COA name for NCI Equity")
     nci_equity_l0_is_synthetic: bool = Field(False, description="True if NCI Equity line was synthesized")

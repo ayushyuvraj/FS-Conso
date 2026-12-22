@@ -265,6 +265,7 @@ Return JSON:
                 "retained_earnings": ("retained_earnings_l0_code", "retained_earnings_l0_name", "retained_earnings_l0_is_synthetic", "retained_earnings_resolution_method", t_bundle.retained_earnings),
                 "nci_equity": ("nci_equity_l0_code", "nci_equity_l0_name", "nci_equity_l0_is_synthetic", "nci_equity_resolution_method", t_bundle.nci_equity),
                 "fctr": ("fctr_l0_code", "fctr_l0_name", "fctr_l0_is_synthetic", "fctr_resolution_method", t_bundle.fctr),
+                "adjustment": ("adjustment_l0_code", "adjustment_l0_name", "adjustment_l0_is_synthetic", "adjustment_resolution_method", getattr(t_bundle, "adjustment", None)),
             }
 
             for concept, (c_attr, n_attr, s_attr, m_attr, tgt) in concept_attr_map.items():
@@ -315,6 +316,13 @@ Return JSON:
                         it_re = coa.get_item(cur_re)
                         if it_re:
                             ed.retained_earnings_l0_name = it_re.level_0_account or it_re.account_name
+            adj_entry = tm.get("adjustment")
+            if adj_entry:
+                for adj in (schedule.adjustments or []):
+                    cur_adj = (getattr(adj, "target_l0_code", None) or "").strip()
+                    if not cur_adj or (cur_adj in ("A119902", "A110999", "SYN_ADJ_01") and not coa.get_item(cur_adj)):
+                        adj.target_l0_code = adj_entry.code
+                        adj.target_l0_name = adj_entry.name
         except Exception:
             pass
         return schedule

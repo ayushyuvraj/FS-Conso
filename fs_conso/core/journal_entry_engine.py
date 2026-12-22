@@ -2263,6 +2263,7 @@ class JournalEntryEngine:
             cr_c = str(getattr(gw_sched, "capital_reserve_l0_code", "E210103") or "").strip()
             nci_c = str(getattr(gw_sched, "nci_equity_l0_code", "E210301") or "").strip()
             re_def = str(getattr(gw_sched, "retained_earnings_l0_code", "E210102") or "").strip()
+            adj_def = str(getattr(gw_sched, "adjustment_l0_code", "A119902") or "").strip()
             parent_ent = getattr(gw_sched, "parent_entity_code", None) or "Parent"
             for ent_c, d in gw_sched.data_by_entity.items():
                 if getattr(d, "is_parent", False):
@@ -2273,6 +2274,12 @@ class JournalEntryEngine:
                     s5_breakdown.append({"entity_code": ent_c, "role": "Subsidiary", "component": f"Eliminate {ent_c} Pre-Acq Retained Earnings", "amount": round(float(d.retained_earnings_amount), 2)})
                 if code == (d.investment_account_code or "A110502") and abs(float(d.investment_amount or 0.0)) >= 0.005:
                     s5_breakdown.append({"entity_code": parent_ent, "role": "Parent", "component": f"Eliminate Parent Investment in {ent_c}", "amount": round(-float(d.investment_amount), 2)})
+                for adj_item in (getattr(gw_sched, "adjustments", None) or []):
+                    adj_ent_v = float((getattr(adj_item, "amounts_by_entity", None) or {}).get(ent_c, 0.0) or 0.0)
+                    adj_c_ent = str(getattr(adj_item, "target_l0_code", None) or adj_def).strip()
+                    if code == adj_c_ent and abs(adj_ent_v) >= 0.005:
+                        adj_lbl = getattr(adj_item, "name", None) or "Fair Value Adjustment"
+                        s5_breakdown.append({"entity_code": ent_c, "role": "Subsidiary", "component": f"{adj_lbl} ({ent_c})", "amount": round(adj_ent_v, 2)})
                 if code == gw_c and float(d.goodwill_amount or 0.0) > 0:
                     s5_breakdown.append({"entity_code": ent_c, "role": "Subsidiary", "component": f"Goodwill on Acquisition of {ent_c}", "amount": round(float(d.goodwill_amount), 2)})
                 if code == cr_c and float(d.capital_reserve_amount or 0.0) > 0:

@@ -7430,6 +7430,7 @@ async function renderStep5(el) {
             retained_earnings: [sched.retained_earnings_l0_code || 'E210102', sched.retained_earnings_l0_name || 'Pre-Acquisition Retained Earnings Elimination', sched.retained_earnings_l0_is_synthetic, sched.retained_earnings_resolution_method || 'DETERMINISTIC'],
             nci_equity: [sched.nci_equity_l0_code || 'E210301', sched.nci_equity_l0_name || 'Non-Controlling Interests (NCI)', sched.nci_equity_l0_is_synthetic, sched.nci_equity_resolution_method || 'DETERMINISTIC'],
             fctr: [sched.fctr_l0_code || 'O620102', sched.fctr_l0_name || 'Foreign Currency Translation Reserve (FCTR)', sched.fctr_l0_is_synthetic, sched.fctr_resolution_method || 'DETERMINISTIC'],
+            adjustment: [sched.adjustment_l0_code || 'A119902', sched.adjustment_l0_name || 'Fair Value & PPA Adjustments', sched.adjustment_l0_is_synthetic, sched.adjustment_resolution_method || 'SYNTHETIC'],
         };
         const [c, n, syn, meth] = cMap[concept] || ['', '', false, 'DETERMINISTIC'];
         return { code: c, name: n, is_custom_new_line: Boolean(syn), resolution_method: meth, confidence: syn ? 0.0 : 1.0, reasoning: '', candidates: [], needs_review: Boolean(syn), approved: !syn };
@@ -7475,7 +7476,7 @@ async function renderStep5(el) {
                         onclick="openGoodwillTargetMapperDropdown(event, '${escapeHtml(concept)}')"
                         class="flex-1 min-w-0 h-6 px-2 text-left text-[11px] rounded border ${needsRev ? 'border-amber-300 bg-amber-50/80 text-amber-950' : 'border-slate-200 bg-white hover:bg-slate-50 text-kpmg-blue'} font-semibold flex items-center justify-between transition cursor-pointer shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
                         title="${escapeHtml(`${m.code} - ${m.name}`)}">
-                        <span class="truncate"><span class="font-mono">${escapeHtml(m.code || 'Select')}</span> &middot; ${escapeHtml(isCustomNew ? 'New Line Item' : (m.name || m.code || 'Map Target'))}</span>
+                        <span class="truncate font-mono">${escapeHtml(m.code || 'Select')}</span>
                         <svg class="w-3 h-3 text-slate-400 shrink-0 ml-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" /></svg>
                     </button>
                     <button type="button"
@@ -7560,7 +7561,7 @@ async function renderStep5(el) {
                         `}
                     </div>
                 </td>
-                ${_renderStep5TargetCell('none')}
+                ${_renderStep5TargetCell('adjustment')}
                 ${adjCells}
                 <td class="py-1.5 px-2 text-xs align-middle min-w-[180px]">
                     <input type="text" ${isFinalized ? 'disabled' : ''}
@@ -8636,6 +8637,7 @@ function _getStep5TargetEntryFromSched(sched, concept) {
         retained_earnings: [sched.retained_earnings_l0_code || "E210102", sched.retained_earnings_l0_name || "Pre-Acquisition Retained Earnings Elimination", sched.retained_earnings_l0_is_synthetic, sched.retained_earnings_resolution_method || "DETERMINISTIC"],
         nci_equity: [sched.nci_equity_l0_code || "E210301", sched.nci_equity_l0_name || "Non-Controlling Interests (NCI)", sched.nci_equity_l0_is_synthetic, sched.nci_equity_resolution_method || "DETERMINISTIC"],
         fctr: [sched.fctr_l0_code || "O620102", sched.fctr_l0_name || "Foreign Currency Translation Reserve (FCTR)", sched.fctr_l0_is_synthetic, sched.fctr_resolution_method || "DETERMINISTIC"],
+        adjustment: [sched.adjustment_l0_code || "A119902", sched.adjustment_l0_name || "Fair Value & PPA Adjustments", sched.adjustment_l0_is_synthetic, sched.adjustment_resolution_method || "SYNTHETIC"],
     };
     const [code, name, syn, method] = map[concept] || ["", "", false, "DETERMINISTIC"];
     return { code, name, is_custom_new_line: Boolean(syn), resolution_method: method, confidence: syn ? 0.0 : 1.0, reasoning: "", candidates: [], needs_review: Boolean(syn), approved: !syn };
@@ -8758,6 +8760,7 @@ function openGoodwillTargetMapperDropdown(event, concept, opts = {}) {
         retained_earnings: "Retained Earnings Default Target",
         nci_equity: "NCI Equity Target",
         fctr: "FCTR Consolidated TB Target",
+        adjustment: "Fair Value & PPA Adjustment Target",
     };
     popover.innerHTML = `
         <div class="p-2 border-b border-slate-100 bg-slate-50 flex items-center justify-between">
@@ -8920,6 +8923,7 @@ async function promptEditStep6CustomLineDesc(accountCode, currentDesc) {
         else if (sched.retained_earnings_l0_code === accountCode) concept = "retained_earnings";
         else if (sched.nci_equity_l0_code === accountCode) concept = "nci_equity";
         else if (sched.fctr_l0_code === accountCode) concept = "fctr";
+        else if (sched.adjustment_l0_code === accountCode) concept = "adjustment";
     }
     if (!concept) {
         openStep6RowLineageDrawer(accountCode);
