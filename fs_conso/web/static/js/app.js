@@ -6609,8 +6609,9 @@ function openL0Dropdown(event, entityCode, localCode) {
         });
     }
 
-    renderL0PopoverContent('', entityCode, localCode);
+    renderL0PopoverContent('', entityCode, localCode, true);
     popover.classList.remove("hidden");
+    _scrollPopoverToHighlighted(document.getElementById("l0-popover-list"), "[data-l0-code]", l0PopoverHighlightIdx);
 
     setTimeout(() => {
         const focusInp = document.getElementById("l0-popover-search-input");
@@ -6625,7 +6626,20 @@ function _syncPopoverHighlight(btns, idx) {
     });
 }
 
-function renderL0PopoverContent(query, entityCode, localCode) {
+function _scrollPopoverToHighlighted(listEl, selector, idx) {
+    if (!listEl) return;
+    requestAnimationFrame(() => {
+        const btns = listEl.querySelectorAll(selector);
+        if (!btns || btns.length === 0) return;
+        const clamped = Math.max(0, Math.min(btns.length - 1, idx || 0));
+        btns.forEach((b, i) => b.classList.toggle("bg-blue-50", i === clamped));
+        if (clamped > 0 && btns[clamped]) {
+            btns[clamped].scrollIntoView({ block: "center" });
+        }
+    });
+}
+
+function renderL0PopoverContent(query, entityCode, localCode, restoreSelected = false) {
     const listEl = document.getElementById("l0-popover-list");
     if (!listEl) return;
 
@@ -6645,18 +6659,35 @@ function renderL0PopoverContent(query, entityCode, localCode) {
         )
         : choices;
 
+    const existingDec = (pipelineData && Array.isArray(pipelineData.mapping_decisions))
+        ? pipelineData.mapping_decisions.find(m =>
+            String(m.entity_code || '').toUpperCase() === String(entityCode || '').toUpperCase() &&
+            String(m.local_code || '') === String(localCode || '')
+        )
+        : null;
+    const activeL0Code = (existingDec && existingDec.group_code && existingDec.group_code !== '999999')
+        ? String(existingDec.group_code)
+        : '';
+
+    if (restoreSelected && activeL0Code) {
+        const selIdx = filtered.findIndex(c => String(c.account_code) === activeL0Code);
+        l0PopoverHighlightIdx = selIdx >= 0 ? selIdx : 0;
+    }
+
     listEl.innerHTML = filtered.length > 0
         ? filtered.map((c, i) => {
             const label = c.level_0_account || c.account_name || c.account_code;
+            const isSelected = Boolean(activeL0Code && String(c.account_code) === activeL0Code);
             return `
                 <button type="button"
                     data-l0-code="${escapeHtml(c.account_code)}"
                     data-l0-name="${escapeHtml(label)}"
-                    class="w-full text-left px-2.5 py-1.5 rounded hover:bg-kpmg-blue hover:text-white cursor-pointer transition flex items-center justify-between group ${i === l0PopoverHighlightIdx ? 'bg-blue-50' : ''}">
+                    class="w-full text-left px-2.5 py-1.5 rounded hover:bg-kpmg-blue hover:text-white cursor-pointer transition flex items-center justify-between group ${i === l0PopoverHighlightIdx ? 'bg-blue-50' : ''} ${isSelected ? 'border-l-2 border-l-kpmg-blue' : ''}">
                     <div class="flex items-center space-x-2 truncate">
                         <span class="font-mono font-bold text-slate-700 group-hover:text-white">${escapeHtml(c.account_code)}</span>
                         <span class="truncate text-slate-800 group-hover:text-white">${escapeHtml(label)}</span>
                     </div>
+                    ${isSelected ? '<span class="text-[9px] font-semibold uppercase tracking-wide text-kpmg-blue group-hover:text-white shrink-0 ml-2">Selected</span>' : ''}
                 </button>
             `;
         }).join("")
@@ -7510,9 +7541,9 @@ async function renderStep5(el) {
 
                     <button type="button" ${isFinalized ? 'disabled' : ''}
                         onclick="openGoodwillInvestDropdown(event, '${escapeHtml(ent)}')"
-                        class="w-full max-w-[130px] ml-auto h-6 px-2 text-left text-[11px] font-mono rounded border ${d.investment_account_code ? 'border-slate-200 bg-white hover:bg-slate-50 text-kpmg-blue font-semibold' : 'border-amber-300 bg-amber-50 text-amber-900 font-semibold'} flex items-center justify-between transition cursor-pointer shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
-                        title="${escapeHtml(isFinalized ? 'Run is finalized and locked' : (d.investment_account_code ? `${d.investment_account_code} - ${d.investment_account_name || ''}` : 'Select Parent TB Account'))}">
-                        <span class="truncate font-mono">${escapeHtml(d.investment_account_code || 'Select Code')}</span>
+                        class="w-full max-w-[145px] ml-auto h-6 px-2 text-left text-[11px] font-mono rounded border ${d.investment_account_code ? 'border-slate-200 bg-white hover:bg-slate-50 text-kpmg-blue font-semibold' : 'border-amber-300 bg-amber-50 text-amber-900 font-semibold'} flex items-center justify-between transition cursor-pointer shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
+                        title="${escapeHtml(isFinalized ? 'Run is finalized and locked' : (d.investment_account_code ? `${d.investment_account_code}${d.investment_local_code && d.investment_local_code !== d.investment_account_code ? ` (${d.investment_local_code})` : ''} - ${d.investment_local_description || d.investment_account_name || ''}` : 'Select Parent TB Account'))}">
+                        <span class="truncate font-mono">${escapeHtml(d.investment_account_code ? (d.investment_local_code && d.investment_local_code !== d.investment_account_code ? `${d.investment_account_code} · ${d.investment_local_code}` : d.investment_account_code) : 'Select Code')}</span>
                         <svg class="w-3 h-3 text-slate-400 shrink-0 ml-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" /></svg>
                     </button>
                 </div>
@@ -7749,8 +7780,9 @@ function openGoodwillL0Dropdown(event, entityCode) {
         });
     }
 
-    renderGoodwillL0PopoverContent('', entityCode);
+    renderGoodwillL0PopoverContent('', entityCode, true);
     popover.classList.remove("hidden");
+    _scrollPopoverToHighlighted(document.getElementById("goodwill-l0-popover-list"), "button[data-gw-l0-code]", goodwillL0HighlightIdx);
 
     setTimeout(() => {
         const focusInp = document.getElementById("goodwill-l0-popover-search-input");
@@ -7758,7 +7790,7 @@ function openGoodwillL0Dropdown(event, entityCode) {
     }, 30);
 }
 
-function renderGoodwillL0PopoverContent(query, entityCode) {
+function renderGoodwillL0PopoverContent(query, entityCode, restoreSelected = false) {
     const listEl = document.getElementById("goodwill-l0-popover-list");
     const countEl = document.getElementById("goodwill-l0-popover-count");
     if (!listEl) return;
@@ -7787,19 +7819,34 @@ function renderGoodwillL0PopoverContent(query, entityCode) {
         )
         : choices;
 
+    const d = (goodwillScheduleData && goodwillScheduleData.schedule && goodwillScheduleData.schedule.data_by_entity)
+        ? goodwillScheduleData.schedule.data_by_entity[entityCode]
+        : null;
+    const activeScCode = (d && d.share_capital_l0_code) ? String(d.share_capital_l0_code) : '';
+    if (restoreSelected && activeScCode) {
+        const selIdx = filtered.findIndex(c => String(c.account_code) === activeScCode);
+        goodwillL0HighlightIdx = selIdx >= 0 ? selIdx : 0;
+    }
+
     if (countEl) countEl.textContent = `${filtered.length} available`;
 
     listEl.innerHTML = filtered.length === 0
         ? `<div class="p-4 text-center text-slate-400 text-xs">No Level 0 accounts match search.</div>`
-        : filtered.map((c, i) => `
-            <button type="button"
-                data-gw-entity="${escapeHtml(entityCode)}"
-                data-gw-l0-code="${escapeHtml(c.account_code)}"
-                class="w-full text-left p-2 hover:bg-blue-50/80 transition flex items-start space-x-2 cursor-pointer ${i === goodwillL0HighlightIdx ? 'bg-blue-50' : ''}">
-                <span class="font-mono font-bold text-xs text-kpmg-blue shrink-0">${escapeHtml(c.account_code)}</span>
-                <span class="text-xs text-slate-800 line-clamp-1">${escapeHtml(c.level_0_account || c.account_name || c.account_code)}</span>
-            </button>
-        `).join("");
+        : filtered.map((c, i) => {
+            const isSelected = Boolean(activeScCode && String(c.account_code) === activeScCode);
+            return `
+                <button type="button"
+                    data-gw-entity="${escapeHtml(entityCode)}"
+                    data-gw-l0-code="${escapeHtml(c.account_code)}"
+                    class="w-full text-left p-2 hover:bg-blue-50/80 transition flex items-center justify-between space-x-2 cursor-pointer ${i === goodwillL0HighlightIdx ? 'bg-blue-50' : ''} ${isSelected ? 'border-l-2 border-l-kpmg-blue' : ''}">
+                    <div class="flex items-start space-x-2 min-w-0">
+                        <span class="font-mono font-bold text-xs text-kpmg-blue shrink-0">${escapeHtml(c.account_code)}</span>
+                        <span class="text-xs text-slate-800 line-clamp-1">${escapeHtml(c.level_0_account || c.account_name || c.account_code)}</span>
+                    </div>
+                    ${isSelected ? '<span class="text-[9px] font-semibold uppercase tracking-wide text-kpmg-blue shrink-0">Selected</span>' : ''}
+                </button>
+            `;
+        }).join("");
 
     listEl.querySelectorAll("button[data-gw-l0-code]").forEach(btn => {
         btn.addEventListener("click", () => {
@@ -7928,14 +7975,15 @@ function openGoodwillInvestDropdown(event, entityCode) {
                 e.preventDefault();
                 const targetBtn = btns[goodwillInvestHighlightIdx] || btns[0];
                 if (targetBtn) {
-                    selectGoodwillInvestAccount(targetBtn.dataset.gwEntity, targetBtn.dataset.gwInvestCode);
+                    selectGoodwillInvestAccount(targetBtn.dataset.gwEntity, targetBtn.dataset.gwInvestCode, targetBtn.dataset.gwInvestKey);
                 }
             }
         });
     }
 
-    renderGoodwillInvestPopoverContent('', entityCode);
+    renderGoodwillInvestPopoverContent('', entityCode, true);
     popover.classList.remove("hidden");
+    _scrollPopoverToHighlighted(document.getElementById("goodwill-invest-popover-list"), "button[data-gw-invest-code]", goodwillInvestHighlightIdx);
 
     setTimeout(() => {
         const focusInp = document.getElementById("goodwill-invest-popover-search-input");
@@ -7943,7 +7991,24 @@ function openGoodwillInvestDropdown(event, entityCode) {
     }, 30);
 }
 
-function renderGoodwillInvestPopoverContent(query, entityCode) {
+function _isGoodwillInvestAccSelected(d, acc) {
+    if (!d || !acc) return false;
+    if (d.investment_row_key && acc.row_key) {
+        return acc.row_key === d.investment_row_key;
+    }
+    if (d.investment_account_code && acc.code === d.investment_account_code) {
+        if (d.investment_local_code && acc.local_code) {
+            return acc.local_code === d.investment_local_code;
+        }
+        if (d.investment_amount != null) {
+            return Math.abs((Number(acc.amount) || 0) - (Number(d.investment_amount) || 0)) < 0.01;
+        }
+        return true;
+    }
+    return false;
+}
+
+function renderGoodwillInvestPopoverContent(query, entityCode, restoreSelected = false) {
     const listEl = document.getElementById("goodwill-invest-popover-list");
     const countEl = document.getElementById("goodwill-invest-popover-count");
     if (!listEl) return;
@@ -7953,51 +8018,80 @@ function renderGoodwillInvestPopoverContent(query, entityCode) {
     const filtered = q
         ? parentAccounts.filter(acc =>
             (acc.code && acc.code.toLowerCase().includes(q)) ||
+            (acc.local_code && acc.local_code.toLowerCase().includes(q)) ||
+            (acc.local_description && acc.local_description.toLowerCase().includes(q)) ||
             (acc.description && acc.description.toLowerCase().includes(q))
         )
         : parentAccounts;
+
+    const d = (goodwillScheduleData && goodwillScheduleData.schedule && goodwillScheduleData.schedule.data_by_entity)
+        ? goodwillScheduleData.schedule.data_by_entity[entityCode]
+        : null;
+
+    let selectedIdx = filtered.findIndex(acc => _isGoodwillInvestAccSelected(d, acc));
+    if (selectedIdx < 0 && d && d.investment_account_code) {
+        selectedIdx = filtered.findIndex(acc => acc.code === d.investment_account_code);
+    }
+    if (restoreSelected) {
+        goodwillInvestHighlightIdx = selectedIdx >= 0 ? selectedIdx : 0;
+    }
 
     if (countEl) countEl.textContent = `${filtered.length} available`;
 
     listEl.innerHTML = filtered.length === 0
         ? `<div class="p-4 text-center text-slate-400 text-xs">No accounts match search.</div>`
-        : filtered.map((acc, i) => `
+        : filtered.map((acc, i) => {
+            const isSelected = (i === selectedIdx);
+            const primaryDesc = acc.local_description || acc.description || '';
+            const showLocalCode = Boolean(acc.local_code && acc.local_code !== acc.code);
+            return `
             <button type="button"
                 data-gw-entity="${escapeHtml(entityCode)}"
                 data-gw-invest-code="${escapeHtml(acc.code)}"
-                class="w-full text-left p-2 hover:bg-blue-50/80 transition flex items-start justify-between space-x-2 cursor-pointer ${i === goodwillInvestHighlightIdx ? 'bg-blue-50' : ''}">
+                data-gw-invest-key="${escapeHtml(acc.row_key || '')}"
+                class="w-full text-left p-2 hover:bg-blue-50/80 transition flex items-start justify-between space-x-2 cursor-pointer ${i === goodwillInvestHighlightIdx ? 'bg-blue-50' : ''} ${isSelected ? 'border-l-2 border-l-kpmg-blue' : ''}">
                 <div class="min-w-0 pr-1">
-                    <div class="font-mono font-bold text-xs text-kpmg-blue">${escapeHtml(acc.code)}</div>
-                    <div class="text-[11px] text-slate-700 truncate">${escapeHtml(acc.description || '')}</div>
+                    <div class="flex items-center space-x-1.5 flex-wrap">
+                        <span class="font-mono font-bold text-xs text-kpmg-blue">${escapeHtml(acc.code)}</span>
+                        ${showLocalCode ? `<span class="font-mono text-[10px] px-1 py-0.2 rounded bg-slate-100 text-slate-600 border border-slate-200">${escapeHtml(acc.local_code)}</span>` : ''}
+                        ${isSelected ? `<span class="text-[9px] font-semibold uppercase tracking-wide text-kpmg-blue">Selected</span>` : ''}
+                    </div>
+                    <div class="text-[11px] text-slate-700 truncate" title="${escapeHtml(primaryDesc)}">${escapeHtml(primaryDesc)}</div>
                 </div>
                 <div class="font-mono text-xs text-slate-900 font-semibold shrink-0">
                     ${formatNum(acc.amount)}
                 </div>
             </button>
-        `).join("");
+        `;
+        }).join("");
 
     listEl.querySelectorAll("button[data-gw-invest-code]").forEach(btn => {
         btn.addEventListener("click", () => {
-            selectGoodwillInvestAccount(btn.dataset.gwEntity, btn.dataset.gwInvestCode);
+            selectGoodwillInvestAccount(btn.dataset.gwEntity, btn.dataset.gwInvestCode, btn.dataset.gwInvestKey);
         });
     });
 }
 
-function selectGoodwillInvestAccount(entityCode, accountCode) {
+function selectGoodwillInvestAccount(entityCode, accountCode, rowKey = "") {
     const popover = document.getElementById("step5-goodwill-invest-popover");
     if (popover) popover.classList.add("hidden");
 
     if (!goodwillScheduleData || !goodwillScheduleData.schedule) return;
     const d = (goodwillScheduleData.schedule.data_by_entity || {})[entityCode];
     const parentAccounts = goodwillScheduleData.parent_tb_accounts || [];
-    const acc = parentAccounts.find(a => a.code === accountCode);
+    const acc = (rowKey ? parentAccounts.find(a => a.row_key === rowKey) : null)
+        || parentAccounts.find(a => a.code === accountCode);
 
     if (d && acc) {
+        d.investment_row_key = acc.row_key || rowKey || null;
         d.investment_account_code = acc.code;
-        d.investment_account_name = acc.description;
+        d.investment_local_code = acc.local_code || null;
+        d.investment_local_description = acc.local_description || null;
+        d.investment_account_name = acc.local_description || acc.description;
         d.investment_amount = acc.amount;
         d.needs_hitl = false;
     } else if (d) {
+        d.investment_row_key = rowKey || null;
         d.investment_account_code = accountCode;
     }
 
@@ -8106,6 +8200,10 @@ async function saveGoodwillScheduleManual(silent = false) {
         retained_earnings_remarks: {},
         investments: {},
         investment_accounts: {},
+        investment_row_keys: {},
+        investment_local_codes: {},
+        investment_account_names: {},
+        investment_local_descriptions: {},
         investment_remarks: {},
         adjustments: sched.adjustments || []
     };
@@ -8116,6 +8214,10 @@ async function saveGoodwillScheduleManual(silent = false) {
         payload.retained_earnings_remarks[ent] = d.retained_earnings_remarks || "";
         payload.investments[ent] = d.investment_amount || 0.0;
         if (d.investment_account_code) payload.investment_accounts[ent] = d.investment_account_code;
+        if (d.investment_row_key) payload.investment_row_keys[ent] = d.investment_row_key;
+        if (d.investment_local_code) payload.investment_local_codes[ent] = d.investment_local_code;
+        if (d.investment_account_name) payload.investment_account_names[ent] = d.investment_account_name;
+        if (d.investment_local_description) payload.investment_local_descriptions[ent] = d.investment_local_description;
         payload.investment_remarks[ent] = d.investment_remarks || "";
     });
 
@@ -8244,18 +8346,23 @@ function onGoodwillInvestmentInput(entityCode, value) {
     recalcGoodwillClientSide();
 }
 
-function onGoodwillInvestmentAccountSelect(entityCode, accountCode) {
+function onGoodwillInvestmentAccountSelect(entityCode, accountCode, rowKey = "") {
     if (!goodwillScheduleData || !goodwillScheduleData.schedule) return;
     const d = (goodwillScheduleData.schedule.data_by_entity || {})[entityCode];
     const parentAccounts = goodwillScheduleData.parent_tb_accounts || [];
-    const acc = parentAccounts.find(a => a.code === accountCode);
+    const acc = (rowKey ? parentAccounts.find(a => a.row_key === rowKey) : null)
+        || parentAccounts.find(a => a.code === accountCode);
 
     if (d && acc) {
+        d.investment_row_key = acc.row_key || rowKey || null;
         d.investment_account_code = acc.code;
-        d.investment_account_name = acc.description;
+        d.investment_local_code = acc.local_code || null;
+        d.investment_local_description = acc.local_description || null;
+        d.investment_account_name = acc.local_description || acc.description;
         d.investment_amount = acc.amount;
         d.needs_hitl = false;
     } else if (d) {
+        d.investment_row_key = rowKey || null;
         d.investment_account_code = accountCode;
     }
     renderStep5(document.getElementById("step-content"));

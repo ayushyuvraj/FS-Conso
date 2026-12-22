@@ -6,6 +6,21 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-22 16:30] Step 5 Goodwill Duplicate-Code Investment Resolution & Popover Scroll-to-Selected Fix
+- **Branch**: `feature/ambient-copilot` (strictly scoped to Step 5 Goodwill row identity/matching and searchable popover scroll-to-selected behavior)
+- **Root Causes Diagnosed**:
+  1. When multiple Parent TB lines share the same Group Level 0 code (e.g., `A11000601` for `MH100006 Investment in MHPL`, `MH100007 Investment in MHDPL`, `MH100008 Investment in MHBPL`, `MH100009 Investment in MHEIPL`), `GET /api/pipeline/goodwill` omitted `local_code`, `local_description`, and a unique `row_key`, and `selectGoodwillInvestAccount()` in `app.js` used `parentAccounts.find(a => a.code === accountCode)`—always resolving to the first matching row's amount (`7,000.00M`). Similarly, `GoodwillEngine.search_investment_account()` ignored `local_account_code` and `local_description`, colliding across subsidiaries.
+  2. Reopening `#step5-goodwill-invest-popover`, `#step5-goodwill-l0-popover`, and `#step2-l0-popover` reset `highlightIdx = 0` and left `listEl.scrollTop = 0` instead of scrolling to the currently selected option.
+- **Changes**:
+  - **`fs_conso/models/goodwill.py` & `fs_conso/core/goodwill_engine.py`**: Added `investment_row_key`, `investment_local_code`, and `investment_local_description` on `GoodwillEntityData`; added `GoodwillEngine._search_investment_row()` matching against both `local_description` and `account_description` with unique `row_key` (`idx::code::local_code`) while keeping `search_investment_account()`'s 6-tuple signature backwards-compatible.
+  - **`fs_conso/web/app.py`**: Updated `GET /api/pipeline/goodwill` to emit `row_key`, `local_code`, `local_description`, and null-safe `raw_amt` resolution; extended `GoodwillUpdatePayload` and `POST /api/pipeline/goodwill/update` to persist `investment_row_keys`, `investment_local_codes`, `investment_account_names`, and `investment_local_descriptions`.
+  - **`fs_conso/web/static/js/app.js` & `fs_conso/web/templates/index.html`**: Updated `renderGoodwillInvestPopoverContent`, `selectGoodwillInvestAccount`, `onGoodwillInvestmentAccountSelect`, `saveGoodwillScheduleManual`, and Step 5 cell rendering to resolve and display unique `row_key` + `local_code` + `local_description`; added `_scrollPopoverToHighlighted()` and `Selected` state highlighting on open across `#step5-goodwill-invest-popover`, `#step5-goodwill-l0-popover`, and `#step2-l0-popover`; bumped `app.js?v=20261222d`.
+  - **`tests/test_goodwill_engine.py`**: Added `test_duplicate_investment_code_resolution_and_api_row_keys`.
+- **Verification**:
+  - `node --check fs_conso\web\static\js\app.js`: Passed (`0` errors).
+  - `pytest tests/test_goodwill_engine.py tests/test_step5_goodwill_fctr_coa.py tests/test_step2_mapping_tabs.py -v`: **19 passed** (`0` failed).
+  - Live Chrome E2E (`http://127.0.0.1:8000` on `mhel` / `mhel_run_4_20260331_v2`): Verified selecting `A11000601 · MH100007` for `MHDPL` (`13.81 Cr` -> Goodwill `6.81 Cr`) and `A11000601 · MH100008` for `MHBPL` (`118.33 Cr` -> Goodwill `58.33 Cr`) with persistence across step navigation; verified `SELECTED` badge + centered scroll-to-selected on reopen for `#step5-goodwill-invest-popover` (`MH100007`), `#step5-goodwill-l0-popover` (`E21000101`), and `#step2-l0-popover` (`E21000101`); verified Desktop (`1440x900`) and Tablet (`768x1024`) `0` horizontal overflow, `0` JS console errors, and `0` HTTP 4xx/5xx responses.
+
 ### [2026-12-22 16:09] Step 2 COA Mapping Nature-Gate Disambiguation & Completeness Recovery Fix
 - **Branch**: `feature/ambient-copilot` (strictly scoped to Step 2 COA mapping logic in `fs_conso/core/mapper.py` and tests in `tests/test_step2_llm_mapping.py`; zero changes to URLs, routes, UI, or unrelated modules)
 - **Root Cause Diagnosed**:

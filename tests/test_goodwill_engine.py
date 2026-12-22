@@ -283,3 +283,107 @@ async def test_goodwill_api_lifecycle():
         assert conf_data["success"] is True
         assert 5 in conf_data["completed_steps"]
         assert conf_data["current_step"] >= 6
+
+
+@pytest.mark.anyio
+async def test_duplicate_investment_code_resolution_and_api_row_keys():
+    """Verifies shared Group L0 investment codes (e.g. A11000601) resolve to each subsidiary's distinct row & amount."""
+    parent_tb = TranslatedTrialBalance(
+        entity_code="MHEL",
+        period="2025-03-31",
+        rows=[
+            TranslatedRow(
+                account_code="A11000601",
+                local_account_code="MH100006",
+                account_description="Investment in equity instruments of a Joint Venture and Associate Company",
+                local_description="Investment in MHPL",
+                category="Asset",
+                source_currency="INR",
+                source_amount=7000.0,
+                rate_applied=1.0,
+                rate_type="Closing",
+                translated_amount=7000.0,
+                source_row_index=6,
+            ),
+            TranslatedRow(
+                account_code="A11000601",
+                local_account_code="MH100007",
+                account_description="Investment in equity instruments of a Joint Venture and Associate Company",
+                local_description="Investment in MHDPL",
+                category="Asset",
+                source_currency="INR",
+                source_amount=138.1,
+                rate_applied=1.0,
+                rate_type="Closing",
+                translated_amount=138.1,
+                source_row_index=7,
+            ),
+            TranslatedRow(
+                account_code="A11000601",
+                local_account_code="MH100008",
+                account_description="Investment in equity instruments of a Joint Venture and Associate Company",
+                local_description="Investment in MHBPL",
+                category="Asset",
+                source_currency="INR",
+                source_amount=1183.3,
+                rate_applied=1.0,
+                rate_type="Closing",
+                translated_amount=1183.3,
+                source_row_index=8,
+            ),
+        ],
+    )
+
+    state = ConsolidationState(company_id="mhel", translated_tbs=[parent_tb])
+
+    rk1, code1, lc1, name1, amt1, conf1, method1, hitl1 = GoodwillEngine._search_investment_row(
+        parent_code="MHEL", sub_code="MHPL", sub_name="Manipal Hospitals Private Limited", state=state
+    )
+    rk2, code2, lc2, name2, amt2, conf2, method2, hitl2 = GoodwillEngine._search_investment_row(
+        parent_code="MHEL", sub_code="MHDPL", sub_name="Manipal Hospitals (Dwarka) Private Limited", state=state
+    )
+    rk3, code3, lc3, name3, amt3, conf3, method3, hitl3 = GoodwillEngine._search_investment_row(
+        parent_code="MHEL", sub_code="MHBPL", sub_name="Manipal Hospitals (Bengaluru) Private Limited", state=state
+    )
+
+    assert (code1, lc1, amt1, method1, hitl1) == ("A11000601", "MH100006", 7000.0, "DETERMINISTIC", False)
+    assert (code2, lc2, amt2, method2, hitl2) == ("A11000601", "MH100007", 138.1, "DETERMINISTIC", False)
+    assert (code3, lc3, amt3, method3, hitl3) == ("A11000601", "MH100008", 1183.3, "DETERMINISTIC", False)
+    assert len({rk1, rk2, rk3}) == 3
+
+    # Verify API returns distinct row_key / local_code / local_description and persists selected duplicate-code row
+    session.initialize_company("company-p", load_samples=True)
+    session.state.translated_tbs = [parent_tb]
+    session.state.goodwill_schedule = GoodwillSchedule(
+        company_id="mhel",
+        period="2025-03-31",
+        parent_entity_code="MHEL",
+        entities=["MHEL", "MHPL", "MHDPL"],
+        data_by_entity={
+            "MHEL": GoodwillEntityData(entity_code="MHEL", entity_name="Parent", is_parent=True),
+            "MHPL": GoodwillEntityData(entity_code="MHPL", entity_name="MHPL", is_parent=False),
+            "MHDPL": GoodwillEntityData(entity_code="MHDPL", entity_name="MHDPL", is_parent=False),
+        },
+    )
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get("/api/pipeline/goodwill")
+        assert res.status_code == 200
+        ptb = res.json()["parent_tb_accounts"]
+        assert len(ptb) == 3
+        assert len({r["row_key"] for r in ptb}) == 3
+        assert [r["local_code"] for r in ptb] == ["MH100006", "MH100007", "MH100008"]
+
+        up = await client.post("/api/pipeline/goodwill/update", json={
+            "investments": {"MHDPL": 138.1},
+            "investment_accounts": {"MHDPL": "A11000601"},
+            "investment_row_keys": {"MHDPL": ptb[1]["row_key"]},
+            "investment_local_codes": {"MHDPL": "MH100007"},
+            "investment_local_descriptions": {"MHDPL": "Investment in MHDPL"},
+            "investment_account_names": {"MHDPL": "Investment in MHDPL"},
+        })
+        assert up.status_code == 200
+        mhdpl = up.json()["schedule"]["data_by_entity"]["MHDPL"]
+        assert mhdpl["investment_amount"] == 138.1
+        assert mhdpl["investment_row_key"] == ptb[1]["row_key"]
+        assert mhdpl["investment_local_code"] == "MH100007"

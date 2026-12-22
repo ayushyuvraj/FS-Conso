@@ -4402,6 +4402,10 @@ class GoodwillUpdatePayload(BaseModel):
     retained_earnings_remarks: Dict[str, str] = Field(default_factory=dict)
     investments: Dict[str, float] = Field(default_factory=dict)
     investment_accounts: Dict[str, str] = Field(default_factory=dict)
+    investment_row_keys: Dict[str, str] = Field(default_factory=dict)
+    investment_local_codes: Dict[str, str] = Field(default_factory=dict)
+    investment_account_names: Dict[str, str] = Field(default_factory=dict)
+    investment_local_descriptions: Dict[str, str] = Field(default_factory=dict)
     investment_remarks: Dict[str, str] = Field(default_factory=dict)
     adjustments: List[Dict[str, Any]] = Field(default_factory=list)
 
@@ -4463,15 +4467,33 @@ async def get_goodwill_schedule():
         parent_tb = tbs[0]
 
     if parent_tb:
-        for r in parent_tb.rows:
-            desc = getattr(r, "account_description", None) or getattr(r, "account_name", r.account_code)
-            amt = abs(getattr(r, "translated_amount", None) or getattr(r, "source_amount", None) or getattr(r, "amount", 0.0) or getattr(r, "debit", 0.0) or 0.0)
+        for idx, r in enumerate(parent_tb.rows):
+            code = str(getattr(r, "account_code", "") or getattr(r, "local_account_code", "")).strip()
+            local_code = str(getattr(r, "local_account_code", "") or "").strip()
+            group_desc = str(getattr(r, "account_description", None) or getattr(r, "account_name", code)).strip()
+            local_desc = str(getattr(r, "local_description", None) or "").strip()
+            raw_amt = next(
+                (
+                    v for v in (
+                        getattr(r, "translated_amount", None),
+                        getattr(r, "source_amount", None),
+                        getattr(r, "amount", None),
+                        getattr(r, "debit", None),
+                    )
+                    if v is not None
+                ),
+                0.0,
+            )
+            amt = abs(float(raw_amt))
             cat = getattr(r, "category", "Asset")
             parent_tb_accounts.append({
-                "code": r.account_code,
-                "description": desc,
+                "row_key": f"{idx}::{code}::{local_code}",
+                "code": code,
+                "local_code": local_code,
+                "description": group_desc,
+                "local_description": local_desc,
                 "amount": amt,
-                "category": cat
+                "category": cat,
             })
 
     return {
@@ -4529,6 +4551,18 @@ async def update_goodwill_schedule(payload: GoodwillUpdatePayload):
         for ent_code, acc in payload.investment_accounts.items():
             if ent_code in sched.data_by_entity:
                 sched.data_by_entity[ent_code].investment_account_code = acc or ""
+        for ent_code, rk in payload.investment_row_keys.items():
+            if ent_code in sched.data_by_entity:
+                sched.data_by_entity[ent_code].investment_row_key = rk or None
+        for ent_code, lc in payload.investment_local_codes.items():
+            if ent_code in sched.data_by_entity:
+                sched.data_by_entity[ent_code].investment_local_code = lc or None
+        for ent_code, nm in payload.investment_account_names.items():
+            if ent_code in sched.data_by_entity and nm:
+                sched.data_by_entity[ent_code].investment_account_name = nm
+        for ent_code, ld in payload.investment_local_descriptions.items():
+            if ent_code in sched.data_by_entity:
+                sched.data_by_entity[ent_code].investment_local_description = ld or None
         for ent_code, rem in payload.investment_remarks.items():
             if ent_code in sched.data_by_entity:
                 sched.data_by_entity[ent_code].investment_remarks = rem or ""

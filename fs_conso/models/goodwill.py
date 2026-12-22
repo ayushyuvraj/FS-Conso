@@ -40,6 +40,9 @@ class GoodwillEntityData(BaseModel):
     # Row 5: Investment by company
     investment_account_code: Optional[str] = Field(None, description="Account code representing investment in this entity")
     investment_account_name: Optional[str] = Field(None, description="Description of investment account")
+    investment_row_key: Optional[str] = Field(None, description="Unique row identifier in Parent TB (idx::code::local_code)")
+    investment_local_code: Optional[str] = Field(None, description="Parent local GL code for the investment row")
+    investment_local_description: Optional[str] = Field(None, description="Parent local GL description for the investment row")
     investment_amount: float = Field(0.0, description="Investment amount in reporting currency")
     investment_match_method: str = Field("MANUAL", description="'DETERMINISTIC', 'AI_INFERRED', 'HITL', 'MANUAL'")
     investment_confidence: float = Field(1.0, description="Matching confidence score (0.0 to 1.0)")

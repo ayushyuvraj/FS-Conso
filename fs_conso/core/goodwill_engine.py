@@ -79,18 +79,18 @@ class GoodwillEngine:
         return round(total_amount, 2), l0_name
 
     @classmethod
-    def search_investment_account(
+    def _search_investment_row(
         cls,
         parent_code: str,
         sub_code: str,
         sub_name: str,
         state: Any,
         reporting_currency: str = "INR"
-    ) -> Tuple[Optional[str], Optional[str], float, float, str, bool]:
-        """Searches parent entity trial balance for the investment account in the given subsidiary.
+    ) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[str], float, float, str, bool]:
+        """Searches parent entity trial balance for the exact investment row in the given subsidiary.
 
-        Uses deterministic keyword matching, then Gemini LLM judge, and falls back to HITL.
-        Returns: (account_code, account_name, amount, confidence, match_method, needs_hitl)
+        Matches against both Group L0 and local GL code/description so duplicate L0 codes resolve cleanly.
+        Returns: (row_key, account_code, local_code, display_name, amount, confidence, match_method, needs_hitl)
         """
         norm_parent = (parent_code or "Company_P").strip().upper()
         norm_sub_code = (sub_code or "").strip().lower()
@@ -108,36 +108,40 @@ class GoodwillEngine:
             parent_rows = getattr(tbs[0], "rows", [])
 
         if not parent_rows:
-            return None, None, 0.0, 0.0, "HITL", True
+            return None, None, None, None, 0.0, 0.0, "HITL", True
 
-        # 1. Deterministic Search
-        # Check for explicit keywords: "investment", "shares in", "inv in" + sub name or code
+        # 1. Deterministic Search (evaluating both Group L0 and Local GL descriptions/codes)
         candidates = []
-        for r in parent_rows:
-            code = str(getattr(r, "account_code", "") or getattr(r, "local_account_code", ""))
-            desc = str(getattr(r, "account_description", "") or getattr(r, "account_name", "")).strip()
+        for idx, r in enumerate(parent_rows):
+            code = str(getattr(r, "account_code", "") or getattr(r, "local_account_code", "")).strip()
+            local_code = str(getattr(r, "local_account_code", "") or "").strip()
+            group_desc = str(getattr(r, "account_description", "") or getattr(r, "account_name", "")).strip()
+            local_desc = str(getattr(r, "local_description", "") or "").strip()
+            display_name = local_desc or group_desc or code
+            combined_desc_lower = f"{local_desc} {group_desc}".strip().lower()
+            combined_codes_lower = f"{local_code} {code}".strip().lower()
             amt = abs(float(getattr(r, "translated_amount", None) or getattr(r, "source_amount", None) or getattr(r, "amount", 0.0) or 0.0))
-            desc_lower = desc.lower()
 
-            is_cash_or_bank = any(k in desc_lower for k in ["cash", "bank balance", "current account", "fixed deposit"]) or code.startswith(("A1204", "1204"))
+            is_cash_or_bank = any(k in combined_desc_lower for k in ["cash", "bank balance", "current account", "fixed deposit"]) or code.startswith(("A1204", "1204"))
             if is_cash_or_bank:
                 continue
 
-            is_investment_desc = any(k in desc_lower for k in ["investment", "shares in", "equity in", "subsidiar"])
+            is_investment_desc = any(k in combined_desc_lower for k in ["investment", "shares in", "equity in", "subsidiar"])
             code_prefix_match = code.startswith(("A1105", "1105", "INV"))
 
             sub_code_match = bool(
                 norm_sub_code
                 and (
-                    re.search(rf"\b{re.escape(norm_sub_code)}\b", desc_lower)
-                    or (len(norm_sub_code) >= 2 and norm_sub_code in code.lower())
+                    re.search(rf"\b{re.escape(norm_sub_code)}\b", combined_desc_lower)
+                    or (len(norm_sub_code) >= 2 and norm_sub_code in combined_codes_lower)
                     or norm_sub_code == code.lower()
+                    or (local_code and norm_sub_code == local_code.lower())
                 )
             )
             sub_name_match = bool(
                 norm_sub_name
                 and any(
-                    re.search(rf"\b{re.escape(part)}\b", desc_lower)
+                    re.search(rf"\b{re.escape(part)}\b", combined_desc_lower)
                     for part in norm_sub_name.split()
                     if len(part) > 2
                 )
@@ -154,50 +158,76 @@ class GoodwillEngine:
                 score = 0.50
 
             if score > 0.4:
-                candidates.append((code, desc, amt, score))
+                row_key = f"{idx}::{code}::{local_code}"
+                candidates.append((row_key, code, local_code or None, display_name, amt, score))
 
         # Sort candidates descending by score
-        candidates.sort(key=lambda x: x[3], reverse=True)
+        candidates.sort(key=lambda x: x[5], reverse=True)
 
-        if candidates and candidates[0][3] >= 0.85:
+        if candidates and candidates[0][5] >= 0.85:
             top = candidates[0]
-            return top[0], top[1], top[2], top[3], "DETERMINISTIC", False
+            return top[0], top[1], top[2], top[3], top[4], top[5], "DETERMINISTIC", False
 
         # 2. Gemini LLM Matching Fallback
         if config.validate_api_key_strict() and candidates:
             try:
                 from google import genai
                 client = genai.Client(api_key=config.gemini_api_key)
-                cand_json = json.dumps([{"code": c[0], "desc": c[1], "amount": c[2]} for c in candidates[:8]])
+                cand_json = json.dumps([
+                    {"row_key": c[0], "code": c[1], "local_code": c[2], "desc": c[3], "amount": c[4]}
+                    for c in candidates[:12]
+                ])
                 prompt = f"""You are an expert consolidation accountant.
 Target subsidiary: {sub_name} (Code: {sub_code}).
 Parent company candidate investment accounts:
 {cand_json}
 
-Identify the exact parent company account representing the investment/shares in this subsidiary.
+Identify the exact parent company account row representing the investment/shares in this subsidiary.
 Return JSON:
-{{"code": "...", "desc": "...", "confidence": 0.0 to 1.0, "reasoning": "..."}}
+{{"row_key": "...", "code": "...", "desc": "...", "confidence": 0.0 to 1.0, "reasoning": "..."}}
 """
                 resp = client.models.generate_content(
                     model=config.gemini_model,
                     contents=prompt
                 )
                 text = resp.text or ""
-                # Parse JSON
                 m = re.search(r"\{.*\}", text, re.DOTALL)
                 if m:
                     parsed = json.loads(m.group(0))
+                    p_row_key = parsed.get("row_key")
                     p_code = parsed.get("code")
                     conf = float(parsed.get("confidence", 0.0))
-                    matched_cand = next((c for c in candidates if c[0] == p_code), None)
+                    matched_cand = (
+                        next((c for c in candidates if c[0] == p_row_key), None)
+                        or next((c for c in candidates if c[1] == p_code), None)
+                    )
                     if matched_cand and conf >= config.ai_confidence_threshold:
-                        return matched_cand[0], matched_cand[1], matched_cand[2], conf, "AI_INFERRED", False
+                        return matched_cand[0], matched_cand[1], matched_cand[2], matched_cand[3], matched_cand[4], conf, "AI_INFERRED", False
             except Exception as exc:
                 logger.warning(f"LLM investment matching failed: {exc}")
 
         # 3. Route to HITL
-        best_cand = candidates[0] if candidates else (None, None, 0.0, 0.0)
-        return best_cand[0], best_cand[1], best_cand[2], best_cand[3] if candidates else 0.0, "HITL", True
+        best_cand = candidates[0] if candidates else (None, None, None, None, 0.0, 0.0)
+        return best_cand[0], best_cand[1], best_cand[2], best_cand[3], best_cand[4], best_cand[5] if candidates else 0.0, "HITL", True
+
+    @classmethod
+    def search_investment_account(
+        cls,
+        parent_code: str,
+        sub_code: str,
+        sub_name: str,
+        state: Any,
+        reporting_currency: str = "INR"
+    ) -> Tuple[Optional[str], Optional[str], float, float, str, bool]:
+        """Searches parent entity trial balance for the investment account in the given subsidiary."""
+        _rk, code, _lc, name, amt, conf, method, hitl = cls._search_investment_row(
+            parent_code=parent_code,
+            sub_code=sub_code,
+            sub_name=sub_name,
+            state=state,
+            reporting_currency=reporting_currency,
+        )
+        return code, name, amt, conf, method, hitl
 
     @classmethod
     def sync_coa_targets(cls, schedule: GoodwillSchedule, coa: Any) -> GoodwillSchedule:
@@ -460,15 +490,18 @@ Return JSON:
         sub_entries = [ed for ed in sched.data_by_entity.values() if not ed.is_parent]
         if len(sub_entries) == 1:
             ed = sub_entries[0]
-            inv_code, inv_name, inv_amt, conf, method, hitl = cls.search_investment_account(
+            inv_rk, inv_code, inv_lc, inv_name, inv_amt, conf, method, hitl = cls._search_investment_row(
                 parent_code=parent_code,
                 sub_code=ed.entity_code,
                 sub_name=ed.entity_name,
                 state=state,
                 reporting_currency=rep_curr,
             )
+            ed.investment_row_key = inv_rk
             ed.investment_account_code = inv_code
+            ed.investment_local_code = inv_lc
             ed.investment_account_name = inv_name
+            ed.investment_local_description = inv_name
             ed.investment_amount = inv_amt
             ed.investment_confidence = conf
             ed.investment_match_method = method
@@ -477,7 +510,7 @@ Return JSON:
             with ThreadPoolExecutor(max_workers=min(4, len(sub_entries))) as pool:
                 futs = {
                     pool.submit(
-                        cls.search_investment_account,
+                        cls._search_investment_row,
                         parent_code=parent_code,
                         sub_code=ed.entity_code,
                         sub_name=ed.entity_name,
@@ -489,11 +522,14 @@ Return JSON:
                 for fut in as_completed(futs):
                     ed = futs[fut]
                     try:
-                        inv_code, inv_name, inv_amt, conf, method, hitl = fut.result()
+                        inv_rk, inv_code, inv_lc, inv_name, inv_amt, conf, method, hitl = fut.result()
                     except Exception:
-                        inv_code, inv_name, inv_amt, conf, method, hitl = None, None, 0.0, 0.0, "HITL", True
+                        inv_rk, inv_code, inv_lc, inv_name, inv_amt, conf, method, hitl = None, None, None, None, 0.0, 0.0, "HITL", True
+                    ed.investment_row_key = inv_rk
                     ed.investment_account_code = inv_code
+                    ed.investment_local_code = inv_lc
                     ed.investment_account_name = inv_name
+                    ed.investment_local_description = inv_name
                     ed.investment_amount = inv_amt
                     ed.investment_confidence = conf
                     ed.investment_match_method = method
