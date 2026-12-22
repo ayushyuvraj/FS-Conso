@@ -2178,10 +2178,28 @@ class JournalEntryEngine:
 
         translated_rows: List[Dict[str, Any]] = []
         fctr_plug_rows: List[Dict[str, Any]] = []
+        gw_sched = getattr(state, "goodwill_schedule", None)
+        fctr_target_code = str(getattr(gw_sched, "fctr_l0_code", "") or "").strip() if gw_sched else ""
+        if not fctr_target_code and coa and getattr(coa, "items", None):
+            try:
+                from fs_conso.core.coa_resolver import COATargetResolver
+                fctr_target_code = COATargetResolver.resolve_consolidation_targets(coa, use_ai=False).fctr.code
+            except Exception:
+                fctr_target_code = ""
+        stale_fctr_codes = {"O620102", "SYN_FCTR_01", "E219903"}
+
         for ttb in (getattr(state, "translated_tbs", None) or []):
             ec = str(ttb.entity_code or "").strip()
             for tr in (ttb.rows or []):
-                if str(tr.account_code or "").strip() == code:
+                tr_code = str(tr.account_code or "").strip()
+                is_fctr_row = bool(getattr(tr, "is_fctr_plug", False))
+                matches_unified_fctr = bool(
+                    is_fctr_row
+                    and fctr_target_code
+                    and code == fctr_target_code
+                    and tr_code in stale_fctr_codes
+                )
+                if tr_code == code or matches_unified_fctr:
                     tr_entry = {
                         "entity_code": ec,
                         "source_currency": tr.source_currency,
@@ -2189,10 +2207,10 @@ class JournalEntryEngine:
                         "rate_type": tr.rate_type,
                         "rate_applied": tr.rate_applied,
                         "translated_amount": round(float(tr.translated_amount or 0.0), 2),
-                        "is_fctr_plug": bool(getattr(tr, "is_fctr_plug", False)),
+                        "is_fctr_plug": is_fctr_row,
                     }
                     translated_rows.append(tr_entry)
-                    if tr_entry["is_fctr_plug"]:
+                    if is_fctr_row:
                         fctr_plug_rows.append(tr_entry)
 
         # Fallback if mapping_decisions used direct match without entity_code populated (exclude synthetic FCTR plugs)
@@ -2283,6 +2301,16 @@ class JournalEntryEngine:
         if not is_dyn and not (coa and coa.get_item(code)) and src_step in (3, 5):
             is_dyn = True
 
+        # Attach target mapping metadata (AI confidence, Approve status, custom new-line flag) if this account is a consolidation target
+        target_concept: Optional[str] = None
+        target_mapping_meta: Optional[Dict[str, Any]] = None
+        if gw_sched and getattr(gw_sched, "target_mappings", None):
+            for c_key, tm_entry in gw_sched.target_mappings.items():
+                if str(getattr(tm_entry, "code", "") or "").strip() == code:
+                    target_concept = c_key
+                    target_mapping_meta = tm_entry.model_dump() if hasattr(tm_entry, "model_dump") else dict(tm_entry)
+                    break
+
         return {
             "account_code": code,
             "account_description": (ctb_row.account_description if ctb_row else (opt["account_name"] if opt else code)),
@@ -2304,6 +2332,8 @@ class JournalEntryEngine:
             "provenance_type": prov_type,
             "source_step": src_step,
             "is_dynamically_configured": is_dyn,
+            "target_concept": target_concept,
+            "target_mapping": target_mapping_meta,
             "step5_breakdown": s5_breakdown,
             "fctr_plug_rows": fctr_plug_rows,
             "local_gls": local_gls,

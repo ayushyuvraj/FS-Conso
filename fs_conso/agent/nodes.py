@@ -401,6 +401,14 @@ def translator_node(state: ConsolidationState) -> ConsolidationState:
         trans_tb = engine.translate(std_tb, reporting_currency=rep_curr)
         trans_tbs.append(trans_tb)
 
+    coa_tr = (
+        state.coa_snapshot
+        if (getattr(state, "coa_snapshot", None) and getattr(state.coa_snapshot, "items", None))
+        else load_coa_for_company(state.company_id)
+    )
+    from fs_conso.core.coa_resolver import COATargetResolver
+    COATargetResolver.reconcile_translated_fctr_codes(trans_tbs, coa_tr)
+
     state.translated_tbs = trans_tbs
     state.current_step = max(state.current_step, 4)
     if 3 not in state.completed_steps:
@@ -851,6 +859,15 @@ def aggregator_node(state: ConsolidationState) -> ConsolidationState:
     )
     hierarchy = load_entity_hierarchy_for_company(state.company_id)
     vouchers = state.elimination_result.vouchers if state.elimination_result else []
+
+    from fs_conso.core.coa_resolver import COATargetResolver
+    fctr_tm = ((getattr(state.goodwill_schedule, "target_mappings", None) or {}).get("fctr") if state.goodwill_schedule else None)
+    if fctr_tm and fctr_tm.user_overridden:
+        COATargetResolver.reconcile_translated_fctr_codes(
+            state.translated_tbs, coa, target_code=fctr_tm.code, target_name=fctr_tm.name, allow_custom_override=True
+        )
+    else:
+        COATargetResolver.reconcile_translated_fctr_codes(state.translated_tbs, coa)
 
     conso_tb = TBAggregator.aggregate(
         coa=coa,

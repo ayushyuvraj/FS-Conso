@@ -387,3 +387,59 @@ async def test_duplicate_investment_code_resolution_and_api_row_keys():
         assert mhdpl["investment_amount"] == 138.1
         assert mhdpl["investment_row_key"] == ptb[1]["row_key"]
         assert mhdpl["investment_local_code"] == "MH100007"
+
+
+@pytest.mark.anyio
+async def test_target_mapper_add_new_edit_select_approve_and_threshold_sync():
+    """Verify /api/pipeline/targets/update ADD_NEW, EDIT_DESC, SELECT, APPROVE & Settings threshold sync."""
+    from fs_conso.config import config as app_cfg
+    from fs_conso.core.coa_resolver import COATargetResolver
+
+    COATargetResolver.clear_cache()
+    prev_thresh = app_cfg.ai_confidence_threshold
+    app_cfg.ai_confidence_threshold = 0.90
+    session.initialize_company("company-p", load_samples=True)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            gw_res = await client.get("/api/pipeline/goodwill")
+            assert gw_res.status_code == 200
+            gw_data = gw_res.json()
+            assert gw_data["ai_confidence_threshold"] == 0.90
+            assert "goodwill" in gw_data["schedule"]["target_mappings"]
+
+            # Switch Goodwill target to '+ Add New Line Item'
+            add_res = await client.post(
+                "/api/pipeline/targets/update",
+                json={"concept": "goodwill", "mode": "ADD_NEW", "approved": True, "refresh_step6": True},
+            )
+            assert add_res.status_code == 200
+            tm = add_res.json()["target_mapping"]
+            assert tm["is_custom_new_line"] is True
+            assert tm["user_overridden"] is True
+            new_code = tm["code"]
+
+            # Edit description of newly created line item (e.g. from Step 5 or Step 6)
+            edit_res = await client.post(
+                "/api/pipeline/targets/update",
+                json={
+                    "concept": "goodwill",
+                    "mode": "EDIT_DESC",
+                    "account_code": new_code,
+                    "description": "Custom Acquisition Goodwill (Edited)",
+                    "refresh_step6": True,
+                },
+            )
+            assert edit_res.status_code == 200
+            assert edit_res.json()["target_mapping"]["name"] == "Custom Acquisition Goodwill (Edited)"
+            assert edit_res.json()["schedule"]["goodwill_l0_name"] == "Custom Acquisition Goodwill (Edited)"
+
+            # Map back to an existing COA account & Approve
+            sel_res = await client.post(
+                "/api/pipeline/targets/update",
+                json={"concept": "goodwill", "mode": "SELECT", "account_code": new_code, "refresh_step6": True},
+            )
+            assert sel_res.status_code == 200
+            assert sel_res.json()["target_mapping"]["approved"] is True
+            assert sel_res.json()["target_mapping"]["needs_review"] is False
+    finally:
+        app_cfg.ai_confidence_threshold = prev_thresh

@@ -11,6 +11,7 @@ from fs_conso.models.goodwill import (
     GoodwillAdjustmentItem,
     GoodwillEntityData,
     GoodwillSchedule,
+    TargetMappingEntry,
 )
 
 logger = logging.getLogger(__name__)
@@ -23,17 +24,17 @@ class GoodwillEngine:
     """
 
     @classmethod
-    def calculate_share_capital_from_l0(
+    def _sum_l0_from_state(
         cls,
         entity_code: str,
         l0_code: str,
         state: Any,
-        reporting_currency: str = "INR"
+        signed_credit_positive: bool = False,
     ) -> Tuple[float, str]:
-        """Calculates the sum of all trial balance accounts mapped to the given Level 0 code
+        """Sums TB rows mapped to `l0_code` for `entity_code`.
 
-        for the specific entity, translated to the reporting currency using Ind AS 21 historical rules.
-        Returns: (sum_amount, l0_display_name)
+        When `signed_credit_positive` is True, negates TB debit-credit convention (`-amt`)
+        so credit profits increase Net Assets (+) and debit accumulated losses reduce Net Assets (-).
         """
         if not l0_code:
             return 0.0, ""
@@ -42,7 +43,6 @@ class GoodwillEngine:
         norm_l0 = str(l0_code).strip()
         l0_name = norm_l0
 
-        # 1. Resolve Level 0 Name from mapping decisions or COA if available
         if state and getattr(state, "mapping_decisions", None):
             for d in state.mapping_decisions:
                 grp = str(getattr(d, "group_code", "")).strip()
@@ -53,30 +53,49 @@ class GoodwillEngine:
         total_amount = 0.0
         found_in_translated = False
 
-        # 2. Check in translated_tbs first (accounts are already standardized to Level 0 and translated to reporting currency)
         if state and getattr(state, "translated_tbs", None):
             for tb in state.translated_tbs:
                 if (getattr(tb, "entity_code", "") or "").strip().upper() == norm_ent:
                     for row in getattr(tb, "rows", []):
+                        if getattr(row, "is_fctr_plug", False):
+                            continue
                         acc = str(getattr(row, "account_code", "")).strip()
                         if acc == norm_l0:
-                            # Sum translated amount
                             amt = float(getattr(row, "translated_amount", 0.0) or 0.0)
-                            # In financial reporting, equity credit balances might be positive or negative depending on TB convention.
-                            # We take the absolute value or normal credit representation for share capital.
-                            total_amount += abs(amt)
+                            total_amount += (-amt if signed_credit_positive else abs(amt))
                             found_in_translated = True
 
-        # 3. Fallback: Sum from mapping_decisions directly
         if not found_in_translated and state and getattr(state, "mapping_decisions", None):
             for d in state.mapping_decisions:
                 d_ent = (getattr(d, "entity_code", "") or "").strip().upper()
                 grp = str(getattr(d, "group_code", "")).strip()
                 if (not d_ent or d_ent == norm_ent) and grp == norm_l0:
                     amt = float(getattr(d, "amount", 0.0) or 0.0)
-                    total_amount += abs(amt)
+                    total_amount += (-amt if signed_credit_positive else abs(amt))
 
         return round(total_amount, 2), l0_name
+
+    @classmethod
+    def calculate_share_capital_from_l0(
+        cls,
+        entity_code: str,
+        l0_code: str,
+        state: Any,
+        reporting_currency: str = "INR"
+    ) -> Tuple[float, str]:
+        """Calculates Share Capital mapped to `l0_code` for `entity_code`."""
+        return cls._sum_l0_from_state(entity_code, l0_code, state, signed_credit_positive=False)
+
+    @classmethod
+    def calculate_retained_earnings_from_l0(
+        cls,
+        entity_code: str,
+        l0_code: str,
+        state: Any,
+        reporting_currency: str = "INR"
+    ) -> Tuple[float, str]:
+        """Calculates Retained Earnings & Additions mapped to `l0_code` using credit-positive sign."""
+        return cls._sum_l0_from_state(entity_code, l0_code, state, signed_credit_positive=True)
 
     @classmethod
     def _search_investment_row(
@@ -231,38 +250,67 @@ Return JSON:
 
     @classmethod
     def sync_coa_targets(cls, schedule: GoodwillSchedule, coa: Any) -> GoodwillSchedule:
-        """Resolves and attaches Group COA target accounts for Goodwill, Cap Reserve, NCI, and FCTR."""
+        """Resolves and syncs Group COA target accounts & HITL review metadata onto GoodwillSchedule."""
         if not (schedule and coa and getattr(coa, "items", None)):
             return schedule
         try:
             from fs_conso.core.coa_resolver import COATargetResolver
             t_bundle = COATargetResolver.resolve_consolidation_targets(coa, use_ai=True)
-            schedule.goodwill_l0_code = t_bundle.goodwill.code
-            schedule.goodwill_l0_name = t_bundle.goodwill.name
-            schedule.goodwill_l0_is_synthetic = t_bundle.goodwill.is_synthetic
-            schedule.goodwill_resolution_method = t_bundle.goodwill.resolution_method
-            schedule.capital_reserve_l0_code = t_bundle.capital_reserve.code
-            schedule.capital_reserve_l0_name = t_bundle.capital_reserve.name
-            schedule.capital_reserve_l0_is_synthetic = t_bundle.capital_reserve.is_synthetic
-            schedule.capital_reserve_resolution_method = t_bundle.capital_reserve.resolution_method
-            schedule.nci_equity_l0_code = t_bundle.nci_equity.code
-            schedule.nci_equity_l0_name = t_bundle.nci_equity.name
-            schedule.nci_equity_l0_is_synthetic = t_bundle.nci_equity.is_synthetic
-            schedule.nci_equity_resolution_method = t_bundle.nci_equity.resolution_method
-            schedule.fctr_l0_code = t_bundle.fctr.code
-            schedule.fctr_l0_name = t_bundle.fctr.name
-            schedule.fctr_l0_is_synthetic = t_bundle.fctr.is_synthetic
-            schedule.fctr_resolution_method = t_bundle.fctr.resolution_method
-            if t_bundle.retained_earnings is not None:
-                schedule.retained_earnings_l0_code = t_bundle.retained_earnings.code
-                schedule.retained_earnings_l0_name = t_bundle.retained_earnings.name
-                schedule.retained_earnings_l0_is_synthetic = t_bundle.retained_earnings.is_synthetic
-                schedule.retained_earnings_resolution_method = t_bundle.retained_earnings.resolution_method
+            threshold = float(getattr(config, "ai_confidence_threshold", 0.85) or 0.85)
+            tm = dict(getattr(schedule, "target_mappings", None) or {})
+
+            concept_attr_map = {
+                "goodwill": ("goodwill_l0_code", "goodwill_l0_name", "goodwill_l0_is_synthetic", "goodwill_resolution_method", t_bundle.goodwill),
+                "capital_reserve": ("capital_reserve_l0_code", "capital_reserve_l0_name", "capital_reserve_l0_is_synthetic", "capital_reserve_resolution_method", t_bundle.capital_reserve),
+                "retained_earnings": ("retained_earnings_l0_code", "retained_earnings_l0_name", "retained_earnings_l0_is_synthetic", "retained_earnings_resolution_method", t_bundle.retained_earnings),
+                "nci_equity": ("nci_equity_l0_code", "nci_equity_l0_name", "nci_equity_l0_is_synthetic", "nci_equity_resolution_method", t_bundle.nci_equity),
+                "fctr": ("fctr_l0_code", "fctr_l0_name", "fctr_l0_is_synthetic", "fctr_resolution_method", t_bundle.fctr),
+            }
+
+            for concept, (c_attr, n_attr, s_attr, m_attr, tgt) in concept_attr_map.items():
+                if tgt is None:
+                    continue
+                existing = tm.get(concept)
+                if existing and existing.user_overridden:
+                    existing.needs_review = (not existing.approved) and (
+                        existing.is_custom_new_line or float(existing.confidence or 0.0) < threshold
+                    )
+                    setattr(schedule, c_attr, existing.code)
+                    setattr(schedule, n_attr, existing.name)
+                    setattr(schedule, s_attr, existing.is_custom_new_line)
+                    setattr(schedule, m_attr, existing.resolution_method)
+                    tm[concept] = existing
+                else:
+                    is_app = bool(existing.approved) if existing else bool(tgt.approved)
+                    needs_rev = (not is_app) and (tgt.is_synthetic or float(tgt.confidence or 0.0) < threshold)
+                    entry = TargetMappingEntry(
+                        code=tgt.code,
+                        name=tgt.name,
+                        classification=tgt.classification,
+                        statement_type=tgt.statement_type,
+                        is_custom_new_line=bool(tgt.is_synthetic),
+                        resolution_method=tgt.resolution_method,
+                        confidence=float(tgt.confidence or 0.0),
+                        reasoning=tgt.reasoning or "",
+                        candidates=list(tgt.candidates or []),
+                        needs_review=needs_rev,
+                        approved=is_app,
+                        user_overridden=False,
+                    )
+                    tm[concept] = entry
+                    setattr(schedule, c_attr, entry.code)
+                    setattr(schedule, n_attr, entry.name)
+                    setattr(schedule, s_attr, entry.is_custom_new_line)
+                    setattr(schedule, m_attr, entry.resolution_method)
+
+            schedule.target_mappings = tm
+            re_entry = tm.get("retained_earnings")
+            if re_entry:
                 for ed in (schedule.data_by_entity or {}).values():
                     cur_re = (getattr(ed, "retained_earnings_l0_code", None) or "").strip()
                     if not cur_re or (cur_re == "E210102" and not coa.get_item(cur_re)):
-                        ed.retained_earnings_l0_code = t_bundle.retained_earnings.code
-                        ed.retained_earnings_l0_name = t_bundle.retained_earnings.name
+                        ed.retained_earnings_l0_code = re_entry.code
+                        ed.retained_earnings_l0_name = re_entry.name
                     elif not getattr(ed, "retained_earnings_l0_name", None):
                         it_re = coa.get_item(cur_re)
                         if it_re:
@@ -501,6 +549,37 @@ Return JSON:
                         amt, _ = cls.calculate_share_capital_from_l0(ent_code, sc_code, state, rep_curr)
                         ent_data.share_capital_amount = amt
                     break
+
+            # Auto-detect Retained Earnings & Additions L0 account and populate credit-positive balance
+            re_code_detected: Optional[str] = None
+            re_name_detected: Optional[str] = None
+            sched_re_code = str(getattr(sched, "retained_earnings_l0_code", "") or "").strip()
+            if sched_re_code and (ent_up, sched_re_code) in translated_by_ent_code:
+                re_code_detected = sched_re_code
+                re_name_detected = getattr(sched, "retained_earnings_l0_name", None) or l0_name_by_code.get(sched_re_code, sched_re_code)
+            else:
+                re_kw = ("retained earning", "opening retained", "accumulated profit", "accumulated surplus", "surplus in statement", "general reserve")
+                re_excl = ("non controlling", "non-controlling", "minority", "nci", "fctr", "translation", "share capital", "capital reserve")
+                for d in cand_decisions:
+                    grp_code_d = str(getattr(d, "group_code", "") or "").strip()
+                    grp_desc_d = str(getattr(d, "group_description", "") or "").lower()
+                    lvl_name_d = str(getattr(d, "level_0_name", "") or "").lower()
+                    loc_desc_d = str(getattr(d, "local_description", "") or "").lower()
+                    combo = f"{grp_desc_d} {lvl_name_d} {loc_desc_d}"
+                    if any(ex in combo for ex in re_excl):
+                        continue
+                    if any(k in combo for k in re_kw) and grp_code_d:
+                        re_code_detected = grp_code_d
+                        re_name_detected = getattr(d, "level_0_name", None) or getattr(d, "group_description", None) or grp_code_d
+                        break
+
+            if re_code_detected:
+                ent_data.retained_earnings_l0_code = re_code_detected
+                ent_data.retained_earnings_l0_name = re_name_detected
+                re_amt, re_lbl = cls.calculate_retained_earnings_from_l0(ent_code, re_code_detected, state, rep_curr)
+                ent_data.retained_earnings_amount = re_amt
+                if re_lbl and not ent_data.retained_earnings_l0_name:
+                    ent_data.retained_earnings_l0_name = re_lbl
 
             sched.data_by_entity[ent_code] = ent_data
 

@@ -144,6 +144,28 @@ class ExcelReportWriter:
         all_note_specs = list(note_disclosures or []) + auto_notes
         note_sheet_map = self._assign_note_sheet_names(all_note_specs)
 
+        self._gw_expected_nonzero_targets: Dict[str, Tuple[str, bool]] = {}
+        self._goodwill_fctr_override: Optional[Tuple[str, str, bool]] = None
+        if goodwill_schedule is not None:
+            _tm_gw = (
+                goodwill_schedule.get("target_mappings")
+                if isinstance(goodwill_schedule, dict)
+                else getattr(goodwill_schedule, "target_mappings", None)
+            ) or {}
+            _f_tm = _tm_gw.get("fctr") if isinstance(_tm_gw, dict) else None
+            if _f_tm is not None:
+                _f_c = (_f_tm.get("code") if isinstance(_f_tm, dict) else getattr(_f_tm, "code", None)) or ""
+                _f_n = (_f_tm.get("name") if isinstance(_f_tm, dict) else getattr(_f_tm, "name", None)) or ""
+                _f_ov = bool(_f_tm.get("user_overridden") if isinstance(_f_tm, dict) else getattr(_f_tm, "user_overridden", False))
+                if _f_c:
+                    self._goodwill_fctr_override = (_f_c, _f_n, _f_ov)
+            elif not isinstance(goodwill_schedule, dict) and getattr(goodwill_schedule, "fctr_l0_code", None):
+                self._goodwill_fctr_override = (
+                    goodwill_schedule.fctr_l0_code,
+                    getattr(goodwill_schedule, "fctr_l0_name", goodwill_schedule.fctr_l0_code),
+                    False,
+                )
+
         # 1. Master Data & Scale Configuration
         self._write_entity_structure_sheet(wb)
         self._write_fx_rates_sheet(wb)
@@ -568,15 +590,35 @@ class ExcelReportWriter:
                 raw_row_queues.setdefault(key, []).append(idx)
 
         curr_row = 4
+        # Resolve unified FCTR code/name from Goodwill override or active Group COA so stale O620102 merges seamlessly
+        uni_fctr_code, uni_fctr_name, uni_fctr_ov = getattr(self, "_goodwill_fctr_override", None) or ("", "", False)
+        if not uni_fctr_code and self.coa and getattr(self.coa, "items", None):
+            try:
+                from fs_conso.core.coa_resolver import COATargetResolver
+                _f_res = COATargetResolver.resolve_consolidation_targets(self.coa, use_ai=False).fctr
+                if _f_res and not _f_res.is_synthetic:
+                    uni_fctr_code, uni_fctr_name = _f_res.code, _f_res.name
+            except Exception:
+                pass
+        stale_fctr_codes = {"O620102", "SYN_FCTR_01", "E219903"}
+
         for tb in translated_tbs:
             source_sheet = self._tb_sheet_map.get(tb.entity_code) or f"TB_{tb.entity_code}"[:31]
             entity_start_row = curr_row
             tb_rep_ccy = (tb.reporting_currency or rep_ccy or "INR").upper()
 
             for r_idx, row in enumerate(tb.rows, start=1):
+                eff_acc_code = str(row.account_code or "")
+                eff_acc_desc = str(row.account_description or "")
+                if row.is_fctr_plug and uni_fctr_code and (
+                    uni_fctr_ov or eff_acc_code in stale_fctr_codes
+                ):
+                    eff_acc_code = uni_fctr_code
+                    if uni_fctr_name:
+                        eff_acc_desc = uni_fctr_name
                 ws.cell(row=curr_row, column=1, value=escape_csv_formula_injection(str(tb.entity_code or ""))).alignment = Alignment(horizontal="center")
-                ws.cell(row=curr_row, column=2, value=escape_csv_formula_injection(str(row.account_code or ""))).alignment = Alignment(horizontal="center")
-                ws.cell(row=curr_row, column=3, value=escape_csv_formula_injection(str(row.account_description or "")))
+                ws.cell(row=curr_row, column=2, value=escape_csv_formula_injection(eff_acc_code)).alignment = Alignment(horizontal="center")
+                ws.cell(row=curr_row, column=3, value=escape_csv_formula_injection(eff_acc_desc))
                 ws.cell(row=curr_row, column=4, value=escape_csv_formula_injection(str(row.source_currency or ""))).alignment = Alignment(horizontal="center")
 
                 if row.is_fctr_plug:
@@ -586,7 +628,7 @@ class ExcelReportWriter:
                     fctr_cell.number_format = "#,##0.00"
                     fctr_cell.font = self.font_formula
                     fctr_cell.fill = self.fill_amber
-                    ws.cell(row=curr_row, column=8, value=escape_csv_formula_injection(str(row.account_code or ""))).alignment = Alignment(horizontal="center")
+                    ws.cell(row=curr_row, column=8, value=escape_csv_formula_injection(eff_acc_code)).alignment = Alignment(horizontal="center")
                 else:
                     local_code = str(getattr(row, "local_account_code", None) or row.account_code or "").strip()
                     q_key = (str(tb.entity_code).strip(), local_code)
@@ -800,7 +842,20 @@ class ExcelReportWriter:
         ).font = self.font_regular
         for idx, ent in enumerate(entities):
             d = data_by_ent.get(ent) or {}
-            c = ws.cell(row=re_row, column=2 + idx, value=float(d.get("retained_earnings_amount", 0.0) or 0.0))
+            re_amt_v = float(d.get("retained_earnings_amount", 0.0) or 0.0)
+            re_code_ent = str(d.get("retained_earnings_l0_code") or re_default_code or "").strip()
+            tb_re_credit_match = None
+            if re_code_ent and abs(re_amt_v) >= 0.005:
+                for row in consolidated_tb.rows:
+                    if row.account_code == re_code_ent:
+                        tb_re_credit_match = -float((row.entity_balances or {}).get(ent, 0.0) or 0.0)
+                        break
+            c = ws.cell(row=re_row, column=2 + idx)
+            if tb_re_credit_match is not None and abs(tb_re_credit_match - re_amt_v) < 0.05:
+                c.value = f'=-(SUMIFS(Translated_TB!$G:$G, Translated_TB!$A:$A, "{ent}", Translated_TB!$B:$B, "{re_code_ent}"))'
+                c.font = self.font_formula
+            else:
+                c.value = re_amt_v
             c.number_format = "#,##0.00"
         curr_row += 1
 
@@ -1375,7 +1430,13 @@ class ExcelReportWriter:
                 if src_step == 5 or p_type.startswith("STEP5"):
                     prov_label = "Step 5: Goodwill_and_NCI (Dynamically Configured)" if is_dyn else "Step 5: Goodwill_and_NCI (Group COA)"
                 elif src_step == 3 or p_type.startswith("STEP3"):
-                    prov_label = "Step 3: Translated_TB (FCTR Plug - Dynamic)" if is_dyn else "Step 3: Translated_TB (FCTR Plug)"
+                    has_tb_fctr = any(abs(float(v or 0.0)) >= 0.005 for v in (getattr(row, "entity_balances", None) or {}).values())
+                    if is_dyn:
+                        prov_label = "Step 3: Translated_TB (FCTR Plug - New Line Item)"
+                    elif has_tb_fctr:
+                        prov_label = "Step 2/3 TB + Step 3 FX (FCTR Plug)"
+                    else:
+                        prov_label = "Step 3: Translated_TB (FCTR Plug)"
                 elif has_s5_adj:
                     prov_label = "Step 2/3 TB + Step 5: Goodwill_and_NCI"
                 else:

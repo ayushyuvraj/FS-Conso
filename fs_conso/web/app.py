@@ -4310,8 +4310,21 @@ async def get_pipeline_data():
 
     gw_sched_out = None
     if getattr(st, "goodwill_schedule", None):
+        coa_pd = _resolve_state_coa(st, session.active_company_id)
+        if coa_pd and not getattr(st, "is_finalized", False):
+            GoodwillEngine.sync_coa_targets(st.goodwill_schedule, coa_pd)
         gw_recalc = GoodwillEngine.recalculate_schedule(st.goodwill_schedule)
         gw_sched_out = gw_recalc.model_dump() if hasattr(gw_recalc, "model_dump") else gw_recalc.dict()
+
+    if st.translated_tbs and not getattr(st, "is_finalized", False):
+        coa_fctr_pd = _resolve_state_coa(st, session.active_company_id)
+        if coa_fctr_pd:
+            from fs_conso.core.coa_resolver import COATargetResolver
+            fctr_tm = ((getattr(st.goodwill_schedule, "target_mappings", None) or {}).get("fctr") if getattr(st, "goodwill_schedule", None) else None)
+            if fctr_tm and fctr_tm.user_overridden:
+                COATargetResolver.reconcile_translated_fctr_codes(st.translated_tbs, coa_fctr_pd, target_code=fctr_tm.code, target_name=fctr_tm.name, allow_custom_override=True)
+            else:
+                COATargetResolver.reconcile_translated_fctr_codes(st.translated_tbs, coa_fctr_pd)
 
     return {
         "current_step": st.current_step,
@@ -4322,6 +4335,7 @@ async def get_pipeline_data():
         "remediation_items": st.remediation_items,
         "proceed_despite_exceptions": getattr(st, "proceed_despite_exceptions", False),
         "ai_mapping_error": getattr(st, "ai_mapping_error", None),
+        "ai_confidence_threshold": float(getattr(config, "ai_confidence_threshold", 0.85) or 0.85),
         "perimeter_entities": perimeter_entities,
         "level_0_choices": level_0_choices,
         "raw_tbs": [
@@ -4409,6 +4423,16 @@ class GoodwillUpdatePayload(BaseModel):
     investment_local_descriptions: Dict[str, str] = Field(default_factory=dict)
     investment_remarks: Dict[str, str] = Field(default_factory=dict)
     adjustments: List[Dict[str, Any]] = Field(default_factory=list)
+    target_overrides: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+
+
+class TargetMappingUpdatePayload(BaseModel):
+    concept: str = Field(..., description="goodwill | capital_reserve | retained_earnings | nci_equity | fctr")
+    mode: str = Field("SELECT", description="SELECT | ADD_NEW | EDIT_DESC | APPROVE")
+    account_code: Optional[str] = None
+    description: Optional[str] = None
+    approved: Optional[bool] = None
+    refresh_step6: bool = True
 
 class GoodwillAddAdjustmentPayload(BaseModel):
     name: Optional[str] = "Fair Value Adjustment"
@@ -4505,7 +4529,8 @@ async def get_goodwill_schedule():
         "schedule": sched.model_dump() if hasattr(sched, "model_dump") else sched.dict(),
         "parent_tb_accounts": parent_tb_accounts,
         "is_completed": sched.is_completed,
-        "completed_steps": session.state.completed_steps
+        "completed_steps": session.state.completed_steps,
+        "ai_confidence_threshold": float(getattr(config, "ai_confidence_threshold", 0.85) or 0.85),
     }
 
 @app.post("/api/pipeline/goodwill/update")
@@ -4592,7 +4617,50 @@ async def update_goodwill_schedule(payload: GoodwillUpdatePayload):
                 ))
             sched.adjustments = new_adjs
 
-        # 5. Recalculate
+        # 5. Apply any Step 5 Consolidation Target Mapper overrides
+        if payload.target_overrides:
+            from fs_conso.models.goodwill import TargetMappingEntry
+            tm = dict(getattr(sched, "target_mappings", None) or {})
+            c_map_attrs = {
+                "goodwill": ("goodwill_l0_code", "goodwill_l0_name", "goodwill_l0_is_synthetic", "goodwill_resolution_method"),
+                "capital_reserve": ("capital_reserve_l0_code", "capital_reserve_l0_name", "capital_reserve_l0_is_synthetic", "capital_reserve_resolution_method"),
+                "retained_earnings": ("retained_earnings_l0_code", "retained_earnings_l0_name", "retained_earnings_l0_is_synthetic", "retained_earnings_resolution_method"),
+                "nci_equity": ("nci_equity_l0_code", "nci_equity_l0_name", "nci_equity_l0_is_synthetic", "nci_equity_resolution_method"),
+                "fctr": ("fctr_l0_code", "fctr_l0_name", "fctr_l0_is_synthetic", "fctr_resolution_method"),
+            }
+            for c_key, ov in payload.target_overrides.items():
+                if c_key not in c_map_attrs or not isinstance(ov, dict):
+                    continue
+                cur = tm.get(c_key)
+                c_attr, n_attr, s_attr, m_attr = c_map_attrs[c_key]
+                new_code = str(ov.get("code") or (cur.code if cur else getattr(sched, c_attr, ""))).strip()
+                new_name = str(ov.get("name") or (cur.name if cur else getattr(sched, n_attr, new_code))).strip()
+                new_syn = bool(ov.get("is_custom_new_line", cur.is_custom_new_line if cur else False))
+                new_app = bool(ov.get("approved", cur.approved if cur else True))
+                new_method = str(ov.get("resolution_method") or (cur.resolution_method if cur else getattr(sched, m_attr, "DETERMINISTIC")))
+                new_conf = float(ov.get("confidence", cur.confidence if cur else 1.0))
+                new_entry = TargetMappingEntry(
+                    code=new_code,
+                    name=new_name,
+                    classification=str(ov.get("classification") or (cur.classification if cur else ("Asset" if c_key == "goodwill" else "Equity"))),
+                    statement_type="BS",
+                    is_custom_new_line=new_syn,
+                    resolution_method=new_method,
+                    confidence=new_conf,
+                    reasoning=str(ov.get("reasoning") or (cur.reasoning if cur else "")),
+                    candidates=list(cur.candidates if cur else []),
+                    needs_review=False if new_app else bool(cur.needs_review if cur else False),
+                    approved=new_app,
+                    user_overridden=True,
+                )
+                tm[c_key] = new_entry
+                setattr(sched, c_attr, new_entry.code)
+                setattr(sched, n_attr, new_entry.name)
+                setattr(sched, s_attr, new_entry.is_custom_new_line)
+                setattr(sched, m_attr, new_entry.resolution_method)
+            sched.target_mappings = tm
+
+        # 6. Recalculate
         sched = GoodwillEngine.recalculate_schedule(sched)
         session.state.goodwill_schedule = sched
         _invalidate_downstream_steps(session.state, 6)
@@ -4603,6 +4671,182 @@ async def update_goodwill_schedule(payload: GoodwillUpdatePayload):
     return {
         "success": True,
         "schedule": sched.model_dump() if hasattr(sched, "model_dump") else sched.dict()
+    }
+
+
+@app.post("/api/pipeline/targets/update")
+async def update_consolidation_target_mapping(payload: TargetMappingUpdatePayload):
+    """Updates, approves, remaps, or creates '+ Add New Line Item' targets across Step 5 & Step 6."""
+    _assert_run_not_finalized()
+    if not session.state:
+        raise HTTPException(status_code=400, detail="No active consolidation session.")
+
+    concept = str(payload.concept or "").strip().lower()
+    c_map_attrs = {
+        "goodwill": ("goodwill_l0_code", "goodwill_l0_name", "goodwill_l0_is_synthetic", "goodwill_resolution_method"),
+        "capital_reserve": ("capital_reserve_l0_code", "capital_reserve_l0_name", "capital_reserve_l0_is_synthetic", "capital_reserve_resolution_method"),
+        "retained_earnings": ("retained_earnings_l0_code", "retained_earnings_l0_name", "retained_earnings_l0_is_synthetic", "retained_earnings_resolution_method"),
+        "nci_equity": ("nci_equity_l0_code", "nci_equity_l0_name", "nci_equity_l0_is_synthetic", "nci_equity_resolution_method"),
+        "fctr": ("fctr_l0_code", "fctr_l0_name", "fctr_l0_is_synthetic", "fctr_resolution_method"),
+    }
+    if concept not in c_map_attrs:
+        raise HTTPException(status_code=400, detail=f"Unsupported target concept: {concept}")
+
+    from fs_conso.core.coa_resolver import COATargetResolver
+    from fs_conso.core.goodwill_engine import GoodwillEngine
+    from fs_conso.models.goodwill import TargetMappingEntry
+
+    async with pipeline_lock:
+        prof = company_manager.get_company(session.active_company_id) if session.active_company_id else None
+        if session.state.goodwill_schedule is None:
+            session.state.goodwill_schedule = GoodwillEngine.initialize_schedule(
+                company_id=session.active_company_id or "company-p",
+                period=session.state.period or (prof.current_period if prof else "31-Mar-2024"),
+                state=session.state,
+                company_profile=prof,
+            )
+        coa = _resolve_state_coa(session.state, session.active_company_id)
+        sched = session.state.goodwill_schedule
+        if coa:
+            GoodwillEngine.sync_coa_targets(sched, coa)
+
+        tm = dict(getattr(sched, "target_mappings", None) or {})
+        cur = tm.get(concept)
+        c_attr, n_attr, s_attr, m_attr = c_map_attrs[concept]
+        mode = str(payload.mode or "SELECT").strip().upper()
+
+        if mode == "ADD_NEW":
+            existing_codes = []
+            if session.state.consolidated_tb and getattr(session.state.consolidated_tb, "rows", None):
+                existing_codes.extend(str(r.account_code or "").strip() for r in session.state.consolidated_tb.rows)
+            for k_other, v_other in tm.items():
+                if k_other != concept and getattr(v_other, "code", None):
+                    existing_codes.append(str(v_other.code).strip())
+            sug = await asyncio.to_thread(
+                COATargetResolver.suggest_custom_line_item, concept, coa, existing_codes, True
+            )
+            custom_desc = (payload.description or "").strip() or sug.name
+            is_app = bool(payload.approved) if payload.approved is not None else True
+            entry = TargetMappingEntry(
+                code=sug.code,
+                name=custom_desc,
+                classification=sug.classification,
+                statement_type=sug.statement_type,
+                is_custom_new_line=True,
+                resolution_method=sug.resolution_method,
+                confidence=float(sug.confidence or 0.9),
+                reasoning=sug.reasoning,
+                candidates=list(cur.candidates if cur else []),
+                needs_review=not is_app,
+                approved=is_app,
+                user_overridden=True,
+            )
+        elif mode == "EDIT_DESC":
+            custom_desc = (payload.description or "").strip()
+            if not custom_desc:
+                raise HTTPException(status_code=400, detail="Line item description cannot be empty.")
+            cur_code = str(payload.account_code or (cur.code if cur else getattr(sched, c_attr, ""))).strip()
+            entry = TargetMappingEntry(
+                code=cur_code,
+                name=custom_desc,
+                classification=(cur.classification if cur else ("Asset" if concept == "goodwill" else "Equity")),
+                statement_type=(cur.statement_type if cur else "BS"),
+                is_custom_new_line=bool(cur.is_custom_new_line if cur else True),
+                resolution_method=(cur.resolution_method if cur else "SYNTHETIC"),
+                confidence=float(cur.confidence if cur else 1.0),
+                reasoning=(cur.reasoning if cur else "User-edited target description."),
+                candidates=list(cur.candidates if cur else []),
+                needs_review=False,
+                approved=True,
+                user_overridden=True,
+            )
+        elif mode == "APPROVE":
+            cur_code = str((cur.code if cur else getattr(sched, c_attr, ""))).strip()
+            cur_name = str((payload.description or "").strip() or (cur.name if cur else getattr(sched, n_attr, cur_code)))
+            entry = TargetMappingEntry(
+                code=cur_code,
+                name=cur_name,
+                classification=(cur.classification if cur else ("Asset" if concept == "goodwill" else "Equity")),
+                statement_type=(cur.statement_type if cur else "BS"),
+                is_custom_new_line=bool(cur.is_custom_new_line if cur else False),
+                resolution_method=(cur.resolution_method if cur else "DETERMINISTIC"),
+                confidence=float(cur.confidence if cur else 1.0),
+                reasoning=(cur.reasoning if cur else "Approved by auditor."),
+                candidates=list(cur.candidates if cur else []),
+                needs_review=False,
+                approved=True,
+                user_overridden=bool(cur.user_overridden if cur else True),
+            )
+        else:  # SELECT
+            sel_code = str(payload.account_code or "").strip()
+            if not sel_code:
+                raise HTTPException(status_code=400, detail="account_code is required for SELECT mode.")
+            it = coa.get_item(sel_code) if (coa and getattr(coa, "items", None)) else None
+            sel_name = (payload.description or "").strip() or (
+                (it.level_0_account or it.account_name) if it else sel_code
+            )
+            if not it and session.state.consolidated_tb:
+                ctb_match = next((r for r in session.state.consolidated_tb.rows if str(r.account_code or "").strip() == sel_code), None)
+                if ctb_match:
+                    sel_name = ctb_match.account_description or sel_name
+            cls_str = (it.account_type.value if (it and hasattr(it.account_type, "value")) else (cur.classification if cur else ("Asset" if concept == "goodwill" else "Equity")))
+            entry = TargetMappingEntry(
+                code=sel_code,
+                name=sel_name,
+                classification=str(cls_str),
+                statement_type=(it.fs_statement if it else "BS"),
+                is_custom_new_line=False,
+                resolution_method="DETERMINISTIC",
+                confidence=1.0,
+                reasoning=f"Mapped to Consolidated TB / Group COA account {sel_code} ({sel_name}).",
+                candidates=list(cur.candidates if cur else []),
+                needs_review=False,
+                approved=True,
+                user_overridden=True,
+            )
+
+        tm[concept] = entry
+        sched.target_mappings = tm
+        setattr(sched, c_attr, entry.code)
+        setattr(sched, n_attr, entry.name)
+        setattr(sched, s_attr, entry.is_custom_new_line)
+        setattr(sched, m_attr, entry.resolution_method)
+
+        if concept == "fctr" and session.state.translated_tbs:
+            COATargetResolver.reconcile_translated_fctr_codes(
+                session.state.translated_tbs,
+                coa,
+                target_code=entry.code,
+                target_name=entry.name,
+                allow_custom_override=True,
+            )
+
+        sched = GoodwillEngine.recalculate_schedule(sched)
+        session.state.goodwill_schedule = sched
+
+        if payload.refresh_step6 and session.state.consolidated_tb is not None:
+            from fs_conso.agent.nodes import aggregator_node
+            session.state.completed_steps = [s for s in session.state.completed_steps if s < 6]
+            session.state = await asyncio.to_thread(aggregator_node, session.state)
+            if 6 in session.state.completed_steps and getattr(session.state, "journal_entries", None):
+                from fs_conso.core.journal_entry_engine import JournalEntryEngine
+                JournalEntryEngine.recompute_all_audit_adjustments(session.state, coa=coa)
+        else:
+            _invalidate_downstream_steps(session.state, 6)
+
+        if session.active_company_id and session.active_run_id:
+            run_manager.save_run_state(session.active_company_id, session.active_run_id, session.state)
+
+    return {
+        "success": True,
+        "concept": concept,
+        "target_mapping": entry.model_dump(),
+        "schedule": sched.model_dump() if hasattr(sched, "model_dump") else sched.dict(),
+        "consolidated_tb": (
+            session.state.consolidated_tb.model_dump()
+            if (session.state.consolidated_tb and hasattr(session.state.consolidated_tb, "model_dump"))
+            else None
+        ),
     }
 
 @app.post("/api/pipeline/goodwill/add-adjustment")

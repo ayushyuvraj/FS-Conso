@@ -40,6 +40,9 @@ class ResolvedCOATarget(BaseModel):
     confidence: float = 1.0
     reasoning: str = ""
     rollup_path: str = ""
+    candidates: List[Dict[str, Any]] = Field(default_factory=list)
+    needs_review: bool = False
+    approved: bool = False
 
 
 class ResolvedCOATargets(BaseModel):
@@ -389,6 +392,16 @@ class COATargetResolver:
 
         # Unambiguous deterministic win if top score clearly leads or there is only 1 candidate
         top_score, top_cand = scored[0]
+        top_cands_meta = [
+            {
+                "account_code": c["code"],
+                "account_name": c["name"],
+                "confidence": round(min(1.0, max(0.55, s / max(top_score, 100))), 4),
+                "reasoning": f"COA rule match in {c['classification']} ({c['path_norm'] or 'root'})",
+            }
+            for s, c in scored[:3]
+        ]
+        threshold = float(getattr(settings, "ai_confidence_threshold", 0.85) or 0.85)
         target = ResolvedCOATarget(
             code=top_cand["code"],
             name=top_cand["name"],
@@ -399,6 +412,9 @@ class COATargetResolver:
             confidence=1.0,
             reasoning=f"Matched Group COA line {top_cand['code']} ({top_cand['name']})",
             rollup_path=top_cand["rollup_path"],
+            candidates=top_cands_meta,
+            needs_review=(1.0 < threshold),
+            approved=(1.0 >= threshold),
         )
         return target, oci_target
 
@@ -413,10 +429,139 @@ class COATargetResolver:
             statement_type=stmt,
             is_synthetic=True,
             resolution_method="SYNTHETIC",
-            confidence=1.0,
-            reasoning=f"Concept absent from uploaded COA; provisioned non-colliding synthetic account {chosen_code}.",
+            confidence=0.0,
+            reasoning=f"Concept absent from uploaded COA; provisioned non-colliding new line {chosen_code} pending review.",
             rollup_path=rollup,
+            candidates=[],
+            needs_review=True,
+            approved=False,
         )
+
+    @classmethod
+    def suggest_custom_line_item(
+        cls,
+        concept: str,
+        coa: Optional[ChartOfAccounts] = None,
+        existing_codes: Sequence[str] = (),
+        use_ai: bool = True,
+    ) -> ResolvedCOATarget:
+        """Dynamically suggests code, natural financial statement description, and BS nature for '+ Add New Line Item'."""
+        c_key = str(concept or "goodwill").strip().lower()
+        if c_key not in cls.SYNTHETIC_SPECS:
+            c_key = "goodwill"
+        code_pool, _, default_cls, default_stmt, default_rollup = cls.SYNTHETIC_SPECS[c_key]
+        taken = {str(x).strip() for x in (existing_codes or []) if str(x).strip()}
+        if coa and getattr(coa, "items", None):
+            taken.update(coa.items.keys())
+        chosen_code = next((c for c in code_pool if c not in taken), f"SYN_{c_key.upper()}")
+
+        det_defaults = {
+            "goodwill": ("Goodwill on Consolidation", "Asset", "BS", "Non-Current Assets › Intangible Assets / Goodwill"),
+            "capital_reserve": ("Capital Reserve on Bargain Purchase", "Equity", "BS", "Equity › Other Equity › Capital Reserve"),
+            "retained_earnings": ("Pre-Acquisition Retained Earnings Elimination", "Equity", "BS", "Equity › Other Equity › Retained Earnings"),
+            "nci_equity": ("Non-Controlling Interests (NCI)", "Equity", "BS", "Equity › Non-Controlling Interests"),
+            "fctr": ("Foreign Currency Translation Reserve (FCTR)", "Equity", "BS", "Equity › Other Equity › FCTR"),
+        }
+        sug_name, sug_cls, sug_stmt, sug_section = det_defaults[c_key]
+        sug_reason = f"Created new {sug_cls} line item under {sug_section}."
+        res_method: Literal["DETERMINISTIC", "AI_AGENT", "SYNTHETIC"] = "AI_AGENT" if (use_ai and settings.validate_api_key_strict()) else "SYNTHETIC"
+
+        if use_ai and settings.validate_api_key_strict():
+            try:
+                from google import genai
+                sample_names = [
+                    f"{it.account_code}: {it.level_0_account or it.account_name}"
+                    for it in (list(coa.items.values())[:25] if (coa and getattr(coa, "items", None)) else [])
+                ]
+                prompt = (
+                    "You are an IFRS / Ind AS consolidation specialist.\n"
+                    f"Suggest a concise, executive-ready financial statement line item title and section for a NEW line item "
+                    f"representing consolidation concept `{c_key}`.\n"
+                    f"Existing Group COA sample style:\n" + ("\n".join(sample_names) if sample_names else "(minimal COA)") + "\n"
+                    'Respond strictly as JSON: {"description": "...", "classification": "Asset|Equity", "section_hint": "...", "reasoning": "..."}'
+                )
+                client = genai.Client(api_key=settings.gemini_api_key)
+                resp = client.models.generate_content(
+                    model=settings.gemini_model,
+                    contents=prompt,
+                    config={"temperature": 0.0, "response_mime_type": "application/json"},
+                )
+                txt = (getattr(resp, "text", None) or "").strip()
+                if txt.startswith("```"):
+                    txt = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", txt, flags=re.DOTALL).strip()
+                parsed = json.loads(txt) if txt else {}
+                if isinstance(parsed, dict) and parsed.get("description"):
+                    sug_name = str(parsed["description"]).strip()[:120]
+                    cand_cls = str(parsed.get("classification") or sug_cls).strip().title()
+                    if cand_cls in ("Asset", "Equity", "Liability"):
+                        sug_cls = cand_cls
+                    if parsed.get("section_hint"):
+                        sug_section = str(parsed["section_hint"]).strip()
+                    if parsed.get("reasoning"):
+                        sug_reason = str(parsed["reasoning"]).strip()
+                    res_method = "AI_AGENT"
+            except Exception as exc:
+                logger.debug("suggest_custom_line_item AI fallback for %s: %s", c_key, exc)
+
+        return ResolvedCOATarget(
+            code=chosen_code,
+            name=sug_name,
+            classification=sug_cls,
+            statement_type=sug_stmt or default_stmt,
+            is_synthetic=True,
+            resolution_method=res_method if res_method in ("DETERMINISTIC", "AI_AGENT", "SYNTHETIC") else "SYNTHETIC",
+            confidence=0.90 if res_method == "AI_AGENT" else 1.0,
+            reasoning=sug_reason,
+            rollup_path=f"{default_stmt} › {sug_section} › {chosen_code} - {sug_name}",
+            candidates=[],
+            needs_review=True,
+            approved=False,
+        )
+
+    @classmethod
+    def reconcile_translated_fctr_codes(
+        cls,
+        translated_tbs: Sequence[Any],
+        coa: Optional[ChartOfAccounts],
+        target_code: Optional[str] = None,
+        target_name: Optional[str] = None,
+        allow_custom_override: bool = False,
+    ) -> int:
+        """Unifies stale O620102/SYN_FCTR_01 FCTR plug rows onto the resolved COA FCTR account."""
+        if not translated_tbs:
+            return 0
+        resolved_code = (target_code or "").strip()
+        resolved_name = (target_name or "").strip()
+        if (not resolved_code or not resolved_name) and coa and getattr(coa, "items", None):
+            targets = cls.resolve_consolidation_targets(coa, use_ai=True)
+            if targets.fctr and not targets.fctr.is_synthetic:
+                resolved_code = targets.fctr.code
+                resolved_name = targets.fctr.name
+        elif not allow_custom_override and resolved_code in ("O620102", "SYN_FCTR_01", "E219903"):
+            return 0
+
+        if not resolved_code or (not allow_custom_override and resolved_code in ("O620102", "SYN_FCTR_01", "E219903")):
+            return 0
+
+        updated = 0
+        stale_codes = {"O620102", "SYN_FCTR_01", "E219903"}
+        for tb in translated_tbs:
+            for row in (getattr(tb, "rows", None) or []):
+                if getattr(row, "is_fctr_plug", False):
+                    rc = str(getattr(row, "account_code", "") or "").strip()
+                    if (allow_custom_override or rc in stale_codes) and rc != resolved_code:
+                        row.account_code = resolved_code
+                        if resolved_name:
+                            row.account_description = resolved_name
+                        updated += 1
+            fctr_row = getattr(tb, "fctr_row", None)
+            if fctr_row is not None and getattr(fctr_row, "is_fctr_plug", False):
+                frc = str(getattr(fctr_row, "account_code", "") or "").strip()
+                if (allow_custom_override or frc in stale_codes) and frc != resolved_code:
+                    fctr_row.account_code = resolved_code
+                    if resolved_name:
+                        fctr_row.account_description = resolved_name
+        return updated
 
     @classmethod
     def clear_cache(cls) -> None:
@@ -489,6 +634,7 @@ class COATargetResolver:
             return {}
 
         out: Dict[str, ResolvedCOATarget] = {}
+        threshold = float(getattr(settings, "ai_confidence_threshold", 0.85) or 0.85)
         for concept in missing_concepts:
             entry = parsed.get(concept) if isinstance(parsed, dict) else None
             if not isinstance(entry, dict):
@@ -500,8 +646,10 @@ class COATargetResolver:
             conf = float(entry.get("confidence") or 0.0)
             if conf > 1.0:
                 conf = round(conf / 100.0, 4)
-            if conf < 0.70:
+            if conf < 0.50:
                 continue
+            conf_r = round(min(1.0, conf), 4)
+            reas = str(entry.get("reasoning") or f"Resolved semantically via AI agent to {cand['code']}")
             out[concept] = ResolvedCOATarget(
                 code=cand["code"],
                 name=cand["name"],
@@ -509,9 +657,19 @@ class COATargetResolver:
                 statement_type=cand["statement_type"],
                 is_synthetic=False,
                 resolution_method="AI_AGENT",
-                confidence=round(min(1.0, conf), 4),
-                reasoning=str(entry.get("reasoning") or f"Resolved semantically via AI agent to {cand['code']}"),
+                confidence=conf_r,
+                reasoning=reas,
                 rollup_path=cand["rollup_path"],
+                candidates=[
+                    {
+                        "account_code": cand["code"],
+                        "account_name": cand["name"],
+                        "confidence": conf_r,
+                        "reasoning": reas,
+                    }
+                ],
+                needs_review=(conf_r < threshold),
+                approved=(conf_r >= threshold),
             )
         return out
 

@@ -7415,6 +7415,94 @@ async function renderStep5(el) {
     }).join("");
 
     const isFinalized = isRunFinalized() || (typeof window.hasPerm === "function" && !window.hasPerm("pipeline.step_5.edit"));
+    const aiThreshPct = Math.round(
+        ((goodwillScheduleData && goodwillScheduleData.ai_confidence_threshold) ||
+            (pipelineData && pipelineData.ai_confidence_threshold) ||
+            (appStatus && appStatus.ai_confidence_threshold) ||
+            0.85) * 100
+    );
+    const _getTargetMeta = (concept) => {
+        const tm = (sched.target_mappings || {})[concept];
+        if (tm) return tm;
+        const cMap = {
+            goodwill: [sched.goodwill_l0_code || 'A110301', sched.goodwill_l0_name || 'Goodwill on Consolidation', sched.goodwill_l0_is_synthetic, sched.goodwill_resolution_method || 'DETERMINISTIC'],
+            capital_reserve: [sched.capital_reserve_l0_code || 'E210103', sched.capital_reserve_l0_name || 'Capital Reserve on Bargain Purchase', sched.capital_reserve_l0_is_synthetic, sched.capital_reserve_resolution_method || 'DETERMINISTIC'],
+            retained_earnings: [sched.retained_earnings_l0_code || 'E210102', sched.retained_earnings_l0_name || 'Pre-Acquisition Retained Earnings Elimination', sched.retained_earnings_l0_is_synthetic, sched.retained_earnings_resolution_method || 'DETERMINISTIC'],
+            nci_equity: [sched.nci_equity_l0_code || 'E210301', sched.nci_equity_l0_name || 'Non-Controlling Interests (NCI)', sched.nci_equity_l0_is_synthetic, sched.nci_equity_resolution_method || 'DETERMINISTIC'],
+            fctr: [sched.fctr_l0_code || 'O620102', sched.fctr_l0_name || 'Foreign Currency Translation Reserve (FCTR)', sched.fctr_l0_is_synthetic, sched.fctr_resolution_method || 'DETERMINISTIC'],
+        };
+        const [c, n, syn, meth] = cMap[concept] || ['', '', false, 'DETERMINISTIC'];
+        return { code: c, name: n, is_custom_new_line: Boolean(syn), resolution_method: meth, confidence: syn ? 0.0 : 1.0, reasoning: '', candidates: [], needs_review: Boolean(syn), approved: !syn };
+    };
+    const _renderStep5TargetCell = (concept) => {
+        if (concept === 'per_entity') {
+            return `<td class="py-2 px-3 text-[11px] font-mono text-slate-400 italic border-r border-slate-100 min-w-[240px]">Per-entity mapped &rarr;</td>`;
+        }
+        if (concept === 'none') {
+            return `<td class="py-2 px-3 text-xs text-center text-slate-300 font-mono border-r border-slate-100 min-w-[240px]">&mdash;</td>`;
+        }
+        const m = _getTargetMeta(concept);
+        const confPct = Math.round((m.confidence != null ? Number(m.confidence) : 1.0) * 100);
+        const isCustomNew = Boolean(m.is_custom_new_line);
+        const needsRev = Boolean(!m.approved && (isCustomNew || m.needs_review || confPct < aiThreshPct));
+        const methodLbl = isCustomNew ? 'New Line' : (m.resolution_method === 'AI_AGENT' ? 'AI Agent' : 'Deterministic');
+        const methodCls = isCustomNew
+            ? 'bg-amber-100 text-amber-900 border-amber-300'
+            : (m.resolution_method === 'AI_AGENT' ? 'bg-purple-50 text-purple-800 border-purple-200' : 'bg-slate-100 text-slate-700 border-slate-200');
+        const confColor = confPct >= aiThreshPct ? 'text-emerald-700' : 'text-amber-700';
+
+        const approveOrStatusHtml = needsRev
+            ? (!isFinalized
+                ? `<button type="button" onclick="approveStep5TargetMapping('${escapeHtml(concept)}')" class="px-1.5 py-0.5 rounded bg-amber-100 hover:bg-emerald-100 text-amber-900 hover:text-emerald-800 border border-amber-300 text-[9px] font-bold transition cursor-pointer shrink-0" title="Approve this Consolidation Target mapping">Approve</button>`
+                : `<span class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[9px] font-semibold shrink-0">Review Required</span>`)
+            : `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-semibold shrink-0">Approved</span>`;
+
+        const customDescEditHtml = isCustomNew ? `
+            <div class="mt-1 flex items-center space-x-1">
+                <input type="text" ${isFinalized ? 'disabled' : ''}
+                    value="${escapeHtml(m.name || '')}"
+                    onchange="editStep5CustomTargetDesc('${escapeHtml(concept)}', this.value)"
+                    placeholder="New line description..."
+                    title="Editable description for new Consolidated TB line item"
+                    class="h-6 px-1.5 text-[11px] text-amber-950 bg-amber-50/70 border border-amber-300 rounded focus:bg-white focus:outline-none focus:ring-1 focus:ring-kpmg-blue w-full disabled:opacity-60" />
+            </div>
+        ` : '';
+
+        return `
+            <td class="py-2 px-2.5 text-xs align-top border-r border-slate-100 min-w-[240px] max-w-[270px] ${needsRev ? 'bg-amber-50/30' : ''}">
+                <div class="flex items-center space-x-1">
+                    <button type="button" ${isFinalized ? 'disabled' : ''}
+                        onclick="openGoodwillTargetMapperDropdown(event, '${escapeHtml(concept)}')"
+                        class="flex-1 min-w-0 h-6 px-2 text-left text-[11px] rounded border ${needsRev ? 'border-amber-300 bg-amber-50/80 text-amber-950' : 'border-slate-200 bg-white hover:bg-slate-50 text-kpmg-blue'} font-semibold flex items-center justify-between transition cursor-pointer shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
+                        title="${escapeHtml(`${m.code} - ${m.name}`)}">
+                        <span class="truncate"><span class="font-mono">${escapeHtml(m.code || 'Select')}</span> &middot; ${escapeHtml(isCustomNew ? 'New Line Item' : (m.name || m.code || 'Map Target'))}</span>
+                        <svg class="w-3 h-3 text-slate-400 shrink-0 ml-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" /></svg>
+                    </button>
+                    <button type="button"
+                        onmouseenter="showStep5TargetProvenancePopover(event, '${escapeHtml(concept)}')"
+                        onmouseleave="scheduleHideStep5TargetPopover()"
+                        onclick="showStep5TargetProvenancePopover(event, '${escapeHtml(concept)}')"
+                        class="w-5 h-5 rounded-full border border-slate-200 bg-white hover:bg-blue-50 text-[10px] font-bold ${confColor} flex items-center justify-center shrink-0 cursor-pointer"
+                        title="Confidence: ${confPct}% (Threshold: ${aiThreshPct}%) — hover for details">i</button>
+                </div>
+                <div class="mt-1 flex items-center justify-between gap-1 text-[9px]">
+                    <div class="flex items-center space-x-1 min-w-0">
+                        <span class="px-1.5 py-0.2 rounded border font-semibold ${methodCls}">${methodLbl}</span>
+                        <span class="font-mono font-bold ${confColor}">${isCustomNew ? 'New' : `${confPct}%`}</span>
+                    </div>
+                    ${approveOrStatusHtml}
+                </div>
+                ${customDescEditHtml}
+            </td>
+        `;
+    };
+    const hasPartialNci = entities.some(ent => {
+        const d = dataByEnt[ent] || {};
+        const isP = d.is_parent || (ent === sched.parent_entity_code);
+        const h = d.holding_percentage != null ? Number(d.holding_percentage) : 1.0;
+        const hRatio = h > 1.0 ? h / 100.0 : h;
+        return !isP && hRatio < 0.9999;
+    });
     // ROW 1: Share capital
     let shareCapCells = entities.map(ent => {
         const d = dataByEnt[ent] || {};
@@ -7472,6 +7560,7 @@ async function renderStep5(el) {
                         `}
                     </div>
                 </td>
+                ${_renderStep5TargetCell('none')}
                 ${adjCells}
                 <td class="py-1.5 px-2 text-xs align-middle min-w-[180px]">
                     <input type="text" ${isFinalized ? 'disabled' : ''}
@@ -7494,7 +7583,7 @@ async function renderStep5(el) {
         return `
             <td class="py-1.5 px-2 text-xs align-top border-r border-slate-100 min-w-[160px]">
                 <div class="space-y-1">
-                    <input type="number" step="any" ${isFinalized ? 'disabled' : ''}
+                    <input type="number" step="any" id="goodwill-re-val-${escapeHtml(ent)}" ${isFinalized ? 'disabled' : ''}
                         value="${val}"
                         oninput="onGoodwillRetainedEarningsInput('${escapeHtml(ent)}', this.value)"
                         class="num-cell h-7 px-2 text-xs font-mono font-semibold text-slate-800 bg-slate-50 border border-slate-200 rounded focus:bg-white focus:outline-none focus:ring-1 focus:ring-kpmg-blue w-full text-right disabled:opacity-60 disabled:cursor-not-allowed" />
@@ -7638,6 +7727,7 @@ async function renderStep5(el) {
                     <thead class="sticky top-0 bg-slate-100 z-20 shadow-xs border-b border-slate-200">
                         <tr>
                             <th class="text-left px-3 py-2.5 text-xs font-bold text-kpmg-navy w-[220px] min-w-[220px] max-w-[220px] sticky left-0 z-30 bg-slate-100 shadow-[inset_-1px_-1px_0_var(--kpmg-border)]">Particulars</th>
+                            <th class="text-left px-3 py-2.5 text-xs font-bold text-kpmg-navy min-w-[240px]">Consolidated TB Target</th>
                             ${entHeaders}
                             <th class="text-center px-3 py-2.5 text-xs font-bold text-kpmg-navy min-w-[180px]">Remarks</th>
                         </tr>
@@ -7648,6 +7738,7 @@ async function renderStep5(el) {
                             <td class="py-2.5 px-3 text-xs align-top w-[220px] min-w-[220px] max-w-[220px] sticky left-0 z-10 bg-white shadow-[inset_-1px_0_0_var(--kpmg-border)] border-r border-slate-100">
                                 <span class="font-bold text-xs text-slate-900">Share capital</span>
                             </td>
+                            ${_renderStep5TargetCell('per_entity')}
                             ${shareCapCells}
                             <td class="py-2 px-3 text-xs align-middle text-center text-slate-300 font-mono select-none min-w-[180px]">—</td>
                         </tr>
@@ -7660,6 +7751,7 @@ async function renderStep5(el) {
                             <td class="py-2.5 px-3 text-xs align-middle w-[220px] min-w-[220px] max-w-[220px] sticky left-0 z-10 bg-white shadow-[inset_-1px_0_0_var(--kpmg-border)] border-r border-slate-100">
                                 <span class="font-bold text-xs text-slate-900">Retained earnings and addition</span>
                             </td>
+                            ${_renderStep5TargetCell('retained_earnings')}
                             ${reCells}
                             <td class="py-2 px-3 text-xs align-middle text-center text-slate-300 font-mono select-none min-w-[180px]">—</td>
                         </tr>
@@ -7669,6 +7761,7 @@ async function renderStep5(el) {
                             <td class="py-2.5 px-3 text-xs align-middle w-[220px] min-w-[220px] max-w-[220px] sticky left-0 z-10 bg-blue-50/90 shadow-[inset_-1px_0_0_var(--kpmg-border)] border-r border-slate-100">
                                 <span class="font-bold text-xs text-kpmg-navy">Net asset acquisition</span>
                             </td>
+                            ${_renderStep5TargetCell('none')}
                             ${netAssetCells}
                             <td class="py-2 px-3 text-xs align-middle text-center text-slate-300 font-mono select-none min-w-[180px]">—</td>
                         </tr>
@@ -7678,6 +7771,7 @@ async function renderStep5(el) {
                             <td class="py-2.5 px-3 text-xs align-top w-[220px] min-w-[220px] max-w-[220px] sticky left-0 z-10 bg-white shadow-[inset_-1px_0_0_var(--kpmg-border)] border-r border-slate-100">
                                 <span class="font-bold text-xs text-slate-900">Investment by company</span>
                             </td>
+                            ${_renderStep5TargetCell('per_entity')}
                             ${investCells}
                             <td class="py-2 px-3 text-xs align-middle text-center text-slate-300 font-mono select-none min-w-[180px]">—</td>
                         </tr>
@@ -7687,6 +7781,7 @@ async function renderStep5(el) {
                             <td class="py-2.5 px-3 text-xs align-middle w-[220px] min-w-[220px] max-w-[220px] sticky left-0 z-10 bg-emerald-50/90 shadow-[inset_-1px_0_0_var(--kpmg-border)] border-r border-slate-100">
                                 <span class="font-bold text-xs text-emerald-800">Goodwill</span>
                             </td>
+                            ${_renderStep5TargetCell('goodwill')}
                             ${goodwillCells}
                             <td class="py-2 px-3 text-xs align-middle text-center text-slate-300 font-mono select-none min-w-[180px]">—</td>
                         </tr>
@@ -7696,9 +7791,32 @@ async function renderStep5(el) {
                             <td class="py-2.5 px-3 text-xs align-middle w-[220px] min-w-[220px] max-w-[220px] sticky left-0 z-10 bg-amber-50/90 shadow-[inset_-1px_0_0_var(--kpmg-border)] border-r border-slate-100">
                                 <span class="font-bold text-xs text-amber-900">Reserves</span>
                             </td>
+                            ${_renderStep5TargetCell('capital_reserve')}
                             ${reserveCells}
                             <td class="py-2 px-3 text-xs align-middle text-center text-slate-300 font-mono select-none min-w-[180px]">—</td>
                         </tr>
+
+                        ${hasPartialNci ? `
+                        <!-- ROW 8: NCI Share of Net Assets -->
+                        <tr class="hover:bg-purple-50/30 border-b border-purple-100 font-bold transition">
+                            <td class="py-2.5 px-3 text-xs align-middle w-[220px] min-w-[220px] max-w-[220px] sticky left-0 z-10 bg-purple-50/90 shadow-[inset_-1px_0_0_var(--kpmg-border)] border-r border-slate-100">
+                                <span class="font-bold text-xs text-purple-900">NCI Share of Net Assets</span>
+                            </td>
+                            ${_renderStep5TargetCell('nci_equity')}
+                            ${entities.map(ent => {
+                                const d = dataByEnt[ent] || {};
+                                const nciAmt = Number(d.nci_equity_amount || 0.0);
+                                return `
+                                    <td class="py-2.5 px-3 text-xs align-middle border-r border-slate-100 min-w-[160px]">
+                                        <div class="num-cell font-mono font-bold text-xs ${Math.abs(nciAmt) > 0.001 ? 'text-purple-900' : 'text-slate-400'} text-right"
+                                            id="goodwill-nci-val-${escapeHtml(ent)}" data-gw-nci="${escapeHtml(ent)}">
+                                            ${formatNum(nciAmt)}
+                                        </div>
+                                    </td>
+                                `;
+                            }).join("")}
+                            <td class="py-2 px-3 text-xs align-middle text-center text-slate-300 font-mono select-none min-w-[180px]">—</td>
+                        </tr>` : ''}
                     </tbody>
                 </table>
             </div>
@@ -7883,6 +8001,35 @@ async function selectGoodwillL0(entityCode, l0Code) {
             const choices = (pipelineData && pipelineData.level_0_choices) ? pipelineData.level_0_choices : [];
             const matchChoice = choices.find(c => String(c.account_code) === String(l0Code));
             d.retained_earnings_l0_name = matchChoice ? (matchChoice.level_0_account || matchChoice.account_name || l0Code) : l0Code;
+            // Auto-populate exact credit-positive Retained Earnings TB balance for this entity + L0
+            const normEnt = String(entityCode || "").trim().toUpperCase();
+            const normL0 = String(l0Code || "").trim();
+            const tbs = (pipelineData && pipelineData.translated_tbs) || [];
+            let sumRe = 0.0;
+            let matchedRe = false;
+            for (const tb of tbs) {
+                if (String(tb.entity_code || "").trim().toUpperCase() === normEnt) {
+                    for (const row of (tb.rows || [])) {
+                        if (row.is_fctr_plug) continue;
+                        if (String(row.account_code || "").trim() === normL0) {
+                            sumRe += -(parseFloat(row.translated_amount) || 0.0);
+                            matchedRe = true;
+                        }
+                    }
+                }
+            }
+            if (!matchedRe) {
+                for (const dec of ((pipelineData && pipelineData.mapping_decisions) || [])) {
+                    const decEnt = String(dec.entity_code || "").trim().toUpperCase();
+                    if ((!decEnt || decEnt === normEnt) && String(dec.group_code || "").trim() === normL0) {
+                        sumRe += -(parseFloat(dec.amount) || 0.0);
+                        matchedRe = true;
+                    }
+                }
+            }
+            d.retained_earnings_amount = matchedRe ? roundNum(sumRe) : 0.0;
+            const elRe = document.getElementById(`goodwill-re-val-${entityCode}`);
+            if (elRe) elRe.value = d.retained_earnings_amount;
             recalcGoodwillClientSide();
         } else if (d) {
             d.share_capital_l0_code = l0Code;
@@ -8147,11 +8294,18 @@ function recalcGoodwillClientSide() {
         const netAssets = roundNum(shareCap + adjSum + retEarn);
         d.net_assets_at_acquisition = netAssets;
 
+        const hRaw = d.holding_percentage != null ? Number(d.holding_percentage) : 1.0;
+        const holdingRatio = hRaw > 1.0 ? (hRaw / 100.0) : Math.max(0.0, Math.min(1.0, hRaw));
+        const nciRatio = Math.round(Math.max(0.0, 1.0 - holdingRatio) * 10000) / 10000;
+
         if (isParent) {
             d.goodwill_amount = 0.0;
             d.capital_reserve_amount = 0.0;
+            d.nci_equity_amount = 0.0;
         } else {
-            const diff = roundNum((parseFloat(d.investment_amount) || 0.0) - netAssets);
+            const parentShare = roundNum(netAssets * holdingRatio);
+            d.nci_equity_amount = roundNum(netAssets * nciRatio);
+            const diff = roundNum((parseFloat(d.investment_amount) || 0.0) - parentShare);
             if (diff > 0.001) {
                 d.goodwill_amount = diff;
                 d.capital_reserve_amount = 0.0;
@@ -8165,6 +8319,8 @@ function recalcGoodwillClientSide() {
             totalGw += d.goodwill_amount;
             totalCr += d.capital_reserve_amount;
         }
+        const elNci = document.querySelector(`[data-gw-nci="${(typeof CSS !== "undefined" && typeof CSS.escape === "function") ? CSS.escape(ent) : ent}"]`) || document.getElementById(`goodwill-nci-val-${ent}`);
+        if (elNci) elNci.textContent = formatNum(d.nci_equity_amount || 0.0);
 
         const escEnt = (typeof CSS !== "undefined" && typeof CSS.escape === "function") ? CSS.escape(ent) : ent;
         const elNa = document.querySelector(`[data-gw-net-assets="${escEnt}"]`) || document.getElementById(`goodwill-net-assets-${ent}`);
@@ -8435,6 +8591,383 @@ async function confirmGoodwillSchedule() {
 
 function roundNum(n) {
     return Math.round((n + Number.EPSILON) * 100) / 100;
+}
+
+// ============================================================================
+// STEP 5 / STEP 6 CONSOLIDATED TB TARGET MAPPER & '+ ADD NEW LINE ITEM'
+// ============================================================================
+let _step5TargetPopoverHideTimer = null;
+let _currentTargetMapperConcept = null;
+let _currentTargetMapperOpts = {};
+let _targetMapperHighlightIdx = 0;
+
+function getConsolidatedTbTargetChoices() {
+    const byCode = new Map();
+    const l0s = (pipelineData && pipelineData.level_0_choices) || [];
+    l0s.forEach(c => {
+        const code = String(c.account_code || "").trim();
+        if (!code || code === "999999") return;
+        byCode.set(code, {
+            account_code: code,
+            account_name: c.level_0_account || c.account_name || code,
+            label: `${code} - ${c.level_0_account || c.account_name || code}`,
+        });
+    });
+    const ctbRows = (pipelineData && pipelineData.consolidated_tb && pipelineData.consolidated_tb.rows) || [];
+    ctbRows.forEach(r => {
+        const code = String(r.account_code || "").trim();
+        if (!code || code === "999999" || byCode.has(code) || r.is_dynamically_configured) return;
+        byCode.set(code, {
+            account_code: code,
+            account_name: r.account_description || code,
+            label: `${code} - ${r.account_description || code}`,
+        });
+    });
+    return Array.from(byCode.values()).sort((a, b) => a.account_code.localeCompare(b.account_code));
+}
+
+function _getStep5TargetEntryFromSched(sched, concept) {
+    if (!sched) return null;
+    const tm = (sched.target_mappings || {})[concept];
+    if (tm) return tm;
+    const map = {
+        goodwill: [sched.goodwill_l0_code || "A110301", sched.goodwill_l0_name || "Goodwill on Consolidation", sched.goodwill_l0_is_synthetic, sched.goodwill_resolution_method || "DETERMINISTIC"],
+        capital_reserve: [sched.capital_reserve_l0_code || "E210103", sched.capital_reserve_l0_name || "Capital Reserve on Bargain Purchase", sched.capital_reserve_l0_is_synthetic, sched.capital_reserve_resolution_method || "DETERMINISTIC"],
+        retained_earnings: [sched.retained_earnings_l0_code || "E210102", sched.retained_earnings_l0_name || "Pre-Acquisition Retained Earnings Elimination", sched.retained_earnings_l0_is_synthetic, sched.retained_earnings_resolution_method || "DETERMINISTIC"],
+        nci_equity: [sched.nci_equity_l0_code || "E210301", sched.nci_equity_l0_name || "Non-Controlling Interests (NCI)", sched.nci_equity_l0_is_synthetic, sched.nci_equity_resolution_method || "DETERMINISTIC"],
+        fctr: [sched.fctr_l0_code || "O620102", sched.fctr_l0_name || "Foreign Currency Translation Reserve (FCTR)", sched.fctr_l0_is_synthetic, sched.fctr_resolution_method || "DETERMINISTIC"],
+    };
+    const [code, name, syn, method] = map[concept] || ["", "", false, "DETERMINISTIC"];
+    return { code, name, is_custom_new_line: Boolean(syn), resolution_method: method, confidence: syn ? 0.0 : 1.0, reasoning: "", candidates: [], needs_review: Boolean(syn), approved: !syn };
+}
+
+function showStep5TargetProvenancePopover(event, concept) {
+    event.stopPropagation();
+    if (_step5TargetPopoverHideTimer) {
+        clearTimeout(_step5TargetPopoverHideTimer);
+        _step5TargetPopoverHideTimer = null;
+    }
+    const sched = goodwillScheduleData && goodwillScheduleData.schedule;
+    const m = _getStep5TargetEntryFromSched(sched, concept);
+    if (!m) return;
+
+    let pop = document.getElementById("step5-target-prov-popover");
+    if (!pop) {
+        pop = document.createElement("div");
+        pop.id = "step5-target-prov-popover";
+        pop.className = "fixed z-50 bg-white border border-slate-200 rounded-lg shadow-xl w-80 max-w-[92vw] max-h-[235px] overflow-hidden text-xs p-2.5 space-y-2";
+        pop.addEventListener("mouseenter", () => {
+            if (_step5TargetPopoverHideTimer) {
+                clearTimeout(_step5TargetPopoverHideTimer);
+                _step5TargetPopoverHideTimer = null;
+            }
+        });
+        pop.addEventListener("mouseleave", scheduleHideStep5TargetPopover);
+        pop.addEventListener("click", e => e.stopPropagation());
+        document.body.appendChild(pop);
+        document.addEventListener("click", () => {
+            const pEl = document.getElementById("step5-target-prov-popover");
+            if (pEl) pEl.classList.add("hidden");
+        });
+    }
+
+    const thresh = Math.round(
+        ((goodwillScheduleData && goodwillScheduleData.ai_confidence_threshold) ||
+            (pipelineData && pipelineData.ai_confidence_threshold) ||
+            (appStatus && appStatus.ai_confidence_threshold) ||
+            0.85) * 100
+    );
+    const confPct = Math.round((m.confidence != null ? Number(m.confidence) : 1.0) * 100);
+    const isCustom = Boolean(m.is_custom_new_line);
+    const isAi = m.resolution_method === "AI_AGENT";
+    const badgeHtml = isCustom
+        ? `<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">New Line Item</span>`
+        : (isAi
+            ? `<span class="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 border border-purple-200 text-[10px] font-bold">AI Agent</span>`
+            : `<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-200 text-[10px] font-bold">Deterministic Match</span>`);
+    const candList = (m.candidates || []).slice(0, 3);
+    const candsHtml = candList.map((c, idx) => `
+        <div class="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-50 border border-slate-100 text-[10px]">
+            <div class="truncate"><span class="font-semibold text-slate-400 mr-1">Opt ${idx + 1}</span><span class="font-mono font-bold text-kpmg-blue">${escapeHtml(c.account_code)}</span> <span class="text-slate-700">${escapeHtml(c.account_name || "")}</span></div>
+            <span class="font-mono font-bold ${Math.round((c.confidence || 0) * 100) >= thresh ? 'text-emerald-700' : 'text-amber-700'} shrink-0">${Math.round((c.confidence || 0) * 100)}%</span>
+        </div>
+    `).join("");
+
+    pop.innerHTML = `
+        <div class="flex items-center justify-between gap-2 border-b border-slate-100 pb-1.5">
+            ${badgeHtml}
+            <span class="font-mono text-[10px] font-bold ${confPct >= thresh ? 'text-emerald-700' : 'text-amber-700'}">${isCustom ? 'Dynamic' : `${confPct}%`} (Min ${thresh}%)</span>
+        </div>
+        <div class="text-[11px] text-slate-700 line-clamp-2">${escapeHtml(m.reasoning || `Mapped to ${m.code} (${m.name})`)}</div>
+        ${candsHtml ? `<div class="space-y-1">${candsHtml}</div>` : ""}
+    `;
+
+    const rect = event.currentTarget.getBoundingClientRect();
+    let top = rect.bottom + 6;
+    if (top + 235 > window.innerHeight - 10) top = Math.max(10, rect.top - 235 - 6);
+    const left = Math.min(rect.left, window.innerWidth - 330);
+    pop.style.top = `${Math.max(10, Math.round(top))}px`;
+    pop.style.left = `${Math.max(10, Math.round(left))}px`;
+    pop.classList.remove("hidden");
+}
+
+function scheduleHideStep5TargetPopover() {
+    if (_step5TargetPopoverHideTimer) clearTimeout(_step5TargetPopoverHideTimer);
+    _step5TargetPopoverHideTimer = setTimeout(() => {
+        const pop = document.getElementById("step5-target-prov-popover");
+        if (pop) pop.classList.add("hidden");
+    }, 180);
+}
+
+function openGoodwillTargetMapperDropdown(event, concept, opts = {}) {
+    event.stopPropagation();
+    if (isRunFinalized()) return;
+    const btn = event.currentTarget;
+    const rect = btn.getBoundingClientRect();
+
+    let popover = document.getElementById("step5-target-mapper-popover");
+    if (!popover) {
+        popover = document.createElement("div");
+        popover.id = "step5-target-mapper-popover";
+        popover.className = "fixed z-50 bg-white border border-slate-200 rounded-lg shadow-xl w-84 max-w-[92vw] overflow-hidden text-xs";
+        popover.addEventListener("click", e => e.stopPropagation());
+        document.body.appendChild(popover);
+        document.addEventListener("click", e => {
+            const p = document.getElementById("step5-target-mapper-popover");
+            if (p && !p.classList.contains("hidden") && !p.contains(e.target)) {
+                p.classList.add("hidden");
+                _currentTargetMapperConcept = null;
+            }
+        });
+    }
+
+    _currentTargetMapperConcept = concept;
+    _currentTargetMapperOpts = opts || {};
+    _targetMapperHighlightIdx = 0;
+
+    const estH = 340;
+    let top = rect.bottom + 4;
+    if (top + estH > window.innerHeight - 10) top = Math.max(10, rect.top - estH - 4);
+    const left = Math.min(rect.left, window.innerWidth - 345);
+    popover.style.top = `${Math.max(10, Math.round(top))}px`;
+    popover.style.left = `${Math.max(10, Math.round(left))}px`;
+
+    const titleMap = {
+        goodwill: "Goodwill Consolidated TB Target",
+        capital_reserve: "Capital Reserve Target",
+        retained_earnings: "Retained Earnings Default Target",
+        nci_equity: "NCI Equity Target",
+        fctr: "FCTR Consolidated TB Target",
+    };
+    popover.innerHTML = `
+        <div class="p-2 border-b border-slate-100 bg-slate-50 flex items-center justify-between">
+            <span class="font-bold text-xs text-kpmg-navy">${escapeHtml(titleMap[concept] || "Consolidated TB Target")}</span>
+            <span id="gw-target-popover-count" class="text-[10px] font-mono text-slate-500"></span>
+        </div>
+        <div class="p-2 border-b border-slate-100">
+            <input type="text" id="gw-target-popover-search" placeholder="Search Consolidated TB L0..." value=""
+                class="w-full h-7 px-2 text-xs font-mono rounded bg-slate-100 border border-slate-200 focus:bg-white focus:outline-none focus:ring-1 focus:ring-kpmg-blue">
+        </div>
+        <div id="gw-target-popover-list" class="max-h-60 overflow-y-auto divide-y divide-slate-100"></div>
+    `;
+
+    const inp = document.getElementById("gw-target-popover-search");
+    if (inp) {
+        inp.addEventListener("input", () => {
+            _targetMapperHighlightIdx = 0;
+            _renderTargetMapperPopoverList(inp.value, concept, false);
+        });
+        inp.addEventListener("keydown", e => {
+            const listEl = document.getElementById("gw-target-popover-list");
+            const btns = listEl ? listEl.querySelectorAll("button[data-gw-target-code]") : [];
+            if (e.key === "Escape") {
+                e.preventDefault();
+                popover.classList.add("hidden");
+                _currentTargetMapperConcept = null;
+                return;
+            }
+            if (!btns.length) return;
+            if (e.key === "ArrowDown") {
+                e.preventDefault();
+                _targetMapperHighlightIdx = Math.min(btns.length - 1, _targetMapperHighlightIdx + 1);
+                _syncPopoverHighlight(btns, _targetMapperHighlightIdx);
+            } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                _targetMapperHighlightIdx = Math.max(0, _targetMapperHighlightIdx - 1);
+                _syncPopoverHighlight(btns, _targetMapperHighlightIdx);
+            } else if (e.key === "Enter") {
+                e.preventDefault();
+                const tBtn = btns[_targetMapperHighlightIdx] || btns[0];
+                if (tBtn) _selectConsolidatedTargetOption(concept, tBtn.dataset.gwTargetCode);
+            }
+        });
+    }
+
+    _renderTargetMapperPopoverList("", concept, true);
+    popover.classList.remove("hidden");
+    _scrollPopoverToHighlighted(document.getElementById("gw-target-popover-list"), "button[data-gw-target-code]", _targetMapperHighlightIdx);
+    setTimeout(() => {
+        const fi = document.getElementById("gw-target-popover-search");
+        if (fi) fi.focus();
+    }, 30);
+}
+
+function _renderTargetMapperPopoverList(query, concept, restoreSelected = false) {
+    const listEl = document.getElementById("gw-target-popover-list");
+    const countEl = document.getElementById("gw-target-popover-count");
+    if (!listEl) return;
+
+    const choices = getConsolidatedTbTargetChoices();
+    const q = (query || "").trim().toLowerCase();
+    const filtered = q
+        ? choices.filter(c => c.account_code.toLowerCase().includes(q) || c.account_name.toLowerCase().includes(q))
+        : choices;
+
+    const sched = goodwillScheduleData && goodwillScheduleData.schedule;
+    const curMeta = _getStep5TargetEntryFromSched(sched, concept);
+    const activeCode = (curMeta && !curMeta.is_custom_new_line && curMeta.code) ? String(curMeta.code) : "";
+    const isCurNew = Boolean(curMeta && curMeta.is_custom_new_line);
+
+    if (restoreSelected) {
+        if (isCurNew) {
+            _targetMapperHighlightIdx = filtered.length;
+        } else if (activeCode) {
+            const idx = filtered.findIndex(c => c.account_code === activeCode);
+            _targetMapperHighlightIdx = idx >= 0 ? idx : 0;
+        }
+    }
+    if (countEl) countEl.textContent = `${filtered.length} L0 + Add New`;
+
+    const optsHtml = filtered.map((c, i) => {
+        const isSel = !isCurNew && c.account_code === activeCode;
+        return `
+            <button type="button" data-gw-target-code="${escapeHtml(c.account_code)}"
+                class="w-full text-left p-2 hover:bg-blue-50/80 transition flex items-center justify-between space-x-2 cursor-pointer ${i === _targetMapperHighlightIdx ? 'bg-blue-50' : ''} ${isSel ? 'border-l-2 border-l-kpmg-blue' : ''}">
+                <div class="flex items-start space-x-2 min-w-0">
+                    <span class="font-mono font-bold text-xs text-kpmg-blue shrink-0">${escapeHtml(c.account_code)}</span>
+                    <span class="text-xs text-slate-800 line-clamp-1">${escapeHtml(c.account_name)}</span>
+                </div>
+                ${isSel ? '<span class="text-[9px] font-semibold uppercase text-kpmg-blue shrink-0">Selected</span>' : ''}
+            </button>
+        `;
+    }).join("");
+
+    // Last option: '+ Add New Line Item'
+    const addNewIdx = filtered.length;
+    const addNewHtml = `
+        <button type="button" data-gw-target-code="__ADD_NEW__"
+            class="w-full text-left p-2.5 bg-amber-50/60 hover:bg-amber-100/70 border-t-2 border-amber-200 transition flex items-center justify-between space-x-2 cursor-pointer ${_targetMapperHighlightIdx === addNewIdx ? 'ring-1 ring-amber-400' : ''}">
+            <div class="flex items-center space-x-2 min-w-0">
+                <span class="w-4 h-4 rounded bg-amber-200 text-amber-950 font-bold text-xs flex items-center justify-center shrink-0">+</span>
+                <div class="min-w-0">
+                    <div class="text-xs font-bold text-amber-950">Add New Line Item</div>
+                    <div class="text-[10px] text-amber-800 truncate">AI suggests code, section &amp; editable description</div>
+                </div>
+            </div>
+            ${isCurNew ? '<span class="text-[9px] font-semibold uppercase text-amber-900 shrink-0">Active</span>' : ''}
+        </button>
+    `;
+
+    listEl.innerHTML = optsHtml + addNewHtml;
+    listEl.querySelectorAll("button[data-gw-target-code]").forEach(btn => {
+        btn.addEventListener("click", () => {
+            _selectConsolidatedTargetOption(concept, btn.dataset.gwTargetCode);
+        });
+    });
+}
+
+async function _selectConsolidatedTargetOption(concept, codeChoice) {
+    const p = document.getElementById("step5-target-mapper-popover");
+    if (p) p.classList.add("hidden");
+    const opts = _currentTargetMapperOpts || {};
+    _currentTargetMapperConcept = null;
+
+    if (codeChoice === "__ADD_NEW__") {
+        await _applyTargetMappingUpdate({ concept, mode: "ADD_NEW", approved: true, refresh_step6: true }, opts);
+    } else {
+        await _applyTargetMappingUpdate({ concept, mode: "SELECT", account_code: codeChoice, approved: true, refresh_step6: true }, opts);
+    }
+}
+
+async function approveStep5TargetMapping(concept, opts = {}) {
+    await _applyTargetMappingUpdate({ concept, mode: "APPROVE", approved: true, refresh_step6: true }, opts);
+}
+
+async function editStep5CustomTargetDesc(concept, newDesc, opts = {}) {
+    const clean = (newDesc || "").trim();
+    if (!clean) {
+        showToast("Invalid Description", "Line item description cannot be empty.", "warning");
+        return;
+    }
+    await _applyTargetMappingUpdate({ concept, mode: "EDIT_DESC", description: clean, approved: true, refresh_step6: true }, opts);
+}
+
+async function promptEditStep6CustomLineDesc(accountCode, currentDesc) {
+    if (isRunFinalized()) return;
+    const sched = (goodwillScheduleData && goodwillScheduleData.schedule) || (pipelineData && pipelineData.goodwill_schedule);
+    let concept = null;
+    if (sched && sched.target_mappings) {
+        for (const [k, v] of Object.entries(sched.target_mappings)) {
+            if (v && String(v.code || "").trim() === String(accountCode || "").trim()) {
+                concept = k;
+                break;
+            }
+        }
+    }
+    if (!concept && sched) {
+        if (sched.goodwill_l0_code === accountCode) concept = "goodwill";
+        else if (sched.capital_reserve_l0_code === accountCode) concept = "capital_reserve";
+        else if (sched.retained_earnings_l0_code === accountCode) concept = "retained_earnings";
+        else if (sched.nci_equity_l0_code === accountCode) concept = "nci_equity";
+        else if (sched.fctr_l0_code === accountCode) concept = "fctr";
+    }
+    if (!concept) {
+        openStep6RowLineageDrawer(accountCode);
+        return;
+    }
+    const nextDesc = window.prompt(`Edit description for line item ${accountCode}:`, currentDesc || "");
+    if (nextDesc === null) return;
+    const trimmed = nextDesc.trim();
+    if (!trimmed) return;
+    await _applyTargetMappingUpdate({ concept, mode: "EDIT_DESC", account_code: accountCode, description: trimmed, approved: true, refresh_step6: true });
+}
+
+async function _applyTargetMappingUpdate(payload, opts = {}) {
+    if (isRunFinalized()) {
+        showToast("Run Finalized", "Cannot modify targets on a finalized run.", "warning");
+        return false;
+    }
+    try {
+        const res = await fetch("/api/pipeline/targets/update", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.detail || "Failed to update target mapping.");
+        if (!goodwillScheduleData) goodwillScheduleData = {};
+        if (data.schedule) goodwillScheduleData.schedule = data.schedule;
+        if (pipelineData) {
+            if (data.schedule) pipelineData.goodwill_schedule = data.schedule;
+            if (data.consolidated_tb) pipelineData.consolidated_tb = data.consolidated_tb;
+        }
+        statementsData = null;
+        await loadPipelineData();
+        const sc = document.getElementById("step-content");
+        if (sc) {
+            if (activeStep === 5) await renderStep5(sc);
+            else if (activeStep === 6) renderStep6(sc, { skipAutoHydrate: true });
+        }
+        if (opts && opts.reopenDrawerCode) {
+            openStep6RowLineageDrawer(data.target_mapping ? data.target_mapping.code : opts.reopenDrawerCode);
+        }
+        const tm = data.target_mapping || {};
+        showToast("Target Updated", `${tm.code || ""} · ${tm.name || ""}`, "success");
+        return true;
+    } catch (err) {
+        showToast("Target Update Failed", err.message || String(err), "error");
+        return false;
+    }
 }
 
 // ============================================================================
@@ -8849,13 +9382,16 @@ function renderStep6(el, opts = {}) {
         const pType = String(r.provenance_type || '');
         const srcStep = r.source_step;
         const isDyn = Boolean(r.is_dynamically_configured);
+        const editPen = (isDyn && !isFinalized)
+            ? `<button type="button" onclick="event.stopPropagation(); promptEditStep6CustomLineDesc('${escapeHtml(r.account_code)}', '${escapeHtml(r.account_description)}')" title="Edit newly added line item description" class="ml-1 text-[10px] text-amber-800 hover:text-kpmg-blue font-bold px-1 rounded hover:bg-amber-100 cursor-pointer">&#9998;</button>`
+            : '';
         if (srcStep === 5 || pType.startsWith('STEP5')) {
-            const lbl = isDyn ? 'Dynamic · Step 5' : 'Step 5 · Goodwill';
-            return `<button type="button" onclick="event.stopPropagation(); switchStep(5)" title="Originates from Step 5 (Goodwill & Acquisition Matrix) — click to open Step 5" class="ml-1.5 px-1.5 py-0.2 rounded text-[9px] font-semibold border ${isDyn ? 'bg-amber-50 text-amber-900 border-amber-300' : 'bg-blue-50 text-kpmg-blue border-blue-200'} hover:underline shrink-0 cursor-pointer">${lbl}</button>`;
+            const lbl = isDyn ? 'New Line · Step 5' : 'Step 5 · Goodwill';
+            return `<span class="inline-flex items-center shrink-0">${editPen}<button type="button" onclick="event.stopPropagation(); switchStep(5)" title="Originates from Step 5 (Goodwill & Acquisition Matrix) — click to open Step 5" class="ml-1.5 px-1.5 py-0.2 rounded text-[9px] font-semibold border ${isDyn ? 'bg-amber-50 text-amber-900 border-amber-300' : 'bg-blue-50 text-kpmg-blue border-blue-200'} hover:underline shrink-0 cursor-pointer">${lbl}</button></span>`;
         }
         if (srcStep === 3 || pType.startsWith('STEP3')) {
-            const lbl = isDyn ? 'Dynamic · Step 3 FX' : 'Step 3 · FX';
-            return `<button type="button" onclick="event.stopPropagation(); switchStep(3)" title="Originates from Step 3 (FX Translation Plug) — click to open Step 3" class="ml-1.5 px-1.5 py-0.2 rounded text-[9px] font-semibold border bg-slate-100 text-slate-700 border-slate-300 hover:underline shrink-0 cursor-pointer">${lbl}</button>`;
+            const lbl = isDyn ? 'New Line · Step 3 FX' : 'Step 3 · FX';
+            return `<span class="inline-flex items-center shrink-0">${editPen}<button type="button" onclick="event.stopPropagation(); switchStep(3)" title="Originates from Step 3 (FX Translation Plug) — click to open Step 3" class="ml-1.5 px-1.5 py-0.2 rounded text-[9px] font-semibold border ${isDyn ? 'bg-amber-50 text-amber-900 border-amber-300' : 'bg-slate-100 text-slate-700 border-slate-300'} hover:underline shrink-0 cursor-pointer">${lbl}</button></span>`;
         }
         return '';
     };
@@ -11005,6 +11541,50 @@ async function openStep6RowLineageDrawer(accountCode) {
         const fctrRows = Array.isArray(d.fctr_plug_rows) ? d.fctr_plug_rows : [];
         const isStep5Orig = (d.source_step === 5 || String(d.provenance_type || '').startsWith('STEP5') || s5Items.length > 0);
         const isStep3Orig = (d.source_step === 3 || String(d.provenance_type || '').startsWith('STEP3') || fctrRows.length > 0);
+        const tConcept = d.target_concept || (isStep3Orig ? 'fctr' : null);
+        const tm = d.target_mapping || null;
+        const step6ThreshPct = Math.round(((pipelineData && pipelineData.ai_confidence_threshold) || (appStatus && appStatus.ai_confidence_threshold) || 0.85) * 100);
+        const isDrawerFinalized = isRunFinalized();
+
+        let targetControlHtml = '';
+        if (tConcept && (tm || isStep3Orig || isStep5Orig)) {
+            const tmObj = tm || {
+                code: accountCode,
+                name: d.account_description || accountCode,
+                is_custom_new_line: Boolean(d.is_dynamically_configured),
+                resolution_method: d.is_dynamically_configured ? 'SYNTHETIC' : 'DETERMINISTIC',
+                confidence: d.is_dynamically_configured ? 0.0 : 1.0,
+                approved: !d.is_dynamically_configured,
+                needs_review: Boolean(d.is_dynamically_configured),
+            };
+            const confP = Math.round((tmObj.confidence != null ? Number(tmObj.confidence) : 1.0) * 100);
+            const isCNew = Boolean(tmObj.is_custom_new_line || d.is_dynamically_configured);
+            const needsRev6 = Boolean(!tmObj.approved && (isCNew || tmObj.needs_review || confP < step6ThreshPct));
+            const mLbl6 = isCNew ? 'New Line Item' : (tmObj.resolution_method === 'AI_AGENT' ? 'AI Agent' : 'Deterministic Match');
+            targetControlHtml = `
+                <div class="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-[11px] font-bold text-kpmg-navy uppercase tracking-wider">Target Mapping &amp; Description</span>
+                        <div class="flex items-center space-x-1.5">
+                            <span class="px-1.5 py-0.5 rounded text-[10px] font-semibold border ${isCNew ? 'bg-amber-50 text-amber-900 border-amber-200' : 'bg-blue-50 text-kpmg-blue border-blue-200'}">${mLbl6} · ${isCNew ? 'Dynamic' : `${confP}%`}</span>
+                            ${needsRev6 && !isDrawerFinalized ? `<button type="button" onclick="_applyTargetMappingUpdate({ concept: '${escapeHtml(tConcept)}', mode: 'APPROVE', approved: true, refresh_step6: true }, { reopenDrawerCode: '${escapeHtml(accountCode)}' })" class="px-2 py-0.5 rounded bg-amber-100 hover:bg-emerald-100 text-amber-900 hover:text-emerald-800 border border-amber-300 text-[10px] font-bold cursor-pointer">Approve</button>` : `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold">Approved</span>`}
+                        </div>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button type="button" ${isDrawerFinalized ? 'disabled' : ''}
+                            onclick="openGoodwillTargetMapperDropdown(event, '${escapeHtml(tConcept)}', { reopenDrawerCode: '${escapeHtml(accountCode)}' })"
+                            class="h-7 px-2.5 rounded border border-slate-200 bg-slate-50 hover:bg-white text-xs font-mono font-semibold text-kpmg-blue flex items-center space-x-1.5 cursor-pointer disabled:opacity-50">
+                            <span>${escapeHtml(tmObj.code)}</span>
+                            <span class="text-slate-400">▾</span>
+                        </button>
+                        <input type="text" id="step6-drawer-custom-desc" ${isDrawerFinalized ? 'disabled' : ''}
+                            value="${escapeHtml(d.account_description || tmObj.name || '')}"
+                            class="flex-1 min-w-[160px] h-7 px-2 text-xs rounded border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-kpmg-blue" />
+                        ${!isDrawerFinalized ? `<button type="button" onclick="_applyTargetMappingUpdate({ concept: '${escapeHtml(tConcept)}', mode: 'EDIT_DESC', account_code: '${escapeHtml(accountCode)}', description: (document.getElementById('step6-drawer-custom-desc') || {}).value, approved: true, refresh_step6: true }, { reopenDrawerCode: '${escapeHtml(accountCode)}' })" class="h-7 px-2.5 rounded bg-kpmg-blue hover:bg-kpmg-navy text-white text-[11px] font-semibold cursor-pointer">Save Title</button>` : ''}
+                    </div>
+                </div>
+            `;
+        }
 
         let originBannerHtml = '';
         if (isStep5Orig) {
@@ -11089,6 +11669,7 @@ async function openStep6RowLineageDrawer(accountCode) {
         ];
         body.innerHTML = `
             ${originBannerHtml}
+            ${targetControlHtml}
             <div class="bg-white rounded-lg border border-slate-200 p-3 space-y-1.5">
                 <div class="text-[11px] font-bold text-kpmg-navy uppercase tracking-wider mb-1">Consolidation Rollup Bridge</div>
                 ${bridgeItems.map(([lbl, val], idx) => `

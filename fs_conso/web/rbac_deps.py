@@ -363,6 +363,8 @@ def resolve_route_permissions(method: str, path: str) -> Optional[tuple]:
         return ("pipeline.step_5.view", "pipeline.step_5.edit")
     if p in ("/api/pipeline/goodwill/update", "/api/pipeline/goodwill/add-adjustment", "/api/pipeline/goodwill/delete-adjustment"):
         return ("pipeline.step_5.edit",)
+    if p == "/api/pipeline/targets/update":
+        return ("pipeline.step_5.edit", "pipeline.step_6.journal_entries")
     if p == "/api/pipeline/goodwill/confirm":
         return ("pipeline.step_5.confirm",)
     if p in ("/api/pipeline/finalize", "/api/pipeline/unlock"):

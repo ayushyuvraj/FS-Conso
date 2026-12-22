@@ -1,7 +1,23 @@
 """Domain models for Step 5: Goodwill & Acquisition Accounting Schedule."""
 
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
+
+
+class TargetMappingEntry(BaseModel):
+    """Consolidated TB / Group COA target mapping metadata for a Step 5/3 concept."""
+    code: str
+    name: str
+    classification: str = "Equity"
+    statement_type: str = "BS"
+    is_custom_new_line: bool = False
+    resolution_method: str = "DETERMINISTIC"  # DETERMINISTIC | AI_AGENT | SYNTHETIC
+    confidence: float = 1.0
+    reasoning: str = ""
+    candidates: List[Dict[str, Any]] = Field(default_factory=list)
+    needs_review: bool = False
+    approved: bool = False
+    user_overridden: bool = False
 
 
 class GoodwillAdjustmentItem(BaseModel):
@@ -90,3 +106,7 @@ class GoodwillSchedule(BaseModel):
     fctr_l0_name: str = Field("Foreign Currency Translation Reserve (FCTR)", description="Resolved Group COA name for FCTR")
     fctr_l0_is_synthetic: bool = Field(False, description="True if FCTR line was synthesized")
     fctr_resolution_method: str = Field("DETERMINISTIC", description="DETERMINISTIC, AI_AGENT, or SYNTHETIC")
+    target_mappings: Dict[str, TargetMappingEntry] = Field(
+        default_factory=dict,
+        description="Per-concept Consolidated TB target mappings with confidence, HITL approval, and custom line edits",
+    )

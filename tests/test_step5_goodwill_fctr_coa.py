@@ -300,3 +300,126 @@ def test_retained_earnings_and_capital_reserve_coa_first_and_dynamic_fallback(tm
     assert gws_v.cell(15, 5).value == "Provenance / Configuration Source"
     wb_f.close()
     wb_v.close()
+
+
+def test_re_auto_detection_credit_positive_and_fctr_unification_excel(tmp_path):
+    """Verify credit-positive RE auto-detection (profit vs loss) and O620102->COA FCTR unification in UI/Excel."""
+    from pathlib import Path
+    import openpyxl
+    from fs_conso.agent.state import ConsolidationState
+    from fs_conso.core.coa_resolver import COATargetResolver
+    from fs_conso.core.journal_entry_engine import JournalEntryEngine
+    from fs_conso.core.mapper import MappingDecision
+    from fs_conso.core.translator import TranslatedRow, TranslatedTrialBalance
+    from fs_conso.excel.report_writer import ExcelReportWriter
+    from fs_conso.models.coa import AccountClassification, COAItem, ChartOfAccounts
+    from fs_conso.models.entity import EntityHierarchy, LegalEntity
+    from fs_conso.models.fx import FXRateEntry, FXRateTable
+    from fs_conso.models.trial_balance import RawTBRow, RawTrialBalance
+
+    coa = ChartOfAccounts(items={
+        "A120401": COAItem(account_code="A120401", account_name="Cash", level_0_account="Cash", account_type=AccountClassification.ASSET, fs_statement="BS"),
+        "A110502": COAItem(account_code="A110502", account_name="Investment in Sub", level_0_account="Investment in Sub", account_type=AccountClassification.ASSET, fs_statement="BS"),
+        "A11000401": COAItem(account_code="A11000401", account_name="Goodwill on acquisition", level_0_account="Goodwill on acquisition", account_type=AccountClassification.ASSET, fs_statement="BS"),
+        "E210101": COAItem(account_code="E210101", account_name="Equity Share Capital", level_0_account="Equity Share Capital", account_type=AccountClassification.EQUITY, fs_statement="BS"),
+        "E21000205": COAItem(account_code="E21000205", account_name="Retained Earnings", level_0_account="Retained Earnings", account_type=AccountClassification.EQUITY, fs_statement="BS"),
+        "E21000207": COAItem(account_code="E21000207", account_name="Foreign currency translation reserve", level_0_account="Foreign currency translation reserve", account_type=AccountClassification.EQUITY, fs_statement="BS"),
+        "E21000204": COAItem(account_code="E21000204", account_name="Capital Reserve", level_0_account="Capital Reserve", account_type=AccountClassification.EQUITY, fs_statement="BS"),
+    })
+    hier = EntityHierarchy(parent_code="P", reporting_currency="INR", entities={
+        "P": LegalEntity(entity_code="P", entity_name="Parent", input_currency="INR", holding_percentage=1.0),
+        "S_PROF": LegalEntity(entity_code="S_PROF", entity_name="Profit Alpha", input_currency="USD", parent_entity_code="P", holding_percentage=1.0),
+        "S_LOSS": LegalEntity(entity_code="S_LOSS", entity_name="Loss Beta", input_currency="INR", parent_entity_code="P", holding_percentage=1.0),
+    })
+    tr_p = TranslatedTrialBalance(entity_code="P", period="2025-03-31", reporting_currency="INR", rows=[
+        TranslatedRow(account_code="A120401", account_description="Cash", source_currency="INR", source_amount=1000.0, rate_applied=1.0, rate_type="Identity", translated_amount=1000.0, local_account_code="A120401"),
+        TranslatedRow(account_code="A110502", account_description="Investment in Profit Co", source_currency="INR", source_amount=1500.0, rate_applied=1.0, rate_type="Identity", translated_amount=1500.0, local_account_code="INV_PROF"),
+        TranslatedRow(account_code="A110502", account_description="Investment in Loss Co", source_currency="INR", source_amount=900.0, rate_applied=1.0, rate_type="Identity", translated_amount=900.0, local_account_code="INV_LOSS"),
+        TranslatedRow(account_code="E210101", account_description="Share Capital", source_currency="INR", source_amount=-3000.0, rate_applied=1.0, rate_type="Identity", translated_amount=-3000.0, local_account_code="E210101"),
+        TranslatedRow(account_code="E21000205", account_description="Retained Earnings", source_currency="INR", source_amount=-400.0, rate_applied=1.0, rate_type="Identity", translated_amount=-400.0, local_account_code="E21000205"),
+    ])
+    # S_PROF has -300 credit profit RE + mapped E21000207 (-100) + stale cached O620102 FCTR plug (-50)
+    tr_sp = TranslatedTrialBalance(entity_code="S_PROF", period="2025-03-31", reporting_currency="INR", rows=[
+        TranslatedRow(account_code="A120401", account_description="Cash", source_currency="USD", source_amount=18.125, rate_applied=80.0, rate_type="Closing", translated_amount=1450.0, local_account_code="A120401"),
+        TranslatedRow(account_code="E210101", account_description="Share Capital", source_currency="USD", source_amount=-10.0, rate_applied=100.0, rate_type="Historical", translated_amount=-1000.0, local_account_code="E210101"),
+        TranslatedRow(account_code="E21000205", account_description="Retained Earnings", source_currency="USD", source_amount=-3.0, rate_applied=100.0, rate_type="Historical", translated_amount=-300.0, local_account_code="E21000205"),
+        TranslatedRow(account_code="E21000207", account_description="FCTR (OCI)", source_currency="USD", source_amount=-1.0, rate_applied=100.0, rate_type="Historical", translated_amount=-100.0, local_account_code="LOC_FCTR_SP"),
+        TranslatedRow(account_code="O620102", account_description="FCTR Plug", source_currency="USD", source_amount=0.0, rate_applied=1.0, rate_type="FCTR_Plug", translated_amount=-50.0, is_fctr_plug=True),
+    ])
+    # S_LOSS has +200 debit accumulated loss RE (reduces Net Assets from 1000 SC to 800 -> Goodwill = 900 - 800 = 100)
+    tr_sl = TranslatedTrialBalance(entity_code="S_LOSS", period="2025-03-31", reporting_currency="INR", rows=[
+        TranslatedRow(account_code="A120401", account_description="Cash", source_currency="INR", source_amount=800.0, rate_applied=1.0, rate_type="Identity", translated_amount=800.0, local_account_code="A120401"),
+        TranslatedRow(account_code="E210101", account_description="Share Capital", source_currency="INR", source_amount=-1000.0, rate_applied=1.0, rate_type="Identity", translated_amount=-1000.0, local_account_code="E210101"),
+        TranslatedRow(account_code="E21000205", account_description="Retained Earnings", source_currency="INR", source_amount=200.0, rate_applied=1.0, rate_type="Identity", translated_amount=200.0, local_account_code="E21000205"),
+    ])
+
+    raw_p = RawTrialBalance(entity_code="P", period="2025-03-31", currency="INR", rows=[RawTBRow(account_code=r.local_account_code, account_description=r.account_description, debit=max(0.0, r.source_amount), credit=max(0.0, -r.source_amount), amount=r.source_amount) for r in tr_p.rows])
+    raw_sp = RawTrialBalance(entity_code="S_PROF", period="2025-03-31", currency="USD", rows=[RawTBRow(account_code=r.local_account_code, account_description=r.account_description, debit=max(0.0, r.source_amount), credit=max(0.0, -r.source_amount), amount=r.source_amount) for r in tr_sp.rows if not r.is_fctr_plug])
+    raw_sl = RawTrialBalance(entity_code="S_LOSS", period="2025-03-31", currency="INR", rows=[RawTBRow(account_code=r.local_account_code, account_description=r.account_description, debit=max(0.0, r.source_amount), credit=max(0.0, -r.source_amount), amount=r.source_amount) for r in tr_sl.rows])
+
+    state = ConsolidationState(
+        company_id="re_fctr_test",
+        period="2025-03-31",
+        coa_snapshot=coa,
+        raw_tbs=[raw_p, raw_sp, raw_sl],
+        translated_tbs=[tr_p, tr_sp, tr_sl],
+        mapping_decisions=[
+            MappingDecision(entity_code="P", local_code="E210101", local_description="Equity Share Capital", group_code="E210101", group_description="Equity Share Capital", method="DIRECT_CODE_MATCH", amount=-3000.0),
+            MappingDecision(entity_code="P", local_code="E21000205", local_description="Retained Earnings", group_code="E21000205", group_description="Retained Earnings", method="DIRECT_CODE_MATCH", amount=-400.0),
+            MappingDecision(entity_code="S_PROF", local_code="E210101", local_description="Equity Share Capital", group_code="E210101", group_description="Equity Share Capital", method="DIRECT_CODE_MATCH", amount=-1000.0),
+            MappingDecision(entity_code="S_PROF", local_code="E21000205", local_description="Retained Earnings", group_code="E21000205", group_description="Retained Earnings", method="DIRECT_CODE_MATCH", amount=-300.0),
+            MappingDecision(entity_code="S_PROF", local_code="LOC_FCTR_SP", local_description="FCTR (OCI)", group_code="E21000207", group_description="Foreign currency translation reserve", method="GEMINI_AI", amount=-100.0),
+            MappingDecision(entity_code="S_LOSS", local_code="E210101", local_description="Equity Share Capital", group_code="E210101", group_description="Equity Share Capital", method="DIRECT_CODE_MATCH", amount=-1000.0),
+            MappingDecision(entity_code="S_LOSS", local_code="E21000205", local_description="Accumulated Losses", group_code="E21000205", group_description="Retained Earnings", method="DIRECT_CODE_MATCH", amount=200.0),
+        ],
+    )
+
+    sched = GoodwillEngine.initialize_schedule("re_fctr_test", "2025-03-31", state, company_profile=hier)
+    assert sched.data_by_entity["P"].retained_earnings_amount == 400.0
+    assert sched.data_by_entity["S_PROF"].retained_earnings_amount == 300.0
+    assert sched.data_by_entity["S_PROF"].net_assets_at_acquisition == 1300.0
+    assert sched.data_by_entity["S_PROF"].goodwill_amount == 200.0
+    assert sched.data_by_entity["S_LOSS"].retained_earnings_amount == -200.0
+    assert sched.data_by_entity["S_LOSS"].net_assets_at_acquisition == 800.0
+    assert sched.data_by_entity["S_LOSS"].goodwill_amount == 100.0
+    assert sched.goodwill_l0_code == "A11000401"
+    assert "goodwill" in sched.target_mappings
+
+    # Aggregate without prior manual FCTR reconciliation: O620102 plug must merge into E21000207
+    ctb = TBAggregator.aggregate(coa=coa, translated_tbs=[tr_p, tr_sp, tr_sl], period="2025-03-31", currency="INR", entity_hierarchy=hier, goodwill_schedule=sched)
+    by_code = {r.account_code: r for r in ctb.rows}
+    assert "O620102" not in by_code
+    fctr_row = by_code["E21000207"]
+    assert fctr_row.entity_balances["S_PROF"] == -150.0
+    assert fctr_row.consolidated_total == -150.0
+    assert fctr_row.source_step == 3
+    assert abs(ctb.total_consolidated) < 0.01
+
+    state.goodwill_schedule = sched
+    state.consolidated_tb = ctb
+    lin = JournalEntryEngine.build_row_lineage_breakdown(state, coa, "E21000207")
+    assert lin["source_step"] == 3
+    assert len(lin["local_gls"]) == 1
+    assert len(lin["fctr_plug_rows"]) == 1
+    assert lin["fctr_plug_rows"][0]["translated_amount"] == -50.0
+
+    # Export Excel and verify Translated_TB + Consolidated_TB have zero O620102 & live Row 5 RE formula
+    out_xlsx = Path(tmp_path) / "unified_fctr_re.xlsx"
+    fx_tbl = FXRateTable(reporting_currency="INR", entries=[
+        FXRateEntry(from_currency="USD", to_currency="INR", as_on_date="2025-03-31", closing_rate=80.0, average_rate=90.0, historical_rate=100.0)
+    ])
+    writer = ExcelReportWriter(coa, hier, fx_tbl, company_name="RE FCTR Co")
+    writer.write_workbook(output_path=out_xlsx, raw_tbs=[raw_p, raw_sp, raw_sl], translated_tbs=[tr_p, tr_sp, tr_sl], elimination_result=None, consolidated_tb=ctb, goodwill_schedule=sched)
+    wb_f = openpyxl.load_workbook(out_xlsx, data_only=False)
+    wb_v = openpyxl.load_workbook(out_xlsx, data_only=True)
+    ttb_codes = [wb_v["Translated_TB"].cell(r, 2).value for r in range(4, wb_v["Translated_TB"].max_row + 1)]
+    assert "O620102" not in ttb_codes
+    assert ttb_codes.count("E21000207") == 2
+    gws_f = wb_f["Goodwill_and_NCI"]
+    re_xl_r = next(r for r in range(4, 15) if "Retained Earnings" in str(gws_f.cell(r, 1).value or ""))
+    assert "SUMIFS" in str(gws_f.cell(re_xl_r, 3).value)
+    assert "SUMIFS" in str(gws_f.cell(re_xl_r, 4).value)
+    ctb_v = wb_v["Consolidated_TB"]
+    assert abs(float(ctb_v.cell(ctb_v.max_row, ctb_v.max_column).value)) < 0.01
+    wb_f.close()
+    wb_v.close()

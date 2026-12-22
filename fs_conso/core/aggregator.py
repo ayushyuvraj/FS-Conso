@@ -137,28 +137,17 @@ class TBAggregator:
             for it in coa.get_level_0_items():
                 all_accounts[it.account_code] = it.level_0_account or it.account_name
 
-        # 2. Also ensure any accounts appearing in translated TBs are preserved and detect FCTR plug codes
-        fctr_plug_codes: set = set()
-        non_fctr_tb_codes: set = set()
-        for tb in translated_tbs:
-            for r in tb.rows:
-                if getattr(r, "is_fctr_plug", False):
-                    fctr_plug_codes.add(r.account_code)
-                else:
-                    non_fctr_tb_codes.add(r.account_code)
-                if r.account_code not in all_accounts:
-                    all_accounts[r.account_code] = r.account_description
-
-        # 3. Resolve Goodwill, Capital Reserve, Retained Earnings, NCI, and FCTR against Group COA
-        #    (Only register synthetic lines dynamically if they are actually needed by non-zero entries)
+        # 2. Resolve Goodwill, Capital Reserve, Retained Earnings, NCI, and FCTR targets first
+        #    (respecting any explicit user overrides / custom '+ Add New Line Item' mappings on goodwill_schedule)
         from fs_conso.core.coa_resolver import COATargetResolver
-        gw_code, gw_name, gw_syn = "A110301", "Goodwill on Consolidation (Dynamically Configured — Step 5)", True
-        cr_code, cr_name, cr_syn = "E210103", "Capital Reserve on Consolidation (Dynamically Configured — Step 5)", True
-        re_default_code, re_default_name, re_syn = "E210102", "Pre-Acquisition Retained Earnings (Dynamically Configured — Step 5)", True
-        nci_code, nci_name, nci_syn = "E210301", "Non-Controlling Interests (NCI) (Dynamically Configured — Step 5)", True
-        fctr_code, fctr_name, fctr_syn = "O620102", "Foreign Currency Translation Reserve (FCTR) (Dynamically Configured — Step 3 FX)", True
+        gw_code, gw_name, gw_syn = "A110301", "Goodwill on Consolidation", True
+        cr_code, cr_name, cr_syn = "E210103", "Capital Reserve on Bargain Purchase", True
+        re_default_code, re_default_name, re_syn = "E210102", "Pre-Acquisition Retained Earnings Elimination", True
+        nci_code, nci_name, nci_syn = "E210301", "Non-Controlling Interests (NCI)", True
+        fctr_code, fctr_name, fctr_syn = "O620102", "Foreign Currency Translation Reserve (FCTR)", True
 
         synthetic_meta: Dict[str, Tuple[str, int]] = {}
+        custom_new_codes: set = set()
         t_bundle = None
         if coa and getattr(coa, "items", None):
             t_bundle = COATargetResolver.resolve_consolidation_targets(coa, use_ai=True)
@@ -173,21 +162,67 @@ class TBAggregator:
             nci_code, nci_name, nci_syn = t_bundle.nci_equity.code, t_bundle.nci_equity.name, t_bundle.nci_equity.is_synthetic
             fctr_code, fctr_name, fctr_syn = t_bundle.fctr.code, t_bundle.fctr.name, t_bundle.fctr.is_synthetic
 
-            # Only pre-add non-synthetic COA accounts; synthetic ones are added conditionally when non-zero
-            for tgt in (t_bundle.goodwill, t_bundle.capital_reserve, t_bundle.retained_earnings, t_bundle.nci_equity, t_bundle.fctr):
-                if tgt is None:
-                    continue
-                if not tgt.is_synthetic:
-                    all_accounts.setdefault(tgt.code, tgt.name)
+        sched_tm = (getattr(goodwill_schedule, "target_mappings", None) or {}) if goodwill_schedule else {}
+        fctr_overridden = False
+        if sched_tm:
+            if "goodwill" in sched_tm and sched_tm["goodwill"].user_overridden:
+                gw_code = sched_tm["goodwill"].code
+                gw_name = sched_tm["goodwill"].name
+                gw_syn = bool(sched_tm["goodwill"].is_custom_new_line)
+            if "capital_reserve" in sched_tm and sched_tm["capital_reserve"].user_overridden:
+                cr_code = sched_tm["capital_reserve"].code
+                cr_name = sched_tm["capital_reserve"].name
+                cr_syn = bool(sched_tm["capital_reserve"].is_custom_new_line)
+            if "retained_earnings" in sched_tm and sched_tm["retained_earnings"].user_overridden:
+                re_default_code = sched_tm["retained_earnings"].code
+                re_default_name = sched_tm["retained_earnings"].name
+                re_syn = bool(sched_tm["retained_earnings"].is_custom_new_line)
+            if "nci_equity" in sched_tm and sched_tm["nci_equity"].user_overridden:
+                nci_code = sched_tm["nci_equity"].code
+                nci_name = sched_tm["nci_equity"].name
+                nci_syn = bool(sched_tm["nci_equity"].is_custom_new_line)
+            if "fctr" in sched_tm and sched_tm["fctr"].user_overridden:
+                fctr_code = sched_tm["fctr"].code
+                fctr_name = sched_tm["fctr"].name
+                fctr_syn = bool(sched_tm["fctr"].is_custom_new_line)
+                fctr_overridden = True
+
+        # Only pre-add non-synthetic COA accounts; synthetic / '+ Add New Line Item' rows are added conditionally when non-zero
+        for c_code, c_name, c_syn, c_step in (
+            (gw_code, gw_name, gw_syn, 5),
+            (cr_code, cr_name, cr_syn, 5),
+            (re_default_code, re_default_name, re_syn, 5),
+            (nci_code, nci_name, nci_syn, 5),
+            (fctr_code, fctr_name, fctr_syn, 3),
+        ):
+            if not c_syn:
+                all_accounts.setdefault(c_code, c_name)
+            else:
+                synthetic_meta[c_code] = (c_name, c_step)
+                custom_new_codes.add(c_code)
+
+        # 3. Ensure translated TB accounts are registered & unify stale FCTR plugs onto resolved FCTR target
+        fctr_plug_codes: set = set()
+        non_fctr_tb_codes: set = set()
+        stale_fctr_placeholders = {"O620102", "SYN_FCTR_01", "E219903"}
+
+        def _eff_tr_code(r_obj: Any) -> Tuple[str, str]:
+            rc = str(getattr(r_obj, "account_code", "") or "").strip()
+            rd = str(getattr(r_obj, "account_description", "") or rc)
+            if getattr(r_obj, "is_fctr_plug", False):
+                if (not fctr_syn and rc in stale_fctr_placeholders) or fctr_overridden:
+                    return fctr_code, fctr_name
+            return rc, rd
+
+        for tb in translated_tbs:
+            for r in tb.rows:
+                eff_c, eff_d = _eff_tr_code(r)
+                if getattr(r, "is_fctr_plug", False):
+                    fctr_plug_codes.add(eff_c)
                 else:
-                    step_num = 3 if tgt.code == fctr_code else 5
-                    synthetic_meta[tgt.code] = (tgt.name, step_num)
-        else:
-            synthetic_meta[gw_code] = (gw_name, 5)
-            synthetic_meta[cr_code] = (cr_name, 5)
-            synthetic_meta[re_default_code] = (re_default_name, 5)
-            synthetic_meta[nci_code] = (nci_name, 5)
-            synthetic_meta[fctr_code] = (fctr_name, 3)
+                    non_fctr_tb_codes.add(eff_c)
+                if eff_c not in all_accounts:
+                    all_accounts[eff_c] = eff_d
 
         # 4. Compute elimination impacts and entity-specific allocations
         elim_map: Dict[str, float] = {}
@@ -264,20 +299,24 @@ class TBAggregator:
             sched_re_default = _resolve_target_code(getattr(goodwill_schedule, "retained_earnings_l0_code", None), re_default_code, ("E210102", "SYN_RE_01"))
             step5_primary_codes.update({gw_target_code, cr_target_code, nci_target_code})
 
-            # Sync resolved targets back onto schedule when schedule held stale non-COA placeholders
+            # Sync resolved targets back onto schedule when schedule held stale non-COA placeholders (unless user overrode)
             if coa and getattr(coa, "items", None) and t_bundle is not None:
-                goodwill_schedule.goodwill_l0_code = gw_target_code
-                goodwill_schedule.goodwill_l0_name = gw_name if gw_target_code == gw_code else getattr(goodwill_schedule, "goodwill_l0_name", gw_name)
-                goodwill_schedule.goodwill_l0_is_synthetic = gw_syn if gw_target_code == gw_code else False
-                goodwill_schedule.capital_reserve_l0_code = cr_target_code
-                goodwill_schedule.capital_reserve_l0_name = cr_name if cr_target_code == cr_code else getattr(goodwill_schedule, "capital_reserve_l0_name", cr_name)
-                goodwill_schedule.capital_reserve_l0_is_synthetic = cr_syn if cr_target_code == cr_code else False
-                goodwill_schedule.nci_equity_l0_code = nci_target_code
-                goodwill_schedule.nci_equity_l0_name = nci_name if nci_target_code == nci_code else getattr(goodwill_schedule, "nci_equity_l0_name", nci_name)
-                goodwill_schedule.nci_equity_l0_is_synthetic = nci_syn if nci_target_code == nci_code else False
-                goodwill_schedule.retained_earnings_l0_code = sched_re_default
-                goodwill_schedule.retained_earnings_l0_name = re_default_name if sched_re_default == re_default_code else getattr(goodwill_schedule, "retained_earnings_l0_name", re_default_name)
-                goodwill_schedule.retained_earnings_l0_is_synthetic = re_syn if sched_re_default == re_default_code else False
+                if not (sched_tm.get("goodwill") and sched_tm["goodwill"].user_overridden):
+                    goodwill_schedule.goodwill_l0_code = gw_target_code
+                    goodwill_schedule.goodwill_l0_name = gw_name if gw_target_code == gw_code else getattr(goodwill_schedule, "goodwill_l0_name", gw_name)
+                    goodwill_schedule.goodwill_l0_is_synthetic = gw_syn if gw_target_code == gw_code else False
+                if not (sched_tm.get("capital_reserve") and sched_tm["capital_reserve"].user_overridden):
+                    goodwill_schedule.capital_reserve_l0_code = cr_target_code
+                    goodwill_schedule.capital_reserve_l0_name = cr_name if cr_target_code == cr_code else getattr(goodwill_schedule, "capital_reserve_l0_name", cr_name)
+                    goodwill_schedule.capital_reserve_l0_is_synthetic = cr_syn if cr_target_code == cr_code else False
+                if not (sched_tm.get("nci_equity") and sched_tm["nci_equity"].user_overridden):
+                    goodwill_schedule.nci_equity_l0_code = nci_target_code
+                    goodwill_schedule.nci_equity_l0_name = nci_name if nci_target_code == nci_code else getattr(goodwill_schedule, "nci_equity_l0_name", nci_name)
+                    goodwill_schedule.nci_equity_l0_is_synthetic = nci_syn if nci_target_code == nci_code else False
+                if not (sched_tm.get("retained_earnings") and sched_tm["retained_earnings"].user_overridden):
+                    goodwill_schedule.retained_earnings_l0_code = sched_re_default
+                    goodwill_schedule.retained_earnings_l0_name = re_default_name if sched_re_default == re_default_code else getattr(goodwill_schedule, "retained_earnings_l0_name", re_default_name)
+                    goodwill_schedule.retained_earnings_l0_is_synthetic = re_syn if sched_re_default == re_default_code else False
 
             for ent_code, d in goodwill_schedule.data_by_entity.items():
                 if not d.is_parent:
@@ -370,10 +409,12 @@ class TBAggregator:
             if fc in synthetic_meta and fc in all_accounts:
                 all_accounts[fc] = synthetic_meta[fc][0]
 
-        # 4. Build Consolidated Rows in sorted Group COA order
-        def _coa_sort_key(c: str) -> Tuple[str, str]:
+        # 4. Build Consolidated Rows in sorted Group COA order (appending newly added custom lines at the bottom)
+        def _coa_sort_key(c: str) -> Tuple[int, str, str]:
+            if c in custom_new_codes:
+                return (1, "ZZ", c)
             it = coa.get_item(c) if coa else None
-            return (it.fs_statement if it else "ZZ", c)
+            return (0, it.fs_statement if it else "ZZ", c)
 
         sorted_codes = sorted(all_accounts.keys(), key=_coa_sort_key)
 
@@ -383,7 +424,8 @@ class TBAggregator:
             ec = tb.entity_code
             sums = ent_code_sums.setdefault(ec, {})
             for r in tb.rows:
-                sums[r.account_code] = sums.get(r.account_code, 0.0) + r.translated_amount
+                eff_c, _ = _eff_tr_code(r)
+                sums[eff_c] = sums.get(eff_c, 0.0) + r.translated_amount
 
         rows: List[ConsolidatedTBRow] = []
 
@@ -403,7 +445,7 @@ class TBAggregator:
             ent_elims = {ent: entity_elim_map.get(code, {}).get(ent, 0.0) for ent in entity_codes}
             ent_adjs = {ent: round(entity_adj_map.get(code, {}).get(ent, 0.0), 2) for ent in entity_codes}
             s5_items = list(step5_breakdown_map.get(code, []))
-            is_dyn = (code in synthetic_meta) and not (coa and coa.get_item(code))
+            is_dyn = (code in custom_new_codes) or ((code in synthetic_meta) and not (coa and coa.get_item(code)))
 
             prov_type = "TRIAL_BALANCE"
             src_step: Optional[int] = None
