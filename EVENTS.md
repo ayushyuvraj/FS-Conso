@@ -2192,3 +2192,27 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 
 
+
+---
+
+### [2026-12-22 14:40] Milestone: N-Level COA P&L Hierarchy Preservation, Missing-Header Completeness Gate & Rollup Sequencing
+- **Branch**: `feature/ambient-copilot`
+- **Root Cause & Technical Insights**:
+  1. **P&L Hierarchy Inversion & Missing Column Headers (`coa_ingestor.py`, `coa_parser.py`, `models/coa.py`)**:
+     - `_normalize_pl_level3` and prompt rule #4 rewrote `"Profit for the Year"` into `"Income"`, while `_is_pl_container_title` in `models/coa.py` stripped `"Profit for the Year"` and accidentally matched `"profit and loss"` inside Ind AS OCI sub-groups (`"Items that will not be reclassified subsequently to profit and loss:"`).
+     - Unlabeled columns (e.g., missing Column D header for `PBT`) were passed generically without positional context, collapsing `PBT` inside `Income` ahead of `Revenue from operations`.
+  2. **Silent `is_level_0` Exclusion & L0 Fabrication (`models/coa.py`, `coa_ingestor.py`)**:
+     - `COAItem.is_level_0` rejected leaf accounts whose `level_0_account` matched their `level_1` label (e.g., `Capital work-in-progress`, `Lease Liabilities`), while `get_level_0_items()` fell back to returning rollup headers when `l0_list` was empty.
+  3. **`Bottom Total Row` vs `Top Headline Inline` Sequencing (`statement_builder.py`, `report_writer.py`)**:
+     - Top-down P&L profit wrappers (`Profit for the Year` → `Profit Before Tax` → `Profit before share of loss...`) and BS `"Total ..."` wrappers emitted duplicate headers and `"TOTAL TOTAL ..."` prefixes in `bottom` mode, while `top_inline` skipped root P&L totals.
+  4. **UI Column Header & Step 2/6 Downstream (`app.js`, `app.py`, `journal_entry_engine.py`)**:
+     - Removed hardcoded `(L3 → L2 → L1 Format)` from the `Line Item` column header and updated N-level helper copy; added `"No L0 available for mapping"` state in Step 2 and N-level `levels_path` support in Step 6 JE COA picker.
+- **Resolution Applied**:
+  - Updated `DualEngineCOAIngestor` and `COAParser` to dynamically infer missing column headers with soft warnings, enforce strict no-L0-fabrication when `Level 0` is blank, preserve exact Excel row ordering, and run a completeness audit across both BS and P&L (with targeted AI recovery for any missed rows and column/phantom-level verification).
+  - Updated `COAItem.is_level_0`, `get_level_0_items()`, `_infer_classification_from_labels()`, and `_build_hierarchy_tree_uncached()` in `fs_conso/models/coa.py`.
+  - Updated `FinancialStatementBuilder` and `ExcelReportWriter` for clean `bottom` vs `top_inline` P&L & BS sequencing and signed Excel subtotal formulas (`=Income - Expenses`, `=Subtotal - Share_of_loss - Exceptional`, `=PBT - Tax`).
+  - Updated `app.py`, `journal_entry_engine.py`, and `app.js` for Step 2 `coa_snapshot` / `"No L0 available for mapping"`, Step 6 N-level paths, soft warning rendering, and `"Line Item"` header cleanup.
+- **Verification & Test Coverage**:
+  - `node --check fs_conso/web/static/js/app.js`: **0 syntax errors**.
+  - `pytest -q` (entire repository suite, including new `test_missing_header_dynamic_ai_completeness_no_l0_fabrication_and_pnl_sequencing`): **281 passed, 1 skipped, 0 failed**.
+  - Live Chrome E2E verification on `http://127.0.0.1:8000` (Manipal Health Enterprises Limited): Verified `"Line Item"` header & N-level copy, `Bottom Total Row` vs `Top Headline Inline` toggle, Step 2 L0 dropdown, Step 7 BS & P&L rendering, desktop (`1440px`) and tablet (`768px`) responsiveness, `0` JS console errors, and `0` unexpected HTTP 4xx/5xx responses.

@@ -88,16 +88,16 @@ class COAItem(BaseModel):
     @property
     def is_level_0(self) -> bool:
         """Returns True only if this account is a leaf Level 0 account, not a Level 1..N rollup header."""
-        if (self.account_code or "").strip().upper() in {"BS", "IS", "PL", "P&L", "OCI"}:
+        code_up = (self.account_code or "").strip().upper()
+        if code_up in {"BS", "IS", "PL", "P&L", "OCI", "PBT", "PAT"}:
             return False
+        if self.level_0_account and str(self.level_0_account).strip():
+            return True
         lvls = self.get_levels_map()
         if lvls:
-            if self.level_0_account and str(self.level_0_account).strip():
-                higher_names = {str(h).strip().lower() for h in lvls.values() if h}
-                if str(self.level_0_account).strip().lower() not in higher_names:
-                    return True
+            # When higher hierarchy levels exist and Level 0 is blank, keep strictly at lowest uploaded level
             return False
-        return bool(self.level_0_account and str(self.level_0_account).strip()) or bool(self.account_code)
+        return bool(code_up)
 
     @property
     def is_debit_natural(self) -> bool:
@@ -130,8 +130,7 @@ class ChartOfAccounts(BaseModel):
 
     def get_level_0_items(self) -> List[COAItem]:
         """Returns only leaf Level 0 accounts eligible for mapping for this company."""
-        l0_list = [item for item in self.items.values() if item.is_level_0]
-        return l0_list if l0_list else list(self.items.values())
+        return [item for item in self.items.values() if item.is_level_0]
 
     def get_level_0_codes(self) -> Set[str]:
         """Set of valid Level 0 account codes."""
@@ -188,9 +187,11 @@ class ChartOfAccounts(BaseModel):
         label_text: str,
         raw_type: Optional[AccountClassification] = None,
         code: str = "",
+        own_label: Optional[str] = None,
     ) -> Tuple[AccountClassification, str]:
         """Infers (AccountClassification, fs_statement) from hierarchy labels, code prefix, and item type."""
         lbl = (label_text or "").strip().lower()
+        own = (own_label or "").strip().lower()
         c_up = (code or "").strip().upper()
         has_oci = bool(re.search(r"\bother\s+comprehensive\b|\boci\b", lbl))
 
@@ -208,14 +209,34 @@ class ChartOfAccounts(BaseModel):
         if c_up.startswith("E") and len(c_up) >= 4 and c_up[1:2].isdigit() and (raw_type is None or raw_type == AccountClassification.EQUITY or len(c_up) >= 7):
             return AccountClassification.EQUITY, "BS"
 
-        # 2. Hierarchy / L3 / L4 text context (check Asset/Liability/Equity before generic 'tax'/'income')
-        if c_up in ("IS", "PL", "P&L"):
+        # 2. Explicit P&L profit subtotals & equity-accounted investee lines (must precede BS 'equity' match)
+        if c_up in ("IS", "PL", "P&L", "PBT", "PAT"):
             return AccountClassification.INCOME, "PL"
+        if any(k in (own or lbl) for k in ("profit for the year", "profit after tax", "profit before tax", "profit before ", "share of loss", "share of profit", "equity accounted", "exceptional item")):
+            if raw_type in (AccountClassification.INCOME, AccountClassification.EXPENSE):
+                return raw_type, "PL"
+            if any(k in (own or lbl) for k in ("share of loss", "exceptional item")) and "profit before" not in (own or lbl):
+                return AccountClassification.EXPENSE, "PL"
+            return AccountClassification.INCOME, "PL"
+
+        # 3. Own-label BS disambiguation (prevents ancestor 'Total Equity and Liabilities' from overriding 'Equity')
+        if own:
+            own_oci = bool(re.search(r"\bother\s+comprehensive\b|\boci\b", own))
+            if own_oci:
+                return AccountClassification.EQUITY, "BS"
+            if ("equity" in own or "non-controlling" in own or "non controlling" in own) and "liabilit" not in own and "equity accounted" not in own:
+                return AccountClassification.EQUITY, "BS"
+            if "liabilit" in own:
+                return AccountClassification.LIABILITY, "BS"
+            if "asset" in own:
+                return AccountClassification.ASSET, "BS"
+
+        # 4. Hierarchy / L3 / L4 text context (check Asset/Liability/Equity before generic 'tax'/'income')
         if has_oci:
             return AccountClassification.EQUITY, "BS"
         if "balance sheet" in lbl:
             return AccountClassification.ASSET, "BS"
-        if "equity" in lbl and "liabilit" not in lbl:
+        if "equity" in lbl and "liabilit" not in lbl and "equity accounted" not in lbl:
             return AccountClassification.EQUITY, "BS"
         if "liabilit" in lbl or "deferred revenue" in lbl or "unearned income" in lbl:
             return AccountClassification.LIABILITY, "BS"
@@ -393,7 +414,9 @@ class ChartOfAccounts(BaseModel):
             return node
 
         def _is_pl_container_title(title: str) -> bool:
-            t = (title or "").strip().lower()
+            t = re.sub(r"\s+", " ", (title or "").strip().lower())
+            if "reclassified" in t or "other comprehensive" in t:
+                return False
             return any(k in t for k in ("profit for the year", "income statement", "profit and loss", "profit & loss", "statement of profit"))
 
         def _is_statement_divider_title(title: str) -> bool:
@@ -426,16 +449,12 @@ class ChartOfAccounts(BaseModel):
                                 ctx_nodes.pop(k, None)
 
                         if _is_statement_divider_title(lbl_txt):
-                            _, div_stmt = self._infer_classification_from_labels(lbl_txt, item.account_type, item.account_code)
+                            _, div_stmt = self._infer_classification_from_labels(lbl_txt, item.account_type, item.account_code, own_label=lbl_txt)
                             ctx_stmt = "PL" if (item.fs_statement or "").upper() == "PL" else div_stmt
                             continue
 
-                        if _is_pl_container_title(lbl_txt):
-                            ctx_stmt = "PL"
-                            continue
-
                         explicit_stmt = (item.fs_statement or "").strip().upper()
-                        cls_n, inf_stmt_n = self._infer_classification_from_labels(lbl_txt, item.account_type, item.account_code if lvl_num == lowest_lvl else "")
+                        cls_n, inf_stmt_n = self._infer_classification_from_labels(lbl_txt, item.account_type, item.account_code if lvl_num == lowest_lvl else "", own_label=lbl_txt)
                         has_higher_ctx = any(k > lvl_num for k in ctx_nodes)
                         if lvl_num >= 3 or not has_higher_ctx:
                             if explicit_stmt == "PL":
@@ -459,7 +478,7 @@ class ChartOfAccounts(BaseModel):
                         target_siblings = parent_node["children"] if parent_node is not None else nlevel_trees[ctx_stmt]
                         node_code = item.account_code if lvl_num == lowest_lvl else ""
                         anc_ctx = " ".join(ancestors_titles + [lbl_txt])
-                        cls_eff, _ = self._infer_classification_from_labels(anc_ctx, item.account_type, node_code)
+                        cls_eff, _ = self._infer_classification_from_labels(anc_ctx, item.account_type, node_code, own_label=lbl_txt)
                         n_node = _ensure_nlevel_node(
                             target_siblings, lvl_num, lbl_txt, node_code, cls_eff, ctx_stmt, ancestors_titles
                         )

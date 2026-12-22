@@ -6041,9 +6041,10 @@ function renderStep2TableRows(tbody) {
         const confPct = Math.round((m.confidence || 0) * 100);
         const confColor = isYellow ? 'text-amber-700' : (confPct >= 85 ? 'text-emerald-700' : 'text-amber-700');
 
+        const hasNoL0Available = Boolean(pipelineData && Array.isArray(pipelineData.level_0_choices) && pipelineData.level_0_choices.length === 0);
         const currentL0Display = m.group_code && m.group_code !== '999999'
             ? `${m.group_code} - ${m.level_0_name || m.group_description || 'Standard Account'}`
-            : 'Select Level 0 Mapping...';
+            : (hasNoL0Available ? 'No L0 available for mapping' : 'Select Level 0 Mapping...');
 
         const currency = m.currency || currentTab.currency || 'INR';
         const entCode = m.entity_code || currentTab.entity_code;
@@ -6628,21 +6629,11 @@ function renderL0PopoverContent(query, entityCode, localCode) {
     const listEl = document.getElementById("l0-popover-list");
     if (!listEl) return;
 
-    // Get all available L0 choices from pipelineData or fallback
-    let choices = (pipelineData && pipelineData.level_0_choices) ? pipelineData.level_0_choices : [];
+    // Strict Level 0 fidelity: never fall back to non-L0 mapping decisions when COA has no L0 accounts
+    const choices = (pipelineData && Array.isArray(pipelineData.level_0_choices)) ? pipelineData.level_0_choices : [];
     if (!choices || choices.length === 0) {
-        // Fallback: extract from mapping decisions
-        const mapSet = new Map();
-        (pipelineData.mapping_decisions || []).forEach(m => {
-            if (m.group_code && m.group_code !== '999999') {
-                mapSet.set(m.group_code, {
-                    account_code: m.group_code,
-                    account_name: m.group_description || m.group_code,
-                    level_0_account: m.level_0_name || m.group_description || m.group_code
-                });
-            }
-        });
-        choices = Array.from(mapSet.values());
+        listEl.innerHTML = `<div class="p-4 text-center text-amber-700 bg-amber-50/70 text-xs font-medium">No L0 available for mapping</div>`;
+        return;
     }
 
     const q = (query || '').trim().toLowerCase();
@@ -11852,7 +11843,7 @@ async function renderStep7(el, renderOpts = {}) {
         ? `<div class="px-3.5 py-2 rounded-lg bg-blue-50/80 border border-blue-200 flex flex-wrap items-center justify-between gap-2 text-xs text-kpmg-navy">
                <div class="flex items-center space-x-2">
                    <span class="px-2 py-0.5 rounded bg-kpmg-blue text-white font-mono text-[10px] font-bold">FORMAT VIEW</span>
-                   <span>Previewing company statement formats (COA L3 &rarr; L2 &rarr; L1 &amp; Cash Flow layout) before consolidation completes.</span>
+                   <span>Previewing company statement formats (COA N-level &amp; Cash Flow layout) before consolidation completes.</span>
                </div>
                <span class="text-[11px] font-mono text-slate-500">Numbers populate after Step 6</span>
            </div>`
@@ -18593,7 +18584,7 @@ function renderCoaStatementFormatTable(stmtData, stmtType, notesMap, companyId, 
             <div class="p-10 text-center rounded-xl border border-dashed border-slate-200 bg-slate-50/70 space-y-2">
                 <p class="text-sm font-semibold text-kpmg-navy">No Group Chart of Accounts Uploaded</p>
                 <p class="text-xs text-slate-500 max-w-lg mx-auto">
-                    Upload a Base COA workbook (with L3 &rarr; L2 &rarr; L1 rollup classifications) on the Company Profile to pre-populate the ${stmtType === "BS" ? "Consolidated Balance Sheet" : "Statement of Profit and Loss"} format hierarchy.
+                    Upload a Base COA workbook (with N-level rollup classifications) on the Company Profile to pre-populate the ${stmtType === "BS" ? "Consolidated Balance Sheet" : "Statement of Profit and Loss"} format hierarchy.
                 </p>
             </div>
         `;
@@ -18689,7 +18680,7 @@ function renderCoaStatementFormatTable(stmtData, stmtType, notesMap, companyId, 
                 <thead class="bg-slate-100 shadow-xs">
                     <tr>
                         <th class="col-pinned-line-item text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200" style="position: sticky; left: 0px; top: 0px; width: 380px; min-width: 380px; max-width: 380px; z-index: 55;">
-                            Line Item (L3 &rarr; L2 &rarr; L1 Format)
+                            Line Item
                         </th>
                         <th class="text-center px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200 w-[110px] min-w-[110px]">
                             COA Code
@@ -18707,8 +18698,8 @@ function renderCoaStatementFormatTable(stmtData, stmtType, notesMap, companyId, 
             </table>
         </div>
         <div class="flex items-center justify-between text-xs text-kpmg-muted pt-2">
-            <span>Pre-populated from Base Chart of Accounts hierarchy (L3 &rarr; L2 &rarr; L1, excluding L0 TB accounts). Figures populate per run.</span>
-            <span class="font-mono text-slate-500 font-bold">${leafCount} Level 1 Line${leafCount === 1 ? "" : "s"}</span>
+            <span>Pre-populated from Base Chart of Accounts N-level hierarchy (excluding L0 TB accounts). Figures populate per run.</span>
+            <span class="font-mono text-slate-500 font-bold">${leafCount} Line Item${leafCount === 1 ? "" : "s"}</span>
         </div>
     `;
 }

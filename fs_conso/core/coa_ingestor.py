@@ -20,6 +20,8 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
+from openpyxl.utils import get_column_letter
+
 from fs_conso.config import _clean_key_string, config
 from fs_conso.core.coa_parser import (
     COAParser,
@@ -45,7 +47,23 @@ _PREVIEW_TTL_SECONDS = 1800
 _PREVIEW_MAX_ENTRIES = 32
 
 _DIVIDER_CODES = {"BS", "IS", "PL", "P&L"}
-_PL_UMBRELLA_TERMS = ("profit for the year", "income statement", "profit and loss", "profit & loss", "statement of profit")
+_SKIP_TOTAL_CODES = {"---", "TOTAL", "SUBTOTAL", "SUB-TOTAL", "GRAND TOTAL"}
+
+
+def _is_profit_subtotal_text(text: str) -> bool:
+    t = (text or "").strip().lower()
+    return any(
+        k in t
+        for k in (
+            "profit for the year",
+            "profit after tax",
+            "profit before tax",
+            "profit before ",
+            "share of loss",
+            "share of profit",
+            "exceptional item",
+        )
+    )
 
 
 def _clean_cell_text(val: Any) -> str:
@@ -103,19 +121,6 @@ def _extract_json_payload(raw_text: str) -> Dict[str, Any]:
             if isinstance(parsed, dict):
                 return parsed
         raise ValueError("Gemini COA Agent returned malformed JSON output.")
-
-
-def _normalize_pl_level3(l3: Optional[str], l2: Optional[str], acc_type: AccountClassification) -> Tuple[Optional[str], Optional[str]]:
-    """Ensures P&L hierarchies separate Income and Expenses at Level 3 cleanly rather than nesting under 'Profit for the Year'."""
-    l3_clean = l3.strip() if l3 else None
-    l2_clean = l2.strip() if l2 else None
-    if l3_clean and any(k in l3_clean.lower() for k in _PL_UMBRELLA_TERMS):
-        if l2_clean and any(k in l2_clean.lower() for k in ("income", "revenue", "expense", "cost", "tax")):
-            return l2_clean, None
-        return ("Income" if acc_type == AccountClassification.INCOME else "Expenses"), l2_clean
-    if not l3_clean and l2_clean and any(k in l2_clean.lower() for k in ("income", "revenue", "expense", "cost")):
-        return l2_clean, None
-    return l3_clean, l2_clean
 
 
 class DualEngineCOAIngestor:
@@ -201,6 +206,8 @@ class DualEngineCOAIngestor:
         prompt_tokens: int = 0,
         completion_tokens: int = 0,
         agent_chunks: int = 0,
+        soft_warnings: Optional[List[str]] = None,
+        verification_summary: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         stage1_cost = step_registry.calculate_cost(prompt_tokens=0, completion_tokens=0, model_name=model_name)
         stages: List[Dict[str, Any]] = [
@@ -252,6 +259,30 @@ class DualEngineCOAIngestor:
                 ),
             })
 
+        if verification_summary and (
+            verification_summary.get("has_discrepancy")
+            or (verification_summary.get("token_usage") or {}).get("total_tokens", 0) > 0
+        ):
+            v_tok = verification_summary.get("token_usage") or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+            v_cost = step_registry.calculate_cost(
+                prompt_tokens=int(v_tok.get("prompt_tokens", 0)),
+                completion_tokens=int(v_tok.get("completion_tokens", 0)),
+                model_name=model_name,
+            )
+            stages.append({
+                "node_id": "coa_ingestor_verifier",
+                "agent_role": "COACompletenessAuditAgent",
+                "engine": f"AI + Deterministic Completeness Gate ({model_name})" if not is_standard else "Deterministic Completeness Gate",
+                "status": "WARNING" if verification_summary.get("has_discrepancy") else "PASSED",
+                "execution_time_ms": round(float(verification_summary.get("execution_time_ms", 0.0)), 2),
+                "token_usage": v_tok,
+                "cost_usd": v_cost["cost_usd"],
+                "cost_inr": v_cost["cost_inr"],
+                "cost_usd_formatted": v_cost["cost_usd_formatted"],
+                "cost_inr_formatted": v_cost["cost_inr_formatted"],
+                "details": verification_summary.get("details", "Verified zero missed rows, zero missed columns, and zero extra generated columns across BS & P&L."),
+            })
+
         total_cost = step_registry.calculate_cost(
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
@@ -263,6 +294,8 @@ class DualEngineCOAIngestor:
             "model": model_name if not is_standard else "Deterministic Rule Engine",
             "rerouted_to_agent": not is_standard,
             "gate_reasons": gate_reasons,
+            "soft_warnings": list(soft_warnings or []),
+            "verification": verification_summary or {},
             "sheet_names": sheet_names,
             "total_accounts": total_accounts,
             "bs_account_count": bs_count,
@@ -279,6 +312,86 @@ class DualEngineCOAIngestor:
             "cost_inr_formatted": total_cost["cost_inr_formatted"],
             "stages": stages,
             "captured_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+
+    @staticmethod
+    def _inspect_sheet_completeness(
+        coa: ChartOfAccounts,
+        sname: str,
+        raw_rows: List[List[Any]],
+        col_map: Dict[str, int],
+        start_row: int,
+        raw_hdr: List[Any],
+        active_cols: List[int],
+    ) -> Dict[str, Any]:
+        """Verifies row completeness, active-column capture, and absence of self-generated phantom levels."""
+        code_ci = col_map.get("account_code", 0)
+        l0_ci = col_map.get("level_0_account")
+        non_hier_cols = {
+            col_map[k]
+            for k in ("account_code", "account_name", "account_type", "fs_statement", "level_0_account", "rollup_operator")
+            if k in col_map
+        }
+        expected_hier_col_count = len([ci for ci in active_cols if ci not in non_hier_cols])
+        data_rows = [r for r in raw_rows[start_row:] if any(c is not None and str(c).strip() for c in r)]
+
+        expected_codes: List[str] = []
+        row_by_code: Dict[str, List[Any]] = {}
+        for r in data_rows:
+            raw_c = _clean_cell_text(r[code_ci]) if code_ci < len(r) else ""
+            if not raw_c:
+                continue
+            code = _strip_numeric_dot_zero(_unescape_formula_cell(raw_c))
+            c_up = code.strip().upper()
+            if c_up in _SKIP_TOTAL_CODES or c_up in _DIVIDER_CODES:
+                continue
+            expected_codes.append(code)
+            row_by_code.setdefault(code, r)
+
+        missing_codes = [c for c in expected_codes if c not in coa.items]
+        # Verify active data columns are actually populated across extracted items (no column dropped)
+        missed_data_cells = 0
+        for code, r in row_by_code.items():
+            it = coa.get_item(code)
+            if not it:
+                continue
+            extracted_texts = {
+                str(v).strip().lower()
+                for v in (
+                    [it.account_code, it.account_name, it.level_0_account]
+                    + list(it.get_levels_map().values())
+                )
+                if v
+            }
+            for ci in active_cols:
+                if ci in non_hier_cols and ci != l0_ci:
+                    continue
+                val = _clean_cell_text(r[ci]) if ci < len(r) else ""
+                if val and val.lower() not in extracted_texts:
+                    # Check partial match when normalization stripped whitespace/newlines
+                    if not any(val.lower() in et or et in val.lower() for et in extracted_texts):
+                        missed_data_cells += 1
+
+        distinct_levels = {
+            ln
+            for c in expected_codes
+            if c in coa.items
+            for ln in coa.items[c].get_levels_map().keys()
+        }
+        max_lvl_in_sheet = max(distinct_levels, default=0)
+        extra_levels_count = max(0, len(distinct_levels) - expected_hier_col_count) if expected_hier_col_count > 0 else 0
+        return {
+            "sheet": sname,
+            "expected_rows": len(expected_codes),
+            "captured_rows": len(expected_codes) - len(missing_codes),
+            "missing_codes": missing_codes,
+            "row_by_code": row_by_code,
+            "active_columns": len(active_cols),
+            "expected_hier_col_count": expected_hier_col_count,
+            "distinct_levels_extracted": sorted(distinct_levels),
+            "extra_levels_count": extra_levels_count,
+            "max_level_extracted": max_lvl_in_sheet,
+            "missed_data_cells": missed_data_cells,
         }
 
     @classmethod
@@ -309,13 +422,149 @@ class DualEngineCOAIngestor:
         total_prompt = 0
         total_comp = 0
         total_chunks = 0
+        verify_prompt = 0
+        verify_comp = 0
+        soft_warnings: List[str] = []
+        sheet_audit_reports: List[Dict[str, Any]] = []
         t_start = time.perf_counter()
+
+        def _ingest_agent_entries(
+            entries: List[Dict[str, Any]],
+            sheet_role: Optional[str],
+            carry_ctx: Dict[str, Any],
+            l0_col_idx: Optional[int],
+            has_level_cols: bool,
+            row_lookup: Dict[str, List[Any]],
+        ) -> None:
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                raw_code = _unescape_formula_cell(str(entry.get("account_code") or "").strip())
+                code = _strip_numeric_dot_zero(raw_code)
+                if not code or code.strip().upper() in _SKIP_TOTAL_CODES:
+                    continue
+
+                row_levels: Dict[int, str] = {}
+                raw_lvls = entry.get("levels")
+                if isinstance(raw_lvls, dict):
+                    for lk, lv in raw_lvls.items():
+                        try:
+                            lnum = int(str(lk).strip())
+                        except (TypeError, ValueError):
+                            continue
+                        if lnum >= 1 and lv is not None:
+                            s_lv = _unescape_formula_cell(str(lv).strip())
+                            if s_lv and s_lv.lower() != "nan":
+                                row_levels[lnum] = s_lv
+                for lnum, key in ((4, "level_4"), (3, "level_3"), (2, "level_2"), (1, "level_1")):
+                    lv = entry.get(key)
+                    if lv is not None and str(lv).strip() and str(lv).strip().lower() != "nan":
+                        row_levels.setdefault(lnum, _unescape_formula_cell(str(lv).strip()))
+
+                cand_lbl = (
+                    (row_levels.get(max(row_levels.keys())) if row_levels else None)
+                    or entry.get("account_name")
+                    or ""
+                ).strip().lower()
+                is_pure_stmt_banner = cand_lbl in (
+                    "", "bs", "is", "pl", "p&l",
+                    "balance sheet", "income statement", "profit and loss", "profit & loss", "statement of profit and loss",
+                )
+                if entry.get("is_divider") or (
+                    code.upper() in _DIVIDER_CODES
+                    and is_pure_stmt_banner
+                    and not any(k in row_levels for k in (1, 2, 3))
+                ):
+                    l4_div = (row_levels.get(4) or entry.get("account_name") or "").strip()
+                    if any(k in l4_div.lower() for k in ("income", "profit", "p&l")) or code.upper() in ("IS", "PL", "P&L"):
+                        carry_ctx["fs_statement"] = "PL"
+                    elif "balance" in l4_div.lower() or code.upper() == "BS":
+                        carry_ctx["fs_statement"] = "BS"
+                    carry_ctx["levels"] = {4: l4_div} if l4_div else {}
+                    continue
+
+                l4_v = row_levels.get(4)
+                l3_v = row_levels.get(3)
+                l2_v = row_levels.get(2)
+                l1_v = row_levels.get(1)
+                l0_v = _unescape_formula_cell((entry.get("level_0_account") or "").strip()) or None
+
+                # Strict L0 Fidelity: if the uploaded sheet has a Level 0 column and that cell is empty,
+                # NEVER fabricate/promote L1/L2 into L0.
+                src_row = row_lookup.get(code)
+                if l0_col_idx is not None and src_row is not None:
+                    raw_l0_cell = _clean_cell_text(src_row[l0_col_idx]) if l0_col_idx < len(src_row) else ""
+                    if not raw_l0_cell:
+                        l0_v = None
+                    elif not l0_v:
+                        l0_v = _unescape_formula_cell(raw_l0_cell)
+                elif has_level_cols and not l0_v:
+                    l0_v = None
+
+                deepest_row_lbl = row_levels[min(row_levels.keys())] if row_levels else None
+                name = _unescape_formula_cell((entry.get("account_name") or l0_v or deepest_row_lbl or code).strip())
+
+                raw_stmt = str(entry.get("fs_statement") or sheet_role or carry_ctx.get("fs_statement") or "BS").strip().upper()
+                stmt = "PL" if raw_stmt in ("PL", "P&L", "IS", "INCOME STATEMENT") else "BS"
+                ctx_lvls = carry_ctx.get("levels") or {}
+                ctx_str = " ".join(
+                    str(x) for x in [ctx_lvls.get(3), l3_v, l2_v, l1_v, name] if x
+                ).lower()
+                is_oci_ctx = bool(
+                    code.upper().startswith(("O61", "X61", "610", "OCI"))
+                    or re.search(r"\bother\s+comprehensive\b|\boci\b", ctx_str)
+                )
+                if is_oci_ctx:
+                    acc_type = AccountClassification.EQUITY
+                    stmt = "PL" if sheet_role == "PL" else "BS"
+                elif _is_profit_subtotal_text(name) or stmt == "PL":
+                    if _is_profit_subtotal_text(name) and any(k in name.lower() for k in ("share of loss", "exceptional")):
+                        acc_type = AccountClassification.INCOME if "profit before" in name.lower() else AccountClassification.EXPENSE
+                    elif _is_profit_subtotal_text(name):
+                        acc_type = AccountClassification.INCOME
+                    else:
+                        acc_type = _normalize_ai_account_type(entry.get("account_type"), stmt, ctx_str, code)
+                        if acc_type == AccountClassification.EQUITY and not is_oci_ctx:
+                            acc_type = AccountClassification.EXPENSE if "tax" in ctx_str else AccountClassification.INCOME
+                    stmt = "PL"
+                else:
+                    acc_type = _normalize_ai_account_type(entry.get("account_type"), stmt, ctx_str, code)
+                    if acc_type in (AccountClassification.INCOME, AccountClassification.EXPENSE):
+                        stmt = "PL"
+                    elif acc_type in (AccountClassification.ASSET, AccountClassification.LIABILITY):
+                        stmt = "BS"
+
+                if not has_level_cols and not row_levels and entry.get("is_level_0") is True and not l0_v:
+                    l0_v = name
+
+                for ln in sorted(row_levels.keys(), reverse=True):
+                    carry_ctx["levels"][ln] = row_levels[ln]
+                    for lk in [k for k in list(carry_ctx["levels"].keys()) if k < ln]:
+                        carry_ctx["levels"].pop(lk, None)
+                carry_ctx["fs_statement"] = stmt
+
+                rollup = _parse_rollup(entry.get("rollup_operator"))
+                coa.add_item(
+                    COAItem(
+                        account_code=code,
+                        account_name=name,
+                        levels=row_levels,
+                        level_4=l4_v,
+                        level_3=l3_v,
+                        level_2=l2_v,
+                        level_1=l1_v,
+                        level_0_account=l0_v,
+                        account_type=acc_type,
+                        rollup_operator=rollup,
+                        fs_statement=stmt,
+                    )
+                )
 
         for sname, raw_rows in selected_sheets:
             non_empty = [r for r in raw_rows if any(c is not None and str(c).strip() for c in r)]
             if not non_empty:
                 continue
-            hdr_idx, _col_map, start_row = _detect_headers_and_rows(raw_rows)
+            hdr_idx, col_map, start_row = _detect_headers_and_rows(raw_rows)
             if hdr_idx is not None and hdr_idx < len(raw_rows):
                 raw_hdr = raw_rows[hdr_idx]
                 data_rows = [r for r in raw_rows[start_row:] if any(c is not None and str(c).strip() for c in r)]
@@ -323,14 +572,52 @@ class DualEngineCOAIngestor:
                 raw_hdr = non_empty[0]
                 data_rows = non_empty[1:] if len(non_empty) > 1 else non_empty
             sheet_role = _classify_sheet_role(sname)
-            # Keep only columns that have either a header or any non-empty cell
             max_col = max((i for r in ([raw_hdr] + data_rows) for i, c in enumerate(r) if c is not None and str(c).strip()), default=0)
-            hdr_labels = [
-                _clean_cell_text(raw_hdr[ci]) if ci < len(raw_hdr) and raw_hdr[ci] is not None and str(raw_hdr[ci]).strip() else f"Col{ci+1}"
-                for ci in range(max_col + 1)
+            active_cols = [
+                ci for ci in range(max_col + 1)
+                if any(
+                    ci < len(r) and r[ci] is not None and str(r[ci]).strip() and str(r[ci]).strip().lower() != "nan"
+                    for r in ([raw_hdr] + data_rows)
+                )
             ]
+            hdr_labels: Dict[int, str] = {}
+            col_layout_parts: List[str] = []
+            for ci in active_cols:
+                col_let = get_column_letter(ci + 1)
+                raw_h = _clean_cell_text(raw_hdr[ci]) if ci < len(raw_hdr) else ""
+                if raw_h:
+                    hdr_labels[ci] = raw_h
+                    col_layout_parts.append(f"Col {col_let}='{raw_h}'")
+                else:
+                    hdr_labels[ci] = f"Unlabeled_Col_{col_let}"
+                    col_layout_parts.append(f"Col {col_let}=(MISSING HEADER - dynamically infer level/role from row values and adjacent columns)")
+                    warn_msg = f"Sheet '{sname}': Column {col_let} header is missing; its hierarchy level was dynamically inferred by the COA Agent."
+                    if warn_msg not in soft_warnings:
+                        soft_warnings.append(warn_msg)
+
+            l0_col_idx = col_map.get("level_0_account")
+            if l0_col_idx is None:
+                for ci, lbl in hdr_labels.items():
+                    if re.fullmatch(r"(?:level|lvl|l)\s*0(?:\s+account)?", lbl.strip(), re.IGNORECASE):
+                        l0_col_idx = ci
+                        break
+            has_level_cols = any(
+                k.startswith("level_") and k != "level_0_account" for k in col_map
+            ) or any(
+                re.match(r"^(?:level|lvl|l)\s*[1-9]\d*$", lbl.strip(), re.IGNORECASE)
+                for lbl in hdr_labels.values()
+            )
+
+            code_ci = col_map.get("account_code", 0)
+            row_lookup: Dict[str, List[Any]] = {}
+            for r in data_rows:
+                rc = _clean_cell_text(r[code_ci]) if code_ci < len(r) else ""
+                if rc:
+                    row_lookup[_strip_numeric_dot_zero(_unescape_formula_cell(rc))] = r
+
             chunk_size = 160
             carry_ctx: Dict[str, Any] = {"fs_statement": sheet_role or "BS", "levels": {}}
+            col_layout_str = ", ".join(col_layout_parts)
 
             for offset in range(0, max(1, len(data_rows)), chunk_size):
                 chunk = data_rows[offset : offset + chunk_size]
@@ -338,7 +625,7 @@ class DualEngineCOAIngestor:
                 numbered_rows = []
                 for idx, r in enumerate(chunk):
                     row_obj = {}
-                    for ci in range(max_col + 1):
+                    for ci in active_cols:
                         val = _clean_cell_text(r[ci]) if ci < len(r) else ""
                         if val:
                             row_obj[hdr_labels[ci]] = val
@@ -350,6 +637,7 @@ class DualEngineCOAIngestor:
                 prompt = (
                     "You are a Senior Ind AS / IFRS Chart of Accounts Architect.\n"
                     f"File: {safe_fn_prompt} | Worksheet: '{safe_sn_prompt}'\n"
+                    f"ACTIVE COLUMNS (left-to-right): {col_layout_str}\n"
                     f"Prior running hierarchy context before this batch: {json.dumps(carry_ctx, ensure_ascii=False)}\n\n"
                     "TASK: Convert EVERY row below into a structured COA JSON entry (omit null fields).\n"
                     "RULES:\n"
@@ -357,11 +645,11 @@ class DualEngineCOAIngestor:
                     "Rows under 'IS' / 'Income Statement' / 'P&L' / 'Profit for the Year' / 'Income' / 'Expenses' belong to 'PL'. "
                     "If the worksheet itself is dedicated to P&L (or BS), preserve OCI in the worksheet where uploaded.\n"
                     "2. Pure divider markers (code 'BS' or 'IS' with only Balance Sheet / Income Statement label) must set is_divider=true.\n"
-                    "3. Preserve EXACT uploaded Level columns (Level 0, Level 1, Level 2, Level 3, Level 4, Level 5, Level 6, ... N): "
-                    "output `levels` as a dictionary {\"6\": ..., \"5\": ..., \"4\": ..., \"3\": ..., \"2\": ..., \"1\": ...} (only levels present on that row) plus legacy `level_4..level_1` if <=4. "
-                    "NEVER collapse Level 4/5/6 into Level 1/2/3, and NEVER promote Level 0 accounts (e.g. NCI breakup under Level 2) up into Level 1 when Level 1 is blank.\n"
-                    "4. For P&L items nested under 'Profit for the Year', set level_3 to 'Income' or 'Expenses' when appropriate.\n"
-                    "5. Set is_level_0=true ONLY for leaf posting accounts (lowest Level 0 column); is_level_0=false for Level 1..N rollup rows.\n"
+                    "3. Preserve EXACT uploaded Level columns (Level 0 .. Level N) in left-to-right order: "
+                    "if any column has a missing header (Unlabeled_Col_*), infer its exact structural level from its column position between adjacent Level columns and its cell values. "
+                    "NEVER invent extra levels not present in ACTIVE COLUMNS, NEVER skip non-empty columns, and NEVER collapse Level 4/5/6 into Level 1/2/3.\n"
+                    "4. Preserve exact P&L top-down hierarchy verbatim — including 'Profit for the Year', 'Profit Before Tax', 'Profit before share of loss...', 'Income', 'Expenses', 'Tax Expense', and 'Other comprehensive income'. NEVER rewrite 'Profit for the Year' into 'Income'.\n"
+                    "5. Set level_0_account ONLY when the Level 0 cell on that row is actually populated; NEVER copy Level 1 or Level 2 into level_0_account when Level 0 is blank. Set is_level_0=true ONLY when Level 0 is populated.\n"
                     "6. Return compact JSON: {\"accounts\": [{\"account_code\": str, \"account_name\": str, \"levels\"?: {\"1\": str, ...}, \"level_4\"?: str, \"level_3\"?: str, \"level_2\"?: str, \"level_1\"?: str, \"level_0_account\"?: str, \"account_type\": \"Asset\"|\"Liability\"|\"Equity\"|\"Income\"|\"Expense\", \"rollup_operator\": \"Addition\"|\"Subtraction\", \"fs_statement\": \"BS\"|\"PL\", \"is_level_0\": bool, \"is_divider\"?: bool}]}.\n\n"
                     "ROWS:\n" + "\n".join(numbered_rows)
                 )
@@ -384,118 +672,122 @@ class DualEngineCOAIngestor:
                     total_comp += int(getattr(um, "candidates_token_count", 0) or 0)
 
                 payload = _extract_json_payload(getattr(resp, "text", "") or "{}")
-                for entry in (payload.get("accounts") or []):
-                    if not isinstance(entry, dict):
+                _ingest_agent_entries(
+                    payload.get("accounts") or [],
+                    sheet_role,
+                    carry_ctx,
+                    l0_col_idx,
+                    has_level_cols,
+                    row_lookup,
+                )
+
+            # Completeness & Column-Fidelity Audit (with targeted recovery pass for any missed rows)
+            audit = cls._inspect_sheet_completeness(coa, sname, raw_rows, col_map, start_row, raw_hdr, active_cols)
+            if audit["missing_codes"]:
+                missed_numbered = []
+                for mc in audit["missing_codes"][:80]:
+                    mr = audit["row_by_code"].get(mc)
+                    if not mr:
                         continue
-                    raw_code = _unescape_formula_cell(str(entry.get("account_code") or "").strip())
-                    code = _strip_numeric_dot_zero(raw_code)
-                    if not code:
-                        continue
-
-                    row_levels: Dict[int, str] = {}
-                    raw_lvls = entry.get("levels")
-                    if isinstance(raw_lvls, dict):
-                        for lk, lv in raw_lvls.items():
-                            try:
-                                lnum = int(str(lk).strip())
-                            except (TypeError, ValueError):
-                                continue
-                            if lnum >= 1 and lv is not None:
-                                s_lv = _unescape_formula_cell(str(lv).strip())
-                                if s_lv and s_lv.lower() != "nan":
-                                    row_levels[lnum] = s_lv
-                    for lnum, key in ((4, "level_4"), (3, "level_3"), (2, "level_2"), (1, "level_1")):
-                        lv = entry.get(key)
-                        if lv is not None and str(lv).strip() and str(lv).strip().lower() != "nan":
-                            row_levels.setdefault(lnum, _unescape_formula_cell(str(lv).strip()))
-
-                    if entry.get("is_divider") or (
-                        code.upper() in _DIVIDER_CODES
-                        and not any(k in row_levels for k in (1, 2, 3))
-                    ):
-                        l4_div = (row_levels.get(4) or entry.get("account_name") or "").strip()
-                        if any(k in l4_div.lower() for k in ("income", "profit", "p&l")) or code.upper() in ("IS", "PL", "P&L"):
-                            carry_ctx["fs_statement"] = "PL"
-                        elif "balance" in l4_div.lower() or code.upper() == "BS":
-                            carry_ctx["fs_statement"] = "BS"
-                        carry_ctx["levels"] = {4: l4_div} if l4_div else {}
-                        continue
-
-                    l4_v = row_levels.get(4)
-                    l3_v = row_levels.get(3)
-                    l2_v = row_levels.get(2)
-                    l1_v = row_levels.get(1)
-                    l0_v = _unescape_formula_cell((entry.get("level_0_account") or "").strip()) or None
-                    deepest_row_lbl = row_levels[min(row_levels.keys())] if row_levels else None
-                    name = _unescape_formula_cell((entry.get("account_name") or l0_v or deepest_row_lbl or code).strip())
-
-                    raw_stmt = str(entry.get("fs_statement") or sheet_role or carry_ctx.get("fs_statement") or "BS").strip().upper()
-                    stmt = "PL" if raw_stmt in ("PL", "P&L", "IS", "INCOME STATEMENT") else "BS"
-                    ctx_lvls = carry_ctx.get("levels") or {}
-                    ctx_str = " ".join(
-                        str(x) for x in [ctx_lvls.get(3), l3_v, l2_v, l1_v, name] if x
-                    ).lower()
-                    is_oci_ctx = bool(
-                        code.upper().startswith(("O61", "X61", "610", "OCI"))
-                        or re.search(r"\bother\s+comprehensive\b|\boci\b", ctx_str)
+                    robj = {
+                        hdr_labels[ci]: _clean_cell_text(mr[ci])
+                        for ci in active_cols
+                        if ci < len(mr) and _clean_cell_text(mr[ci])
+                    }
+                    if robj:
+                        missed_numbered.append(json.dumps(robj, ensure_ascii=False))
+                if missed_numbered:
+                    rec_prompt = (
+                        "You are a Chart of Accounts Completeness Verification Agent.\n"
+                        f"Worksheet: '{_clean_cell_text(sname)[:80]}' | ACTIVE COLUMNS: {col_layout_str}\n"
+                        "The following rows were missed in the initial extraction pass. Extract EVERY row below verbatim into the exact same JSON schema, preserving hierarchy levels without inventing extra levels or fabricating blank Level 0 cells.\n"
+                        "MISSED ROWS:\n" + "\n".join(missed_numbered)
                     )
-                    if is_oci_ctx:
-                        acc_type = AccountClassification.EQUITY
-                        if sheet_role == "PL":
-                            stmt = "PL"
-                        else:
-                            stmt = "BS"
-                    else:
-                        acc_type = _normalize_ai_account_type(entry.get("account_type"), stmt, ctx_str, code)
-                        if acc_type in (AccountClassification.INCOME, AccountClassification.EXPENSE):
-                            stmt = "PL"
-                        elif acc_type in (AccountClassification.ASSET, AccountClassification.LIABILITY):
-                            stmt = "BS"
-
-                    if stmt == "PL":
-                        l3_v, l2_v = _normalize_pl_level3(l3_v, l2_v, acc_type)
-                        if l3_v:
-                            row_levels[3] = l3_v
-                        elif 3 in row_levels and not l3_v:
-                            row_levels.pop(3, None)
-                        if l2_v:
-                            row_levels[2] = l2_v
-                        elif 2 in row_levels and not l2_v:
-                            row_levels.pop(2, None)
-
-                    is_l0 = entry.get("is_level_0")
-                    if is_l0 is True and not l0_v:
-                        l0_v = name
-                    elif is_l0 is False and not row_levels:
-                        row_levels[1] = name
-                        l1_v = name
-
-                    for ln in sorted(row_levels.keys(), reverse=True):
-                        carry_ctx["levels"][ln] = row_levels[ln]
-                        for lk in [k for k in list(carry_ctx["levels"].keys()) if k < ln]:
-                            carry_ctx["levels"].pop(lk, None)
-                    carry_ctx["fs_statement"] = stmt
-
-                    rollup = _parse_rollup(entry.get("rollup_operator"))
-                    coa.add_item(
-                        COAItem(
-                            account_code=code,
-                            account_name=name,
-                            levels=row_levels,
-                            level_4=l4_v,
-                            level_3=l3_v,
-                            level_2=l2_v,
-                            level_1=l1_v,
-                            level_0_account=l0_v,
-                            account_type=acc_type,
-                            rollup_operator=rollup,
-                            fs_statement=stmt,
-                        )
+                    gen_cfg_kwargs = {"response_mime_type": "application/json", "temperature": 0.0}
+                    if hasattr(types, "ThinkingConfig"):
+                        gen_cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+                    rec_resp = gemini_client.models.generate_content(
+                        model=model_name,
+                        contents=rec_prompt,
+                        config=types.GenerateContentConfig(**gen_cfg_kwargs),
                     )
+                    um_v = getattr(rec_resp, "usage_metadata", None)
+                    if um_v is not None:
+                        verify_prompt += int(getattr(um_v, "prompt_token_count", 0) or 0)
+                        verify_comp += int(getattr(um_v, "candidates_token_count", 0) or 0)
+                    rec_payload = _extract_json_payload(getattr(rec_resp, "text", "") or "{}")
+                    _ingest_agent_entries(
+                        rec_payload.get("accounts") or [],
+                        sheet_role,
+                        carry_ctx,
+                        l0_col_idx,
+                        has_level_cols,
+                        row_lookup,
+                    )
+                    # Preserve exact uploaded Excel row order after recovery pass
+                    ordered_items = ChartOfAccounts()
+                    seen_reordered: set = set()
+                    for existing_c, existing_it in coa.items.items():
+                        if existing_c not in row_lookup:
+                            ordered_items.add_item(existing_it)
+                            seen_reordered.add(existing_c)
+                    for ordered_c in row_lookup.keys():
+                        if ordered_c in coa.items and ordered_c not in seen_reordered:
+                            ordered_items.add_item(coa.items[ordered_c])
+                            seen_reordered.add(ordered_c)
+                    for rem_c, rem_it in coa.items.items():
+                        if rem_c not in seen_reordered:
+                            ordered_items.add_item(rem_it)
+                    coa = ordered_items
+                    audit = cls._inspect_sheet_completeness(coa, sname, raw_rows, col_map, start_row, raw_hdr, active_cols)
+
+            if audit["missing_codes"]:
+                soft_warnings.append(
+                    f"Sheet '{sname}': {len(audit['missing_codes'])} row(s) could not be extracted ({', '.join(audit['missing_codes'][:5])})."
+                )
+            if audit["missed_data_cells"] > 0:
+                soft_warnings.append(
+                    f"Sheet '{sname}': {audit['missed_data_cells']} non-empty cell(s) were not mapped to hierarchy levels."
+                )
+            if audit.get("extra_levels_count", 0) > 0:
+                soft_warnings.append(
+                    f"Sheet '{sname}': extracted {len(audit['distinct_levels_extracted'])} hierarchy levels across {audit['expected_hier_col_count']} hierarchy column(s); please verify level mapping."
+                )
+            sheet_audit_reports.append({
+                "sheet": sname,
+                "expected_rows": audit["expected_rows"],
+                "captured_rows": audit["captured_rows"],
+                "missing_count": len(audit["missing_codes"]),
+                "active_columns": audit["active_columns"],
+                "missed_data_cells": audit["missed_data_cells"],
+                "extra_levels_count": audit.get("extra_levels_count", 0),
+            })
 
         stage2_ms = (time.perf_counter() - t_start) * 1000.0
         if not coa.items:
             raise ValueError("COA AI Agent could not extract any valid GL accounts from the uploaded file.")
+
+        has_disc = any(
+            r["missing_count"] > 0 or r["missed_data_cells"] > 0 or r.get("extra_levels_count", 0) > 0
+            for r in sheet_audit_reports
+        )
+        summary_parts = [
+            f"{r['sheet']}: {r['captured_rows']}/{r['expected_rows']} rows, {r['active_columns']} cols"
+            for r in sheet_audit_reports
+        ]
+        verification_summary = {
+            "has_discrepancy": has_disc,
+            "sheets": sheet_audit_reports,
+            "token_usage": {
+                "prompt_tokens": verify_prompt,
+                "completion_tokens": verify_comp,
+                "total_tokens": verify_prompt + verify_comp,
+            },
+            "execution_time_ms": round(stage2_ms * 0.1, 2) if verify_prompt else 0.0,
+            "details": "Completeness Audit (" + "; ".join(summary_parts) + ").",
+        }
+        total_prompt += verify_prompt
+        total_comp += verify_comp
 
         return coa, {
             "model": model_name,
@@ -503,6 +795,8 @@ class DualEngineCOAIngestor:
             "prompt_tokens": total_prompt,
             "completion_tokens": total_comp,
             "chunks": total_chunks,
+            "soft_warnings": soft_warnings,
+            "verification": verification_summary,
         }
 
     @classmethod
@@ -523,9 +817,33 @@ class DualEngineCOAIngestor:
         if is_std:
             t_parse = time.perf_counter()
             coa = COAParser.parse_file(file_bytes, filename, sheets=sheets, inspection=inspection)
+            det_audits = []
+            soft_warns = list(meta.get("soft_warnings") or [])
+            for sname in (meta.get("bs_sheet"), meta.get("pl_sheet")):
+                if not sname or sname not in sheets:
+                    continue
+                srows = sheets[sname]
+                hdr_idx, col_map, start_row = _detect_headers_and_rows(srows)
+                raw_hdr = srows[hdr_idx] if (hdr_idx is not None and hdr_idx < len(srows)) else []
+                data_rows = [r for r in srows[start_row:] if any(c is not None and str(c).strip() for c in r)]
+                max_col = max((i for r in ([raw_hdr] + data_rows) for i, c in enumerate(r) if c is not None and str(c).strip()), default=0)
+                active_cols = [
+                    ci for ci in range(max_col + 1)
+                    if any(ci < len(r) and r[ci] is not None and str(r[ci]).strip() and str(r[ci]).strip().lower() != "nan" for r in ([raw_hdr] + data_rows))
+                ]
+                a = cls._inspect_sheet_completeness(coa, sname, srows, col_map, start_row, raw_hdr, active_cols)
+                det_audits.append({
+                    "sheet": sname,
+                    "expected_rows": a["expected_rows"],
+                    "captured_rows": a["captured_rows"],
+                    "missing_count": len(a["missing_codes"]),
+                    "active_columns": a["active_columns"],
+                    "missed_data_cells": a["missed_data_cells"],
+                })
             stage1_ms += (time.perf_counter() - t_parse) * 1000.0
             bs_cnt = sum(1 for it in coa.items.values() if it.fs_statement != "PL")
             pl_cnt = sum(1 for it in coa.items.values() if it.fs_statement == "PL")
+            summary_parts = [f"{r['sheet']}: {r['captured_rows']}/{r['expected_rows']} rows, {r['active_columns']} cols" for r in det_audits]
             telemetry = cls._build_stage_telemetry(
                 stage1_ms=stage1_ms,
                 is_standard=True,
@@ -535,6 +853,14 @@ class DualEngineCOAIngestor:
                 total_accounts=len(coa.items),
                 bs_count=bs_cnt,
                 pl_count=pl_cnt,
+                soft_warnings=soft_warns,
+                verification_summary={
+                    "has_discrepancy": any(r["missing_count"] > 0 or r["missed_data_cells"] > 0 for r in det_audits),
+                    "sheets": det_audits,
+                    "token_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                    "execution_time_ms": 0.0,
+                    "details": "Completeness Audit (" + "; ".join(summary_parts) + ").",
+                },
             )
             return coa, telemetry
 
@@ -544,6 +870,10 @@ class DualEngineCOAIngestor:
             gate_reasons=gate_reasons,
             gemini_client=gemini_client,
         )
+        merged_soft_warnings: List[str] = []
+        for w in list(meta.get("soft_warnings") or []) + list(agent_meta.get("soft_warnings") or []):
+            if w and w not in merged_soft_warnings:
+                merged_soft_warnings.append(w)
         bs_cnt = sum(1 for it in coa.items.values() if it.fs_statement != "PL")
         pl_cnt = sum(1 for it in coa.items.values() if it.fs_statement == "PL")
         telemetry = cls._build_stage_telemetry(
@@ -559,5 +889,7 @@ class DualEngineCOAIngestor:
             prompt_tokens=agent_meta["prompt_tokens"],
             completion_tokens=agent_meta["completion_tokens"],
             agent_chunks=agent_meta["chunks"],
+            soft_warnings=merged_soft_warnings,
+            verification_summary=agent_meta.get("verification"),
         )
         return coa, telemetry

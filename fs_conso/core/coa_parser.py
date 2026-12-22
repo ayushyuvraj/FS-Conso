@@ -311,8 +311,8 @@ def _parse_sheet_rows_into_coa(
 
         # Skip pure statement divider marker rows (e.g., BS | Balance Sheet, IS | Income Statement)
         if code_up in _DIVIDER_CODES and not l2 and not l1 and not l0:
-            top_lbl = (row_levels.get(4) or row_levels.get(3) or "").lower()
-            if not row_levels or any(k in top_lbl for k in ("balance sheet", "income statement", "profit for the year", "profit and loss", "profit & loss")):
+            top_lbl = (row_levels.get(4) or row_levels.get(3) or "").strip().lower()
+            if not row_levels or top_lbl in ("balance sheet", "income statement", "profit and loss", "profit & loss", "statement of profit and loss"):
                 continue
 
         deepest_row_lbl = row_levels[min(row_levels.keys())] if row_levels else None
@@ -487,12 +487,31 @@ class COAParser:
 
         parsed_counts: Dict[str, int] = {}
         seen_codes_by_sheet: Dict[str, set] = {}
+        soft_warnings: List[str] = []
         for role_key, sname in (("BS", bs_sheet), ("PL", pl_sheet)):
             srows = sheets[sname]
             hdr_idx, col_map, start_row = _detect_headers_and_rows(srows)
             if hdr_idx is None or "account_code" not in col_map:
                 reasons.append(f"Sheet '{sname}' is missing standard column headers (requires 'Account Code' + description/level columns).")
                 continue
+            hdr_row = srows[hdr_idx] if hdr_idx < len(srows) else []
+            max_active_col = max(
+                (ci for r in srows[start_row:] for ci, c in enumerate(r) if c is not None and str(c).strip()),
+                default=-1,
+            )
+            for ci in range(max_active_col + 1):
+                has_data = any(
+                    ci < len(r) and r[ci] is not None and str(r[ci]).strip() and str(r[ci]).strip().lower() != "nan"
+                    for r in srows[start_row:]
+                )
+                if not has_data:
+                    continue
+                hdr_val = str(hdr_row[ci]).strip() if (ci < len(hdr_row) and hdr_row[ci] is not None) else ""
+                if not hdr_val or hdr_val.lower() == "nan":
+                    col_let = openpyxl.utils.get_column_letter(ci + 1)
+                    msg = f"Sheet '{sname}': Column {col_let} header is missing; dynamically inferred via COA AI Agent."
+                    reasons.append(msg)
+                    soft_warnings.append(msg)
             temp_coa = ChartOfAccounts()
             cnt = _parse_sheet_rows_into_coa(temp_coa, srows, col_map, start_row, forced_stmt=role_key)
             if cnt == 0:
@@ -518,6 +537,7 @@ class COAParser:
             "pl_sheet": pl_sheet,
             "sheets": sheets,
             "counts": parsed_counts,
+            "soft_warnings": soft_warnings,
         }
 
     @staticmethod

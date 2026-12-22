@@ -101,6 +101,9 @@ def test_nonstandard_level4_workbook_routes_to_coa_ai_agent_with_telemetry():
         {"account_code": "110000", "account_name": "Non-current assets", "level_2": "Non-current assets", "account_type": "Asset", "fs_statement": "BS", "is_level_0": False},
         {"account_code": "110001", "account_name": "Property, plant and equipment", "level_1": "Property, plant and equipment", "account_type": "Asset", "fs_statement": "BS", "is_level_0": False},
         {"account_code": "A11000101", "account_name": "Land", "level_0_account": "Land", "account_type": "Asset", "fs_statement": "BS", "is_level_0": True},
+        {"account_code": "200000", "account_name": "Equity", "level_3": "Equity", "account_type": "Equity", "fs_statement": "BS", "is_level_0": False},
+        {"account_code": "210001", "account_name": "Equity share capital", "level_1": "Equity share capital", "account_type": "Equity", "fs_statement": "BS", "is_level_0": False},
+        {"account_code": "E21000101", "account_name": "Equity Share Capital", "level_0_account": "Equity Share Capital", "account_type": "Equity", "fs_statement": "BS", "is_level_0": True},
         {"account_code": "IS", "account_name": "Income Statement", "level_4": "Income Statement", "is_divider": True, "is_level_0": False, "fs_statement": "PL"},
         {"account_code": "P&L", "account_name": "Profit for the Year", "level_3": "Profit for the Year", "account_type": "Income", "fs_statement": "PL", "is_level_0": False},
         {"account_code": "400000", "account_name": "Income", "level_2": "Income", "account_type": "Income", "fs_statement": "PL", "is_level_0": False},
@@ -125,7 +128,7 @@ def test_nonstandard_level4_workbook_routes_to_coa_ai_agent_with_telemetry():
     assert [s["node_id"] for s in telemetry["stages"]] == ["coa_ingestor_code", "coa_ingestor_agent"]
 
     formats = FinancialStatementBuilder.build_coa_statement_formats(coa)
-    assert formats["balance_sheet"]["l1_count"] == 1
+    assert formats["balance_sheet"]["l1_count"] == 2
     assert formats["profit_and_loss"]["l1_count"] == 2
     assert formats["warnings"] == []
 
@@ -240,12 +243,22 @@ def test_audit_captures_coa_ai_agent_usage_on_company_create(tmp_path, monkeypat
     client = TestClient(web_app.app)
 
     fake_ai_rows = [
+        {"account_code": "BS", "account_name": "Balance Sheet", "level_4": "Balance Sheet", "is_divider": True, "is_level_0": False, "fs_statement": "BS"},
         {"account_code": "100000", "account_name": "ASSETS", "level_3": "ASSETS", "account_type": "Asset", "fs_statement": "BS", "is_level_0": False},
-        {"account_code": "110001", "account_name": "PPE", "level_1": "PPE", "account_type": "Asset", "fs_statement": "BS", "is_level_0": False},
+        {"account_code": "110000", "account_name": "Non-current assets", "level_2": "Non-current assets", "account_type": "Asset", "fs_statement": "BS", "is_level_0": False},
+        {"account_code": "110001", "account_name": "Property, plant and equipment", "level_1": "Property, plant and equipment", "account_type": "Asset", "fs_statement": "BS", "is_level_0": False},
         {"account_code": "A11000101", "account_name": "Land", "level_0_account": "Land", "account_type": "Asset", "fs_statement": "BS", "is_level_0": True},
-        {"account_code": "400000", "account_name": "Income", "level_3": "Income", "account_type": "Income", "fs_statement": "PL", "is_level_0": False},
-        {"account_code": "410001", "account_name": "Revenue", "level_1": "Revenue", "account_type": "Income", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "200000", "account_name": "Equity", "level_3": "Equity", "account_type": "Equity", "fs_statement": "BS", "is_level_0": False},
+        {"account_code": "210001", "account_name": "Equity share capital", "level_1": "Equity share capital", "account_type": "Equity", "fs_statement": "BS", "is_level_0": False},
+        {"account_code": "E21000101", "account_name": "Equity Share Capital", "level_0_account": "Equity Share Capital", "account_type": "Equity", "fs_statement": "BS", "is_level_0": True},
+        {"account_code": "IS", "account_name": "Income Statement", "level_4": "Income Statement", "is_divider": True, "is_level_0": False, "fs_statement": "PL"},
+        {"account_code": "P&L", "account_name": "Profit for the Year", "level_3": "Profit for the Year", "account_type": "Income", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "400000", "account_name": "Income", "level_2": "Income", "account_type": "Income", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "410001", "account_name": "Revenue from operations", "level_1": "Revenue from operations", "account_type": "Income", "fs_statement": "PL", "is_level_0": False},
         {"account_code": "I41000101", "account_name": "Hospital Services", "level_0_account": "Hospital Services", "account_type": "Income", "fs_statement": "PL", "is_level_0": True},
+        {"account_code": "500000", "account_name": "Expenses", "level_2": "Expenses", "account_type": "Expense", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "510001", "account_name": "Employee benefits expense", "level_1": "Employee benefits expense", "account_type": "Expense", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "X51000101", "account_name": "Salaries and wages", "level_0_account": "Salaries and wages", "account_type": "Expense", "fs_statement": "PL", "is_level_0": True},
     ]
     fake_client = _FakeGeminiClient(fake_ai_rows)
     orig_agent_fn = DualEngineCOAIngestor._run_gemini_agent_on_sheets.__func__

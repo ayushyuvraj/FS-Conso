@@ -102,9 +102,18 @@ class JournalEntryEngine:
                 )
 
                 parts: List[str] = [stmt]
-                for seg in (l3, l2, l1, fs_line):
-                    if seg and seg.lower() != l0_name.lower() and seg not in parts:
-                        parts.append(seg)
+                levels_path = meta.get("levels_path") or []
+                if levels_path:
+                    for seg in levels_path:
+                        s_seg = str(seg or "").strip()
+                        if s_seg and s_seg.lower() != l0_name.lower() and s_seg not in parts:
+                            parts.append(s_seg)
+                    if fs_line and fs_line.lower() != l0_name.lower() and fs_line not in parts:
+                        parts.append(fs_line)
+                else:
+                    for seg in (l3, l2, l1, fs_line):
+                        if seg and seg.lower() != l0_name.lower() and seg not in parts:
+                            parts.append(seg)
                 rollup_prefix = " › ".join(parts)
                 full_rollup = f"{rollup_prefix} › {code} - {l0_name}" if rollup_prefix else f"{code} - {l0_name}"
 

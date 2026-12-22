@@ -387,3 +387,202 @@ def test_incremental_fx_upload_preserves_prior_entities_and_clean_headers(tmp_pa
     assert st3["parent"]["filename"] == "P1_New.xlsx"
     assert st3["subsidiaries"][0]["filename"] == "S1_TB_2025-03-31.xlsx"
     assert st3["fx_rates"]["matched"] is True
+
+
+def test_missing_header_dynamic_ai_completeness_no_l0_fabrication_and_pnl_sequencing(tmp_path: Path):
+    """Tests MHEL-style V2 COA: missing Col D header soft warning, AI completeness recovery,
+    L0==L1 recognition, strict no-L0-fabrication for L1-only rows, OCI sub-group retention,
+    and Bottom Total vs Top Headline Inline P&L/BS sequencing + Excel formulas."""
+    from fs_conso.core.coa_ingestor import DualEngineCOAIngestor
+
+    wb = openpyxl.Workbook()
+    ws_bs = wb.active
+    ws_bs.title = "Balance Sheet"
+    ws_bs.append(["Account Code", "Level 4", "Level 3", "Level 2", "Level 1", "Level 0", "Account Type"])
+    ws_bs.append(["BS", "Balance Sheet", None, None, None, None, None])
+    ws_bs.append(["Total Assets", "Total Assets", None, None, None, None, "Asset"])
+    ws_bs.append(["100000", None, "ASSETS", None, None, None, "Asset"])
+    ws_bs.append(["110000", None, None, "Non-current assets", None, None, "Asset"])
+    ws_bs.append(["110002", None, None, None, "Capital work-in-progress", None, "Asset"])
+    ws_bs.append(["A11000201", None, None, None, None, "Capital work-in-progress", "Asset"])
+    ws_bs.append(["Equity and Liabilities", "Total Equity and Liabilities", None, None, None, None, "Equity"])
+    ws_bs.append(["200000", None, "Equity", None, None, None, "Equity"])
+    ws_bs.append(["210001", None, None, "Owners Equity", "Equity share capital", None, "Equity"])
+    ws_bs.append(["E21000101", None, None, None, None, "Equity share capital", "Equity"])
+    ws_bs.append(["300000", None, "Liabilities", None, None, None, "Liability"])
+    ws_bs.append(["310002", None, None, "Non-current liabilities", "Lease liabilities", None, "Liability"])
+    ws_bs.append(["L31000201", None, None, None, None, "Lease Liabilities", "Liability"])
+
+    ws_pl = wb.create_sheet("Profit and Loss")
+    # Intentional missing header in Column D (None between Level 5 and Level 3)
+    ws_pl.append(["Account Code", "Level 5", "Level 4", None, "Level 2", "Level 1", "Level 0", "Account Type"])
+    ws_pl.append(["IS", "Income Statement", None, None, None, None, None, None])
+    ws_pl.append(["P&L", None, "Profit for the Year", None, None, None, None, "Income"])
+    ws_pl.append(["PBT", None, None, "Profit Before Tax", None, None, None, "Income"])
+    ws_pl.append(["PL600000", None, None, None, "Profit before share of loss of equity accounted investee, exceptional", None, None, "Income"])
+    ws_pl.append(["400000", None, None, None, None, "Income", None, "Income"])  # intentionally test nested Income/Expenses
+    # Actually place Income & Expenses beneath PL600000 as L2->L1 or L3->L1
+    ws_pl.delete_rows(6, 1)
+    ws_pl.append(["PL600000", None, None, "Profit before share of loss of equity accounted investee, exceptional", None, None, None, "Income"])
+    ws_pl.delete_rows(6, 1)
+    # Clean 6-level P&L hierarchy: L5=Profit for the Year, L4=Profit Before Tax, L3(Col D missing)=Profit before..., L2=Income/Expenses, L1=Lines, L0=GLs
+    ws_pl.delete_rows(2, ws_pl.max_row)
+    ws_pl.append(["IS", "Income Statement", None, None, None, None, None, None])
+    ws_pl.append(["P&L", "Profit for the Year", None, None, None, None, None, "Income"])
+    ws_pl.append(["PBT", None, "Profit Before Tax", None, None, None, None, "Income"])
+    ws_pl.append(["PL600000", None, None, "Profit before share of loss of equity accounted investee, exceptional", None, None, None, "Income"])
+    ws_pl.append(["400000", None, None, None, "Income", None, None, "Income"])
+    ws_pl.append(["410001", None, None, None, None, "Revenue from operations", None, "Income"])
+    ws_pl.append(["I41000101", None, None, None, None, None, "Hospital Services", "Income"])
+    ws_pl.append(["I41000102", None, None, None, None, None, "Pharmacy Sales", "Income"])
+    ws_pl.append(["500000", None, None, None, "Expenses", None, None, "Expense"])
+    ws_pl.append(["510001", None, None, None, None, "Operating supplies", None, "Expense"])
+    ws_pl.append(["X51000101", None, None, None, None, None, "Pharmacy Items - exp", "Expense"])
+    ws_pl.append(["510007", None, None, "Share of loss of equity accounted investee", None, None, None, "Expense"])
+    ws_pl.append(["X51000701", None, None, None, None, None, "Share of profit/(loss) of equity accounted investee", "Expense"])
+    ws_pl.append(["R86", None, "Total Tax expense", None, None, None, None, "Expense"])
+    ws_pl.append(["510009", None, None, None, None, "Current tax", None, "Expense"])
+    ws_pl.append(["X51000901", None, None, None, None, None, "Current Income Tax", "Expense"])
+    ws_pl.append(["OCI", "Other comprehensive income", None, None, None, None, None, "Equity"])
+    ws_pl.append(["610001", None, None, None, "Items that will not be reclassified subsequently to profit and loss:", None, None, "Equity"])
+    ws_pl.append(["O61000101", None, None, None, None, "Remeasurement of defined benefit plans", None, "Equity"])
+    ws_pl.append(["610002", None, None, None, "Items that will be reclassified subsequently to profit and loss:", None, None, "Equity"])
+    ws_pl.append(["O61000201", None, None, None, None, "Exchange differences on translation of foreign operations", None, "Equity"])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    wb.close()
+
+    bs_accounts = [
+        {"account_code": "BS", "account_name": "Balance Sheet", "is_divider": True, "fs_statement": "BS", "is_level_0": False},
+        {"account_code": "Total Assets", "account_name": "Total Assets", "levels": {"4": "Total Assets"}, "account_type": "Asset", "fs_statement": "BS", "is_level_0": False},
+        {"account_code": "100000", "account_name": "ASSETS", "levels": {"3": "ASSETS"}, "account_type": "Asset", "fs_statement": "BS", "is_level_0": False},
+        {"account_code": "110000", "account_name": "Non-current assets", "levels": {"2": "Non-current assets"}, "account_type": "Asset", "fs_statement": "BS", "is_level_0": False},
+        {"account_code": "110002", "account_name": "Capital work-in-progress", "levels": {"1": "Capital work-in-progress"}, "account_type": "Asset", "fs_statement": "BS", "is_level_0": False},
+        {"account_code": "A11000201", "account_name": "Capital work-in-progress", "level_0_account": "Capital work-in-progress", "account_type": "Asset", "fs_statement": "BS", "is_level_0": True},
+        {"account_code": "Equity and Liabilities", "account_name": "Total Equity and Liabilities", "levels": {"4": "Total Equity and Liabilities"}, "account_type": "Equity", "fs_statement": "BS", "is_level_0": False},
+        {"account_code": "200000", "account_name": "Equity", "levels": {"3": "Equity"}, "account_type": "Equity", "fs_statement": "BS", "is_level_0": False},
+        {"account_code": "210001", "account_name": "Equity share capital", "levels": {"2": "Owners Equity", "1": "Equity share capital"}, "account_type": "Equity", "fs_statement": "BS", "is_level_0": False},
+        {"account_code": "E21000101", "account_name": "Equity share capital", "level_0_account": "Equity share capital", "account_type": "Equity", "fs_statement": "BS", "is_level_0": True},
+        {"account_code": "300000", "account_name": "Liabilities", "levels": {"3": "Liabilities"}, "account_type": "Liability", "fs_statement": "BS", "is_level_0": False},
+        {"account_code": "310002", "account_name": "Lease liabilities", "levels": {"2": "Non-current liabilities", "1": "Lease liabilities"}, "account_type": "Liability", "fs_statement": "BS", "is_level_0": False},
+        {"account_code": "L31000201", "account_name": "Lease Liabilities", "level_0_account": "Lease Liabilities", "account_type": "Liability", "fs_statement": "BS", "is_level_0": True},
+    ]
+    pl_accounts_pass1 = [
+        {"account_code": "IS", "account_name": "Income Statement", "is_divider": True, "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "P&L", "account_name": "Profit for the Year", "levels": {"5": "Profit for the Year"}, "account_type": "Income", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "PBT", "account_name": "Profit Before Tax", "levels": {"4": "Profit Before Tax"}, "account_type": "Income", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "PL600000", "account_name": "Profit before share of loss of equity accounted investee, exceptional", "levels": {"3": "Profit before share of loss of equity accounted investee, exceptional"}, "account_type": "Income", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "400000", "account_name": "Income", "levels": {"2": "Income"}, "account_type": "Income", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "410001", "account_name": "Revenue from operations", "levels": {"1": "Revenue from operations"}, "account_type": "Income", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "I41000101", "account_name": "Hospital Services", "level_0_account": "Hospital Services", "account_type": "Income", "fs_statement": "PL", "is_level_0": True},
+        # Intentionally omit I41000102 in pass 1 to verify completeness audit recovery!
+        {"account_code": "500000", "account_name": "Expenses", "levels": {"2": "Expenses"}, "account_type": "Expense", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "510001", "account_name": "Operating supplies", "levels": {"1": "Operating supplies"}, "account_type": "Expense", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "X51000101", "account_name": "Pharmacy Items - exp", "level_0_account": "Pharmacy Items - exp", "account_type": "Expense", "fs_statement": "PL", "is_level_0": True},
+        {"account_code": "510007", "account_name": "Share of loss of equity accounted investee", "levels": {"3": "Share of loss of equity accounted investee"}, "account_type": "Expense", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "X51000701", "account_name": "Share of profit/(loss) of equity accounted investee", "level_0_account": "Share of profit/(loss) of equity accounted investee", "account_type": "Expense", "fs_statement": "PL", "is_level_0": True},
+        {"account_code": "R86", "account_name": "Total Tax expense", "levels": {"4": "Total Tax expense"}, "account_type": "Expense", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "510009", "account_name": "Current tax", "levels": {"1": "Current tax"}, "account_type": "Expense", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "X51000901", "account_name": "Current Income Tax", "level_0_account": "Current Income Tax", "account_type": "Expense", "fs_statement": "PL", "is_level_0": True},
+        {"account_code": "OCI", "account_name": "Other comprehensive income", "levels": {"5": "Other comprehensive income"}, "account_type": "Equity", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "610001", "account_name": "Items that will not be reclassified subsequently to profit and loss:", "levels": {"2": "Items that will not be reclassified subsequently to profit and loss:"}, "account_type": "Equity", "fs_statement": "PL", "is_level_0": False},
+        # Even if AI mistakenly sets is_level_0=True on O61000101, ingestor must enforce strict no-L0-fabrication because Excel Level 0 is blank!
+        {"account_code": "O61000101", "account_name": "Remeasurement of defined benefit plans", "levels": {"1": "Remeasurement of defined benefit plans"}, "account_type": "Equity", "fs_statement": "PL", "is_level_0": True},
+        {"account_code": "610002", "account_name": "Items that will be reclassified subsequently to profit and loss:", "levels": {"2": "Items that will be reclassified subsequently to profit and loss:"}, "account_type": "Equity", "fs_statement": "PL", "is_level_0": False},
+        {"account_code": "O61000201", "account_name": "Exchange differences on translation of foreign operations", "levels": {"1": "Exchange differences on translation of foreign operations"}, "account_type": "Equity", "fs_statement": "PL", "is_level_0": True},
+    ]
+
+    class _FakeResp:
+        def __init__(self, payload):
+            self.text = json.dumps(payload)
+            self.usage_metadata = None
+
+    class _FakeModels:
+        def generate_content(self, model: str, contents: str, config=None):
+            if "MISSED ROWS" in contents:
+                return _FakeResp({"accounts": [{"account_code": "I41000102", "account_name": "Pharmacy Sales", "level_0_account": "Pharmacy Sales", "account_type": "Income", "fs_statement": "PL", "is_level_0": True}]})
+            if "Worksheet: 'Balance Sheet'" in contents:
+                return _FakeResp({"accounts": bs_accounts})
+            return _FakeResp({"accounts": pl_accounts_pass1})
+
+    class _FakeClient:
+        models = _FakeModels()
+
+    coa, tel = DualEngineCOAIngestor.ingest(buf.getvalue(), "mhel_v2.xlsx", gemini_client=_FakeClient())
+
+    # 1. Soft warning emitted for missing Col D header without blocking
+    assert any("Column D header is missing" in w for w in tel.get("soft_warnings", []))
+    # 2. Completeness audit recovered missed row I41000102 across BS & P&L
+    assert coa.get_item("I41000102") is not None
+    assert tel["verification"]["has_discrepancy"] is False
+
+    # 3. L0 == L1 recognition & strict no-L0-fabrication for L1-only OCI rows
+    l0_codes = coa.get_level_0_codes()
+    assert "A11000201" in l0_codes
+    assert "L31000201" in l0_codes
+    assert "O61000101" not in l0_codes
+    assert "O61000201" not in l0_codes
+    assert coa.get_item("O61000101").is_level_0 is False
+
+    # 4. Empty L0 COA returns [] from get_level_0_items (never promotes L1/L2)
+    no_l0_coa = ChartOfAccounts()
+    no_l0_coa.add_item(COAItem(account_code="110001", account_name="PPE", level_1="PPE", fs_statement="BS"))
+    assert no_l0_coa.get_level_0_items() == []
+
+    # 5. OCI sub-groups preserved in nlevel_PL and Bottom vs Top Inline P&L/BS math & ordering
+    ctb = ConsolidatedTrialBalance(
+        period="2026-03-31",
+        currency="INR",
+        entity_codes=["P1"],
+        rows=[
+            ConsolidatedRow(account_code="A11000201", account_description="CWIP", classification=AccountClassification.ASSET, entity_translated_amounts={"P1": 550.0}, total_entities=550.0, consolidated_total=550.0),
+            ConsolidatedRow(account_code="E21000101", account_description="Share Capital", classification=AccountClassification.EQUITY, entity_translated_amounts={"P1": 0.0}, total_entities=0.0, consolidated_total=0.0),
+            ConsolidatedRow(account_code="L31000201", account_description="Lease Liabilities", classification=AccountClassification.LIABILITY, entity_translated_amounts={"P1": -100.0}, total_entities=-100.0, consolidated_total=-100.0),
+            ConsolidatedRow(account_code="I41000101", account_description="Hospital Services", classification=AccountClassification.INCOME, entity_translated_amounts={"P1": -700.0}, total_entities=-700.0, consolidated_total=-700.0),
+            ConsolidatedRow(account_code="I41000102", account_description="Pharmacy Sales", classification=AccountClassification.INCOME, entity_translated_amounts={"P1": -300.0}, total_entities=-300.0, consolidated_total=-300.0),
+            ConsolidatedRow(account_code="X51000101", account_description="Pharmacy Items - exp", classification=AccountClassification.EXPENSE, entity_translated_amounts={"P1": 400.0}, total_entities=400.0, consolidated_total=400.0),
+            ConsolidatedRow(account_code="X51000701", account_description="Share of loss", classification=AccountClassification.EXPENSE, entity_translated_amounts={"P1": 50.0}, total_entities=50.0, consolidated_total=50.0),
+            ConsolidatedRow(account_code="X51000901", account_description="Current Income Tax", classification=AccountClassification.EXPENSE, entity_translated_amounts={"P1": 100.0}, total_entities=100.0, consolidated_total=100.0),
+        ],
+        net_consolidated_total=0.0,
+    )
+
+    bs_b = FinancialStatementBuilder.build_balance_sheet(ctb, coa=coa, rollup_total_placement="bottom")
+    assert bs_b["is_balanced"] is True
+    bs_titles_b = [r["title"] for r in bs_b["rows"]]
+    assert not any("TOTAL TOTAL" in t.upper() for t in bs_titles_b)
+
+    pl_b = FinancialStatementBuilder.build_profit_and_loss(ctb, coa=coa, rollup_total_placement="bottom")
+    pl_titles_b = [r["title"] for r in pl_b["rows"]]
+    assert not any("TOTAL TOTAL" in t.upper() for t in pl_titles_b)
+    # In bottom mode, Income comes BEFORE Profit Before Tax, and Profit for the Year comes AFTER Tax!
+    assert pl_titles_b.index("Income") < pl_titles_b.index("Profit Before Tax") < pl_titles_b.index("Profit for the Year")
+    assert "Items that will not be reclassified subsequently to profit and loss:" in pl_titles_b
+    assert "Items that will be reclassified subsequently to profit and loss:" in pl_titles_b
+    assert next(r for r in pl_b["rows"] if r.get("tag") == "PBT")["values"]["consolidated_net"] == 550.0
+    assert next(r for r in pl_b["rows"] if r.get("tag") == "PAT")["values"]["consolidated_net"] == 450.0
+
+    pl_t = FinancialStatementBuilder.build_profit_and_loss(ctb, coa=coa, rollup_total_placement="top_inline")
+    pl_titles_t = [r["title"] for r in pl_t["rows"]]
+    # In top_inline mode, Profit for the Year -> Profit Before Tax -> Income -> Revenue from operations
+    assert pl_titles_t.index("Profit for the Year") < pl_titles_t.index("Profit Before Tax") < pl_titles_t.index("Income") < pl_titles_t.index("Revenue from operations")
+    assert next(r for r in pl_t["rows"] if r.get("tag") == "PAT")["is_inline_total"] is True
+    assert next(r for r in pl_t["rows"] if r.get("tag") == "PAT")["values"]["consolidated_net"] == 450.0
+    assert next(r for r in pl_t["rows"] if r.get("tag") == "PBT")["values"]["consolidated_net"] == 550.0
+
+    # 6. Verify Excel formulas in both bottom and top_inline modes
+    hier = EntityHierarchy(parent_code="P1", reporting_currency="INR")
+    hier.add_entity(LegalEntity(entity_code="P1", entity_name="Parent", input_currency="INR", is_parent=True))
+    for mode in ("bottom", "top_inline"):
+        out_p = tmp_path / f"mhel_{mode}.xlsx"
+        writer = ExcelReportWriter(coa, hier, FXRateTable(), rollup_total_placement=mode)
+        writer.write_workbook(out_p, [], [], None, ctb)
+        wb_out = openpyxl.load_workbook(out_p, data_only=False)
+        ws_p = wb_out["Profit_and_Loss"]
+        pbt_f = [ws_p.cell(r, 5).value for r in range(4, ws_p.max_row + 1) if ws_p.cell(r, 1).value == "Profit Before Tax"]
+        pat_f = [ws_p.cell(r, 5).value for r in range(4, ws_p.max_row + 1) if ws_p.cell(r, 1).value == "Profit for the Year"]
+        wb_out.close()
+        assert pbt_f and isinstance(pbt_f[0], str) and pbt_f[0].startswith("=")
+        assert pat_f and isinstance(pat_f[0], str) and pat_f[0].startswith("=")
+

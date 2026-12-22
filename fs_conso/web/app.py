@@ -1538,6 +1538,10 @@ def _build_coa_preview_response(
     else:
         tel = dict(telemetry)
         tel.setdefault("is_standard_two_sheet", is_two_sheet_file)
+    merged_warnings: List[str] = []
+    for w in list(tel.get("soft_warnings") or []) + list(formats.get("warnings", []) or []):
+        if w and w not in merged_warnings:
+            merged_warnings.append(w)
     return {
         "success": True,
         "preview_id": preview_id,
@@ -1546,6 +1550,8 @@ def _build_coa_preview_response(
         "provenance_label": tel.get("provenance_label", "Deterministic Match"),
         "is_standard_two_sheet": bool(tel.get("is_standard_two_sheet", is_two_sheet_file)),
         "gate_reasons": tel.get("gate_reasons") or [],
+        "soft_warnings": tel.get("soft_warnings") or [],
+        "verification": tel.get("verification") or {},
         "account_counts": {
             "total": len(coa.items) if coa else 0,
             "level_0": len(coa.get_level_0_items()) if coa else 0,
@@ -1554,7 +1560,7 @@ def _build_coa_preview_response(
         },
         "balance_sheet_format": formats["balance_sheet"],
         "profit_and_loss_format": formats["profit_and_loss"],
-        "warnings": formats.get("warnings", []),
+        "warnings": merged_warnings,
     }
 
 
@@ -4233,8 +4239,13 @@ async def get_pipeline_data():
     st = session.state
 
     level_0_choices = []
-    if prof and prof.group_coa and prof.group_coa.items:
-        for it in sorted(prof.group_coa.get_level_0_items(), key=lambda x: str(x.account_code)):
+    active_coa_for_choices = (
+        st.coa_snapshot
+        if (getattr(st, "coa_snapshot", None) and getattr(st.coa_snapshot, "items", None))
+        else (prof.group_coa if prof else None)
+    )
+    if active_coa_for_choices and active_coa_for_choices.items:
+        for it in sorted(active_coa_for_choices.get_level_0_items(), key=lambda x: str(x.account_code)):
             l0_name = it.level_0_account or it.account_name
             level_0_choices.append({
                 "account_code": it.account_code,

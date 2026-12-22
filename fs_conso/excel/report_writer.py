@@ -2041,10 +2041,42 @@ class ExcelReportWriter:
                     else:
                         cell.value = "=" + "+".join(f"{c_let}{r}" for r in comp_rows)
 
+            def _write_pl_signed_formula(target_r: int, terms: List[Any], is_double_border: bool = False) -> None:
+                resolved: List[Tuple[int, int]] = []
+                for item in (terms or []):
+                    if not isinstance(item, (list, tuple)) or len(item) < 2:
+                        continue
+                    t_tag, s_val = str(item[0]), int(item[1])
+                    t_row = pl_row_map.get(t_tag)
+                    if t_row is not None and t_row != target_r:
+                        resolved.append((t_row, s_val))
+                for c_idx in range(3, total_cols + 1):
+                    c_let = get_column_letter(c_idx)
+                    cell = ws.cell(row=target_r, column=c_idx)
+                    cell.number_format = "#,##0.00"
+                    cell.font = self.font_bold
+                    cell.border = self.double_bottom_border if is_double_border else self.thin_border
+                    cell.fill = self.fill_subtle
+                    if not resolved:
+                        cell.value = "=0.00"
+                    else:
+                        parts: List[str] = []
+                        for idx_t, (r_num, s_val) in enumerate(resolved):
+                            ref = f"{c_let}{r_num}"
+                            if idx_t == 0:
+                                parts.append(ref if s_val >= 0 else f"-{ref}")
+                            else:
+                                parts.append(f"+{ref}" if s_val >= 0 else f"-{ref}")
+                        cell.value = "=" + "".join(parts)
+
             def _flush_pl_inline(max_depth: int) -> None:
                 while pl_sub_stack and pl_sub_stack[-1].get("is_inline") and pl_sub_stack[-1]["depth"] >= max_depth:
                     popped = pl_sub_stack.pop()
-                    _write_pl_sub_sum(popped["row"], popped["components"])
+                    f_terms = popped.get("formula_terms")
+                    if f_terms and (popped.get("is_profit_subtotal") or not popped["components"]):
+                        _write_pl_signed_formula(popped["row"], f_terms, is_double_border=(popped.get("tag") == "PAT"))
+                    else:
+                        _write_pl_sub_sum(popped["row"], popped["components"])
                     if pl_sub_stack:
                         pl_sub_stack[-1]["components"].append(popped["row"])
 
@@ -2061,7 +2093,7 @@ class ExcelReportWriter:
 
                 if is_hdr and not is_tot:
                     _flush_pl_inline(depth)
-                elif tag in ("TOTAL_INCOME", "TOTAL_EXP", "PBT", "PAT", "TOTAL_OCI", "TOTAL_COMP_INC", "H_ATTR"):
+                elif (is_tot and tag in ("TOTAL_INCOME", "TOTAL_EXP", "PBT", "PAT", "TOTAL_OCI", "TOTAL_COMP_INC")) or tag == "H_ATTR":
                     _flush_pl_inline(0)
 
                 if tag:
@@ -2101,25 +2133,36 @@ class ExcelReportWriter:
                         note_cell.font = self.font_regular
 
                 if is_hdr and not is_tot:
-                    if tag == "H_INC":
+                    if tag in ("H_INC", "TOTAL_INCOME"):
                         sec_mode = "INC"
-                    elif tag == "H_EXP":
+                    elif tag in ("H_EXP", "TOTAL_EXP"):
                         sec_mode = "EXP"
-                    elif tag == "H_OCI":
+                    elif tag in ("H_OCI", "TOTAL_OCI"):
                         sec_mode = "OCI"
-                    elif tag != "H_ATTR":
+                    if tag != "H_ATTR" and (is_inline or tag not in ("H_INC", "H_EXP", "H_OCI")):
                         pl_sub_stack.append({
                             "row": curr_row,
                             "depth": depth,
                             "is_inline": is_inline,
+                            "is_profit_subtotal": bool(r_meta.get("is_profit_subtotal", False)),
+                            "formula_terms": r_meta.get("formula_terms"),
+                            "tag": tag,
                             "components": [],
                         })
                     curr_row += 1
                     continue
 
+                if is_tot and r_meta.get("is_profit_subtotal") and r_meta.get("formula_terms"):
+                    _write_pl_signed_formula(curr_row, r_meta.get("formula_terms"), is_double_border=(tag == "PAT"))
+                    curr_row += 1
+                    continue
+
                 if is_tot and tag not in ("TOTAL_INCOME", "TOTAL_EXP", "PBT", "PAT", "TOTAL_OCI", "TOTAL_COMP_INC"):
                     popped = pl_sub_stack.pop() if pl_sub_stack else {"components": []}
-                    _write_pl_sub_sum(curr_row, popped["components"])
+                    if r_meta.get("formula_terms") and not popped["components"]:
+                        _write_pl_signed_formula(curr_row, r_meta.get("formula_terms"), is_double_border=False)
+                    else:
+                        _write_pl_sub_sum(curr_row, popped["components"])
                     if pl_sub_stack:
                         pl_sub_stack[-1]["components"].append(curr_row)
                     curr_row += 1
