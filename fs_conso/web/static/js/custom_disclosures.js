@@ -3715,9 +3715,19 @@ function _ensureDisclosureReasoningModal() {
         modal = document.createElement("div");
         modal.id = "disc-reasoning-modal";
         modal.className = "hidden fixed inset-0 z-[99] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4";
+        modal.addEventListener("click", (ev) => {
+            if (ev.target === modal) closeDisclosureReasoningModal();
+        });
         document.body.appendChild(modal);
     }
     return modal;
+}
+
+function _getEffectiveModalBaselineMeta() {
+    if (typeof statementsData !== "undefined" && statementsData && statementsData.prior_baseline) {
+        return statementsData.prior_baseline;
+    }
+    return (customDisclosureState.catalog && customDisclosureState.catalog.prior_baseline) || {};
 }
 
 function openDisclosureReasoningModal(prefillContext = "") {
@@ -3726,8 +3736,12 @@ function openDisclosureReasoningModal(prefillContext = "") {
     customDisclosureState.agent.loading = false;
     customDisclosureState.agent.error = null;
     if (prefillContext) customDisclosureState.agent.targetContext = prefillContext;
+    const priorMeta = _getEffectiveModalBaselineMeta();
+    const hasBaseline = Boolean(priorMeta && priorMeta.has_baseline && priorMeta.prior_run_id);
     if (!customDisclosureState.agent.prompt) {
-        customDisclosureState.agent.prompt = "Explain the key variance drivers between Prior Baseline and Current Run in 2-3 crisp audit bullets.";
+        customDisclosureState.agent.prompt = hasBaseline
+            ? "Explain the key variance drivers between Prior Baseline and Current Run in 2-3 crisp audit bullets."
+            : "Summarize the key balances and accounting drivers in this disclosure in 2-3 crisp bullets.";
     }
     _renderDisclosureReasoningModal();
     document.getElementById("disc-reasoning-modal")?.classList.remove("hidden");
@@ -3742,99 +3756,95 @@ function closeDisclosureReasoningModal() {
 function _renderDisclosureReasoningModal() {
     const modal = _ensureDisclosureReasoningModal();
     const a = customDisclosureState.agent;
-    const priorMeta = (customDisclosureState.catalog && customDisclosureState.catalog.prior_baseline) || {};
-    const baselineInfoHtml = priorMeta.has_baseline
-        ? `<div class="px-3 py-2 rounded-lg bg-indigo-50 border border-indigo-200 text-[11px] text-indigo-900 flex items-center justify-between gap-2">
-               <span><strong>Active Step 7 Baseline:</strong> ${escapeHtml(priorMeta.prior_run_name || priorMeta.prior_run_id || "")}${priorMeta.prior_run_period ? ` (${escapeHtml(priorMeta.prior_run_period)})` : ""}</span>
-               <span class="px-1.5 py-0.5 rounded bg-white border border-indigo-200 font-mono text-[10px]">Read-Only</span>
+    const priorMeta = _getEffectiveModalBaselineMeta();
+    const hasBaseline = Boolean(priorMeta && priorMeta.has_baseline && priorMeta.prior_run_id);
+    const baselineInfoHtml = hasBaseline
+        ? `<div class="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+               <span class="step7-baseline-whisper"><span class="w-1.5 h-1.5 rounded-full bg-indigo-500 inline-block"></span><span>Baseline: <strong class="text-kpmg-navy font-semibold">${escapeHtml(priorMeta.prior_run_name || priorMeta.prior_run_id || "")}</strong>${priorMeta.prior_run_period ? ` (${escapeHtml(priorMeta.prior_run_period)})` : ""}</span></span>
            </div>`
-        : `<div class="px-3 py-2 rounded-lg bg-slate-100 border border-slate-200 text-[11px] text-slate-600">
-               No prior Step 7 baseline detected yet — agent will reason strictly across current run statements, notes &amp; JEs.
-           </div>`;
+        : "";
 
     const fmts = [
-        ["auto", "Auto (Follow Prompt)"],
-        ["bullets_2_3", "2–3 Crisp Bullets"],
-        ["paragraph", "Single Paragraph"],
-        ["single_sentence", "One Sentence"],
+        ["auto", "Auto", "Auto (Follow Prompt)"],
+        ["bullets_2_3", "Bullets", "2–3 Crisp Bullets"],
+        ["paragraph", "Paragraph", "Single Paragraph"],
+        ["single_sentence", "1 Sentence", "One Sentence"],
     ];
 
     let resultHtml = "";
     if (a.loading) {
-        resultHtml = `<div class="p-6 text-center text-xs text-slate-500 border border-slate-200 rounded-xl bg-slate-50 animate-pulse">Analyzing financial statements, Step 7 baseline, notes &amp; journal entries...</div>`;
+        resultHtml = `<div class="p-5 text-center text-xs text-slate-500 border border-slate-200 rounded-xl bg-slate-50 animate-pulse">Analyzing statements, notes &amp; JEs...</div>`;
     } else if (a.error) {
-        resultHtml = `<div class="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">${escapeHtml(a.error)}</div>`;
+        resultHtml = `<div class="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">${escapeHtml(a.error)}</div>`;
     } else if (a.result) {
         const res = a.result;
         if (res.in_scope === false) {
-            resultHtml = `<div class="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">${escapeHtml(res.narrative || "Out of scope.")}</div>`;
+            resultHtml = `<div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">${escapeHtml(res.narrative || "Out of scope.")}</div>`;
         } else {
             const listHtml = (res.bullets && res.bullets.length)
                 ? `<ul class="list-disc pl-5 space-y-1.5 text-xs text-slate-800">${res.bullets.map(b => `<li>${escapeHtml(b)}</li>`).join("")}</ul>`
                 : `<p class="text-xs text-slate-800 leading-relaxed">${escapeHtml(res.narrative || "")}</p>`;
             const populateBtn = !customDisclosureState.isLocked && (res.suggested_blocks || []).length > 0
-                ? `<button type="button" onclick="populateReasoningResultIntoNote()" class="h-8 px-3.5 rounded-lg bg-[#0D9488] hover:bg-teal-700 text-white text-xs font-semibold cursor-pointer btn-tactile">Populate into Active Note</button>`
+                ? `<button type="button" onclick="populateReasoningResultIntoNote()" class="h-7 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer btn-tactile">Populate Note</button>`
                 : "";
             const liveBadge = res.has_live_tokens
-                ? `<span class="px-1.5 py-0.5 rounded bg-teal-50 border border-teal-200 text-teal-800 font-mono text-[10px]">Live-Linked Tokens Included</span>`
-                : `<span class="text-[10px] font-mono text-slate-400">Read-Only &middot; Zero Mutations</span>`;
+                ? `<span class="px-1.5 py-0.5 rounded bg-teal-50 border border-teal-200 text-teal-800 font-mono text-[10px]">Live Tokens</span>`
+                : `<span class="text-[10px] font-mono text-slate-400">Read-Only</span>`;
             resultHtml = `
-                <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
                     <div class="flex items-center justify-between gap-2">
-                        <span class="text-[10px] font-bold uppercase tracking-wider text-kpmg-navy">Verified Variance &amp; Reasoning Output</span>
+                        <span class="text-[10px] font-bold uppercase tracking-wider text-kpmg-navy">Output</span>
                         ${liveBadge}
                     </div>
                     ${listHtml}
-                    <div class="pt-2 border-t border-slate-200 flex justify-end gap-2">
-                        ${populateBtn}
-                    </div>
+                    ${populateBtn ? `<div class="pt-2 border-t border-slate-200 flex justify-end">${populateBtn}</div>` : ""}
                 </div>
             `;
         }
     }
 
     modal.innerHTML = `
-        <div class="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl overflow-hidden">
-            <div class="px-5 py-3.5 glass-kpmg-drawer-header text-white flex items-center justify-between">
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-xl overflow-hidden">
+            <div class="px-5 py-3 glass-kpmg-drawer-header text-white flex items-center justify-between gap-3">
                 <div>
-                    <h3 class="font-bold text-sm">On-Demand Reasoning Agent (Step 7 Disclosures)</h3>
-                    <p class="text-[11px] text-white/80">Real-time read-only comparison across Prior Baseline, Current Run, Notes &amp; Audit JEs.</p>
+                    <h3 class="font-bold text-sm">Disclosure Reasoning Agent</h3>
+                    <p class="text-[11px] text-white/75">Read-only analysis across statements, notes &amp; JEs.</p>
                 </div>
-                <button type="button" onclick="closeDisclosureReasoningModal()" class="text-white/80 hover:text-white text-lg font-bold cursor-pointer">&times;</button>
+                <button type="button" onclick="closeDisclosureReasoningModal()" aria-label="Close"
+                    class="w-7 h-7 rounded-lg hover:bg-white/15 text-white/80 hover:text-white flex items-center justify-center text-lg font-bold transition cursor-pointer">&times;</button>
             </div>
-            <div class="p-5 space-y-3.5 max-h-[75vh] overflow-y-auto">
+            <div class="p-5 space-y-3 max-h-[75vh] overflow-y-auto">
                 ${baselineInfoHtml}
                 <div>
-                    <label class="block text-[10px] font-bold text-slate-500 uppercase mb-1">What should the agent analyze or draft?</label>
                     <textarea id="disc-agent-prompt" rows="3"
                         oninput="customDisclosureState.agent.prompt = this.value"
-                        placeholder="e.g. Why did Debt-to-Equity / this ratio move from 16% to 20%? Explain in 2-3 crisp bullets."
-                        class="w-full p-2.5 rounded-lg border border-slate-300 text-xs text-kpmg-navy focus:outline-none focus:ring-1 focus:ring-kpmg-blue">${escapeHtml(a.prompt || "")}</textarea>
-                    <div class="mt-1.5 flex flex-wrap gap-1.5">
+                        placeholder="Ask the agent to explain drivers or draft a disclosure paragraph..."
+                        class="w-full p-3 rounded-xl border border-slate-200 text-xs text-kpmg-navy placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-kpmg-blue focus:border-kpmg-blue transition">${escapeHtml(a.prompt || "")}</textarea>
+                    <div class="mt-1.5 flex flex-wrap items-center gap-1">
                         <button type="button" onclick="customDisclosureState.agent.prompt = 'Explain why the key ratios/metrics in this note moved vs Prior Baseline in 2-3 crisp bullets.'; document.getElementById('disc-agent-prompt').value = customDisclosureState.agent.prompt;"
-                            class="px-2 py-0.5 rounded bg-slate-100 hover:bg-blue-50 text-[10px] text-slate-600 hover:text-kpmg-blue border border-slate-200 cursor-pointer">Variance Drivers (2-3 bullets)</button>
+                            class="px-2 py-1 rounded-md text-[11px] font-medium text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition cursor-pointer">Variance Drivers</button>
                         <button type="button" onclick="customDisclosureState.agent.prompt = 'Draft a concise 1-paragraph disclosure note explaining revenue and margin movement vs Prior Baseline.'; document.getElementById('disc-agent-prompt').value = customDisclosureState.agent.prompt;"
-                            class="px-2 py-0.5 rounded bg-slate-100 hover:bg-blue-50 text-[10px] text-slate-600 hover:text-kpmg-blue border border-slate-200 cursor-pointer">Draft Narrative Paragraph</button>
+                            class="px-2 py-1 rounded-md text-[11px] font-medium text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition cursor-pointer">Draft Narrative</button>
                     </div>
                 </div>
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                    <div class="flex flex-wrap items-center gap-1.5">
-                        <span class="text-[10px] font-bold text-slate-500 uppercase mr-1">Format:</span>
-                        ${fmts.map(([k, lbl]) => `
-                            <button type="button" onclick="customDisclosureState.agent.responseFormat = '${k}'; _renderDisclosureReasoningModal();"
-                                class="px-2.5 py-1 rounded text-[11px] font-semibold cursor-pointer ${a.responseFormat === k ? 'bg-kpmg-navy text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">${lbl}</button>
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                    <div class="inline-flex items-center p-0.5 rounded-lg bg-slate-100 gap-0.5" role="group" aria-label="Output Format">
+                        ${fmts.map(([k, lbl, titleTxt]) => `
+                            <button type="button" title="${titleTxt}" onclick="customDisclosureState.agent.responseFormat = '${k}'; _renderDisclosureReasoningModal();"
+                                class="px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${a.responseFormat === k ? 'bg-kpmg-navy text-white shadow-2xs' : 'text-slate-600 hover:text-kpmg-navy hover:bg-slate-200'}">${lbl}</button>
                         `).join("")}
                     </div>
-                    <button type="button" onclick="runDisclosureReasoningAgent()" ${a.loading ? "disabled" : ""}
-                        class="h-8 px-4 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold cursor-pointer btn-tactile disabled:opacity-50">
-                        ${a.loading ? "Analyzing..." : "Analyze (Read-Only)"}
+                    <button type="button" id="btn-disc-agent-run" onclick="runDisclosureReasoningAgent()" ${a.loading ? "disabled" : ""}
+                        class="h-8 px-4 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold cursor-pointer btn-tactile disabled:opacity-50 whitespace-nowrap">
+                        ${a.loading ? "Analyzing..." : "Analyze"}
                     </button>
                 </div>
-                <label class="inline-flex items-center space-x-2 text-[11px] text-slate-600 cursor-pointer select-none">
+                <label class="inline-flex items-center space-x-2 text-[11px] text-slate-500 cursor-pointer select-none"
+                    title="Auto-updates across future runs when populated into the note">
                     <input type="checkbox" ${a.includeLiveTokens !== false ? "checked" : ""}
                         onchange="customDisclosureState.agent.includeLiveTokens = this.checked"
                         class="accent-kpmg-blue" />
-                    <span>Include live dynamic links &amp; formulas when populating into note (auto-update across runs)</span>
+                    <span>Insert live-linked values &amp; formulas</span>
                 </label>
                 ${resultHtml}
             </div>

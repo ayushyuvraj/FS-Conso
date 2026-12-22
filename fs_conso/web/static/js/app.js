@@ -3501,6 +3501,9 @@ function initToolbarDropdowns() {
             closeStep7Popovers();
             closeRunCommentsDrawer();
             closeAuditLockModal();
+            if (typeof closeDisclosureReasoningModal === "function" && typeof customDisclosureState !== "undefined" && customDisclosureState.agent?.open) {
+                closeDisclosureReasoningModal();
+            }
         }
     });
 }

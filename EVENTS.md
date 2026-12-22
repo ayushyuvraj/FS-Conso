@@ -6,6 +6,18 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-23 01:02] Simplified Disclosure Reasoning Agent Modal UI (Step 7)
+- **Branch**: `feature/ambient-copilot` (strictly scoped to Step 7 Disclosure Reasoning Agent modal)
+- **Changes**:
+  - **`fs_conso/web/static/js/custom_disclosures.js`**:
+    - Streamlined `_renderDisclosureReasoningModal()` (`max-w-xl`): shortened header (`Disclosure Reasoning Agent`), removed the grey `"No prior Step 7 baseline detected yet..."` banner when no Cash Flow baseline is selected (reading active baseline via `_getEffectiveModalBaselineMeta()` synced with `statementsData.prior_baseline`), converted preset chips (`Variance Drivers`, `Draft Narrative`) to quiet ghost chips, replaced the wide multi-row format pills with a compact segmented pill bar (`Auto`, `Bullets`, `Paragraph`, `1 Sentence`) aligned on the same row as the `Analyze` primary button (`#btn-disc-agent-run`), shortened the checkbox copy (`Insert live-linked values & formulas`), and added backdrop click dismissal.
+  - **`fs_conso/web/static/js/app.js`**: Wired `Escape` key handler in `initToolbarDropdowns()` to close `#disc-reasoning-modal` when open.
+  - **`fs_conso/web/templates/index.html`**: Bumped cache-buster query params (`app.js?v=20261223g`, `custom_disclosures.js?v=20261223d`).
+- **Verification**:
+  - `node --check fs_conso\web\static\js\app.js fs_conso\web\static\js\custom_disclosures.js`: Passed (`0` errors).
+  - `pytest tests/test_step7_custom_disclosures.py tests/test_unified_disclosure_sequencing.py tests/test_workstreams_v2_features.py tests/test_finalize_lock.py -q`: **17 passed** (`0` failed).
+  - Live Chrome E2E (`http://127.0.0.1:8000` on `mhel` / `mhel_run_7_20250331`, Step 7 Note 2): Verified `#disc-reasoning-modal` omits the empty-baseline grey banner, aligns all 4 segmented format buttons (`Auto`, `Bullets`, `Paragraph`, `1 Sentence`) and `#btn-disc-agent-run` (`Analyze`) on one horizontal row at both Desktop (`1440×900`) and Tablet (`768×900`), updates state cleanly on chip/pill click, dismisses on `Escape`, and triggers `0` JS console errors and `0` HTTP `4xx/5xx` responses.
+
 ### [2026-12-23 00:56] Decluttered Single-Line Ghost Toolbar for Text Disclosures (Step 7)
 - **Branch**: `feature/ambient-copilot` (strictly scoped to Step 7 Text Disclosure document toolbar)
 - **Changes**:
