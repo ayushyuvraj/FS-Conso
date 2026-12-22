@@ -2036,7 +2036,66 @@ body.modal-resizing * {
 .coa-preview-header {
     background: linear-gradient(135deg, #F8FAFC 0%, #EFF6FF 100%);
     border-bottom: 1px solid #E2E8F0;
-    padding: 0.75rem 1rem;
+    padding: 0.6rem 0.9rem;
+}
+
+.coa-info-trigger {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.625rem;
+    height: 1.625rem;
+    border-radius: 9999px;
+    color: #475569;
+    background: rgba(255, 255, 255, 0.85);
+    border: 1px solid #CBD5E1;
+    transition: color 0.16s cubic-bezier(0.16, 1, 0.3, 1),
+                background-color 0.16s cubic-bezier(0.16, 1, 0.3, 1),
+                border-color 0.16s cubic-bezier(0.16, 1, 0.3, 1),
+                transform 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+    cursor: pointer;
+}
+.coa-info-trigger:hover,
+.coa-info-trigger.is-open {
+    color: #00338D;
+    background: #FFFFFF;
+    border-color: #00338D;
+}
+.coa-info-trigger:active {
+    transform: scale(0.95);
+}
+.coa-info-trigger.has-action {
+    color: #B45309;
+    border-color: #FCD34D;
+    background: #FFFBEB;
+}
+.coa-info-trigger.has-action:hover,
+.coa-info-trigger.has-action.is-open {
+    color: #92400E;
+    border-color: #F59E0B;
+    background: #FEF3C7;
+}
+.coa-info-dot {
+    position: absolute;
+    top: -2px;
+    right: -2px;
+    width: 0.45rem;
+    height: 0.45rem;
+    border-radius: 9999px;
+    background: #D97706;
+    border: 1.5px solid #FFFFFF;
+}
+.coa-info-popover {
+    position: fixed;
+    z-index: 90;
+    width: 310px;
+    max-width: calc(100vw - 16px);
+    padding: 0.7rem 0.8rem;
+    font-size: 11px;
+    line-height: 1.4;
+    color: #334155;
+    pointer-events: auto;
 }
 
 .coa-provenance-badge {

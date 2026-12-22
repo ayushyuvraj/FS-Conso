@@ -2701,13 +2701,28 @@
                                     </div>
                                     <div id="coa-preview-body" class="hidden">
                                         <div class="coa-preview-header flex flex-wrap items-center justify-between gap-2">
-                                            <div class="flex flex-wrap items-center gap-2">
+                                            <div class="flex items-center gap-2 min-w-0">
                                                 <span id="coa-preview-provenance-badge" class="coa-provenance-badge deterministic">Deterministic Match</span>
-                                                <span id="coa-preview-gate-msg" class="text-[11px] text-slate-600"></span>
+                                                <span id="coa-preview-gate-msg" class="text-[11px] font-medium text-slate-600 truncate max-w-[260px]"></span>
                                             </div>
-                                            <div id="coa-preview-metrics" class="flex flex-wrap items-center gap-3 text-[11px] text-slate-700 coa-mono"></div>
+                                            <div class="flex items-center gap-2.5 flex-shrink-0">
+                                                <div id="coa-preview-metrics" class="flex flex-wrap items-center gap-2.5 text-[11px] text-slate-700 coa-mono"></div>
+                                                <button type="button" id="btn-coa-preview-info"
+                                                    onmouseenter="openCOAPreviewInfoPopover(event)"
+                                                    onmouseleave="scheduleCloseCOAPreviewInfoPopover(220)"
+                                                    onclick="toggleCOAPreviewInfoPopover(event)"
+                                                    aria-label="Format & Extraction Summary"
+                                                    aria-expanded="false"
+                                                    class="coa-info-trigger hidden">
+                                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                            d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                                    </svg>
+                                                    <span id="coa-preview-info-dot" class="hidden coa-info-dot"></span>
+                                                </button>
+                                            </div>
                                         </div>
-                                        <div id="coa-preview-warnings" class="hidden px-4 py-2 bg-amber-50 border-b border-amber-200 text-[11px] text-amber-800 font-medium"></div>
+                                        <div id="coa-preview-warnings" class="hidden"></div>
                                         <div class="flex flex-wrap items-center justify-between border-b border-slate-200 bg-slate-50 px-2 gap-2">
                                             <div class="flex items-center overflow-x-auto">
                                                 <button type="button" id="coa-tab-bs" onclick="switchCOAPreviewTab('BS')" class="coa-preview-tab active whitespace-nowrap">

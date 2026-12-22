@@ -2359,3 +2359,13 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 - **Verification**:
   - `node --check fs_conso/web/static/js/app.js`: **0 syntax errors**.
   - Live Chrome E2E (`http://127.0.0.1:8000` at `1440x900` and `768x1024`): Verified both dropzone titles with hidden/empty sublabels, Create modal auto-expand & `Collapse All`/`Expand All`/individual card toggling, Edit Profile (`MHEL`, 4 subsidiaries) starting collapsed with dropzones immediately visible side-by-side (`y=543.5`), per-card and section toggling, zero page overflow at `768px`, **0 JS console errors**, and **0 HTTP 4xx/5xx responses**.
+
+---
+
+### [2026-12-22 23:29] Milestone: Compact COA Preview Header & `(i)` Hover Insights Popover
+- **Scope**:
+  - Replaced verbose extraction prose and the multi-line warning block below the `AI Agent` / `Deterministic Match` badge in [index.html](fs_conso/web/templates/index.html) with a compact single-line summary bar + right-aligned `(i)` hover/click trigger (`#btn-coa-preview-info`) with amber indicator dot when actions are needed.
+  - Added `.coa-info-popover` styling ([style.css](fs_conso/web/static/css/style.css)) and `_buildCOAPreviewInsights` + `openCOAPreviewInfoPopover` / `toggleCOAPreviewInfoPopover` ([app.js](fs_conso/web/static/js/app.js)) to deduplicate and condense warnings, missing headers, unmapped cells/L0s, and uploaded reference files into **Action Needed** and **Summary** bullets.
+- **Verification**:
+  - `node --check fs_conso/web/static/js/app.js`: **0 syntax errors**.
+  - Live Chrome E2E (`http://127.0.0.1:8000` across `1440x900` & `768x1024` for `MHEL` and `APOLLO`): Verified `.coa-preview-header` stays single-line (`46.19px` on desktop), `#coa-preview-warnings` remains hidden, `#coa-preview-info-popover` renders at `310px` width inside viewport bounds with concise **Action Needed** & **Summary** bullets, hover/click/pin/`Escape`/outside-click dismiss work cleanly, zero horizontal page overflow at `768px`, **0 JS console errors**, and **0 HTTP 4xx/5xx responses**.

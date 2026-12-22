@@ -1130,9 +1130,17 @@ function toggleCOADownloadDropdown(ev) {
         document.addEventListener("click", (e) => {
             const wrap = document.getElementById("coa-download-menu-wrap");
             if (wrap && !wrap.contains(e.target)) closeCOADownloadDropdown();
+            const infoBtn = document.getElementById("btn-coa-preview-info");
+            const infoPop = document.getElementById("coa-preview-info-popover");
+            if (infoPop && !infoPop.contains(e.target) && (!infoBtn || !infoBtn.contains(e.target))) {
+                scheduleCloseCOAPreviewInfoPopover(0);
+            }
         });
         document.addEventListener("keydown", (e) => {
-            if (e.key === "Escape") closeCOADownloadDropdown();
+            if (e.key === "Escape") {
+                closeCOADownloadDropdown();
+                scheduleCloseCOAPreviewInfoPopover(0);
+            }
         });
     }
 }
@@ -1140,6 +1148,7 @@ function toggleCOADownloadDropdown(ev) {
 function hideCOAPreviewPanel() {
     isCOAPreviewExpanded = false;
     isCOAPreviewLoading = false;
+    if (typeof scheduleCloseCOAPreviewInfoPopover === "function") scheduleCloseCOAPreviewInfoPopover(0);
     const loading = document.getElementById("coa-preview-loading");
     const body = document.getElementById("coa-preview-body");
     if (loading) loading.classList.add("hidden");
@@ -1502,6 +1511,215 @@ function _renderCOAStatementTableHtml(fmt, data = null) {
     </table>`;
 }
 
+let _coaPreviewInfoPopoverTimer = null;
+let _coaPreviewInfoPinned = false;
+let _coaPreviewInfoOpenedAt = 0;
+let _coaPreviewInsightsCache = { actionable: [], info: [], files: [] };
+
+function _shortStmtLabel(sheetName) {
+    const s = String(sheetName || "").trim();
+    const low = s.toLowerCase();
+    if (low.includes("balance")) return "BS";
+    if (low.includes("profit") || low.includes("loss") || low === "pl") return "P&L";
+    return s;
+}
+
+function _buildCOAPreviewInsights(data) {
+    const actionable = [];
+    const info = [];
+    const isAI = data?.provenance === "GEMINI_AI";
+    const files = Array.isArray(data?.format_source_files) ? data.format_source_files.filter(Boolean) : [];
+    const unmapped = Array.isArray(data?.unmapped_l0_accounts) ? data.unmapped_l0_accounts : [];
+    const warns = Array.isArray(data?.warnings) ? data.warnings : [];
+    const gateReasons = Array.isArray(data?.gate_reasons) ? data.gate_reasons.filter(Boolean) : [];
+
+    // 1. Actionable: Unmapped L0 accounts
+    if (unmapped.length > 0) {
+        actionable.push(`Map ${unmapped.length} unmapped L0 GL${unmapped.length === 1 ? "" : "s"} in Hierarchy & Mapping Editor.`);
+    }
+
+    // 2. Group & deduplicate sheet warnings cleanly
+    const missingColsBySheet = new Map();
+    const unmappedCellsBySheet = new Map();
+    const otherWarns = new Set();
+
+    warns.forEach((rawW) => {
+        const w = String(rawW || "").trim();
+        if (!w) return;
+        if (/L0 GL account\(s\) could not be mapped automatically/i.test(w)) {
+            if (unmapped.length === 0) actionable.push("Assign unmapped L0 GLs manually in Matrix Editor.");
+            return;
+        }
+        const mCol = w.match(/Sheet\s+'([^']+)':\s*Column\s+([A-Z0-9]+)\s+header is missing/i);
+        if (mCol) {
+            const st = _shortStmtLabel(mCol[1]);
+            if (!missingColsBySheet.has(st)) missingColsBySheet.set(st, new Set());
+            missingColsBySheet.get(st).add(mCol[2].toUpperCase());
+            return;
+        }
+        const mCells = w.match(/Sheet\s+'([^']+)':\s*(\d+)\s+non-empty cell\(s\)\s+were not mapped/i);
+        if (mCells) {
+            const st = _shortStmtLabel(mCells[1]);
+            unmappedCellsBySheet.set(st, Math.max(unmappedCellsBySheet.get(st) || 0, Number(mCells[2]) || 0));
+            return;
+        }
+        otherWarns.add(w);
+    });
+
+    if (unmappedCellsBySheet.size > 0) {
+        const parts = Array.from(unmappedCellsBySheet.entries()).map(([st, cnt]) => `${st} (${cnt})`);
+        actionable.push(`Review unmapped Excel cells if lines are missing: ${parts.join(", ")}.`);
+    }
+
+    // 3. Informational: Crisp source & extraction bullets
+    if (data?.has_format_blueprint) {
+        info.push(
+            files.length > 0
+                ? `${files.length} reference file${files.length === 1 ? "" : "s"} synced with Excel L0 GLs.`
+                : "Exact reference format active & synced with L0 GLs."
+        );
+    } else if (isAI) {
+        const hasInlineDivider = gateReasons.some(r => /inline statement divider/i.test(r));
+        info.push(hasInlineDivider ? "AI Agent parsed custom inline-divider COA layout." : "COA layout structured via AI Agent.");
+    } else if (data?.is_standard_two_sheet) {
+        info.push("Verified standard 2-sheet BS & P&L layout.");
+    } else if (data?.filename) {
+        info.push(`Loaded from ${data.filename}.`);
+    }
+
+    missingColsBySheet.forEach((colsSet, st) => {
+        const cols = Array.from(colsSet).sort();
+        info.push(`${st}: Missing column header${cols.length > 1 ? "s" : ""} (${cols.join(", ")}) auto-inferred.`);
+    });
+    otherWarns.forEach((w) => info.push(w));
+
+    return { actionable, info, files };
+}
+
+function _hideCOAPreviewInfoPopoverImmediate() {
+    if (_coaPreviewInfoPopoverTimer) {
+        clearTimeout(_coaPreviewInfoPopoverTimer);
+        _coaPreviewInfoPopoverTimer = null;
+    }
+    _coaPreviewInfoPinned = false;
+    const pop = document.getElementById("coa-preview-info-popover");
+    const btn = document.getElementById("btn-coa-preview-info");
+    if (pop) pop.classList.add("hidden");
+    if (btn) {
+        btn.classList.remove("is-open");
+        btn.setAttribute("aria-expanded", "false");
+    }
+}
+
+function scheduleCloseCOAPreviewInfoPopover(delayMs = 220) {
+    if (delayMs <= 0) {
+        _hideCOAPreviewInfoPopoverImmediate();
+        return;
+    }
+    if (_coaPreviewInfoPinned) return;
+    if (_coaPreviewInfoPopoverTimer) clearTimeout(_coaPreviewInfoPopoverTimer);
+    _coaPreviewInfoPopoverTimer = setTimeout(_hideCOAPreviewInfoPopoverImmediate, delayMs);
+}
+
+function cancelCloseCOAPreviewInfoPopover() {
+    if (_coaPreviewInfoPopoverTimer) {
+        clearTimeout(_coaPreviewInfoPopoverTimer);
+        _coaPreviewInfoPopoverTimer = null;
+    }
+}
+
+function toggleCOAPreviewInfoPopover(event) {
+    if (event) event.stopPropagation();
+    const pop = document.getElementById("coa-preview-info-popover");
+    const isVisible = Boolean(pop && !pop.classList.contains("hidden"));
+    // If just hovered open (< 350ms) and user clicks to pin it, pin it open instead of closing on click 1
+    if (isVisible && !_coaPreviewInfoPinned && (Date.now() - _coaPreviewInfoOpenedAt) < 350) {
+        _coaPreviewInfoPinned = true;
+        cancelCloseCOAPreviewInfoPopover();
+        return;
+    }
+    if (isVisible) {
+        _hideCOAPreviewInfoPopoverImmediate();
+    } else {
+        openCOAPreviewInfoPopover(event, true);
+    }
+}
+
+function openCOAPreviewInfoPopover(event, pin = false) {
+    cancelCloseCOAPreviewInfoPopover();
+    const btn = (event && event.currentTarget) || document.getElementById("btn-coa-preview-info");
+    if (!btn) return;
+    const { actionable, info, files } = _coaPreviewInsightsCache;
+    if (!actionable.length && !info.length && !files.length) return;
+    if (pin) _coaPreviewInfoPinned = true;
+
+    let pop = document.getElementById("coa-preview-info-popover");
+    if (!pop) {
+        pop = document.createElement("div");
+        pop.id = "coa-preview-info-popover";
+        pop.className = "hidden coa-info-popover popover-menu-spring select-text";
+        pop.addEventListener("mouseenter", cancelCloseCOAPreviewInfoPopover);
+        pop.addEventListener("mouseleave", () => scheduleCloseCOAPreviewInfoPopover(220));
+        document.body.appendChild(pop);
+        document.addEventListener("click", (e) => {
+            const infoBtn = document.getElementById("btn-coa-preview-info");
+            if (!pop.contains(e.target) && (!infoBtn || !infoBtn.contains(e.target))) {
+                _hideCOAPreviewInfoPopoverImmediate();
+            }
+        });
+        document.addEventListener("keydown", (e) => {
+            if (e.key === "Escape") _hideCOAPreviewInfoPopoverImmediate();
+        });
+    }
+
+    const actionHtml = actionable.length ? `
+        <div class="mb-2 last:mb-0">
+            <div class="text-[9.5px] font-bold uppercase tracking-wider text-amber-700 mb-1">Action Needed</div>
+            <ul class="space-y-1">
+                ${actionable.map(t => `<li class="flex items-start gap-1.5 text-slate-800"><span class="mt-1.5 w-1.5 h-1.5 rounded-full bg-amber-500 flex-shrink-0"></span><span>${escapeHtml(t)}</span></li>`).join("")}
+            </ul>
+        </div>
+    ` : "";
+
+    const infoHtml = info.length ? `
+        <div class="mb-2 last:mb-0">
+            <div class="text-[9.5px] font-bold uppercase tracking-wider text-kpmg-navy mb-1">Summary</div>
+            <ul class="space-y-1">
+                ${info.map(t => `<li class="flex items-start gap-1.5 text-slate-600"><span class="mt-1.5 w-1.5 h-1.5 rounded-full bg-kpmg-electric flex-shrink-0"></span><span>${escapeHtml(t)}</span></li>`).join("")}
+            </ul>
+        </div>
+    ` : "";
+
+    const filesHtml = files.length ? `
+        <div class="pt-1.5 mt-1.5 border-t border-slate-100">
+            <div class="text-[9.5px] font-bold uppercase tracking-wider text-slate-400 mb-1">Reference Files (${files.length})</div>
+            <div class="flex flex-wrap gap-1 max-h-16 overflow-hidden">
+                ${files.slice(0, 4).map(f => `<span class="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-mono text-slate-600 truncate max-w-[130px]">${escapeHtml(f)}</span>`).join("")}
+                ${files.length > 4 ? `<span class="px-1.5 py-0.5 rounded bg-blue-50 text-[10px] font-mono text-kpmg-blue">+${files.length - 4} more</span>` : ""}
+            </div>
+        </div>
+    ` : "";
+
+    pop.innerHTML = `${actionHtml}${infoHtml}${filesHtml}`;
+    pop.classList.remove("hidden");
+    _coaPreviewInfoOpenedAt = Date.now();
+    btn.classList.add("is-open");
+    btn.setAttribute("aria-expanded", "true");
+
+    const rect = btn.getBoundingClientRect();
+    const popW = pop.offsetWidth || Math.min(310, window.innerWidth - 16);
+    const popH = pop.offsetHeight || 130;
+    let left = rect.right - popW;
+    if (left < 8) left = 8;
+    if (left + popW > window.innerWidth - 8) left = window.innerWidth - popW - 8;
+    let top = rect.bottom + 6;
+    if (top + popH > window.innerHeight - 10) {
+        top = Math.max(8, rect.top - popH - 6);
+    }
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+}
+
 function renderCOAPreviewPanel() {
     const loading = document.getElementById("coa-preview-loading");
     const body = document.getElementById("coa-preview-body");
@@ -1509,6 +1727,7 @@ function renderCOAPreviewPanel() {
 
     if (loading) loading.classList.add("hidden");
     body.classList.remove("hidden");
+    scheduleCloseCOAPreviewInfoPopover(0);
 
     const data = activeCOAPreviewData;
     const isAI = data.provenance === "GEMINI_AI";
@@ -1518,20 +1737,20 @@ function renderCOAPreviewPanel() {
         badge.textContent = isAI ? "AI Agent" : "Deterministic Match";
     }
 
+    const insights = _buildCOAPreviewInsights(data);
+    _coaPreviewInsightsCache = insights;
+
     const gateMsg = document.getElementById("coa-preview-gate-msg");
     if (gateMsg) {
-        const reasons = (data.gate_reasons || []).join(" ");
+        const filesCnt = insights.files.length;
         if (data.has_format_blueprint) {
-            const filesList = (data.format_source_files || []).join(", ");
-            gateMsg.textContent = `Exact Reference Format active${filesList ? " (" + filesList + ")" : ""} — synced with Excel L0 GLs.`;
-        } else if (isAI) {
-            gateMsg.textContent = reasons
-                ? `Extracted via AI Agent: ${reasons}`
-                : "Extracted and structured via COA AI Agent.";
+            gateMsg.textContent = filesCnt ? `Reference Format (${filesCnt} file${filesCnt === 1 ? "" : "s"})` : "Reference Format Active";
         } else if (data.is_standard_two_sheet) {
-            gateMsg.textContent = "Verified standard 2-sheet Balance Sheet & Profit and Loss layout.";
+            gateMsg.textContent = "Standard 2-Sheet COA";
+        } else if (data.filename) {
+            gateMsg.textContent = data.filename;
         } else {
-            gateMsg.textContent = `Derived from Base Chart of Accounts${data.filename ? " (" + data.filename + ")" : ""}.`;
+            gateMsg.textContent = "";
         }
     }
 
@@ -1551,15 +1770,21 @@ function renderCOAPreviewPanel() {
         ].join(`<span class="text-slate-300">|</span>`);
     }
 
+    const infoBtn = document.getElementById("btn-coa-preview-info");
+    const infoDot = document.getElementById("coa-preview-info-dot");
+    if (infoBtn) {
+        const hasAny = insights.actionable.length > 0 || insights.info.length > 0 || insights.files.length > 0;
+        infoBtn.classList.toggle("hidden", !hasAny);
+        infoBtn.classList.toggle("has-action", insights.actionable.length > 0);
+    }
+    if (infoDot) {
+        infoDot.classList.toggle("hidden", insights.actionable.length === 0);
+    }
+
     const warnEl = document.getElementById("coa-preview-warnings");
     if (warnEl) {
-        const warns = data.warnings || [];
-        if (warns.length) {
-            warnEl.textContent = warns.join(" ");
-            warnEl.classList.remove("hidden");
-        } else {
-            warnEl.classList.add("hidden");
-        }
+        warnEl.textContent = "";
+        warnEl.classList.add("hidden");
     }
 
     const unmapped = data.unmapped_l0_accounts || [];
@@ -2083,6 +2308,8 @@ function openEditProfileModal(companyId) {
 }
 
 function closeCompanyProfileModal() {
+    if (typeof scheduleCloseCOAPreviewInfoPopover === "function") scheduleCloseCOAPreviewInfoPopover(0);
+    if (typeof closeCOADownloadDropdown === "function") closeCOADownloadDropdown();
     const modal = document.getElementById("modal-company-profile");
     if (modal) modal.classList.add("hidden");
 }
