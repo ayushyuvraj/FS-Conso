@@ -6,6 +6,11 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-23 13:41] Command Center Stage Spend & Hero Spend Standardized to USD ($) Only
+- **Branch**: `feature/ambient-copilot` (`fs_conso/web/static/js/dashboards.js`, `fs_conso/web/templates/index.html`)
+- **Changes**: Updated `command_hero_strip` (`AI Run Spend & Speed`) and `stage_cost_roi_card` (`Total Spend` tile + `Cost (USD)` table column) to display USD (`$`) exclusively, removing `₹` conversion from Command Center AI spend displays.
+- **Verification**: `node --check fs_conso/web/static/js/dashboards.js` passed; `pytest tests/test_dashboards.py -q` passed (`6 passed`); live Chrome E2E (`1440px`) confirmed `$0.01372` / `$0.00` USD-only display with zero `₹` values in Bands 1 & 3, `0` JS console errors, and `0` HTTP `4xx/5xx` responses.
+
 ### [2026-12-23 13:37] Redesigned Command Center 4-Band Executive Cockpit (Dashboards-Only Scope)
 - **Branch**: `feature/ambient-copilot` (strictly scoped to Dashboards only; zero pipeline, LangGraph node, StepRegistry, or Audit logic changes)
 - **Changes**:

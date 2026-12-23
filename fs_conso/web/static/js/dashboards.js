@@ -605,7 +605,7 @@
                     }
                     : {
                         lbl: "AI Run Spend & Speed",
-                        val: `${tel.cost_inr_formatted || "₹0.00"} · ${tel.cost_usd_formatted || "$0.00"}`,
+                        val: `${tel.cost_usd_formatted || "$0.00"}`,
                         sub: `${fmtNum(tel.total_tokens || 0, 0)} tok · ${speedTxt}`,
                         subColor: "var(--dash-muted)",
                     },
@@ -644,7 +644,7 @@
                         </div>
                         <div class="p-2 dash-subtile">
                             <div class="text-[10px] dash-muted">Total Spend (${esc((tel && tel.model) || "Gemini")})</div>
-                            <div class="text-sm font-bold dash-num">${esc((tel && tel.cost_inr_formatted) || "₹0.00")} <span class="text-[10px] font-normal dash-muted">(${esc((tel && tel.cost_usd_formatted) || "$0.00")})</span></div>
+                            <div class="text-sm font-bold dash-num">${esc((tel && tel.cost_usd_formatted) || "$0.00")}</div>
                         </div>
                     ` : `
                         <div class="p-2 dash-subtile col-span-3 flex items-center justify-between">
@@ -660,7 +660,7 @@
                     <table class="dash-table">
                         <thead><tr>
                             <th>Stage</th><th>Execution Mode</th><th class="text-right">Latency</th>
-                            ${!state.clientSafeMode ? `<th class="text-right">Tokens</th><th class="text-right">Cost (₹ / $)</th>` : ""}
+                            ${!state.clientSafeMode ? `<th class="text-right">Tokens</th><th class="text-right">Cost (USD)</th>` : ""}
                             <th>Status</th>
                         </tr></thead>
                         <tbody>
@@ -674,7 +674,7 @@
                                     <td class="font-semibold">${esc(stepPrefix)}${esc(st.label)}</td>
                                     <td><span class="text-[10.5px] font-semibold" style="color:${isHybrid ? "var(--dash-accent-2)" : "var(--dash-accent)"}">${isHybrid ? "Hybrid (Rules + AI)" : "Deterministic Rules"}</span></td>
                                     <td class="text-right dash-num">${esc(msTxt)}</td>
-                                    ${!state.clientSafeMode ? `<td class="text-right dash-num">${esc(fmtNum(st.total_tokens || 0, 0))}</td><td class="text-right dash-num font-semibold">${esc(st.cost_inr_formatted || "₹0.00")} <span class="text-[10px] dash-muted font-normal">(${esc(st.cost_usd_formatted || "$0.00")})</span></td>` : ""}
+                                    ${!state.clientSafeMode ? `<td class="text-right dash-num">${esc(fmtNum(st.total_tokens || 0, 0))}</td><td class="text-right dash-num font-semibold">${esc(st.cost_usd_formatted || "$0.00")}</td>` : ""}
                                     <td><span class="text-[10.5px] font-semibold" style="color:${st.status === "SUCCESS" ? "#0D9488" : (st.status === "BLOCKED" || st.status === "WARNING" ? "#D97706" : "var(--dash-muted)")}">${esc(st.status || "PENDING")}</span></td>
                                 </tr>`;
                             }).join("") : `<tr><td colspan="${state.clientSafeMode ? 4 : 6}" class="text-center py-4 dash-muted">Execute a run to capture stage-by-stage telemetry.</td></tr>`}
