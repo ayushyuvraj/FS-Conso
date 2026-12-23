@@ -112,6 +112,12 @@ const customDisclosureState = {
         result: null,
         error: null,
     },
+    benchmarking: {
+        open: false,
+        prompt: "",
+        benchmarkScope: "peers", // "peers" | "listed" | "historical"
+        submitted: false,
+    },
 };
 
 function _discUid(prefix = "id") {
@@ -478,6 +484,32 @@ function _updateDisclosuresTabLabel() {
     lblSpan.textContent = cnt > 0 ? `Disclosures (${cnt})` : "Disclosures";
 }
 
+function closeDiscAskAiPopover() {
+    const pop = document.getElementById("disc-ask-ai-popover");
+    const btn = document.getElementById("btn-disc-ask-ai");
+    if (pop) pop.classList.add("hidden");
+    if (btn) {
+        btn.setAttribute("aria-expanded", "false");
+        btn.classList.remove("bg-amber-50", "text-kpmg-navy");
+    }
+}
+
+function toggleDiscAskAiPopover(e) {
+    if (e) e.stopPropagation();
+    closeDiscDownloadPopover();
+    const pop = document.getElementById("disc-ask-ai-popover");
+    const btn = document.getElementById("btn-disc-ask-ai");
+    if (!pop || !btn) return;
+    const willOpen = pop.classList.contains("hidden");
+    if (willOpen) {
+        pop.classList.remove("hidden");
+        btn.setAttribute("aria-expanded", "true");
+        btn.classList.add("bg-amber-50", "text-kpmg-navy");
+    } else {
+        closeDiscAskAiPopover();
+    }
+}
+
 function closeDiscDownloadPopover() {
     const pop = document.getElementById("disc-download-popover");
     const btn = document.getElementById("btn-disc-download-menu");
@@ -490,6 +522,7 @@ function closeDiscDownloadPopover() {
 
 function toggleDiscDownloadPopover(e) {
     if (e) e.stopPropagation();
+    closeDiscAskAiPopover();
     const pop = document.getElementById("disc-download-popover");
     const btn = document.getElementById("btn-disc-download-menu");
     if (!pop || !btn) return;
@@ -1217,12 +1250,39 @@ function _renderCustomDisclosureWorkspace(containerEl) {
                         ${previewBadge}
                     </div>
                     <div class="flex flex-wrap items-center gap-1">
-                        <button type="button" id="btn-disc-ask-ai" onclick="openDisclosureReasoningModal()"
-                            class="h-8 px-2 rounded text-slate-600 hover:text-kpmg-navy hover:bg-amber-50 transition inline-flex items-center space-x-1 text-[11px] font-semibold cursor-pointer btn-tactile whitespace-nowrap"
-                            title="Ask Reasoning Agent — analyze variance &amp; draft narrative">
-                            <span class="font-mono font-bold text-amber-600">&#10022;</span>
-                            <span>Ask AI</span>
-                        </button>
+                        <div class="relative inline-flex items-center" id="disc-ask-ai-menu-wrap">
+                            <button type="button" id="btn-disc-ask-ai" onclick="toggleDiscAskAiPopover(event)"
+                                aria-haspopup="menu" aria-expanded="false"
+                                class="h-8 px-2 rounded text-slate-600 hover:text-kpmg-navy hover:bg-amber-50 transition inline-flex items-center space-x-1 text-[11px] font-semibold cursor-pointer btn-tactile whitespace-nowrap select-none"
+                                title="Ask AI Agents">
+                                <span class="font-mono font-bold text-amber-600">&#10022;</span>
+                                <span>Ask AI</span>
+                                <svg class="w-3 h-3 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
+                                </svg>
+                            </button>
+                            <div id="disc-ask-ai-popover" role="menu"
+                                class="hidden absolute right-0 top-full mt-1.5 w-60 popover-menu-spring py-1.5 z-[85] text-xs text-slate-800 select-none">
+                                <div class="px-3 py-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider">Disclosure AI Agents</div>
+                                <div class="space-y-0.5 px-1">
+                                    <button type="button" role="menuitem" id="menu-item-disc-reasoning-agent"
+                                        onclick="closeDiscAskAiPopover(); openDisclosureReasoningModal();"
+                                        class="w-full text-left px-2.5 py-2 rounded-lg flex flex-col gap-0.5 text-kpmg-navy hover:bg-amber-50/70 transition cursor-pointer">
+                                        <span class="text-xs font-semibold">Reasoning Agent</span>
+                                        <span class="text-[10px] text-slate-500">Analyze variance &amp; draft narrative</span>
+                                    </button>
+                                    <button type="button" role="menuitem" id="menu-item-disc-benchmarking-agent"
+                                        onclick="closeDiscAskAiPopover(); openDisclosureBenchmarkingModal();"
+                                        class="w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-kpmg-navy hover:bg-blue-50/70 transition cursor-pointer">
+                                        <div class="flex flex-col gap-0.5">
+                                            <span class="text-xs font-semibold">Benchmarking Agent</span>
+                                            <span class="text-[10px] text-slate-500">Compare ratios &amp; disclosures vs peers</span>
+                                        </div>
+                                        <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 font-mono text-[9px] font-semibold uppercase shrink-0">Preview</span>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
                         ${locked ? "" : `
                             <button type="button" id="btn-disc-insert-link" onclick="openSlashPaletteFromToolbar(event)"
                                 class="h-8 px-2 rounded text-slate-600 hover:text-kpmg-blue hover:bg-slate-100 transition inline-flex items-center space-x-1 text-[11px] font-semibold cursor-pointer btn-tactile whitespace-nowrap"
@@ -3907,6 +3967,129 @@ async function populateReasoningResultIntoNote() {
 }
 
 // ---------------------------------------------------------------------------
+// Disclosure Benchmarking Agent Placeholder Modal
+// ---------------------------------------------------------------------------
+
+function _ensureDisclosureBenchmarkingModal() {
+    let modal = document.getElementById("disc-benchmarking-modal");
+    if (!modal) {
+        modal = document.createElement("div");
+        modal.id = "disc-benchmarking-modal";
+        modal.className = "hidden fixed inset-0 z-[99] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4";
+        modal.addEventListener("click", (ev) => {
+            if (ev.target === modal) closeDisclosureBenchmarkingModal();
+        });
+        document.body.appendChild(modal);
+    }
+    return modal;
+}
+
+function openDisclosureBenchmarkingModal() {
+    _syncActiveNoteFromDom();
+    customDisclosureState.benchmarking.open = true;
+    if (!customDisclosureState.benchmarking.prompt) {
+        customDisclosureState.benchmarking.prompt = "Benchmark key ratios, margins, and working-capital disclosures against peer companies.";
+    }
+    _renderDisclosureBenchmarkingModal();
+    document.getElementById("disc-benchmarking-modal")?.classList.remove("hidden");
+    setTimeout(() => document.getElementById("disc-benchmark-prompt")?.focus(), 20);
+}
+
+function closeDisclosureBenchmarkingModal() {
+    if (customDisclosureState.benchmarking) {
+        customDisclosureState.benchmarking.open = false;
+    }
+    document.getElementById("disc-benchmarking-modal")?.classList.add("hidden");
+}
+
+function runDisclosureBenchmarkingPlaceholder() {
+    const b = customDisclosureState.benchmarking;
+    const promptVal = (document.getElementById("disc-benchmark-prompt")?.value || b.prompt || "").trim();
+    b.prompt = promptVal || "Benchmark key ratios, margins, and working-capital disclosures against peer companies.";
+    b.submitted = true;
+    _renderDisclosureBenchmarkingModal();
+}
+
+function _renderDisclosureBenchmarkingModal() {
+    const modal = _ensureDisclosureBenchmarkingModal();
+    const b = customDisclosureState.benchmarking;
+    const activeNote = _discGetActiveNote();
+    const noteLabel = activeNote
+        ? `Note ${activeNote.note_number || "#"} · ${activeNote.title || "Active Disclosure"}`
+        : "Active Disclosure";
+
+    const scopes = [
+        ["peers", "Industry Peers", "Compare metrics against sector peer group"],
+        ["listed", "Listed Comps", "Compare disclosures against listed comparables"],
+        ["historical", "Historical Trend", "Compare multi-year trend benchmarks"],
+    ];
+    const activeScopeObj = scopes.find(s => s[0] === b.benchmarkScope) || scopes[0];
+
+    const previewHtml = b.submitted
+        ? `
+            <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-[10px] font-bold uppercase tracking-wider text-kpmg-navy">Benchmarking Agent · Coming Soon</span>
+                    <span class="px-1.5 py-0.5 rounded bg-blue-50 border border-blue-200 text-kpmg-blue font-mono text-[10px]">Preview Placeholder</span>
+                </div>
+                <p class="text-xs text-slate-700 leading-relaxed">
+                    Peer benchmarking across <strong>${escapeHtml(activeScopeObj[1])}</strong> for <strong>${escapeHtml(noteLabel)}</strong> is staged as an interactive placeholder. External peer benchmark ingestion and comparative Ind AS commentary will populate here once connected.
+                </p>
+            </div>
+        `
+        : `
+            <div class="p-3 rounded-xl bg-slate-50/80 border border-dashed border-slate-200 text-[11px] text-slate-500">
+                Select a benchmarking scope and click <strong>Run Benchmarking</strong> to preview peer comparison output.
+            </div>
+        `;
+
+    modal.innerHTML = `
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-xl overflow-hidden">
+            <div class="px-5 py-3 glass-kpmg-drawer-header text-white flex items-center justify-between gap-3">
+                <div>
+                    <div class="flex items-center gap-2">
+                        <h3 class="font-bold text-sm">Disclosure Benchmarking Agent</h3>
+                        <span class="px-1.5 py-0.5 rounded bg-white/15 text-white font-mono text-[9px] uppercase tracking-wider">Preview</span>
+                    </div>
+                    <p class="text-[11px] text-white/75">Peer &amp; industry benchmarking across statements and notes.</p>
+                </div>
+                <button type="button" onclick="closeDisclosureBenchmarkingModal()" aria-label="Close"
+                    class="w-7 h-7 rounded-lg hover:bg-white/15 text-white/80 hover:text-white flex items-center justify-center text-lg font-bold transition cursor-pointer">&times;</button>
+            </div>
+            <div class="p-5 space-y-3 max-h-[75vh] overflow-y-auto">
+                <div>
+                    <textarea id="disc-benchmark-prompt" rows="3"
+                        oninput="customDisclosureState.benchmarking.prompt = this.value"
+                        placeholder="Ask the benchmarking agent to compare ratios, policies, or disclosures against peers..."
+                        class="w-full p-3 rounded-xl border border-slate-200 text-xs text-kpmg-navy placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-kpmg-blue focus:border-kpmg-blue transition">${escapeHtml(b.prompt || "")}</textarea>
+                    <div class="mt-1.5 flex flex-wrap items-center gap-1">
+                        <button type="button" onclick="customDisclosureState.benchmarking.prompt = 'Benchmark operating margins, EBITDA, and return ratios against sector peers.'; document.getElementById('disc-benchmark-prompt').value = customDisclosureState.benchmarking.prompt;"
+                            class="px-2 py-1 rounded-md text-[11px] font-medium text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition cursor-pointer">Margin &amp; Return Peers</button>
+                        <button type="button" onclick="customDisclosureState.benchmarking.prompt = 'Compare leverage, debt maturity, and liquidity ratios against industry comparables.'; document.getElementById('disc-benchmark-prompt').value = customDisclosureState.benchmarking.prompt;"
+                            class="px-2 py-1 rounded-md text-[11px] font-medium text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition cursor-pointer">Leverage &amp; Liquidity</button>
+                        <button type="button" onclick="customDisclosureState.benchmarking.prompt = 'Compare Ind AS accounting policy wording and sensitivity ranges with listed peers.'; document.getElementById('disc-benchmark-prompt').value = customDisclosureState.benchmarking.prompt;"
+                            class="px-2 py-1 rounded-md text-[11px] font-medium text-slate-500 hover:text-kpmg-blue hover:bg-slate-100 transition cursor-pointer">Ind AS Peer Disclosures</button>
+                    </div>
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                    <div class="inline-flex items-center p-0.5 rounded-lg bg-slate-100 gap-0.5" role="group" aria-label="Benchmarking Scope">
+                        ${scopes.map(([k, lbl, titleTxt]) => `
+                            <button type="button" title="${titleTxt}" onclick="customDisclosureState.benchmarking.benchmarkScope = '${k}'; _renderDisclosureBenchmarkingModal();"
+                                class="px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${b.benchmarkScope === k ? 'bg-kpmg-navy text-white shadow-2xs' : 'text-slate-600 hover:text-kpmg-navy hover:bg-slate-200'}">${lbl}</button>
+                        `).join("")}
+                    </div>
+                    <button type="button" id="btn-disc-benchmark-run" onclick="runDisclosureBenchmarkingPlaceholder()"
+                        class="h-8 px-4 rounded-lg bg-kpmg-blue hover:bg-kpmg-navy text-white text-xs font-semibold cursor-pointer btn-tactile whitespace-nowrap">
+                        Run Benchmarking
+                    </button>
+                </div>
+                ${previewHtml}
+            </div>
+        </div>
+    `;
+}
+
+// ---------------------------------------------------------------------------
 // Cross-Company Copy Modal
 // ---------------------------------------------------------------------------
 
@@ -4008,6 +4191,10 @@ document.addEventListener("click", (ev) => {
     const dlWrap = document.getElementById("disc-download-menu-wrap");
     if (dlWrap && !dlWrap.contains(ev.target)) {
         closeDiscDownloadPopover();
+    }
+    const aiWrap = document.getElementById("disc-ask-ai-menu-wrap");
+    if (aiWrap && !aiWrap.contains(ev.target)) {
+        closeDiscAskAiPopover();
     }
 });
 

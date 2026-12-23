@@ -4008,6 +4008,15 @@ function initToolbarDropdowns() {
             if (typeof closeDisclosureReasoningModal === "function" && typeof customDisclosureState !== "undefined" && customDisclosureState.agent?.open) {
                 closeDisclosureReasoningModal();
             }
+            if (typeof closeDisclosureBenchmarkingModal === "function" && typeof customDisclosureState !== "undefined" && customDisclosureState.benchmarking?.open) {
+                closeDisclosureBenchmarkingModal();
+            }
+            if (typeof closeDiscAskAiPopover === "function") {
+                closeDiscAskAiPopover();
+            }
+            if (typeof closeDiscDownloadPopover === "function") {
+                closeDiscDownloadPopover();
+            }
         }
     });
 }

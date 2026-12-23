@@ -2566,3 +2566,16 @@ This document tracks all autonomous verification runs, edge-case hardening audit
   - Cross-run Python audit across MHEL (6 populated runs in both `[BP=True]` and `[COA]` modes) and valid C2 runs (`TB_net == 0.00`): **100% BS balanced (`var=0.00`)** and **`PL_PAT` matching identically across BP and COA modes** (e.g. MHEL Run 7 `176,326,120,000.00` Assets = Eq&Liab, `5,992,412,000.0` PAT).
   - `pytest tests/test_balance_sheet_tally_invariants.py tests/test_step4_dropdown_and_coa_pl_invariants.py tests/test_step4_ic_flag_eliminations.py tests/test_format_blueprint_and_reconciler.py tests/test_statement_format_formulas.py tests/test_step6_journal_entries_and_versioning.py tests/test_step7_and_matrix_enhancements.py tests/test_step7_cash_flow.py tests/test_step7_equity_changes.py tests/test_step6_pat_routing_and_statements.py tests/test_workstreams_v2_features.py -q`: **56 passed**.
   - Live Chrome E2E (`http://127.0.0.1:8000` on `mhel_run_7_20250331` at `1440x900` & `768x1024`): Verified Step 7 Balance Sheet (`1,76,326.12` == `1,76,326.12`M, `Other equity + PAT LINKED`), Profit & Loss (`5,992.41` == `5,992.41`M), Cash Flow (64 rows), SOCIE (`All 2 Checks Satisfied`), Step 4 IC Pairs & Matrix rendering cleanly, zero horizontal overflow across desktop & tablet viewports, **0 JS console errors**, and **0 HTTP 4xx/5xx responses**.
+
+
+---
+
+### [2026-12-23 11:55] Milestone: Step 7 Disclosures "Ask AI" Agent Menu & Benchmarking Agent Placeholder
+- **Scope**:
+  - **[custom_disclosures.js](fs_conso/web/static/js/custom_disclosures.js), [app.js](fs_conso/web/static/js/app.js), [index.html](fs_conso/web/templates/index.html)**: Converted `#btn-disc-ask-ai` in the Step 7 Custom Disclosures toolbar into a ghost dropdown trigger (**Ask AI ▾**) using the native `popover-menu-spring` menu (`#disc-ask-ai-popover`), with mutual exclusion against `#disc-download-popover`, outside-click cleanup, and `Escape` key dismissal (`?v=20261223n` / `?v=20261223g`). Added two choices:
+    - **Reasoning Agent** (`#menu-item-disc-reasoning-agent`): launches the existing working Disclosure Reasoning Agent (`openDisclosureReasoningModal()`), keeping `/agent` slash-palette behavior unchanged.
+    - **Benchmarking Agent** (`#menu-item-disc-benchmarking-agent`): launches `#disc-benchmarking-modal` (`openDisclosureBenchmarkingModal()`), an interactive frontend-only placeholder modal matching the Disclosure Reasoning dialog (prompt textarea, quick chips, `Industry Peers` / `Listed Comps` / `Historical Trend` scope pills, `Run Benchmarking` CTA, and `"Benchmarking Agent · Coming Soon / Preview Placeholder"` output card).
+- **Verification**:
+  - `node --check fs_conso/web/static/js/custom_disclosures.js` & `app.js`: **0 syntax errors**.
+  - `pytest tests/test_step7_and_matrix_enhancements.py -q`: **3 passed**.
+  - Live Chrome E2E (`http://127.0.0.1:8000` on `mhel_run_7_20250331`, Step 7 Disclosures at `1440x900` & `768x1024`): Verified `#btn-disc-ask-ai` single-line toolbar layout, `#disc-ask-ai-popover` open/outside-click close, **Reasoning Agent** modal open + `Escape` close, **Benchmarking Agent** modal scope pill / prompt chip / `Run Benchmarking` preview card + `Escape` close, zero horizontal overflow across desktop & tablet viewports, **0 JS console errors**, and **0 unexpected HTTP 4xx/5xx responses**.
