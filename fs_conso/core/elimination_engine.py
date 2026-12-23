@@ -476,35 +476,82 @@ class IntercompanyEliminationEngine:
             pool_1 = [r for r in directed_pools.get((ent_1, ent_2), []) if r["row_id"] not in consumed_row_ids]
             pool_2 = [r for r in directed_pools.get((ent_2, ent_1), []) if r["row_id"] not in consumed_row_ids]
 
-            # 4a. Apply explicit HITL selections first
+            def _build_hitl_candidates(source_row: Dict[str, Any], opp_pool: List[Dict[str, Any]], selected_id: Optional[str]) -> List[EliminationCandidate]:
+                other_claimed = {
+                    ov_val
+                    for ov_key, ov_val in overrides.items()
+                    if ov_key != source_row["row_id"] and ov_val and ov_val != "__UNMATCHED__"
+                }
+                scored: List[Tuple[float, Dict[str, Any], str]] = []
+                for cand in opp_pool:
+                    if cand["row_id"] != selected_id and cand["row_id"] in other_claimed:
+                        continue
+                    sc, rsn = self._score_candidate_pair(source_row, cand)
+                    scored.append((sc, cand, rsn))
+                scored.sort(key=lambda x: x[0], reverse=True)
+                return [
+                    EliminationCandidate(
+                        row_id=c_r["row_id"],
+                        entity_code=c_r["entity_code"],
+                        account_code=c_r["account_code"],
+                        local_account_code=c_r["local_account_code"],
+                        account_type=c_r["account_type"],
+                        account_description=c_r["local_description"] or c_r["account_description"],
+                        amount=c_r["amount"],
+                        score=round(sc, 3),
+                        reason=rsn,
+                    )
+                    for sc, c_r, rsn in scored
+                ]
+
+            # 4a. Apply explicit HITL selections first (preserving candidates so selections remain editable)
             for r1 in list(pool_1):
                 if r1["row_id"] in overrides:
                     choice = overrides[r1["row_id"]]
+                    if not choice or choice == "__CLEAR__":
+                        continue
                     if choice == "__UNMATCHED__":
                         consumed_row_ids.add(r1["row_id"])
                         pairs.append(_make_pair(
                             r1, None, method="HITL_SELECTED",
-                            reasoning="Auditor marked entry as having no matching counter-entry (Exception)."
+                            reasoning="Auditor marked entry as having no matching counter-entry (Exception).",
+                            candidates=_build_hitl_candidates(r1, pool_2, None),
                         ))
                     else:
                         r2 = next((cand for cand in pool_2 if cand["row_id"] == choice and cand["row_id"] not in consumed_row_ids), None)
                         if r2:
+                            cand_list = _build_hitl_candidates(r1, pool_2, r2["row_id"])
                             consumed_row_ids.add(r1["row_id"])
                             consumed_row_ids.add(r2["row_id"])
                             pairs.append(_make_pair(
                                 r1, r2, method="HITL_SELECTED",
-                                reasoning="Auditor selected counter-entry from Step 4 HITL dropdown."
+                                reasoning="Auditor selected counter-entry from Step 4 HITL dropdown.",
+                                candidates=cand_list,
                             ))
 
             for r2 in list(pool_2):
                 if r2["row_id"] not in consumed_row_ids and r2["row_id"] in overrides:
                     choice = overrides[r2["row_id"]]
+                    if not choice or choice == "__CLEAR__":
+                        continue
                     if choice == "__UNMATCHED__":
                         consumed_row_ids.add(r2["row_id"])
                         pairs.append(_make_pair(
                             r2, None, method="HITL_SELECTED",
-                            reasoning="Auditor marked entry as having no matching counter-entry (Exception)."
+                            reasoning="Auditor marked entry as having no matching counter-entry (Exception).",
+                            candidates=_build_hitl_candidates(r2, pool_1, None),
                         ))
+                    else:
+                        r1 = next((cand for cand in pool_1 if cand["row_id"] == choice and cand["row_id"] not in consumed_row_ids), None)
+                        if r1:
+                            cand_list = _build_hitl_candidates(r2, pool_1, r1["row_id"])
+                            consumed_row_ids.add(r2["row_id"])
+                            consumed_row_ids.add(r1["row_id"])
+                            pairs.append(_make_pair(
+                                r2, r1, method="HITL_SELECTED",
+                                reasoning="Auditor selected counter-entry from Step 4 HITL dropdown.",
+                                candidates=cand_list,
+                            ))
 
             rem_1 = [r for r in pool_1 if r["row_id"] not in consumed_row_ids]
             rem_2 = [r for r in pool_2 if r["row_id"] not in consumed_row_ids]

@@ -454,6 +454,8 @@ class FinancialStatementBuilder:
     @staticmethod
     def _is_pl_profit_subtotal_title(title: str) -> bool:
         tl = (title or "").strip().lower()
+        if "attributable to" in tl:
+            return False
         return any(
             k in tl
             for k in (
@@ -501,7 +503,7 @@ class FinancialStatementBuilder:
         children = node.get("children") or []
         if "comprehensive" in tl or bool(re.search(r"\boci\b", tl)) or cls_str == "OCI":
             return "OCI"
-        if children and (cls._is_pl_profit_subtotal_title(tl) or cls._subtree_mixes_income_and_expense(node)):
+        if children and cls._subtree_mixes_income_and_expense(node):
             return "PROFIT_SUBTOTAL"
         if cls._is_income_tax_l1(tl) or ("tax" in tl and "before tax" not in tl and "after tax" not in tl):
             return "TAX"

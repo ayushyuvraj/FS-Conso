@@ -722,6 +722,8 @@ def _invalidate_downstream_steps(state: ConsolidationState, from_step: int) -> N
         state.hitl_pending_reviews = []
     if from_step <= 3:
         state.translated_tbs = []
+        state.ic_hitl_overrides = {}
+        state.proceed_despite_exceptions = False
     if from_step <= 4:
         state.elimination_result = None
     if from_step <= 5:
@@ -4347,7 +4349,10 @@ async def resolve_ic_elimination_hitl(req: ICEliminationHITLRequest):
         _assert_run_not_finalized()
         if not hasattr(session.state, "ic_hitl_overrides") or session.state.ic_hitl_overrides is None:
             session.state.ic_hitl_overrides = {}
-        session.state.ic_hitl_overrides[req.row_id] = req.counterparty_row_id
+        if not req.counterparty_row_id or req.counterparty_row_id == "__CLEAR__":
+            session.state.ic_hitl_overrides.pop(req.row_id, None)
+        else:
+            session.state.ic_hitl_overrides[req.row_id] = req.counterparty_row_id
         _invalidate_downstream_steps(session.state, 5)
         session.state.is_blocked = False
         session.state.error_message = None

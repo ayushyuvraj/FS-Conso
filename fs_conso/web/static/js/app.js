@@ -8917,7 +8917,7 @@ function downloadIcExceptionReport() {
 
 async function selectStep4HitlCounterparty(rowId, counterpartyRowId) {
     if (isRunFinalized()) return;
-    if (!counterpartyRowId) return;
+    if (counterpartyRowId === undefined || counterpartyRowId === null || counterpartyRowId === '') return;
     try {
         const res = await fetch('/api/pipeline/eliminations/resolve-hitl', {
             method: 'POST',
@@ -8984,26 +8984,56 @@ function renderStep4(el) {
             const groupId = p.ic_group_id || `IC Group ${idx + 1}`;
             const rowBg = idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/40';
 
+            const canEditHitl = !isRunFinalized() && !(typeof window.hasPerm === "function" && !window.hasPerm("pipeline.step_4.override"));
+            const isHitlEditable = !!p.needs_hitl || (p.match_method === 'HITL_SELECTED' && canEditHitl);
             let row2MiddleHtml = '';
             let row2AmtHtml = '';
-            if (p.needs_hitl) {
-                const opts = (p.candidates || []).map(c => {
-                    const cLabel = `${c.local_account_code || c.account_code} - ${c.account_description} (${formatNum(c.amount)} ${repCurr})`;
-                    return `<option value="${escapeHtml(c.row_id)}">${escapeHtml(cLabel)}</option>`;
+            if (isHitlEditable) {
+                const selectedVal = p.needs_hitl
+                    ? ''
+                    : (p.has_counter_entry ? (p.counterparty_row_id || '') : '__UNMATCHED__');
+                const candList = Array.isArray(p.candidates) ? [...p.candidates] : [];
+                if (!p.needs_hitl && p.has_counter_entry && selectedVal && !candList.some(c => c.row_id === selectedVal)) {
+                    candList.unshift({
+                        row_id: selectedVal,
+                        local_account_code: p.counterparty_local_account_code,
+                        account_code: p.counterparty_account_code,
+                        account_description: p.counterparty_account_description || '',
+                        amount: p.counterparty_amount || 0
+                    });
+                }
+                const opts = candList.map(c => {
+                    const cLabel = `${c.local_account_code || c.account_code || ''} - ${c.account_description || ''} (${formatNum(c.amount)} ${repCurr})`;
+                    const selAttr = c.row_id === selectedVal ? ' selected' : '';
+                    return `<option value="${escapeHtml(c.row_id)}"${selAttr}>${escapeHtml(cLabel)}</option>`;
                 }).join('');
+                const selectCls = p.needs_hitl
+                    ? 'border-amber-300 bg-amber-50/70 text-slate-800'
+                    : 'border-slate-300 bg-white text-slate-800';
+                const modeLabel = p.needs_hitl
+                    ? `<td class="py-2 px-2.5 text-xs text-amber-700 font-semibold">HITL</td>`
+                    : `<td class="py-2 px-2.5 text-xs text-kpmg-blue font-semibold">${escapeHtml(p.has_counter_entry ? (p.counterparty_account_type || 'Selected') : 'Manual')}</td>`;
+                const defaultOpt = p.needs_hitl
+                    ? `<option value="">-- Select Counter-Entry in ${escapeHtml(p.counterparty_code)} --</option>`
+                    : `<option value="__CLEAR__">-- Reset Selection (Pending HITL) --</option>`;
+                const unmatchedSel = selectedVal === '__UNMATCHED__' ? ' selected' : '';
                 row2MiddleHtml = `
                     <td class="py-2 px-2.5 text-xs font-semibold text-kpmg-blue">${escapeHtml(p.counterparty_code)}</td>
-                    <td class="py-2 px-2.5 text-xs text-amber-700 font-semibold">HITL</td>
+                    ${modeLabel}
                     <td colspan="4" class="py-1.5 px-2.5 text-xs">
-                        <select onchange="selectStep4HitlCounterparty('${escapeHtml(p.row_id)}', this.value)" ${(isRunFinalized() || (typeof window.hasPerm === "function" && !window.hasPerm("pipeline.step_4.override"))) ? 'disabled' : ''}
-                            class="w-full h-7 px-2 rounded border border-amber-300 bg-amber-50/70 text-xs font-medium text-slate-800 focus:ring-1 focus:ring-kpmg-blue cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed">
-                            <option value="">-- Select Counter-Entry in ${escapeHtml(p.counterparty_code)} --</option>
+                        <select onchange="selectStep4HitlCounterparty('${escapeHtml(p.row_id)}', this.value)" ${!canEditHitl ? 'disabled' : ''}
+                            class="w-full h-7 px-2 rounded border ${selectCls} text-xs font-medium focus:ring-1 focus:ring-kpmg-blue cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed">
+                            ${defaultOpt}
                             ${opts}
-                            <option value="__UNMATCHED__">No Counter-Entry (Mark as Exception)</option>
+                            <option value="__UNMATCHED__"${unmatchedSel}>No Counter-Entry (Mark as Exception)</option>
                         </select>
                     </td>
                 `;
-                row2AmtHtml = `<td class="num-cell py-2 px-2.5 text-xs font-mono text-slate-400">—</td>`;
+                row2AmtHtml = p.needs_hitl
+                    ? `<td class="num-cell py-2 px-2.5 text-xs font-mono text-slate-400">—</td>`
+                    : (p.has_counter_entry
+                        ? `<td class="num-cell py-2 px-2.5 text-xs font-mono">${formatNum(p.counterparty_amount)}</td>`
+                        : `<td class="num-cell py-2 px-2.5 text-xs font-mono text-rose-600">${formatNum(0)}</td>`);
             } else if (p.has_counter_entry) {
                 row2MiddleHtml = `
                     <td class="py-2 px-2.5 text-xs font-semibold text-kpmg-blue">${escapeHtml(p.counterparty_code)}</td>
