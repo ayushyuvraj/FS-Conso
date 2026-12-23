@@ -6,6 +6,24 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-23 13:37] Redesigned Command Center 4-Band Executive Cockpit (Dashboards-Only Scope)
+- **Branch**: `feature/ambient-copilot` (strictly scoped to Dashboards only; zero pipeline, LangGraph node, StepRegistry, or Audit logic changes)
+- **Changes**:
+  1. **Governed Metrics Engine (`fs_conso/core/dashboard_metrics.py`)**:
+     - Enriched `_compute_telemetry()` so `step_latencies` emits dynamic `1..N` StepRegistry stage breakdowns (`step_number`, `step_id`, `execution_mode`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `cost_usd`, `cost_inr`, `cost_usd_formatted`, `cost_inr_formatted`, `execution_time_ms`, `status`), rolling Step 7 sub-traces cleanly and guarding against mapper skip double-counting.
+     - Enhanced `_compute_mapping_provenance()` with `prior_user_applied_count` and `touchless_pct` while preserving the strict 2-path top-level provenance split (`Deterministic Match` vs `AI Agent` vs `Unmapped Exception`).
+     - Added monetary exposure (`unmapped_exposure`, `ic_exposure`, `bs_exposure`, `total_monetary_exposure`) to `_compute_exceptions()`, `total_nci_equity` to `goodwill_summary`, `deliverables` pack readiness, and `close_automation` (safe for `Client-Safe Mode`).
+  2. **Models & Presets (`fs_conso/models/dashboard.py`, `fs_conso/core/dashboard_manager.py`)**:
+     - Added `command_hero_strip`, `stage_cost_roi_card`, `audit_deliverables_card`, and `consolidation_adjustments_card` to `WidgetType` and `WIDGET_CATALOG`.
+     - Upgraded `preset_close_controller` (`Command Center`, `is_pinned=True`, `schema_version=6`) to the balanced 4-band executive cockpit (`12×1`, `8×2 + 4×2`, `7×3 + 5×3`, `8×3 + 4×3`).
+     - Preserved the classic 6-widget `Finance Controller` layout as `preset_finance_controller` (`is_certified=True`, `is_pinned=False`, `schema_version=6`) inside the `Custom` dropdown (`Standard Dashboards`: `Overview`, `Group CFO`, `Finance Controller`, `Audit & Telemetry`).
+  3. **Frontend & Responsive CSS (`fs_conso/web/static/js/dashboards.js`, `fs_conso/web/static/css/dashboards.css`, `fs_conso/web/templates/index.html`)**:
+     - Implemented the 4-band renderers with Excel-bordered `.dash-table` / `.dash-table-compact` grids, `en-IN` Indian comma formatting, clickable deliverable pills, `Client-Safe Mode` masking, and tablet `--dash-w-tab` breakpoint alignment (`<= 1024px`).
+- **Verification**:
+  - `node --check fs_conso/web/static/js/dashboards.js`: Passed (`0` errors).
+  - `pytest tests/test_dashboards.py -q`: **6 passed** (`0` failed).
+  - Live Chrome E2E (`http://127.0.0.1:8000` on `mhel` / `Manipal_31032025_test1`): Verified `📌 Command Center` pinned tab, `Custom` dropdown showing all 4 standard presets (`Overview`, `Group CFO`, `Finance Controller`, `Audit & Telemetry`), all 4 bands at `1440px` (`Entity Financial & Close Matrix` fitting all 10 columns inside `820.66px` with zero horizontal scrollbar) and `768px` (clean single-column stacking, zero overflow), entity cross-filtering, `Client-Safe Mode` masking, `0` JS console errors, and `0` HTTP `4xx/5xx` responses.
+
 ### [2026-12-23 13:10] Client Presentation UI Polish (Stepper Labels, Command Center & Excel/en-IN Tables, Ind AS 1 / Ind AS 118 P&L, Ask AI & Ambient AI Header)
 - **Branch**: `feature/ambient-copilot` (strictly scoped to the 5 requested UI/presentation updates; zero underlying consolidation logic modified)
 - **Changes**:

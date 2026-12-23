@@ -43,11 +43,30 @@ def test_certified_presets_seeded_and_protected():
     body = res.json()
 
     company_ids = {d["dashboard_id"] for d in body["dashboards"]}
-    assert {"preset_conso_overview", "preset_cfo_executive", "preset_close_controller", "preset_audit_telemetry"}.issubset(company_ids)
+    assert {
+        "preset_conso_overview",
+        "preset_cfo_executive",
+        "preset_close_controller",
+        "preset_finance_controller",
+        "preset_audit_telemetry",
+    }.issubset(company_ids)
     ctrl_dash = next(d for d in body["dashboards"] if d["dashboard_id"] == "preset_close_controller")
     assert ctrl_dash["name"] == "Command Center"
-    assert ctrl_dash["schema_version"] == 5
+    assert ctrl_dash["schema_version"] == 6
     assert body["pinned_dashboard_id"] == "preset_close_controller"
+    assert [w["widget_type"] for w in ctrl_dash["widgets"]] == [
+        "command_hero_strip",
+        "pipeline_stage_funnel",
+        "exceptions_alerts_panel",
+        "stage_cost_roi_card",
+        "audit_deliverables_card",
+        "entity_close_matrix",
+        "consolidation_adjustments_card",
+    ]
+    fc_dash = next(d for d in body["dashboards"] if d["dashboard_id"] == "preset_finance_controller")
+    assert fc_dash["name"] == "Finance Controller"
+    assert fc_dash["is_certified"] is True
+    assert fc_dash["is_pinned"] is False
 
     port_ids = {d["dashboard_id"] for d in body["portfolio_dashboards"]}
     assert "preset_portfolio_overview" in port_ids
@@ -255,12 +274,20 @@ def test_data_hydration_client_safe_denomination_missing_refs_and_dynamic_steps(
     assert full_data["denomination"] == "million"
     assert full_data["provenance"] is not None
     assert full_data["telemetry"] is not None
+    assert "deliverables" in full_data
+    assert "total_nci_equity" in full_data["goodwill_summary"]
+    assert "total_monetary_exposure" in full_data["exceptions"]
+    assert full_data["close_automation"]["stage_modes"]
+    assert len(full_data["telemetry"]["step_latencies"]) >= len(PIPELINE_STEPS)
+    first_stage_tel = full_data["telemetry"]["step_latencies"][0]
+    assert "cost_usd" in first_stage_tel and "cost_inr" in first_stage_tel and "execution_mode" in first_stage_tel
 
     r_safe = client.get(f"/api/dashboards/data?scope=COMPANY&company_id={cid}&client_safe_mode=true")
     assert r_safe.status_code == 200
     safe_data = r_safe.json()
     assert safe_data["provenance"] is None
     assert safe_data["telemetry"] is None
+    assert safe_data["close_automation"]["stage_modes"]
 
     # Defensive fallback for deleted/renamed entity & run without 500
     r_missing = client.get(

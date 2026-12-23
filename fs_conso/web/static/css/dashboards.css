@@ -156,6 +156,17 @@
     vertical-align: middle;
 }
 
+.dash-table-compact th {
+    padding: 6px 6px;
+    font-size: 9.5px;
+    letter-spacing: 0.03em;
+}
+
+.dash-table-compact td {
+    padding: 5px 6px;
+    font-size: 11px;
+}
+
 .dash-table tbody tr:nth-child(even) {
     background-color: var(--dash-stripe);
 }
@@ -177,7 +188,7 @@
         gap: 12px;
     }
     .dash-widget-card {
-        grid-column: span min(var(--dash-w, 6), 6);
+        grid-column: span var(--dash-w-tab, min(var(--dash-w, 6), 6));
     }
 }
 

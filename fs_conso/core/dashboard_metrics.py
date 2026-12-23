@@ -326,14 +326,14 @@ class DashboardMetricsEngine:
             elif step.step_id == "eliminations":
                 elim_res = state_dict.get("elimination_result") or {}
                 if elim_res:
-                    passed_entities = n_ent if exceptions.get("ic_exceptions", 0) == 0 else max(0, n_ent - 1)
+                    passed_entities = n_ent if exceptions.get("ic_exceptions", 0) == 0 else 0
             elif step.step_id == "goodwill":
                 if gw_sched:
                     pending_gw = sum(1 for v in gw_data.values() if isinstance(v, dict) and v.get("needs_hitl"))
                     passed_entities = max(0, n_ent - pending_gw) if (gw_data or sn in completed_steps) else 0
             elif step.step_id == "consolidation":
                 if ctb:
-                    passed_entities = n_ent if exceptions.get("balance_errors", 0) == 0 else max(0, n_ent - 1)
+                    passed_entities = n_ent if exceptions.get("balance_errors", 0) == 0 else 0
             else:
                 passed_entities = n_ent if sn in completed_steps else 0
 
@@ -364,10 +364,17 @@ class DashboardMetricsEngine:
             })
         return stages
 
-    def _compute_exceptions(self, state_dict: Dict[str, Any], total_entities: int, live_fs: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Counts real actionable blockers across Steps 1-7."""
+    def _compute_exceptions(
+        self,
+        state_dict: Dict[str, Any],
+        total_entities: int,
+        live_fs: Optional[Dict[str, Any]] = None,
+        scale_factor: float = 1.0,
+    ) -> Dict[str, Any]:
+        """Counts real actionable blockers and monetary exposure across Steps 1-N."""
         missing_prereqs = state_dict.get("missing_prerequisites") or []
         raw_tbs = state_dict.get("raw_tbs") or []
+        translated_tbs = state_dict.get("translated_tbs") or []
         val_results = state_dict.get("validation_results") or []
         val_errors = sum(
             len([e for e in (vr.get("errors") or []) if isinstance(e, dict) and e.get("severity") == "BLOCKING"])
@@ -377,16 +384,47 @@ class DashboardMetricsEngine:
         if not raw_tbs and total_entities > 0 and state_dict:
             missing_tbs = max(missing_tbs, total_entities)
 
+        # Build quick monetary balance lookup (translated preferred, else raw TB net)
+        tb_amt_by_key: Dict[Tuple[str, str], float] = {}
+        for tb in translated_tbs:
+            if not isinstance(tb, dict):
+                continue
+            ec = str(tb.get("entity_code") or "").strip().upper()
+            for r in (tb.get("rows") or []):
+                if not isinstance(r, dict):
+                    continue
+                lc = str(r.get("local_code") or r.get("account_code") or "").strip().upper()
+                amt = abs(_safe_float(r.get("translated_amount", 0.0)))
+                if ec and lc:
+                    tb_amt_by_key[(ec, lc)] = tb_amt_by_key.get((ec, lc), 0.0) + amt
+        if not tb_amt_by_key:
+            for tb in raw_tbs:
+                if not isinstance(tb, dict):
+                    continue
+                ec = str(tb.get("entity_code") or "").strip().upper()
+                for r in (tb.get("rows") or []):
+                    if not isinstance(r, dict):
+                        continue
+                    lc = str(r.get("account_code") or r.get("local_code") or "").strip().upper()
+                    amt = abs(_safe_float(r.get("net_amount", _safe_float(r.get("debit", 0.0)) - _safe_float(r.get("credit", 0.0)))))
+                    if ec and lc:
+                        tb_amt_by_key[(ec, lc)] = tb_amt_by_key.get((ec, lc), 0.0) + amt
+
         mapping_decisions = [m for m in (state_dict.get("mapping_decisions") or []) if isinstance(m, dict)]
-        unmapped_accounts = sum(
-            1 for m in mapping_decisions
-            if str(m.get("group_code") or "") == "999999" or bool(m.get("needs_review"))
-        )
+        unmapped_accounts = 0
+        unmapped_exposure_raw = 0.0
+        for m in mapping_decisions:
+            if str(m.get("group_code") or "") == "999999" or bool(m.get("needs_review")):
+                unmapped_accounts += 1
+                ec = str(m.get("entity_code") or "").strip().upper()
+                lc = str(m.get("local_code") or "").strip().upper()
+                unmapped_exposure_raw += abs(_safe_float(m.get("amount", 0.0))) or tb_amt_by_key.get((ec, lc), 0.0)
 
         elim_res = state_dict.get("elimination_result") or {}
         ic_exceptions = int(elim_res.get("exception_count", 0) or 0)
         ic_hitl = int(elim_res.get("unresolved_hitl_count", 0) or 0)
         ic_total_flag = max(ic_exceptions, ic_hitl)
+        ic_exposure_raw = abs(_safe_float(elim_res.get("total_uneliminated_variance", 0.0))) if ic_total_flag > 0 else 0.0
 
         gw = state_dict.get("goodwill_schedule") or {}
         gw_data = gw.get("data_by_entity") or {}
@@ -398,12 +436,18 @@ class DashboardMetricsEngine:
         balance_errors = 1 if (ctb and bs and bs_var >= 0.05) else 0
         validation_issues = val_errors + balance_errors
 
+        sf = scale_factor or 1.0
+        unmapped_exposure = round(unmapped_exposure_raw / sf, 2)
+        ic_exposure = round(ic_exposure_raw / sf, 2)
+        bs_exposure = round((bs_var / sf) if balance_errors > 0 else 0.0, 2)
+        total_monetary_exposure = round(unmapped_exposure + ic_exposure + bs_exposure, 2)
+
         items = [
-            {"key": "unmapped_accounts", "label": "Unmapped / Review GL Accounts", "count": unmapped_accounts, "target_step": 2, "open_hitl": unmapped_accounts > 0, "severity": "danger" if unmapped_accounts else "ok"},
-            {"key": "ic_exceptions", "label": "Unreconciled IC Balances", "count": ic_total_flag, "target_step": 4, "open_hitl": False, "severity": "danger" if ic_total_flag else "ok"},
-            {"key": "missing_tbs", "label": "Missing Trial Balances", "count": missing_tbs, "target_step": 1, "open_hitl": False, "severity": "warning" if missing_tbs else "ok"},
-            {"key": "validation_issues", "label": "Validation & Tie-Out Issues", "count": validation_issues, "target_step": 1 if val_errors else 6, "open_hitl": False, "severity": "danger" if validation_issues else "ok"},
-            {"key": "goodwill_hitl", "label": "Goodwill Investment Review", "count": gw_hitl, "target_step": 5, "open_hitl": False, "severity": "warning" if gw_hitl else "ok"},
+            {"key": "unmapped_accounts", "label": "Unmapped / Review GL Accounts", "count": unmapped_accounts, "monetary_exposure": unmapped_exposure, "target_step": 2, "open_hitl": unmapped_accounts > 0, "severity": "danger" if unmapped_accounts else "ok"},
+            {"key": "ic_exceptions", "label": "Unreconciled IC Balances", "count": ic_total_flag, "monetary_exposure": ic_exposure, "target_step": 4, "open_hitl": False, "severity": "danger" if ic_total_flag else "ok"},
+            {"key": "missing_tbs", "label": "Missing Trial Balances", "count": missing_tbs, "monetary_exposure": 0.0, "target_step": 1, "open_hitl": False, "severity": "warning" if missing_tbs else "ok"},
+            {"key": "validation_issues", "label": "Validation & Tie-Out Issues", "count": validation_issues, "monetary_exposure": bs_exposure, "target_step": 1 if val_errors else 6, "open_hitl": False, "severity": "danger" if validation_issues else "ok"},
+            {"key": "goodwill_hitl", "label": "Acquisition & Investment Review", "count": gw_hitl, "monetary_exposure": 0.0, "target_step": 5, "open_hitl": False, "severity": "warning" if gw_hitl else "ok"},
         ]
         total_open = sum(it["count"] for it in items)
         return {
@@ -414,6 +458,10 @@ class DashboardMetricsEngine:
             "balance_errors": balance_errors,
             "goodwill_hitl": gw_hitl,
             "total_open": total_open,
+            "unmapped_exposure": unmapped_exposure,
+            "ic_exposure": ic_exposure,
+            "bs_exposure": bs_exposure,
+            "total_monetary_exposure": total_monetary_exposure,
             "items": items,
         }
 
@@ -423,9 +471,15 @@ class DashboardMetricsEngine:
         det_count = 0
         ai_count = 0
         unmapped_count = 0
+        prior_user_applied = 0
+        touchless_gl = 0
         for d in decisions:
             method = str(d.get("method") or "").upper()
             gcode = str(d.get("group_code") or "")
+            if method == "USER_APPROVED_RULE" or bool(d.get("from_prior_run")):
+                prior_user_applied += 1
+            if not bool(d.get("needs_review")) and gcode != "999999":
+                touchless_gl += 1
             if gcode == "999999" or method == "UNMAPPED_EXCEPTION":
                 unmapped_count += 1
             elif method in ("DIRECT_CODE_MATCH", "EXACT_NAME_MATCH", "DETERMINISTIC"):
@@ -439,49 +493,142 @@ class DashboardMetricsEngine:
                 else:
                     det_count += 1
         total = len(decisions)
+        elim_res = state_dict.get("elimination_result") or {}
+        ic_pairs = elim_res.get("pairs") or []
+        ic_matched = int(elim_res.get("matched_count", 0) or 0)
+        ic_total = len(ic_pairs)
+        denom = total + ic_total
+        touchless_pct = round(((touchless_gl + ic_matched) / denom) * 100, 1) if denom else 0.0
         return {
             "total": total,
             "deterministic_count": det_count,
             "ai_agent_count": ai_count,
             "unmapped_count": unmapped_count,
+            "prior_user_applied_count": prior_user_applied,
+            "touchless_pct": touchless_pct,
             "deterministic_pct": round((det_count / total) * 100, 1) if total else 0.0,
             "ai_agent_pct": round((ai_count / total) * 100, 1) if total else 0.0,
             "unmapped_pct": round((unmapped_count / total) * 100, 1) if total else 0.0,
         }
 
     def _compute_telemetry(self, state_dict: Dict[str, Any], active_run_rec: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-        """Aggregates AgentNodeTrace token, USD/INR cost, and latency telemetry."""
+        """Aggregates dynamic 1..N stage-by-stage token, USD/INR cost, execution mode, and latency telemetry."""
         traces = [t for t in (state_dict.get("agent_traces") or []) if isinstance(t, dict)]
         model = str(state_dict.get("active_model") or config.gemini_model or "gemini-2.5-flash")
+        completed_steps = set(int(s) for s in (state_dict.get("completed_steps") or []) if str(s).isdigit())
+
+        traces_by_node: Dict[str, Dict[str, Any]] = {}
+        step7_sub_traces: List[Dict[str, Any]] = []
+        step7_sub_nodes = {
+            "socie_ingestor_code",
+            "socie_ingestor_agent",
+            "socie_evaluator",
+            "socie_checks_engine",
+            "note_ingestor",
+            "cash_flow_non_tb_analyzer",
+            "disclosure_reasoning_agent",
+            "disclosure_formula_architect",
+        }
+        for tr in traces:
+            nid = str(tr.get("node_id") or "")
+            if nid in step7_sub_nodes:
+                step7_sub_traces.append(tr)
+            elif nid:
+                traces_by_node[nid] = tr
+
+        st_tu = state_dict.get("token_usage") or {}
+        st_total_tok = int(st_tu.get("total_tokens", 0) or 0)
+        other_traces_tok = sum(
+            int(((tr.get("token_usage") or {}).get("total_tokens", 0) or 0))
+            for nid, tr in traces_by_node.items()
+            if nid != "mapper"
+        ) + sum(int(((tr.get("token_usage") or {}).get("total_tokens", 0) or 0)) for tr in step7_sub_traces)
+
         prompt_tok = 0
         comp_tok = 0
         total_tok = 0
         total_ms = 0.0
         step_latencies: List[Dict[str, Any]] = []
 
-        step_by_node = {s.node_id: s for s in step_registry.get_all_steps()}
-        for tr in traces:
-            tu = tr.get("token_usage") or {}
+        for step in step_registry.get_all_steps():
+            tr = traces_by_node.get(step.node_id) or {}
+            tu = dict(tr.get("token_usage") or {})
             pt = int(tu.get("prompt_tokens", 0) or 0)
             ct = int(tu.get("completion_tokens", 0) or 0)
             tt = int(tu.get("total_tokens", pt + ct) or 0)
             ms = _safe_float(tr.get("execution_time_ms", 0.0))
+
+            # Guard against mapper skip trace copying cumulative state.token_usage
+            if step.node_id == "mapper" and ms == 0.0 and other_traces_tok > 0 and st_total_tok > 0 and tt == st_total_tok:
+                rem = max(0, st_total_tok - other_traces_tok)
+                if rem == 0:
+                    pt, ct, tt = 0, 0, 0
+
+            if step.is_terminal and step7_sub_traces:
+                for sub_t in step7_sub_traces:
+                    stu = sub_t.get("token_usage") or {}
+                    pt += int(stu.get("prompt_tokens", 0) or 0)
+                    ct += int(stu.get("completion_tokens", 0) or 0)
+                    tt += int(stu.get("total_tokens", 0) or 0)
+                    ms += _safe_float(sub_t.get("execution_time_ms", 0.0))
+
             prompt_tok += pt
             comp_tok += ct
             total_tok += tt
             total_ms += ms
-            nid = str(tr.get("node_id") or "")
-            s_meta = step_by_node.get(nid)
+            sc = StepRegistry.calculate_cost(pt, ct, model)
+            has_ai = tt > 0 or bool(tr.get("ai_calls"))
+            exec_mode = "HYBRID" if has_ai else "DETERMINISTIC"
+            status = str(tr.get("status") or ("SUCCESS" if step.step_number in completed_steps else "PENDING"))
+
             step_latencies.append({
-                "node_id": nid,
-                "label": s_meta.name if s_meta else tr.get("agent_role") or nid,
+                "step_number": step.step_number,
+                "step_id": step.step_id,
+                "node_id": step.node_id,
+                "label": step.name,
+                "execution_mode": exec_mode,
                 "execution_time_ms": round(ms, 1),
+                "prompt_tokens": pt,
+                "completion_tokens": ct,
                 "total_tokens": tt,
-                "status": tr.get("status", "SUCCESS"),
+                "cost_usd": sc["cost_usd"],
+                "cost_inr": sc["cost_inr"],
+                "cost_usd_formatted": sc["cost_usd_formatted"],
+                "cost_inr_formatted": sc["cost_inr_formatted"],
+                "status": status,
+            })
+
+        # Append StrictTeacherAuditor trace if present
+        aud_tr = traces_by_node.get("auditor")
+        if aud_tr:
+            atu = aud_tr.get("token_usage") or {}
+            apt = int(atu.get("prompt_tokens", 0) or 0)
+            act = int(atu.get("completion_tokens", 0) or 0)
+            att = int(atu.get("total_tokens", apt + act) or 0)
+            ams = _safe_float(aud_tr.get("execution_time_ms", 0.0))
+            prompt_tok += apt
+            comp_tok += act
+            total_tok += att
+            total_ms += ams
+            asc = StepRegistry.calculate_cost(apt, act, model)
+            step_latencies.append({
+                "step_number": None,
+                "step_id": "auditor",
+                "node_id": "auditor",
+                "label": "Audit Verification",
+                "execution_mode": "HYBRID" if att > 0 else "DETERMINISTIC",
+                "execution_time_ms": round(ams, 1),
+                "prompt_tokens": apt,
+                "completion_tokens": act,
+                "total_tokens": att,
+                "cost_usd": asc["cost_usd"],
+                "cost_inr": asc["cost_inr"],
+                "cost_usd_formatted": asc["cost_usd_formatted"],
+                "cost_inr_formatted": asc["cost_inr_formatted"],
+                "status": str(aud_tr.get("status") or "SUCCESS"),
             })
 
         # Fallback to state.token_usage if traces didn't store per-node tokens
-        st_tu = state_dict.get("token_usage") or {}
         if total_tok == 0 and st_tu:
             prompt_tok = int(st_tu.get("prompt_tokens", 0) or 0)
             comp_tok = int(st_tu.get("completion_tokens", 0) or 0)
@@ -602,7 +749,7 @@ class DashboardMetricsEngine:
         kpis = _extract_statement_kpis(fs, entity_scope=resolved_entity_scope, scale_factor=scale_factor, prefer_pre_audit=prefer_pre)
         pre_kpis = _extract_statement_kpis(fs, entity_scope=resolved_entity_scope, scale_factor=scale_factor, prefer_pre_audit=True) if resolved_ver > 0 else None
 
-        exceptions = self._compute_exceptions(state_dict, total_entities, live_fs=fs)
+        exceptions = self._compute_exceptions(state_dict, total_entities, live_fs=fs, scale_factor=scale_factor)
         stages = self._build_pipeline_funnel(state_dict, total_entities, exceptions)
         completed_stages = sum(1 for s in stages if s["status"] == "COMPLETED")
         total_stages = max(1, len(stages))
@@ -689,7 +836,24 @@ class DashboardMetricsEngine:
         goodwill_summary = {
             "total_goodwill": round(_safe_float(gw_sched.get("total_goodwill", 0.0)) / (scale_factor or 1.0), 2),
             "total_capital_reserve": round(_safe_float(gw_sched.get("total_capital_reserve", 0.0)) / (scale_factor or 1.0), 2),
+            "total_nci_equity": round(_safe_float(gw_sched.get("total_nci_equity", 0.0)) / (scale_factor or 1.0), 2),
             "pending_hitl": exceptions["goodwill_hitl"],
+        }
+
+        # Deliverable pack readiness
+        completed_set = set(int(s) for s in (state_dict.get("completed_steps") or []) if str(s).isdigit())
+        cfs_state = state_dict.get("cash_flow_statement") or {}
+        socie_state = state_dict.get("equity_changes_statement") or {}
+        note_disc = state_dict.get("note_disclosures") or {}
+        custom_disc = state_dict.get("custom_disclosures") or []
+        deliverables = {
+            "bs_pl_ready": bool(kpis.get("has_statements")),
+            "bs_balanced": bool(kpis.get("is_balanced")),
+            "cash_flow_ready": bool(cfs_state.get("lines") or cfs_state.get("operating_lines") or cfs_state.get("rows") or cfs_state.get("is_completed")),
+            "socie_ready": bool(socie_state.get("part_a") or socie_state.get("part_b")),
+            "notes_configured_count": len(note_disc) + len(custom_disc),
+            "goodwill_ready": bool(gw_sched.get("is_completed") or 5 in completed_set),
+            "excel_ready": bool(state_dict.get("output_excel_path") or (active_run_rec or {}).get("is_completed")),
         }
 
         # Audit Readiness & Strict Teacher
@@ -709,9 +873,28 @@ class DashboardMetricsEngine:
         # Trends across runs (and Multi-Period comparison count)
         trend_points = self._compute_trends(prof.company_id, runs_list, resolved_entity_scope, scale_factor, prof=prof)
 
+        # Safe automation & speed summary (always available even in Client-Safe Mode, zero tokens/costs)
+        raw_prov = self._compute_mapping_provenance(state_dict)
+        raw_tel = self._compute_telemetry(state_dict, active_run_rec)
+        close_automation = {
+            "touchless_pct": raw_prov["touchless_pct"],
+            "total_latency_ms": raw_tel["total_latency_ms"],
+            "stage_modes": [
+                {
+                    "step_number": st.get("step_number"),
+                    "step_id": st.get("step_id"),
+                    "label": st.get("label"),
+                    "execution_mode": st.get("execution_mode"),
+                    "execution_time_ms": st.get("execution_time_ms"),
+                    "status": st.get("status"),
+                }
+                for st in raw_tel["step_latencies"]
+            ],
+        }
+
         # Internal-only telemetry (masked in client_safe_mode)
-        provenance = None if client_safe_mode else self._compute_mapping_provenance(state_dict)
-        telemetry = None if client_safe_mode else self._compute_telemetry(state_dict, active_run_rec)
+        provenance = None if client_safe_mode else raw_prov
+        telemetry = None if client_safe_mode else raw_tel
 
         return {
             "scope": "COMPANY",
@@ -771,6 +954,8 @@ class DashboardMetricsEngine:
             "fctr_rows": fctr_rows,
             "ic_summary": ic_summary,
             "goodwill_summary": goodwill_summary,
+            "deliverables": deliverables,
+            "close_automation": close_automation,
             "audit_readiness": audit_readiness,
             "trend_points": trend_points,
             "provenance": provenance,

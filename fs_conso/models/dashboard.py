@@ -22,6 +22,10 @@ ThemePresetId = Literal["kpmg_light", "kpmg_obsidian", "client_brand", "boardroo
 ChartPaletteId = Literal["corporate_blue", "patina_gold", "cvd_safe", "monochrome"]
 
 WidgetType = Literal[
+    "command_hero_strip",
+    "stage_cost_roi_card",
+    "audit_deliverables_card",
+    "consolidation_adjustments_card",
     "kpi_strip_financials",
     "kpi_strip_close",
     "financial_highlights_card",
@@ -491,6 +495,18 @@ WIDGET_CATALOG: List[Dict[str, Any]] = [
     },
     # Close & Pipeline Operations
     {
+        "widget_type": "command_hero_strip",
+        "category": "Close & Pipeline Operations",
+        "title": "Executive Command Hero Strip",
+        "description": "Unified CFO + Controller strip: Revenue, PAT, Balance Sheet Tie-Out, Perimeter Close, Audit Score & Run Spend/Speed.",
+        "default_w": 12,
+        "default_h": 1,
+        "min_w": 6,
+        "min_h": 1,
+        "scopes": ["COMPANY"],
+        "client_safe": True,
+    },
+    {
         "widget_type": "kpi_strip_close",
         "category": "Close & Pipeline Operations",
         "title": "Close Readiness Strip",
@@ -575,7 +591,43 @@ WIDGET_CATALOG: List[Dict[str, Any]] = [
         "scopes": ["COMPANY"],
         "client_safe": True,
     },
+    {
+        "widget_type": "consolidation_adjustments_card",
+        "category": "Accounting, FX & Eliminations",
+        "title": "Consolidation Adjustments & IC Health",
+        "description": "Combined Ind AS 110 IC Eliminations, Ind AS 103 Goodwill/Capital Reserve/NCI, and conditional Ind AS 21 FCTR.",
+        "default_w": 4,
+        "default_h": 3,
+        "min_w": 4,
+        "min_h": 2,
+        "scopes": ["COMPANY"],
+        "client_safe": True,
+    },
     # Audit & AI Observability
+    {
+        "widget_type": "stage_cost_roi_card",
+        "category": "Audit & AI Observability",
+        "title": "Stage Cost, Speed & Automation ROI",
+        "description": "2-path mapping split, touchless close rate, and dynamic per-stage latency, token & USD/INR spend.",
+        "default_w": 7,
+        "default_h": 3,
+        "min_w": 4,
+        "min_h": 2,
+        "scopes": ["COMPANY"],
+        "client_safe": True,
+    },
+    {
+        "widget_type": "audit_deliverables_card",
+        "category": "Audit & AI Observability",
+        "title": "Audit Readiness & Statutory Pack",
+        "description": "StrictTeacher quality pillars, Pre/Post-Audit JE impact, Audit Seal, and Step 7 deliverable pack status.",
+        "default_w": 5,
+        "default_h": 3,
+        "min_w": 4,
+        "min_h": 2,
+        "scopes": ["COMPANY"],
+        "client_safe": True,
+    },
     {
         "widget_type": "audit_readiness_card",
         "category": "Audit & AI Observability",

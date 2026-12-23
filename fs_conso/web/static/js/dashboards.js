@@ -22,6 +22,7 @@
         preset_conso_overview: "Overview",
         preset_cfo_executive: "Group CFO",
         preset_close_controller: "Command Center",
+        preset_finance_controller: "Finance Controller",
         preset_audit_telemetry: "Audit & Telemetry",
         preset_portfolio_overview: "Firm Portfolio",
     };
@@ -544,6 +545,223 @@
         const pre = d.pre_audit_kpis || null;
         const ck = d.close_kpis || {};
         const exc = d.exceptions || {};
+        const deliv = d.deliverables || {};
+        const ca = d.close_automation || {};
+        const gw = d.goodwill_summary || {};
+        const ar = d.audit_readiness || {};
+        const vm = d.audit_version_meta || {};
+
+        if (type === "command_hero_strip") {
+            const pbtMargin = k.revenue ? ((k.pbt / k.revenue) * 100).toFixed(1) : "0.0";
+            const patMargin = k.revenue ? ((k.pat / k.revenue) * 100).toFixed(1) : "0.0";
+            const revStr = fmtKpiVal(curr, k.revenue);
+            const patStr = fmtKpiVal(curr, k.pat);
+            const assetsStr = fmtKpiVal(curr, k.total_assets);
+            const pct = Number(ck.overall_completion_pct || 0);
+            const score = Number(ar.teacher_score || 0);
+            const sealLabel = ar.is_audit_locked ? "Audit-Locked" : (ar.is_finalized ? "Finalized" : (vm.label || "Working"));
+            const tel = d.telemetry || {};
+            const totalMs = Number(ca.total_latency_ms || tel.total_latency_ms || 0);
+            const speedTxt = totalMs >= 1000 ? `${(totalMs / 1000).toFixed(2)}s` : `${Math.round(totalMs)}ms`;
+
+            const szCls = (s) => (s.length > 16 ? "text-xs lg:text-[13px]" : "text-sm lg:text-[15px]");
+            const heroTiles = [
+                {
+                    lbl: `Revenue${denomLbl}`,
+                    val: revStr,
+                    sub: k.has_statements ? `PBT Margin ${pbtMargin}%` : "Awaiting Statements",
+                    subColor: "var(--dash-muted)",
+                },
+                {
+                    lbl: `Net Profit (PAT)${denomLbl}`,
+                    val: patStr,
+                    sub: k.has_statements ? `Margin ${patMargin}% · NCI ${fmtNum(k.pat_nci || 0)}` : "Awaiting Statements",
+                    subColor: "var(--dash-muted)",
+                },
+                {
+                    lbl: `Balance Sheet Tie-Out${denomLbl}`,
+                    val: assetsStr,
+                    sub: k.has_statements ? (k.is_balanced ? "BS Balanced (0.00)" : `Variance ${fmtNum(k.balance_variance)}`) : "Pending Step 6/7",
+                    subColor: k.is_balanced ? "#0D9488" : (k.has_statements ? "#DC2626" : "var(--dash-muted)"),
+                },
+                {
+                    lbl: "Perimeter Close",
+                    val: `${ck.consolidated_entities || 0} / ${ck.total_entities || 0} Entities`,
+                    sub: `${pct}% Complete · ${exc.total_open || 0} Blockers`,
+                    subColor: (exc.total_open || 0) > 0 ? "#D97706" : "var(--dash-accent)",
+                },
+                {
+                    lbl: "Audit Quality & Seal",
+                    val: `${score.toFixed(0)} / 100`,
+                    sub: `${sealLabel} · ${vm.label || "Pre-Audit"}`,
+                    subColor: score >= 95 ? "#0D9488" : (score >= 75 ? "#D97706" : "var(--dash-muted)"),
+                },
+                state.clientSafeMode || !d.telemetry
+                    ? {
+                        lbl: "Automation & Speed",
+                        val: `${ca.touchless_pct || 0}% Touchless`,
+                        sub: `Close Run Speed: ${speedTxt}`,
+                        subColor: "var(--dash-accent)",
+                    }
+                    : {
+                        lbl: "AI Run Spend & Speed",
+                        val: `${tel.cost_inr_formatted || "₹0.00"} · ${tel.cost_usd_formatted || "$0.00"}`,
+                        sub: `${fmtNum(tel.total_tokens || 0, 0)} tok · ${speedTxt}`,
+                        subColor: "var(--dash-muted)",
+                    },
+            ];
+
+            return `<div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2.5 my-auto">
+                ${heroTiles.map((t) => `<div class="p-2.5 dash-subtile min-w-0">
+                    <div class="text-[10.5px] font-medium dash-muted truncate">${esc(t.lbl)}</div>
+                    <div class="${szCls(t.val)} font-bold dash-num mt-0.5 truncate" title="${esc(t.val)}">${esc(t.val)}</div>
+                    <div class="text-[10px] font-semibold mt-0.5 truncate" style="color:${t.subColor}" title="${esc(t.sub)}">${esc(t.sub)}</div>
+                </div>`).join("")}
+            </div>`;
+        }
+
+        if (type === "stage_cost_roi_card") {
+            const stages = (!state.clientSafeMode && d.telemetry && Array.isArray(d.telemetry.step_latencies))
+                ? d.telemetry.step_latencies
+                : (ca.stage_modes || []);
+            const prov = d.provenance || null;
+            const tel = d.telemetry || null;
+
+            return `<div class="flex flex-col flex-1 min-h-0 gap-2.5">
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 flex-shrink-0">
+                    <div class="p-2 dash-subtile">
+                        <div class="text-[10px] dash-muted">Touchless Close</div>
+                        <div class="text-sm font-bold dash-num" style="color:var(--dash-accent)">${esc(ca.touchless_pct || 0)}%</div>
+                    </div>
+                    ${prov ? `
+                        <div class="p-2 dash-subtile">
+                            <div class="text-[10px] dash-muted">Deterministic Match</div>
+                            <div class="text-sm font-bold dash-num">${esc(prov.deterministic_pct)}% <span class="text-[10px] font-normal dash-muted">(${esc(prov.deterministic_count)}${prov.prior_user_applied_count ? ` · ${esc(prov.prior_user_applied_count)} rule` : ""})</span></div>
+                        </div>
+                        <div class="p-2 dash-subtile">
+                            <div class="text-[10px] dash-muted">AI Agent</div>
+                            <div class="text-sm font-bold dash-num">${esc(prov.ai_agent_pct)}% <span class="text-[10px] font-normal dash-muted">(${esc(prov.ai_agent_count)})</span></div>
+                        </div>
+                        <div class="p-2 dash-subtile">
+                            <div class="text-[10px] dash-muted">Total Spend (${esc((tel && tel.model) || "Gemini")})</div>
+                            <div class="text-sm font-bold dash-num">${esc((tel && tel.cost_inr_formatted) || "₹0.00")} <span class="text-[10px] font-normal dash-muted">(${esc((tel && tel.cost_usd_formatted) || "$0.00")})</span></div>
+                        </div>
+                    ` : `
+                        <div class="p-2 dash-subtile col-span-3 flex items-center justify-between">
+                            <div>
+                                <div class="text-[10px] dash-muted">Presentation Mode</div>
+                                <div class="text-xs font-semibold">Client-Safe Active (Internal AI token &amp; billing hidden)</div>
+                            </div>
+                            <span class="text-xs font-bold dash-num" style="color:var(--dash-accent)">${esc(Math.round(ca.total_latency_ms || 0))} ms</span>
+                        </div>
+                    `}
+                </div>
+                <div class="dash-scroll-area">
+                    <table class="dash-table">
+                        <thead><tr>
+                            <th>Stage</th><th>Execution Mode</th><th class="text-right">Latency</th>
+                            ${!state.clientSafeMode ? `<th class="text-right">Tokens</th><th class="text-right">Cost (₹ / $)</th>` : ""}
+                            <th>Status</th>
+                        </tr></thead>
+                        <tbody>
+                            ${stages.length ? stages.map((st) => {
+                                const isHybrid = st.execution_mode === "HYBRID" || st.execution_mode === "AI_AGENT";
+                                const stepPrefix = st.step_number ? `Step ${st.step_number} · ` : "";
+                                const msTxt = Number(st.execution_time_ms || 0) >= 1000
+                                    ? `${(Number(st.execution_time_ms || 0) / 1000).toFixed(2)}s`
+                                    : `${Math.round(st.execution_time_ms || 0)}ms`;
+                                return `<tr>
+                                    <td class="font-semibold">${esc(stepPrefix)}${esc(st.label)}</td>
+                                    <td><span class="text-[10.5px] font-semibold" style="color:${isHybrid ? "var(--dash-accent-2)" : "var(--dash-accent)"}">${isHybrid ? "Hybrid (Rules + AI)" : "Deterministic Rules"}</span></td>
+                                    <td class="text-right dash-num">${esc(msTxt)}</td>
+                                    ${!state.clientSafeMode ? `<td class="text-right dash-num">${esc(fmtNum(st.total_tokens || 0, 0))}</td><td class="text-right dash-num font-semibold">${esc(st.cost_inr_formatted || "₹0.00")} <span class="text-[10px] dash-muted font-normal">(${esc(st.cost_usd_formatted || "$0.00")})</span></td>` : ""}
+                                    <td><span class="text-[10.5px] font-semibold" style="color:${st.status === "SUCCESS" ? "#0D9488" : (st.status === "BLOCKED" || st.status === "WARNING" ? "#D97706" : "var(--dash-muted)")}">${esc(st.status || "PENDING")}</span></td>
+                                </tr>`;
+                            }).join("") : `<tr><td colspan="${state.clientSafeMode ? 4 : 6}" class="text-center py-4 dash-muted">Execute a run to capture stage-by-stage telemetry.</td></tr>`}
+                        </tbody>
+                    </table>
+                </div>
+            </div>`;
+        }
+
+        if (type === "audit_deliverables_card") {
+            const pillars = ar.pillars || {};
+            const pillarKeys = Object.keys(pillars);
+            const delivItems = [
+                { label: "BS & P&L", ready: deliv.bs_pl_ready && deliv.bs_balanced, warn: deliv.bs_pl_ready && !deliv.bs_balanced, step: 7 },
+                { label: "Cash Flow", ready: deliv.cash_flow_ready, step: 7 },
+                { label: "SOCIE", ready: deliv.socie_ready, step: 7 },
+                { label: `Notes (${deliv.notes_configured_count || 0})`, ready: (deliv.notes_configured_count || 0) > 0, step: 7 },
+                { label: "Adjustments", ready: deliv.goodwill_ready, step: 5 },
+                { label: "Formula .xlsx", ready: deliv.excel_ready, step: 7 },
+            ];
+            return `<div class="flex flex-col justify-between flex-1 min-h-0 gap-2.5">
+                <div class="flex items-center gap-3">
+                    ${renderScoreRingSvg(ar.teacher_score || 0, ar.passed, palette[0])}
+                    <div class="min-w-0 flex-1 space-y-1 text-xs">
+                        <div class="font-semibold truncate">${ar.is_audit_locked ? `Audit-Locked by ${esc(ar.audit_locked_by || "Partner")}` : (ar.is_finalized ? "Finalized Baseline" : "Working Consolidation")}</div>
+                        <div class="text-[11px] dash-muted truncate">${esc(vm.label || "Pre-Audit")} · ${esc(vm.entry_count || 0)} JEs · Net P&L ${esc(curr)} ${esc(fmtNum(vm.net_pnl_impact || 0))}</div>
+                        <div class="text-[10.5px] dash-muted truncate">${esc(ar.audit_trail_count || 0)} trail events · ${esc(ar.comment_count || 0)} review notes</div>
+                    </div>
+                </div>
+                <div class="grid grid-cols-2 gap-1.5">
+                    ${pillarKeys.length ? pillarKeys.map((pk) => {
+                        const val = Number(pillars[pk] || 0);
+                        return `<div class="p-1.5 dash-subtile">
+                            <div class="flex justify-between text-[10px]"><span class="truncate capitalize dash-muted">${esc(pk.replace(/_/g, " "))}</span><span class="dash-num font-bold">${esc(val)}/25</span></div>
+                            <div class="w-full h-1.5 rounded-full mt-1" style="background:var(--dash-border)"><div class="h-full rounded-full" style="width:${Math.min(100, (val / 25) * 100)}%;background:${esc(palette[0])}"></div></div>
+                        </div>`;
+                    }).join("") : `<div class="col-span-2 p-2 dash-subtile text-[11px] dash-muted">StrictTeacherAuditor evaluates all 4 pillars upon Step 7 completion.</div>`}
+                </div>
+                <div>
+                    <div class="text-[10px] font-bold uppercase tracking-wider dash-muted mb-1">Statutory Deliverable Pack</div>
+                    <div class="grid grid-cols-3 gap-1.5">
+                        ${delivItems.map((it) => {
+                            const dotCol = it.ready ? "#0D9488" : (it.warn ? "#D97706" : "#94A3B8");
+                            return `<button type="button" data-dash-action="jump-step" data-step="${esc(it.step)}"
+                                class="px-2 py-1 dash-subtile flex items-center gap-1.5 text-[10.5px] font-semibold truncate btn-tactile cursor-pointer">
+                                <span class="w-1.5 h-1.5 rounded-full shrink-0" style="background:${dotCol}"></span>
+                                <span class="truncate">${esc(it.label)}</span>
+                            </button>`;
+                        }).join("")}
+                    </div>
+                </div>
+            </div>`;
+        }
+
+        if (type === "consolidation_adjustments_card") {
+            const ic = d.ic_summary || {};
+            const frows = d.fctr_rows || [];
+            return `<div class="flex flex-col justify-between flex-1 min-h-0 gap-2.5">
+                <div class="space-y-1.5">
+                    <div class="text-[10px] font-bold uppercase tracking-wider dash-muted">Intercompany Eliminations (Ind AS 110)</div>
+                    <div class="grid grid-cols-3 gap-1.5">
+                        <div class="p-2 dash-subtile"><div class="text-[10px] dash-muted">Matched</div><div class="text-sm font-bold dash-num" style="color:var(--dash-accent)">${esc(ic.matched_count || 0)}</div></div>
+                        <div class="p-2 dash-subtile"><div class="text-[10px] dash-muted">Warn</div><div class="text-sm font-bold dash-num" style="color:#D97706">${esc(ic.tolerance_warning_count || 0)}</div></div>
+                        <div class="p-2 dash-subtile"><div class="text-[10px] dash-muted">Exceptions</div><div class="text-sm font-bold dash-num" style="color:${(ic.exception_count || 0) > 0 ? "#DC2626" : "var(--dash-text)"}">${esc(ic.exception_count || 0)}</div></div>
+                    </div>
+                    <div class="flex items-center justify-between text-[10.5px] dash-muted">
+                        <span>Eliminated: <strong class="dash-num" style="color:var(--dash-text)">${esc(curr)} ${esc(fmtNum(ic.total_eliminated || 0))}</strong></span>
+                        <span>Var: <strong class="dash-num" style="color:${Math.abs(ic.total_uneliminated_variance || 0) > 0.01 ? "#DC2626" : "#0D9488"}">${esc(fmtNum(ic.total_uneliminated_variance || 0))}</strong></span>
+                    </div>
+                </div>
+                <div class="space-y-1.5 pt-2 border-t" style="border-color:var(--dash-border)">
+                    <div class="text-[10px] font-bold uppercase tracking-wider dash-muted">Acquisition &amp; NCI (Ind AS 103)</div>
+                    <div class="grid grid-cols-2 gap-1.5">
+                        <div class="p-2 dash-subtile"><div class="text-[10px] dash-muted">Goodwill</div><div class="text-xs font-bold dash-num truncate">${esc(curr)} ${esc(fmtNum(gw.total_goodwill || 0))}</div></div>
+                        <div class="p-2 dash-subtile"><div class="text-[10px] dash-muted">Capital Reserve</div><div class="text-xs font-bold dash-num truncate">${esc(curr)} ${esc(fmtNum(gw.total_capital_reserve || 0))}</div></div>
+                        <div class="p-2 dash-subtile"><div class="text-[10px] dash-muted">NCI Equity</div><div class="text-xs font-bold dash-num truncate">${esc(curr)} ${esc(fmtNum(gw.total_nci_equity || 0))}</div></div>
+                        <div class="p-2 dash-subtile"><div class="text-[10px] dash-muted">PAT (NCI)</div><div class="text-xs font-bold dash-num truncate">${esc(curr)} ${esc(fmtNum(k.pat_nci || 0))}</div></div>
+                    </div>
+                </div>
+                <div class="pt-2 border-t text-[10.5px] flex items-center justify-between" style="border-color:var(--dash-border)">
+                    <span class="dash-muted">FX Translation (Ind AS 21)</span>
+                    ${frows.length
+                        ? `<span class="font-semibold dash-num">${esc(frows.length)} FX entit${frows.length === 1 ? "y" : "ies"} · FCTR ${esc(fmtNum(frows.reduce((a, r) => a + Number(r.fctr_plug || 0), 0)))}</span>`
+                        : `<span class="dash-muted font-medium">Domestic Currency (${esc(curr)}) — Zero FCTR</span>`}
+                </div>
+            </div>`;
+        }
 
         if (type === "kpi_strip_financials") {
             const pbtMargin = k.revenue ? ((k.pbt / k.revenue) * 100).toFixed(1) : "0.0";
@@ -720,6 +938,7 @@
 
         if (type === "exceptions_alerts_panel") {
             const items = exc.items || [];
+            const activeItems = items.filter((it) => Number(it.count || 0) > 0);
             const iconByKey = {
                 unmapped_accounts: `<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>`,
                 ic_exceptions: `<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"/></svg>`,
@@ -727,24 +946,43 @@
                 validation_issues: `<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0"/></svg>`,
                 goodwill_hitl: `<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>`,
             };
+            if (!activeItems.length) {
+                return `<div class="flex-1 flex flex-col justify-between gap-2 my-auto">
+                    <div class="p-3 dash-subtile flex items-center gap-3" style="border-color:rgba(13,148,136,0.3);background:rgba(13,148,136,0.06)">
+                        <div class="w-8 h-8 rounded-full flex items-center justify-center shrink-0" style="background:#0D9488;color:#FFFFFF">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/></svg>
+                        </div>
+                        <div class="min-w-0">
+                            <div class="text-xs font-bold" style="color:#0F766E">All ${esc(items.length || 5)} Close Gates Clear</div>
+                            <div class="text-[10.5px] dash-muted">Zero unmapped GLs, IC variances, or tie-out errors.</div>
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2 text-[11px]">
+                        <div class="p-2 dash-subtile"><div class="text-[10px] dash-muted">Monetary Risk Exposure</div><div class="font-bold dash-num" style="color:#0D9488">${esc(curr)} 0.00</div></div>
+                        <div class="p-2 dash-subtile"><div class="text-[10px] dash-muted">BS Tie-Out Variance</div><div class="font-bold dash-num" style="color:${k.is_balanced ? "#0D9488" : "var(--dash-text)"}">${k.has_statements ? esc(fmtNum(k.balance_variance || 0)) : "—"}</div></div>
+                    </div>
+                </div>`;
+            }
+            const clearCount = Math.max(0, items.length - activeItems.length);
             return `<div class="dash-scroll-area space-y-2 pr-0.5">
-                ${items.map((it) => {
-                    const hasIssue = it.count > 0;
-                    const col = hasIssue ? (it.severity === "warning" ? "#D97706" : "#DC2626") : "var(--dash-muted)";
-                    const badgeStyle = hasIssue ? `background:${col};color:#FFFFFF` : `background:var(--dash-border);color:var(--dash-text)`;
+                ${activeItems.map((it) => {
+                    const col = it.severity === "warning" ? "#D97706" : "#DC2626";
                     const ico = iconByKey[it.key] || iconByKey.validation_issues;
+                    const expVal = Number(it.monetary_exposure || 0);
+                    const expTxt = expVal > 0.004 ? ` · ${curr} ${fmtNum(expVal)} at risk` : "";
                     return `<button type="button" data-dash-action="jump-step" data-step="${esc(it.target_step)}" data-open-hitl="${it.open_hitl ? "1" : "0"}"
                         class="w-full flex items-center justify-between px-3 py-2 dash-subtile text-left btn-tactile cursor-pointer">
                         <div class="flex items-center gap-2.5 min-w-0 pr-2">
-                            <span class="shrink-0" style="color:${hasIssue ? col : "var(--dash-accent)"}">${ico}</span>
+                            <span class="shrink-0" style="color:${col}">${ico}</span>
                             <div class="min-w-0">
                                 <div class="text-xs font-semibold truncate">${esc(it.label)}</div>
-                                <div class="text-[10px] dash-muted">${hasIssue ? `Jump to Step ${esc(it.target_step)}` : "Clear"}</div>
+                                <div class="text-[10px] dash-muted truncate">Jump to Step ${esc(it.target_step)}${esc(expTxt)}</div>
                             </div>
                         </div>
-                        <span class="px-2 py-0.5 rounded-full text-xs font-bold dash-num flex-shrink-0" style="${badgeStyle}">${esc(it.count)}</span>
+                        <span class="px-2 py-0.5 rounded-full text-xs font-bold dash-num flex-shrink-0" style="background:${col};color:#FFFFFF">${esc(it.count)}</span>
                     </button>`;
                 }).join("")}
+                ${clearCount > 0 ? `<div class="text-[10.5px] dash-muted px-1 pt-0.5">${esc(clearCount)} other validation gate${clearCount === 1 ? "" : "s"} clear · Total exposure: <span class="dash-num font-semibold">${esc(curr)} ${esc(fmtNum(exc.total_monetary_exposure || 0))}</span></div>` : ""}
             </div>`;
         }
 
@@ -809,20 +1047,26 @@
                 <span class="text-[11px] dash-muted" data-dash-filter-count="dash-entity-matrix-tbody">${esc(rows.length)} entities</span>
             </div>
             <div class="dash-scroll-area">
-                <table class="dash-table">
+                <table class="dash-table dash-table-compact">
                     <thead><tr>
-                        <th>Entity</th><th>Curr</th><th>TB</th><th class="text-right">Map %</th><th class="text-right">FCTR Plug</th><th class="text-right">IC Exc</th><th>Status</th>
+                        <th>Entity</th><th>Curr</th><th>TB</th><th class="text-right">Map %</th><th class="text-right">Revenue</th><th class="text-right">PAT</th><th class="text-right">Share</th><th class="text-right">FCTR Plug</th><th class="text-right">IC</th><th>Status</th>
                     </tr></thead>
                     <tbody id="dash-entity-matrix-tbody">
-                        ${rows.map((r) => `<tr class="dash-clickable-row" data-dash-filter-text="${esc(`${r.entity_name || ""} ${r.entity_code || ""}`.toLowerCase())}" data-dash-action="cross-filter-entity" data-entity-code="${esc(r.entity_code)}">
-                            <td><span class="font-semibold">${esc(r.entity_code)}</span> <span class="dash-muted text-[11px]">${esc(r.entity_name)}</span></td>
-                            <td class="dash-num">${esc(r.input_currency)}</td>
-                            <td>${r.tb_tallied ? `<span style="color:var(--dash-accent)">Tallied</span>` : (r.tb_uploaded ? `<span style="color:#DC2626">Unbalanced</span>` : `<span class="dash-muted">Missing</span>`)}</td>
-                            <td class="text-right dash-num">${esc(r.mapping_pct)}%</td>
-                            <td class="text-right dash-num">${esc(fmtNum(r.fctr_plug))}</td>
-                            <td class="text-right dash-num" style="color:${r.ic_exceptions > 0 ? "#DC2626" : "var(--dash-muted)"}">${esc(r.ic_exceptions)}</td>
-                            <td><span class="text-[11px] font-semibold" style="color:${r.status === "Consolidated" ? "var(--dash-accent)" : (r.status === "Blocked" ? "#DC2626" : "#D97706")}">${esc(r.status)}</span></td>
-                        </tr>`).join("")}
+                        ${rows.map((r) => {
+                            const selected = state.entityScope === r.entity_code;
+                            return `<tr class="dash-clickable-row" data-dash-filter-text="${esc(`${r.entity_name || ""} ${r.entity_code || ""}`.toLowerCase())}" data-dash-action="cross-filter-entity" data-entity-code="${esc(r.entity_code)}" style="${selected ? "background:var(--dash-chip-bg);" : ""}">
+                                <td class="w-[120px] max-w-[120px]"><div class="w-[108px] min-w-0"><div class="font-semibold leading-tight truncate">${esc(r.entity_code)}</div><div class="dash-muted text-[10px] truncate" title="${esc(r.entity_name)}">${esc(r.entity_name)}</div></div></td>
+                                <td class="dash-num whitespace-nowrap">${esc(r.input_currency)}</td>
+                                <td class="whitespace-nowrap">${r.tb_tallied ? `<span style="color:var(--dash-accent)">Tallied</span>` : (r.tb_uploaded ? `<span style="color:#DC2626">Unbalanced</span>` : `<span class="dash-muted">Missing</span>`)}</td>
+                                <td class="text-right dash-num whitespace-nowrap">${esc(r.mapping_pct)}%</td>
+                                <td class="text-right dash-num whitespace-nowrap">${esc(fmtNum(r.revenue))}</td>
+                                <td class="text-right dash-num whitespace-nowrap">${esc(fmtNum(r.pat))}</td>
+                                <td class="text-right dash-num whitespace-nowrap">${esc(r.revenue_share_pct)}%</td>
+                                <td class="text-right dash-num whitespace-nowrap">${esc(fmtNum(r.fctr_plug))}</td>
+                                <td class="text-right dash-num whitespace-nowrap" style="color:${r.ic_exceptions > 0 ? "#DC2626" : "var(--dash-muted)"}">${esc(r.ic_exceptions)}</td>
+                                <td class="whitespace-nowrap"><span class="text-[11px] font-semibold" style="color:${r.status === "Consolidated" ? "var(--dash-accent)" : (r.status === "Blocked" ? "#DC2626" : "#D97706")}">${esc(r.status)}</span></td>
+                            </tr>`;
+                        }).join("")}
                     </tbody>
                 </table>
             </div>`;
@@ -1521,8 +1765,10 @@
                     ${activeDash && activeDash.widgets && activeDash.widgets.length ? `<div class="dash-bento-grid">
                         ${activeDash.widgets.map((w) => {
                             const canMutate = state.customizeMode && !activeDash.is_certified;
+                            const wNum = Number(w.w || 6);
+                            const wTab = wNum <= 3 ? 3 : 6;
                             return `<section class="dash-widget-card" data-widget-id="${esc(w.widget_id)}" draggable="${canMutate ? "true" : "false"}"
-                                style="--dash-w:${Number(w.w || 6)};--dash-h:${Number(w.h || 2)};">
+                                style="--dash-w:${wNum};--dash-w-tab:${wTab};--dash-h:${Number(w.h || 2)};">
                                 <header class="flex items-start justify-between gap-2 mb-2 flex-shrink-0">
                                     <div class="min-w-0">
                                         <h3 class="text-xs font-bold tracking-tight truncate">${esc(w.title)}</h3>

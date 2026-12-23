@@ -63,7 +63,7 @@ def _build_company_presets(company_id: str) -> List[DashboardDefinition]:
             is_certified=True,
             is_pinned=False,
             order_index=1,
-            schema_version=5,
+            schema_version=6,
             theme=_preset_theme("kpmg_light"),
             widgets=[
                 DashboardWidgetConfig(
@@ -122,7 +122,7 @@ def _build_company_presets(company_id: str) -> List[DashboardDefinition]:
             is_certified=True,
             is_pinned=False,
             order_index=2,
-            schema_version=5,
+            schema_version=6,
             theme=_preset_theme("kpmg_light"),
             widgets=[
                 DashboardWidgetConfig(
@@ -169,51 +169,117 @@ def _build_company_presets(company_id: str) -> List[DashboardDefinition]:
             scope="COMPANY",
             company_id=company_id,
             name="Command Center",
-            description="Entity readiness, dynamic pipeline funnel, active blockers, FX FCTR, and IC matching.",
+            description="Executive CFO & Controller cockpit: Financial tie-out, pipeline funnel, stage spend/ROI, audit readiness & entity matrix.",
             persona="CONTROLLER",
             is_certified=True,
             is_pinned=True,
             order_index=0,
-            schema_version=5,
+            schema_version=6,
             theme=_preset_theme("kpmg_light"),
             widgets=[
                 DashboardWidgetConfig(
-                    widget_id="w_ctrl_kpis",
-                    widget_type="kpi_strip_close",
-                    title="Close Readiness Overview",
-                    subtitle="Entity perimeter & pipeline completion",
+                    widget_id="w_ctrl_hero",
+                    widget_type="command_hero_strip",
+                    title="Executive Financial & Close Command",
+                    subtitle="Consolidated tie-out, perimeter completion, audit seal & run unit economics",
                     x=0, y=0, w=12, h=1,
                 ),
                 DashboardWidgetConfig(
                     widget_id="w_ctrl_funnel",
                     widget_type="pipeline_stage_funnel",
                     title="Consolidation Stage Progress",
-                    subtitle="Dynamic StepRegistry pipeline gates",
+                    subtitle="Dynamic StepRegistry pipeline gates (Click any stage to inspect)",
                     x=0, y=1, w=8, h=2,
                 ),
                 DashboardWidgetConfig(
                     widget_id="w_ctrl_exc",
+                    widget_type="exceptions_alerts_panel",
+                    title="Exceptions & Materiality Risk",
+                    subtitle="Actionable close blockers & monetary exposure at risk",
+                    x=8, y=1, w=4, h=2,
+                ),
+                DashboardWidgetConfig(
+                    widget_id="w_ctrl_cost_roi",
+                    widget_type="stage_cost_roi_card",
+                    title="Stage Spend, Speed & Automation ROI",
+                    subtitle="2-path provenance, touchless close % & per-stage cost attribution",
+                    x=0, y=3, w=7, h=3,
+                ),
+                DashboardWidgetConfig(
+                    widget_id="w_ctrl_audit_deliv",
+                    widget_type="audit_deliverables_card",
+                    title="Audit Readiness & Statutory Pack",
+                    subtitle="StrictTeacher verification, Pre/Post-Audit impact & Step 7 deliverables",
+                    x=7, y=3, w=5, h=3,
+                ),
+                DashboardWidgetConfig(
+                    widget_id="w_ctrl_matrix",
+                    widget_type="entity_close_matrix",
+                    title="Entity Financial & Close Matrix",
+                    subtitle="Revenue, PAT, % share, TB, mapping, FCTR & IC status (Click row to filter)",
+                    x=0, y=6, w=8, h=3,
+                ),
+                DashboardWidgetConfig(
+                    widget_id="w_ctrl_adj",
+                    widget_type="consolidation_adjustments_card",
+                    title="Consolidation Adjustments & IC Health",
+                    subtitle="Ind AS 110 eliminations, Ind AS 103 goodwill/NCI & Ind AS 21 FX",
+                    x=8, y=6, w=4, h=3,
+                ),
+            ],
+            created_at=now,
+            updated_at=now,
+        ),
+        DashboardDefinition(
+            dashboard_id="preset_finance_controller",
+            scope="COMPANY",
+            company_id=company_id,
+            name="Finance Controller",
+            description="Classic operational close tracker: entity readiness, pipeline funnel, blockers, FX FCTR, and IC matching.",
+            persona="CONTROLLER",
+            is_certified=True,
+            is_pinned=False,
+            order_index=3,
+            schema_version=6,
+            theme=_preset_theme("kpmg_light"),
+            widgets=[
+                DashboardWidgetConfig(
+                    widget_id="w_fc_kpis",
+                    widget_type="kpi_strip_close",
+                    title="Close Readiness Overview",
+                    subtitle="Entity perimeter & pipeline completion",
+                    x=0, y=0, w=12, h=1,
+                ),
+                DashboardWidgetConfig(
+                    widget_id="w_fc_funnel",
+                    widget_type="pipeline_stage_funnel",
+                    title="Consolidation Stage Progress",
+                    subtitle="Dynamic StepRegistry pipeline gates",
+                    x=0, y=1, w=8, h=2,
+                ),
+                DashboardWidgetConfig(
+                    widget_id="w_fc_exc",
                     widget_type="exceptions_alerts_panel",
                     title="Exceptions & Blockers",
                     subtitle="Click any item to jump straight to resolution",
                     x=8, y=1, w=4, h=3,
                 ),
                 DashboardWidgetConfig(
-                    widget_id="w_ctrl_matrix",
+                    widget_id="w_fc_matrix",
                     widget_type="entity_close_matrix",
                     title="Entity Close Matrix",
                     subtitle="Per-entity TB, mapping, FCTR & IC status",
                     x=0, y=3, w=8, h=3,
                 ),
                 DashboardWidgetConfig(
-                    widget_id="w_ctrl_ic",
+                    widget_id="w_fc_ic",
                     widget_type="ic_elimination_summary",
                     title="Intercompany Elimination Health",
                     subtitle="Matched vs. tolerance vs. exception pairs",
                     x=0, y=6, w=6, h=2,
                 ),
                 DashboardWidgetConfig(
-                    widget_id="w_ctrl_fx",
+                    widget_id="w_fc_fx",
                     widget_type="fctr_currency_breakdown",
                     title="Ind AS 21 Translation & FCTR",
                     subtitle="Foreign currency entities & O620102 reserve",
@@ -232,8 +298,8 @@ def _build_company_presets(company_id: str) -> List[DashboardDefinition]:
             persona="AUDIT",
             is_certified=True,
             is_pinned=False,
-            order_index=3,
-            schema_version=5,
+            order_index=4,
+            schema_version=6,
             theme=_preset_theme("kpmg_light"),
             widgets=[
                 DashboardWidgetConfig(
@@ -377,7 +443,7 @@ class DashboardManager:
                 continue
 
         for p in presets:
-            p.schema_version = 5
+            p.schema_version = 6
             target = base_dir / f"{p.dashboard_id}.json"
             if not target.exists():
                 if has_any_pinned and p.is_pinned:
@@ -386,7 +452,7 @@ class DashboardManager:
             else:
                 try:
                     existing_raw = json.loads(target.read_text(encoding="utf-8"))
-                    if existing_raw.get("is_certified") and int(existing_raw.get("schema_version", 1)) < 5:
+                    if existing_raw.get("is_certified") and int(existing_raw.get("schema_version", 1)) < 6:
                         if has_custom_pinned:
                             p.is_pinned = False
                         _atomic_write_json(target, p.model_dump())
