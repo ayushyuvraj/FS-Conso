@@ -407,7 +407,7 @@ def test_pipeline_steps_api_endpoint(client):
     data = res.json()
     assert data["total_steps"] >= 7
     assert data["terminal_step"]["step_number"] == 7
-    assert data["terminal_step"]["name"] == "Statements"
+    assert data["terminal_step"]["name"] == "Reporting"
     step_numbers = [s["step_number"] for s in data["steps"]]
     assert step_numbers == list(range(1, data["total_steps"] + 1))
 

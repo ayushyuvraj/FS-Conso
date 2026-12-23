@@ -14344,10 +14344,43 @@ async function renderStep6JournalEntries(container) {
 // ============================================================================
 let statementsData = null;
 let cashFlowData = null;
-let currentStatementTab = 'BS'; // 'BS' | 'PL' | 'CFS' | 'SOCIE' | 'DISCLOSURES'
+let currentStatementTab = 'BS'; // 'BS' | 'PL' | 'CFS' | 'SOCIE' | 'DISCLOSURES' | 'PL_INDAS118'
 let step7NotesStatusMap = {};
-const STATEMENT_TAB_INDEX = { BS: 0, PL: 1, CFS: 2, SOCIE: 3, DISCLOSURES: 4 };
+const STATEMENT_TAB_INDEX = { BS: 0, PL: 1, CFS: 2, SOCIE: 3, DISCLOSURES: 4, PL_INDAS118: 5 };
 let step7ShellSig = null;
+
+const IND_AS_118_PL_TEMPLATE_ROWS = [
+    { title: "Continuing operations", is_header: true, is_total: false },
+    { title: "Revenue from contracts with customers", is_header: false, is_total: false },
+    { title: "Cost of sales", is_header: false, is_total: false },
+    { title: "Gross profit", is_header: false, is_total: true, is_inline_total: true },
+    { title: "Other individually immaterial operating income", is_header: false, is_total: false },
+    { title: "Research and development expenses", is_header: false, is_total: false },
+    { title: "Selling expenses", is_header: false, is_total: false },
+    { title: "Distribution expenses", is_header: false, is_total: false },
+    { title: "Administrative expenses", is_header: false, is_total: false },
+    { title: "Foreign exchange differences", is_header: false, is_total: false },
+    { title: "Other individually immaterial operating expenses", is_header: false, is_total: false },
+    { title: "Operating profit", is_header: false, is_total: true, is_inline_total: true },
+    { title: "Share of profit of an associate and a joint venture", is_header: false, is_total: false },
+    { title: "Rental income", is_header: false, is_total: false },
+    { title: "Foreign exchange differences on cash and short-term deposits", is_header: false, is_total: false },
+    { title: "Change in fair value of investment properties", is_header: false, is_total: false },
+    { title: "Other individually immaterial income from investments", is_header: false, is_total: false },
+    { title: "Profit before financing and income taxes", is_header: false, is_total: true, is_inline_total: true },
+    { title: "Interest expenses on loans and borrowings", is_header: false, is_total: false },
+    { title: "Interest expenses on other liabilities", is_header: false, is_total: false },
+    { title: "Foreign exchange differences on interest-bearing loans and borrowings", is_header: false, is_total: false },
+    { title: "Profit before income tax", is_header: false, is_total: true, is_inline_total: true },
+    { title: "Income tax expense", is_header: false, is_total: false },
+    { title: "Profit from continuing operations", is_header: false, is_total: true, is_inline_total: true },
+    { title: "Discontinued operations", is_header: true, is_total: false },
+    { title: "Profit/(loss) after tax from discontinued operations", is_header: false, is_total: false },
+    { title: "Profit", is_header: false, is_total: true },
+    { title: "Attributable to:", is_header: true, is_total: false },
+    { title: "Equity holders of the parent", is_header: false, is_total: false, indent: true },
+    { title: "Non-controlling interests", is_header: false, is_total: false, indent: true },
+];
 let lastStatementTabIndex = 0;
 let _auditSealMetaRegistry = {};
 
@@ -14944,6 +14977,7 @@ async function renderStep7(el, renderOpts = {}) {
 
     const isBS = currentStatementTab === 'BS';
     const isPL = currentStatementTab === 'PL';
+    const isPL118 = currentStatementTab === 'PL_INDAS118';
     const isCFS = currentStatementTab === 'CFS';
     const isSOCIE = currentStatementTab === 'SOCIE';
     const isDISCLOSURES = currentStatementTab === 'DISCLOSURES';
@@ -15060,8 +15094,8 @@ async function renderStep7(el, renderOpts = {}) {
                             <button type="button" data-stmt-tab="BS" onclick="switchStatementTab('BS')" title="Consolidated Balance Sheet" class="px-2.5 py-1.5 rounded text-[11px] font-semibold transition cursor-pointer btn-tactile whitespace-nowrap">
                                 Balance Sheet
                             </button>
-                            <button type="button" data-stmt-tab="PL" onclick="switchStatementTab('PL')" title="Statement of Profit and Loss" class="px-2.5 py-1.5 rounded text-[11px] font-semibold transition cursor-pointer btn-tactile whitespace-nowrap">
-                                Profit and Loss
+                            <button type="button" data-stmt-tab="PL" onclick="switchStatementTab('PL')" title="Statement of Profit and Loss (Ind AS 1)" class="px-2.5 py-1.5 rounded text-[11px] font-semibold transition cursor-pointer btn-tactile whitespace-nowrap">
+                                Profit and Loss (Ind AS 1)
                             </button>
                             <button type="button" data-stmt-tab="CFS" onclick="switchStatementTab('CFS')" title="Cash Flow Statement" class="px-2.5 py-1.5 rounded text-[11px] font-semibold transition cursor-pointer btn-tactile whitespace-nowrap">
                                 Cash Flow
@@ -15078,6 +15112,9 @@ async function renderStep7(el, renderOpts = {}) {
                                 </button>
                                 <div id="step7-disclosures-dropdown" class="hidden absolute left-0 top-full mt-1.5 w-80 popover-menu-spring z-[75] overflow-hidden"></div>
                             </div>
+                            <button type="button" data-stmt-tab="PL_INDAS118" onclick="switchStatementTab('PL_INDAS118')" title="Consolidated Statement of Profit and Loss (Ind AS 118 Preview)" class="px-2.5 py-1.5 rounded text-[11px] font-semibold transition cursor-pointer btn-tactile whitespace-nowrap">
+                                Profit and Loss (Ind AS 118)
+                            </button>
                         </div>
                         <div id="step7-persistent-actions" class="flex flex-wrap items-center justify-end gap-1.5 shrink-0 min-w-0">
                             <div id="step7-aux-slot" class="hidden flex items-center gap-1.5" data-aux-mode="NONE"></div>
@@ -15247,9 +15284,164 @@ async function renderStep7(el, renderOpts = {}) {
             ctxSlot.dataset.entitySig = "";
             ctxSlot.classList.add("hidden");
         }
+        if (isPL118) {
+            const preview118St = {
+                max_level: 3,
+                rows: IND_AS_118_PL_TEMPLATE_ROWS.map(r => ({
+                    title: r.title,
+                    is_header: r.is_header,
+                    is_total: r.is_total,
+                    is_inline_total: Boolean(r.is_inline_total),
+                    level: r.is_header ? 3 : (r.indent ? 1 : 2),
+                    coa_code: "",
+                    note: "",
+                    tag: "",
+                })),
+            };
+            const preview118Banner = `
+                <div class="mb-2.5 px-3.5 py-2 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-kpmg-navy">
+                    <div class="flex items-center space-x-2">
+                        <span class="px-2 py-0.5 rounded bg-kpmg-navy text-white font-mono text-[10px] font-bold">IND AS 118</span>
+                        <span>Upcoming Statement of Profit and Loss presentation format (Operating, Investing &amp; Financing structure — awaiting COA mapping).</span>
+                    </div>
+                    <span class="text-[11px] font-mono text-slate-500">Format Placeholder</span>
+                </div>
+            `;
+            const previewBodyHtml = renderCoaStatementFormatTable(preview118St, "PL", {}, statementsData.company_id || null, "RUN_PREVIEW");
+            if (bodyEl) bodyEl.innerHTML = preview118Banner + previewBodyHtml;
+            return;
+        }
         const previewSt = isBS ? statementsData.balance_sheet : statementsData.profit_and_loss;
         const previewBodyHtml = renderCoaStatementFormatTable(previewSt, isBS ? "BS" : "PL", step7NotesStatusMap, statementsData.company_id || null, "RUN_PREVIEW");
         if (bodyEl) bodyEl.innerHTML = previewBodyHtml;
+        return;
+    }
+
+    if (isPL118) {
+        const refStmt = statementsData.profit_and_loss || statementsData.balance_sheet || {};
+        const cols118 = (refStmt.columns && refStmt.columns.length)
+            ? refStmt.columns
+            : ["Line Item", "Note", "Total Entities", "Total Eliminations", "Consolidated Net"];
+        const totalEntitiesIdx118 = cols118.indexOf("Total Entities");
+        const entities118 = totalEntitiesIdx118 !== -1 ? cols118.slice(2, totalEntitiesIdx118) : [];
+        const isSingleEntity118 = Boolean(step7SelectedEntity && step7SelectedEntity !== 'ALL' && entities118.includes(step7SelectedEntity));
+        const selEnt118 = isSingleEntity118 ? step7SelectedEntity : null;
+        const parentCode118 = (appStatus && appStatus.perimeter_entities ? appStatus.perimeter_entities.find(e => e.is_parent)?.entity_code : null) || (entities118.find(e => /parent|^p$|^c2$/i.test(e)) || entities118[0] || '');
+
+        if (auxSlot) {
+            auxSlot.innerHTML = "";
+            auxSlot.dataset.auxMode = "NONE";
+            auxSlot.dataset.auxSig = "";
+            auxSlot.classList.add("hidden");
+        }
+        if (ctxSlot) {
+            const entSig = entities118.join(",");
+            if (ctxSlot.dataset.ctxMode !== "ENTITY_FILTER" || ctxSlot.dataset.entitySig !== entSig) {
+                const entityOptionsHtml118 = entities118.map(e => {
+                    const isParent = (e === parentCode118);
+                    return `<option value="${escapeHtml(e)}" ${step7SelectedEntity === e ? 'selected' : ''}>${escapeHtml(e)} (${isParent ? 'Parent' : 'Subsidiary'})</option>`;
+                }).join("");
+                ctxSlot.innerHTML = `
+                    <select id="step7-entity-filter" onchange="onStep7EntityFilterChange(this.value)"
+                        class="h-7 px-2.5 rounded bg-white hover:bg-slate-50 text-kpmg-navy text-[11px] font-semibold border border-slate-300 shadow-2xs transition cursor-pointer focus:outline-none focus:ring-1 focus:ring-kpmg-blue whitespace-nowrap"
+                        title="Filter by Entity or Consolidated Group (All Entities)">
+                        <option value="ALL" ${step7SelectedEntity === 'ALL' ? 'selected' : ''}>Consolidated Group</option>
+                        ${entityOptionsHtml118}
+                    </select>
+                `;
+                ctxSlot.dataset.ctxMode = "ENTITY_FILTER";
+                ctxSlot.dataset.entitySig = entSig;
+            } else {
+                const selEl = document.getElementById("step7-entity-filter");
+                if (selEl) selEl.value = isSingleEntity118 ? step7SelectedEntity : "ALL";
+            }
+            ctxSlot.classList.remove("hidden");
+        }
+
+        let headersHtml118 = "";
+        const colCount118 = isSingleEntity118 ? 5 : cols118.length;
+        if (isSingleEntity118) {
+            headersHtml118 = `
+                <th class="col-pinned-line-item text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200" style="position: sticky; left: 0px; top: 0px; width: 260px; min-width: 260px; max-width: 260px; z-index: 55;">Line Item</th>
+                <th class="col-pinned-note text-center px-2 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200" style="position: sticky; left: 260px; top: 0px; width: 60px; min-width: 60px; max-width: 60px; z-index: 55;">Note</th>
+                <th class="num-cell min-w-[140px] px-3 py-2 bg-blue-50/70 text-kpmg-navy font-bold border-r border-slate-200"><div>${escapeHtml(selEnt118)} Standalone</div>${getDenominationHeaderSuffix()}</th>
+                <th class="num-cell min-w-[140px] px-3 py-2 bg-amber-100/70 text-amber-950 font-bold border-r border-amber-300"><div>${escapeHtml(selEnt118)} Elim</div>${getDenominationHeaderSuffix()}</th>
+                <th class="num-cell min-w-[140px] px-3 py-2 bg-slate-900 text-[#ACEAFF] font-bold"><div>${escapeHtml(selEnt118)} Net Total</div>${getDenominationHeaderSuffix()}</th>
+            `;
+        } else {
+            headersHtml118 = cols118.map((c, idx) => {
+                if (idx === 0) return `<th class="col-pinned-line-item text-left px-3 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200" style="position: sticky; left: 0px; top: 0px; width: 260px; min-width: 260px; max-width: 260px; z-index: 55;">Line Item</th>`;
+                if (idx === 1) return `<th class="col-pinned-note text-center px-2 py-2 text-xs font-bold text-kpmg-navy bg-slate-100 border-r border-slate-200" style="position: sticky; left: 260px; top: 0px; width: 60px; min-width: 60px; max-width: 60px; z-index: 55;">Note</th>`;
+                const isElim = c.includes("Elim");
+                const isConso = c.includes("Consolidated");
+                const isPreAuditCol = c === "Pre-Audit";
+                const isTransCol = c === "Trans. Adj";
+                const isReclassCol = c === "Reclass";
+                const bgClass = isConso
+                    ? "bg-slate-900 text-[#ACEAFF]"
+                    : (isTransCol ? "bg-blue-50 text-kpmg-blue" : (isReclassCol ? "bg-teal-50 text-[#0D9488]" : (isPreAuditCol ? "bg-slate-200/80 text-kpmg-navy" : (isElim ? "bg-amber-100/70 text-amber-950" : "bg-slate-100 text-kpmg-navy"))));
+                return `<th class="num-cell min-w-[120px] px-3 py-2 ${bgClass} font-bold border-r border-slate-200"><div>${escapeHtml(c)}</div>${getDenominationHeaderSuffix()}</th>`;
+            }).join("");
+        }
+
+        const rowsHtml118 = IND_AS_118_PL_TEMPLATE_ROWS.map(r => {
+            if (r.is_header && !r.is_total) {
+                return `
+                    <tr class="bg-slate-50 border-t border-b border-slate-200">
+                        <td colspan="${colCount118}" class="py-2 text-xs font-bold uppercase tracking-wider text-kpmg-navy border-l-4 border-kpmg-blue" style="padding-left: 12px;">
+                            <span class="statement-sticky-header-span">${escapeHtml(r.title)}</span>
+                        </td>
+                    </tr>
+                `;
+            }
+            const isInlineRollup = Boolean(r.is_inline_total);
+            const isTotal = Boolean(r.is_total) || isInlineRollup;
+            const rowClass = isInlineRollup
+                ? "bg-slate-100/90 font-bold border-t border-b border-slate-300"
+                : (isTotal
+                    ? "bg-blue-50/40 font-bold border-t border-b-2 border-kpmg-navy"
+                    : "hover:bg-slate-50/70 border-b border-gray-100 transition");
+            const titleBg = isInlineRollup ? "#F1F5F9" : (isTotal ? "#EFF6FF" : "#FFFFFF");
+            const padCls = isTotal ? "pl-3 font-bold text-kpmg-navy" : (r.indent ? "pl-9 text-gray-700" : "pl-6 text-gray-800");
+            const titleCell = `
+                <td class="col-pinned-line-item py-2 ${padCls} text-xs" style="position: sticky; left: 0px; width: 260px; min-width: 260px; max-width: 260px; z-index: 20; background-color: ${titleBg};">
+                    <span class="truncate block" title="${escapeHtml(r.title)}">${escapeHtml(r.title)}</span>
+                </td>
+            `;
+            const noteCell = `<td class="col-pinned-note text-center font-mono text-[11px] text-slate-300 border-r border-slate-100" style="position: sticky; left: 260px; width: 60px; min-width: 60px; max-width: 60px; z-index: 20; background-color: ${titleBg};">&mdash;</td>`;
+            const valCells = Array.from({ length: colCount118 - 2 }, (_, idx) => {
+                const isLast = idx === (colCount118 - 3);
+                const cellCls = isTotal
+                    ? (isLast ? "font-bold text-kpmg-blue bg-blue-50/20" : "font-bold text-kpmg-navy")
+                    : "text-slate-400";
+                return `<td class="num-cell py-2 px-3 text-xs font-mono border-r border-slate-100 ${cellCls}">&mdash;</td>`;
+            }).join("");
+            return `<tr class="${rowClass}">${titleCell}${noteCell}${valCells}</tr>`;
+        }).join("");
+
+        if (bodyEl) {
+            bodyEl.innerHTML = `
+                <div class="mb-2.5 px-3.5 py-2 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-kpmg-navy">
+                    <div class="flex items-center space-x-2">
+                        <span class="px-2 py-0.5 rounded bg-kpmg-navy text-white font-mono text-[10px] font-bold">IND AS 118</span>
+                        <span>Upcoming Statement of Profit and Loss presentation format (Operating, Investing &amp; Financing categories — format preview awaiting future COA mapping).</span>
+                    </div>
+                    <span class="text-[11px] font-mono text-slate-500">Format Placeholder</span>
+                </div>
+                <div class="overflow-x-auto min-h-[320px] max-h-[calc(100vh-305px)] border border-kpmg-border rounded-lg bg-white shadow-2xs">
+                    <table class="fin-table">
+                        <thead class="bg-slate-100 shadow-xs">
+                            <tr>${headersHtml118}</tr>
+                        </thead>
+                        <tbody>${rowsHtml118}</tbody>
+                    </table>
+                </div>
+                <div class="flex items-center justify-between text-xs text-kpmg-muted pt-2">
+                    <span>Previewing <strong>Ind AS 118</strong> Consolidated Statement of Profit and Loss hierarchy across ${isSingleEntity118 ? escapeHtml(selEnt118) : 'Consolidated Group'} columns.</span>
+                    <span class="font-mono text-slate-500 font-bold">${colCount118} Columns</span>
+                </div>
+            `;
+        }
         return;
     }
 
@@ -16593,7 +16785,7 @@ function getTotalPipelineSteps() {
 
 function getTerminalStepTitle() {
     const term = globalPipelineSteps.find(s => s.is_terminal);
-    return term ? term.name : (globalPipelineSteps[globalPipelineSteps.length - 1]?.name || "Statements");
+    return term ? term.name : (globalPipelineSteps[globalPipelineSteps.length - 1]?.name || "Reporting");
 }
 
 // -------------------------------------------------------------
@@ -17218,15 +17410,15 @@ async function openRunTelemetryDrawer(runId, event) {
                         <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-50 p-2.5 rounded-lg border border-slate-100">
                             <div>
                                 <div class="text-[10px] text-slate-400 font-medium">Prompt Tokens</div>
-                                <div class="font-mono font-bold text-slate-700 text-xs">${(tok.prompt_tokens || 0).toLocaleString()}</div>
+                                <div class="font-mono font-bold text-slate-700 text-xs">${(tok.prompt_tokens || 0).toLocaleString("en-IN")}</div>
                             </div>
                             <div>
                                 <div class="text-[10px] text-slate-400 font-medium">Completion Tokens</div>
-                                <div class="font-mono font-bold text-slate-700 text-xs">${(tok.completion_tokens || 0).toLocaleString()}</div>
+                                <div class="font-mono font-bold text-slate-700 text-xs">${(tok.completion_tokens || 0).toLocaleString("en-IN")}</div>
                             </div>
                             <div>
                                 <div class="text-[10px] text-slate-400 font-medium">Step Tokens</div>
-                                <div class="font-mono font-bold text-kpmg-navy text-xs">${(tok.total_tokens || 0).toLocaleString()}</div>
+                                <div class="font-mono font-bold text-kpmg-navy text-xs">${(tok.total_tokens || 0).toLocaleString("en-IN")}</div>
                             </div>
                             <div>
                                 <div class="text-[10px] text-slate-400 font-medium">Tentative Cost</div>
@@ -17284,8 +17476,8 @@ async function openRunTelemetryDrawer(runId, event) {
                     <div class="grid grid-cols-2 gap-3 pt-1">
                         <div class="bg-white/5 rounded-lg p-3 border border-white/10">
                             <div class="text-[10px] text-slate-400 font-medium">Total Token Usage</div>
-                            <div class="font-mono font-bold text-base text-white mt-0.5">${(cost.total_tokens || 0).toLocaleString()} <span class="text-[10px] font-normal text-slate-400">tokens</span></div>
-                            <div class="text-[10px] font-mono text-slate-400 mt-0.5">Prompt: ${(cost.prompt_tokens || 0).toLocaleString()} · Comp: ${(cost.completion_tokens || 0).toLocaleString()}</div>
+                            <div class="font-mono font-bold text-base text-white mt-0.5">${(cost.total_tokens || 0).toLocaleString("en-IN")} <span class="text-[10px] font-normal text-slate-400">tokens</span></div>
+                            <div class="text-[10px] font-mono text-slate-400 mt-0.5">Prompt: ${(cost.prompt_tokens || 0).toLocaleString("en-IN")} · Comp: ${(cost.completion_tokens || 0).toLocaleString("en-IN")}</div>
                         </div>
                         <div class="bg-white/5 rounded-lg p-3 border border-white/10">
                             <div class="text-[10px] text-slate-400 font-medium">Tentative Model Cost (USD)</div>
@@ -17369,7 +17561,7 @@ function renderCompanyAuditEventsTable() {
             </div>
             <div class="bg-white rounded-xl border border-slate-200/80 p-3 shadow-2xs">
                 <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">COA AI Tokens</div>
-                <div class="font-mono font-bold text-base text-kpmg-navy mt-0.5">${anyRedacted ? "Restricted" : cumTokens.toLocaleString()}</div>
+                <div class="font-mono font-bold text-base text-kpmg-navy mt-0.5">${anyRedacted ? "Restricted" : cumTokens.toLocaleString("en-IN")}</div>
             </div>
             <div class="bg-white rounded-xl border border-slate-200/80 p-3 shadow-2xs">
                 <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Cumulative COA AI Cost</div>
@@ -17387,7 +17579,7 @@ function renderCompanyAuditEventsTable() {
         const statusText = `${ev.action_label || "Profile Event"} · ${provenanceText}`;
         const aiText = ev.telemetry_redacted
             ? "Restricted"
-            : `${totalTok.toLocaleString()} tok · ${ev.cost_usd_formatted || "$0.00"}`;
+            : `${totalTok.toLocaleString("en-IN")} tok · ${ev.cost_usd_formatted || "$0.00"}`;
 
         return `
             <tr class="hover:bg-slate-50/80 transition-colors border-b border-slate-100 cursor-pointer"
@@ -17543,9 +17735,9 @@ async function openCompanyEventTelemetryDrawer(eventId, event) {
                     </div>
                     <div class="p-4 space-y-2.5">
                         <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-50 p-2.5 rounded-lg border border-slate-100">
-                            <div><div class="text-[10px] text-slate-400">Prompt</div><div class="font-mono font-bold text-slate-700 text-xs">${Number(stTok.prompt_tokens || 0).toLocaleString()}</div></div>
-                            <div><div class="text-[10px] text-slate-400">Completion</div><div class="font-mono font-bold text-slate-700 text-xs">${Number(stTok.completion_tokens || 0).toLocaleString()}</div></div>
-                            <div><div class="text-[10px] text-slate-400">Stage Tokens</div><div class="font-mono font-bold text-kpmg-navy text-xs">${Number(stTok.total_tokens || 0).toLocaleString()}</div></div>
+                            <div><div class="text-[10px] text-slate-400">Prompt</div><div class="font-mono font-bold text-slate-700 text-xs">${Number(stTok.prompt_tokens || 0).toLocaleString("en-IN")}</div></div>
+                            <div><div class="text-[10px] text-slate-400">Completion</div><div class="font-mono font-bold text-slate-700 text-xs">${Number(stTok.completion_tokens || 0).toLocaleString("en-IN")}</div></div>
+                            <div><div class="text-[10px] text-slate-400">Stage Tokens</div><div class="font-mono font-bold text-kpmg-navy text-xs">${Number(stTok.total_tokens || 0).toLocaleString("en-IN")}</div></div>
                             <div><div class="text-[10px] text-slate-400">Est. Cost</div><div class="font-mono font-bold text-emerald-700 text-xs">${escapeHtml(st.cost_usd_formatted || "$0.00")} (${escapeHtml(st.cost_inr_formatted || "₹0.00")})</div></div>
                         </div>
                         <div class="text-xs text-slate-700">${escapeHtml(st.details || "")}</div>
@@ -17571,8 +17763,8 @@ async function openCompanyEventTelemetryDrawer(eventId, event) {
                     <div class="grid grid-cols-2 gap-3 pt-1">
                         <div class="bg-white/5 rounded-lg p-3 border border-white/10">
                             <div class="text-[10px] text-slate-400 font-medium">Total Token Usage</div>
-                            <div class="font-mono font-bold text-base text-white mt-0.5">${Number(tok.total_tokens || 0).toLocaleString()} <span class="text-[10px] font-normal text-slate-400">tokens</span></div>
-                            <div class="text-[10px] font-mono text-slate-400 mt-0.5">Prompt: ${Number(tok.prompt_tokens || 0).toLocaleString()} · Comp: ${Number(tok.completion_tokens || 0).toLocaleString()}</div>
+                            <div class="font-mono font-bold text-base text-white mt-0.5">${Number(tok.total_tokens || 0).toLocaleString("en-IN")} <span class="text-[10px] font-normal text-slate-400">tokens</span></div>
+                            <div class="text-[10px] font-mono text-slate-400 mt-0.5">Prompt: ${Number(tok.prompt_tokens || 0).toLocaleString("en-IN")} · Comp: ${Number(tok.completion_tokens || 0).toLocaleString("en-IN")}</div>
                         </div>
                         <div class="bg-white/5 rounded-lg p-3 border border-white/10">
                             <div class="text-[10px] text-slate-400 font-medium">Tentative Model Cost</div>

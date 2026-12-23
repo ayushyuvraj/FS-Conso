@@ -61,9 +61,9 @@ def _build_company_presets(company_id: str) -> List[DashboardDefinition]:
             description="Unified close status, 7-stage funnel, financial highlights, trends, exceptions & subsidiary contribution.",
             persona="CFO",
             is_certified=True,
-            is_pinned=True,
-            order_index=0,
-            schema_version=4,
+            is_pinned=False,
+            order_index=1,
+            schema_version=5,
             theme=_preset_theme("kpmg_light"),
             widgets=[
                 DashboardWidgetConfig(
@@ -121,8 +121,8 @@ def _build_company_presets(company_id: str) -> List[DashboardDefinition]:
             persona="CFO",
             is_certified=True,
             is_pinned=False,
-            order_index=1,
-            schema_version=4,
+            order_index=2,
+            schema_version=5,
             theme=_preset_theme("kpmg_light"),
             widgets=[
                 DashboardWidgetConfig(
@@ -168,13 +168,13 @@ def _build_company_presets(company_id: str) -> List[DashboardDefinition]:
             dashboard_id="preset_close_controller",
             scope="COMPANY",
             company_id=company_id,
-            name="Finance Controller",
+            name="Command Center",
             description="Entity readiness, dynamic pipeline funnel, active blockers, FX FCTR, and IC matching.",
             persona="CONTROLLER",
             is_certified=True,
-            is_pinned=False,
-            order_index=2,
-            schema_version=4,
+            is_pinned=True,
+            order_index=0,
+            schema_version=5,
             theme=_preset_theme("kpmg_light"),
             widgets=[
                 DashboardWidgetConfig(
@@ -233,7 +233,7 @@ def _build_company_presets(company_id: str) -> List[DashboardDefinition]:
             is_certified=True,
             is_pinned=False,
             order_index=3,
-            schema_version=4,
+            schema_version=5,
             theme=_preset_theme("kpmg_light"),
             widgets=[
                 DashboardWidgetConfig(
@@ -365,17 +365,19 @@ class DashboardManager:
         presets = _build_portfolio_presets() if scope == "PORTFOLIO" else _build_company_presets(resolved_cid or "")
         existing_files = list(base_dir.glob("*.json"))
         has_any_pinned = False
+        has_custom_pinned = False
         for ef in existing_files:
             try:
                 raw = json.loads(ef.read_text(encoding="utf-8"))
                 if raw.get("is_pinned"):
                     has_any_pinned = True
-                    break
+                    if not raw.get("is_certified"):
+                        has_custom_pinned = True
             except Exception:
                 continue
 
         for p in presets:
-            p.schema_version = 4
+            p.schema_version = 5
             target = base_dir / f"{p.dashboard_id}.json"
             if not target.exists():
                 if has_any_pinned and p.is_pinned:
@@ -384,8 +386,9 @@ class DashboardManager:
             else:
                 try:
                     existing_raw = json.loads(target.read_text(encoding="utf-8"))
-                    if existing_raw.get("is_certified") and int(existing_raw.get("schema_version", 1)) < 4:
-                        p.is_pinned = bool(existing_raw.get("is_pinned", p.is_pinned))
+                    if existing_raw.get("is_certified") and int(existing_raw.get("schema_version", 1)) < 5:
+                        if has_custom_pinned:
+                            p.is_pinned = False
                         _atomic_write_json(target, p.model_dump())
                 except Exception:
                     pass

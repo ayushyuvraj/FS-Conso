@@ -1262,22 +1262,17 @@ function _renderCustomDisclosureWorkspace(containerEl) {
                                 </svg>
                             </button>
                             <div id="disc-ask-ai-popover" role="menu"
-                                class="hidden absolute right-0 top-full mt-1.5 w-60 popover-menu-spring py-1.5 z-[85] text-xs text-slate-800 select-none">
-                                <div class="px-3 py-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider">Disclosure AI Agents</div>
+                                class="hidden absolute right-0 top-full mt-1.5 w-52 popover-menu-spring py-1.5 z-[85] text-xs text-slate-800 select-none">
                                 <div class="space-y-0.5 px-1">
                                     <button type="button" role="menuitem" id="menu-item-disc-reasoning-agent"
                                         onclick="closeDiscAskAiPopover(); openDisclosureReasoningModal();"
-                                        class="w-full text-left px-2.5 py-2 rounded-lg flex flex-col gap-0.5 text-kpmg-navy hover:bg-amber-50/70 transition cursor-pointer">
+                                        class="w-full text-left px-2.5 py-2 rounded-lg flex items-center text-kpmg-navy hover:bg-amber-50/70 transition cursor-pointer">
                                         <span class="text-xs font-semibold">Reasoning Agent</span>
-                                        <span class="text-[10px] text-slate-500">Analyze variance &amp; draft narrative</span>
                                     </button>
                                     <button type="button" role="menuitem" id="menu-item-disc-benchmarking-agent"
                                         onclick="closeDiscAskAiPopover(); openDisclosureBenchmarkingModal();"
                                         class="w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-kpmg-navy hover:bg-blue-50/70 transition cursor-pointer">
-                                        <div class="flex flex-col gap-0.5">
-                                            <span class="text-xs font-semibold">Benchmarking Agent</span>
-                                            <span class="text-[10px] text-slate-500">Compare ratios &amp; disclosures vs peers</span>
-                                        </div>
+                                        <span class="text-xs font-semibold">Benchmarking Agent</span>
                                         <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 font-mono text-[9px] font-semibold uppercase shrink-0">Preview</span>
                                     </button>
                                 </div>

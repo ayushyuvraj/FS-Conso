@@ -92,7 +92,7 @@ function _isSocieLocked() {
 function _socieFormatNumber(num) {
     if (num === null || num === undefined || Number.isNaN(Number(num))) return "0.00";
     if (typeof formatNum === "function") return formatNum(Number(num));
-    return Number(num).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return Number(num).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 function _registerSocieGridAdapters() {

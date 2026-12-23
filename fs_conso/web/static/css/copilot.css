@@ -575,7 +575,7 @@ body.copilot-bar-active #copilot-header-trigger {
 /* Prompt & Conversation Zone (Separated cleanly by a single hairline, zero boxes) */
 .copilot-ask-zone {
     border-top: 1px solid rgba(15, 23, 42, 0.08);
-    padding: 12px 18px 10px;
+    padding: 12px 18px 14px;
     background: rgba(248, 250, 252, 0.56);
     display: flex;
     flex-direction: column;

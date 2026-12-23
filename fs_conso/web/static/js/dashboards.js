@@ -21,10 +21,12 @@
     const SHORT_TAB_NAMES = {
         preset_conso_overview: "Overview",
         preset_cfo_executive: "Group CFO",
-        preset_close_controller: "Finance Controller",
+        preset_close_controller: "Command Center",
         preset_audit_telemetry: "Audit & Telemetry",
         preset_portfolio_overview: "Firm Portfolio",
     };
+
+    const PRIMARY_COMPANY_TAB_ID = "preset_close_controller";
 
     const state = {
         loading: false,
@@ -123,17 +125,15 @@
         const n = Number(val);
         const sign = n < 0 ? "-" : "";
         const abs = Math.abs(n);
-        if (abs >= 1e7) return `${sign}${(abs / 1e7).toFixed(1)}Cr`;
-        if (abs >= 1e5) return `${sign}${(abs / 1e5).toFixed(1)}L`;
-        if (abs >= 1e3) return `${sign}${(abs / 1e3).toFixed(1)}K`;
-        return `${sign}${abs.toFixed(0)}`;
+        if (abs >= 1e7) return `${sign}${(abs / 1e7).toLocaleString("en-IN", { minimumFractionDigits: 1, maximumFractionDigits: 2 })}Cr`;
+        if (abs >= 1e5) return `${sign}${(abs / 1e5).toLocaleString("en-IN", { minimumFractionDigits: 1, maximumFractionDigits: 2 })}L`;
+        if (abs >= 1e3) return `${sign}${(abs / 1e3).toLocaleString("en-IN", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}K`;
+        return `${sign}${abs.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
     }
 
     function fmtKpiVal(curr, val) {
         if (val === null || val === undefined || isNaN(val)) return `${curr} —`;
-        const full = `${curr} ${fmtNum(val)}`;
-        if (full.length <= 16) return full;
-        return `${curr} ${fmtCompact(val)}`;
+        return `${curr} ${fmtNum(val)}`;
     }
 
     function getActiveList() {
@@ -482,7 +482,7 @@
                 { label: "Open Blockers", val: fmtNum(pk.total_open_blockers || 0, 0), sub: `${pk.clients_with_blockers || 0} clients needing action`, alert: (pk.total_open_blockers || 0) > 0 },
             ];
             if (!state.clientSafeMode) {
-                tiles.push({ label: "Portfolio AI Spend", val: `$${Number(pk.total_cost_usd || 0).toFixed(4)}`, sub: `₹${Number(pk.total_cost_inr || 0).toFixed(2)} · ${fmtCompact(pk.total_tokens || 0)} tok` });
+                tiles.push({ label: "Portfolio AI Spend", val: `$${Number(pk.total_cost_usd || 0).toFixed(4)}`, sub: `₹${fmtNum(pk.total_cost_inr || 0, 2)} · ${fmtNum(pk.total_tokens || 0, 0)} tok` });
             }
             return `<div class="grid grid-cols-2 lg:grid-cols-4 gap-3 my-auto">
                 ${tiles.map((t) => `<div class="p-3 dash-subtile">
@@ -554,21 +554,23 @@
 
             const cards = [
                 { lbl: "Revenue", val: k.revenue, delta: pre ? k.revenue - pre.revenue : null, sub: k.has_statements ? `PBT Margin ${pbtMargin}%` : "Awaiting Statements" },
-                { lbl: "Profit Before Tax", val: k.pbt, delta: pre ? k.pbt - pre.pbt : null, sub: k.has_statements ? `Tax ${fmtCompact(k.tax_expense)}` : "—" },
-                { lbl: "Net Profit (PAT)", val: k.pat, delta: pre ? k.pat - pre.pat : null, sub: k.has_statements ? `Margin ${patMargin}% · NCI ${fmtCompact(k.pat_nci)}` : "—" },
-                { lbl: "Total Assets", val: k.total_assets, delta: pre ? k.total_assets - pre.total_assets : null, sub: k.has_statements ? (k.is_balanced ? "BS Balanced" : `Tie-out Var ${fmtCompact(k.balance_variance)}`) : "—" },
-                { lbl: "Equity & Liabilities", val: k.total_equity_and_liabilities, sub: k.has_statements ? `Equity ${eqPct}% · ${fmtCompact(k.total_equity)}` : "—" },
+                { lbl: "Profit Before Tax", val: k.pbt, delta: pre ? k.pbt - pre.pbt : null, sub: k.has_statements ? `Tax ${fmtNum(k.tax_expense)}` : "—" },
+                { lbl: "Net Profit (PAT)", val: k.pat, delta: pre ? k.pat - pre.pat : null, sub: k.has_statements ? `Margin ${patMargin}% · NCI ${fmtNum(k.pat_nci)}` : "—" },
+                { lbl: "Total Assets", val: k.total_assets, delta: pre ? k.total_assets - pre.total_assets : null, sub: k.has_statements ? (k.is_balanced ? "BS Balanced" : `Tie-out Var ${fmtNum(k.balance_variance)}`) : "—" },
+                { lbl: "Equity & Liabilities", val: k.total_equity_and_liabilities, sub: k.has_statements ? `Equity ${eqPct}% · ${fmtNum(k.total_equity)}` : "—" },
                 { lbl: "Cash & Equivalents", val: k.cash, sub: k.has_statements ? `${cashPct}% of Total Assets` : "—" },
             ];
             return `<div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5 my-auto">
                 ${cards.map((c) => {
                     const hasDelta = c.delta !== null && Math.abs(c.delta) >= 0.01;
                     const deltaColor = hasDelta ? (c.delta > 0 ? "#10B981" : "#EF4444") : "var(--dash-muted)";
+                    const kpiStr = fmtKpiVal(curr, c.val);
+                    const kpiSizeCls = kpiStr.length > 15 ? "text-xs lg:text-[13px]" : "text-base lg:text-[17px]";
                     return `<div class="p-2.5 dash-subtile min-w-0">
                         <div class="text-[10.5px] font-medium dash-muted truncate">${esc(c.lbl)}${esc(denomLbl)}</div>
-                        <div class="text-base lg:text-[17px] font-bold dash-num mt-0.5 truncate" title="${esc(curr)} ${esc(fmtNum(c.val))}">${esc(fmtKpiVal(curr, c.val))}</div>
+                        <div class="${kpiSizeCls} font-bold dash-num mt-0.5 truncate" title="${esc(kpiStr)}">${esc(kpiStr)}</div>
                         <div class="text-[10px] mt-0.5 truncate" style="color:${deltaColor}" title="${esc(c.sub)}">
-                            ${hasDelta ? `${c.delta > 0 ? "+" : ""}${esc(fmtCompact(c.delta))} vs Pre-Audit` : esc(c.sub)}
+                            ${hasDelta ? `${c.delta > 0 ? "+" : ""}${esc(fmtNum(c.delta))} vs Pre-Audit` : esc(c.sub)}
                         </div>
                     </div>`;
                 }).join("")}
@@ -760,7 +762,7 @@
                 <div class="flex items-center justify-between text-[11px] pt-2 border-t" style="border-color:var(--dash-border)">
                     <span class="dash-muted">Balance Tie-Out Check</span>
                     <span class="font-semibold dash-num" style="color:${k.is_balanced ? "var(--dash-accent)" : (k.has_statements ? "#DC2626" : "var(--dash-muted)")}">
-                        ${k.has_statements ? (k.is_balanced ? "Balanced (0.00)" : `Variance ${fmtCompact(k.balance_variance)}`) : "Pending Step 6/7"}
+                        ${k.has_statements ? (k.is_balanced ? "Balanced (0.00)" : `Variance ${fmtNum(k.balance_variance)}`) : "Pending Step 6/7"}
                     </span>
                 </div>
             </div>`;
@@ -953,7 +955,7 @@
                 <div class="grid grid-cols-3 gap-2">
                     <div class="p-2 dash-subtile">
                         <div class="text-[10px] dash-muted">Tokens (${esc(t.model)})</div>
-                        <div class="text-sm font-bold dash-num">${esc(fmtCompact(t.total_tokens))}</div>
+                        <div class="text-sm font-bold dash-num">${esc(fmtNum(t.total_tokens || 0, 0))}</div>
                     </div>
                     <div class="p-2 dash-subtile">
                         <div class="text-[10px] dash-muted">Est. Cost (USD / INR)</div>
@@ -1021,9 +1023,16 @@
         const list = getActiveList();
         const certified = list.filter((d) => d.is_certified);
         const custom = list.filter((d) => !d.is_certified);
-        const activeIsCustom = Boolean(activeDash && !activeDash.is_certified);
+        const topCertified = state.scope === "COMPANY"
+            ? (certified.filter((d) => d.dashboard_id === PRIMARY_COMPANY_TAB_ID).length
+                ? certified.filter((d) => d.dashboard_id === PRIMARY_COMPANY_TAB_ID)
+                : certified.slice(0, 1))
+            : certified;
+        const topTabIds = new Set(topCertified.map((d) => d.dashboard_id));
+        const dropdownCertified = certified.filter((d) => !topTabIds.has(d.dashboard_id));
+        const activeInDropdown = Boolean(activeDash && !topTabIds.has(activeDash.dashboard_id));
 
-        const certTabs = certified.map((d) => {
+        const certTabs = topCertified.map((d) => {
             const active = activeDash && d.dashboard_id === activeDash.dashboard_id;
             const shortLbl = SHORT_TAB_NAMES[d.dashboard_id] || d.name;
             return `<button type="button" data-dash-action="select-dashboard" data-dashboard-id="${esc(d.dashboard_id)}"
@@ -1034,7 +1043,10 @@
             </button>`;
         }).join("");
 
-        const customLabel = activeIsCustom ? `${activeDash.is_pinned ? "📌 " : ""}${activeDash.name}` : `Custom${custom.length ? ` (${custom.length})` : ""}`;
+        const activeDropdownName = activeInDropdown ? (SHORT_TAB_NAMES[activeDash.dashboard_id] || activeDash.name) : "";
+        const customLabel = activeInDropdown
+            ? `${activeDash.is_pinned ? "📌 " : ""}${activeDropdownName}`
+            : `Custom${(custom.length + dropdownCertified.length) ? ` (${custom.length + dropdownCertified.length})` : ""}`;
         const customMenuOpen = state.openPopover === "CUSTOM_TABS";
 
         const canPortfolio = (typeof window.hasPerm !== "function") || window.hasPerm("dashboards.portfolio");
@@ -1052,8 +1064,8 @@
             ${certTabs}
             <div class="relative inline-flex items-center shrink-0" data-dash-popover-scope="true">
                 <button type="button" data-dash-action="toggle-popover" data-popover="CUSTOM_TABS"
-                    class="px-2.5 py-1 rounded text-[11px] font-semibold transition cursor-pointer btn-tactile inline-flex items-center space-x-1 whitespace-nowrap ${activeIsCustom ? "dash-accent-bg shadow-xs" : "border"}"
-                    style="${activeIsCustom ? "" : "border-color:var(--dash-border);background:var(--dash-card);color:var(--dash-text)"}">
+                    class="px-2.5 py-1 rounded text-[11px] font-semibold transition cursor-pointer btn-tactile inline-flex items-center space-x-1 whitespace-nowrap ${activeInDropdown ? "dash-accent-bg shadow-xs" : "border"}"
+                    style="${activeInDropdown ? "" : "border-color:var(--dash-border);background:var(--dash-card);color:var(--dash-text)"}">
                     <span>${esc(customLabel)}</span>
                     <svg class="w-3 h-3 opacity-80 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
@@ -1065,7 +1077,16 @@
                         <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
                         <span>+ Create new dashboard</span>
                     </button>` : ""}
-                    ${custom.length ? `${canManageDash ? `<div class="my-1 border-t border-slate-100"></div>` : ""}
+                    ${dropdownCertified.length ? `${canManageDash ? `<div class="my-1 border-t border-slate-100"></div>` : ""}
+                        <div class="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Standard Dashboards</div>
+                        <div class="px-1 space-y-0.5">
+                            ${dropdownCertified.map((sd) => `<div class="flex items-center justify-between px-2 py-1.5 rounded-lg hover:bg-slate-50 ${activeDash && sd.dashboard_id === activeDash.dashboard_id ? "bg-blue-50/70 font-semibold text-kpmg-blue" : ""}">
+                                <button type="button" data-dash-action="select-dashboard" data-dashboard-id="${esc(sd.dashboard_id)}" class="flex-1 text-left truncate cursor-pointer">
+                                    ${sd.is_pinned ? "📌 " : ""}${esc(SHORT_TAB_NAMES[sd.dashboard_id] || sd.name)}
+                                </button>
+                            </div>`).join("")}
+                        </div>` : ""}
+                    ${custom.length ? `<div class="my-1 border-t border-slate-100"></div>
                         <div class="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Custom Dashboards</div>
                         <div class="max-h-56 overflow-y-auto px-1 space-y-0.5">
                             ${custom.map((cd) => `<div class="flex items-center justify-between px-2 py-1.5 rounded-lg hover:bg-slate-50 ${activeDash && cd.dashboard_id === activeDash.dashboard_id ? "bg-blue-50/70 font-semibold text-kpmg-blue" : ""}">
@@ -1074,7 +1095,7 @@
                                 </button>
                                 ${canDeleteDash ? `<button type="button" data-dash-action="delete-by-id" data-dashboard-id="${esc(cd.dashboard_id)}" title="Delete" class="ml-2 text-slate-400 hover:text-rose-600 cursor-pointer">✕</button>` : ""}
                             </div>`).join("")}
-                        </div>` : `<div class="px-3 py-2 text-[11px] text-slate-400">No custom dashboards yet.</div>`}
+                        </div>` : (!dropdownCertified.length ? `<div class="px-3 py-2 text-[11px] text-slate-400">No custom dashboards yet.</div>` : "")}
                 </div>` : ""}
             </div>
         </div>`;

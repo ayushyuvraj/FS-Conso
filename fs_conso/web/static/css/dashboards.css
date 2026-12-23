@@ -129,6 +129,8 @@
     width: 100%;
     border-collapse: collapse;
     font-size: 12px;
+    border: 1px solid var(--dash-border);
+    background-color: var(--dash-card);
 }
 
 .dash-table th {
@@ -138,18 +140,19 @@
     text-transform: uppercase;
     letter-spacing: 0.04em;
     color: var(--dash-muted);
-    padding: 7px 8px;
-    border-bottom: 1px solid var(--dash-border);
+    padding: 7px 10px;
+    border: 1px solid var(--dash-border);
+    box-shadow: inset 0 -1px 0 var(--dash-border);
     position: sticky;
     top: 0;
-    background-color: var(--dash-card);
+    background-color: var(--dash-subcard);
     z-index: 2;
     white-space: nowrap;
 }
 
 .dash-table td {
-    padding: 7px 8px;
-    border-bottom: 1px solid var(--dash-border);
+    padding: 6px 10px;
+    border: 1px solid var(--dash-border);
     vertical-align: middle;
 }
 

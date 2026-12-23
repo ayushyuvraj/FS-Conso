@@ -62,7 +62,7 @@ PIPELINE_STEPS: List[PipelineStep] = [
     PipelineStep(
         step_number=5,
         step_id="goodwill",
-        name="Goodwill",
+        name="Adjustments",
         description="Goodwill on Consolidation & Acquisition Accounting",
         node_id="goodwill",
         agent_role="GoodwillEngineAgent",
@@ -80,7 +80,7 @@ PIPELINE_STEPS: List[PipelineStep] = [
     PipelineStep(
         step_number=7,
         step_id="statements",
-        name="Statements",
+        name="Reporting",
         description="IND AS Financial Statements & 100% Formula Workbook",
         node_id="excel_builder",
         agent_role="DeliverableBuilderAgent",

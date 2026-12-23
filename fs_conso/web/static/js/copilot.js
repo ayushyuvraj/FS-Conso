@@ -446,9 +446,10 @@
                             <path d="M21 12a9 9 0 11-2.64-6.36" /><polyline points="21 3 21 9 15 9" />
                         </svg>
                     </button>
-                    <button type="button" id="copilot-flyout-close-btn" class="copilot-icon-btn" title="Shrink to seam" aria-label="Collapse companion sheet">
+                    <button type="button" id="copilot-open-settings-btn" class="copilot-icon-btn" title="Companion Settings" aria-label="Open Companion Settings">
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                            <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
+                            <circle cx="12" cy="12" r="3" />
+                            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
                         </svg>
                     </button>
                 </div>
@@ -484,29 +485,14 @@
                     </button>
                 </form>
             </div>
-
-            <div class="copilot-sheet-footer">
-                <span id="copilot-provenance-note">Verified figures · Advisory only</span>
-                <div class="flex items-center gap-3">
-                    <button type="button" id="copilot-open-settings-link" class="hover:text-[#001D48] font-medium cursor-pointer">Settings</button>
-                    <button type="button" id="copilot-collapse-sheet-btn" class="copilot-collapse-pill" title="Shrink back into top seam">
-                        <span>Shrink</span>
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <polyline points="18 15 12 9 6 15" />
-                        </svg>
-                    </button>
-                </div>
-            </div>
         `;
         document.body.appendChild(panel);
 
-        document.getElementById("copilot-flyout-close-btn")?.addEventListener("click", () => closeFlyout());
-        document.getElementById("copilot-collapse-sheet-btn")?.addEventListener("click", () => closeFlyout());
         document.getElementById("copilot-flyout-refresh-btn")?.addEventListener("click", () => {
             lastObserveHash = "";
             observeAndNarrate("manual_refresh", true);
         });
-        document.getElementById("copilot-open-settings-link")?.addEventListener("click", () => {
+        document.getElementById("copilot-open-settings-btn")?.addEventListener("click", () => {
             closeFlyout({ instant: true });
             if (typeof window.toggleSettingsDrawer === "function") {
                 window.toggleSettingsDrawer(true, "copilot");

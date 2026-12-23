@@ -6,6 +6,26 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-23 13:10] Client Presentation UI Polish (Stepper Labels, Command Center & Excel/en-IN Tables, Ind AS 1 / Ind AS 118 P&L, Ask AI & Ambient AI Header)
+- **Branch**: `feature/ambient-copilot` (strictly scoped to the 5 requested UI/presentation updates; zero underlying consolidation logic modified)
+- **Changes**:
+  1. **Top Stepper Bar Labels (`fs_conso/core/step_registry.py`, `fs_conso/web/templates/index.html`, `fs_conso/web/static/js/app.js`)**: Renamed Step 5 display label `Goodwill` → `Adjustments` and Step 7 display label `Statements` → `Reporting` (preserving `step_id`, `node_id`, and all backend/pipeline logic).
+  2. **Dashboards (`fs_conso/core/dashboard_manager.py`, `fs_conso/web/static/js/dashboards.js`, `fs_conso/web/static/css/dashboards.css`, `fs_conso/web/static/css/style.css`, `fs_conso/web/static/js/socie.js`)**:
+     - Renamed `preset_close_controller` (`Finance Controller`) → `Command Center`, pinned it (`is_pinned=True`) as the default landing dashboard, and bumped `schema_version` to `5` (preserving custom dashboard pins).
+     - Kept `Command Center` as the sole top-level preset tab and moved `Overview`, `Group CFO`, and `Audit & Telemetry` into the `Custom` dropdown under `Standard Dashboards`.
+     - Upgraded `.dash-table` and `.fin-table` cells with Excel-style 4-sided grid boundaries, outer borders, and sticky shaded headers.
+     - Enforced standard Indian comma grouping (`en-IN`, e.g., `27,11,000.00`) across all dashboard KPI cards, subtitles, tables, chart ticks, `socie.js`, and token displays.
+  3. **Step 7 (`Reporting`) P&L (`Ind AS 1`) & `Profit and Loss (Ind AS 118)` (`fs_conso/web/static/js/app.js`)**:
+     - Renamed `Profit and Loss` tab → `Profit and Loss (Ind AS 1)`.
+     - Added `Profit and Loss (Ind AS 118)` (`PL_INDAS118`) tab to the right of `Disclosures`, matching Step 7 entity/consolidated columns and `.fin-table` styling with the full Ind AS 118 line-item hierarchy (`Continuing operations`, `Gross profit`, `Operating profit`, `Profit before financing and income taxes`, `Profit before income tax`, `Profit from continuing operations`, `Discontinued operations`, `Profit`, `Attributable to:`) and `—` placeholders.
+  4. **Step 7 Disclosures `Ask AI` Dropdown (`fs_conso/web/static/js/custom_disclosures.js`)**: Removed `"Disclosure AI Agents"` header and subtext beneath `Reasoning Agent` and `Benchmarking Agent`, retaining only the two labels and `Preview` badge.
+  5. **Ambient AI Companion (`fs_conso/web/static/js/copilot.js`, `fs_conso/web/static/css/copilot.css`)**: Removed `.copilot-sheet-footer` bottom strip while keeping suggested prompt chips, removed `#copilot-flyout-close-btn` (`×`), and added ghost gear icon button `#copilot-open-settings-btn` beside `#copilot-flyout-refresh-btn`.
+- **Verification**:
+  - `node --check` on `app.js`, `dashboards.js`, `socie.js`, `custom_disclosures.js`, `copilot.js`: Passed (`0` errors).
+  - Targeted `pytest tests/test_step_registry.py tests/test_audit_and_tracing.py tests/test_dashboards.py tests/test_ambient_copilot.py tests/test_step7_custom_disclosures.py -q`: **33 passed** (`0` failed).
+  - Full `pytest -q --tb=short`: **308 passed, 1 skipped** (6 pre-existing unrelated failures in `test_excel_sync_and_hydration.py`, `test_formula_integrity.py`, `test_step2_llm_mapping.py`, `test_step7_note_disclosures.py`).
+  - Live Chrome E2E (`http://127.0.0.1:8000`): Verified `Command Center` pinned tab & `Custom (3)` dropdown, Excel grid borders & `en-IN` numbers, Companion header (`[Refresh] [Gear]`, no footer, chips intact, outside-click close & gear-to-Settings), Step 5 `Adjustments` / Step 7 `Reporting` stepper, `Profit and Loss (Ind AS 1)` + `Profit and Loss (Ind AS 118)`, and Disclosures `Ask AI` dropdown at `1440px` and `768px` with `0` console errors and `0` HTTP 4xx/5xx responses.
+
 ### [2026-12-23 11:20] Eliminated Balance Sheet, P&L & Blueprint Statement Imbalances
 - **Branch**: `feature/ambient-copilot`
 - **Root Causes Identified & Eliminated**:

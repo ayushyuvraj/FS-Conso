@@ -20,7 +20,7 @@ def test_default_pipeline_steps():
 
     term_step = step_registry.get_terminal_step()
     assert term_step.step_number == 7
-    assert term_step.name == "Statements"
+    assert term_step.name == "Reporting"
 
     # Verify order and continuous sequence
     for idx, s in enumerate(steps, start=1):
@@ -37,7 +37,7 @@ def test_step_lookup():
 
     s5 = step_registry.get_step(5)
     assert s5 is not None
-    assert s5.name == "Goodwill"
+    assert s5.name == "Adjustments"
 
     s_slug = step_registry.get_step("statements")
     assert s_slug is not None
