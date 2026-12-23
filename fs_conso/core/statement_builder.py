@@ -642,17 +642,21 @@ class FinancialStatementBuilder:
             # Detect whole-statement wrapper (e.g. "Statement of Financial Position" containing both Assets & Eq/Liab)
             if ("statement of financial position" in tl or tl == "balance sheet") and children:
                 return "STATEMENT_ROOT"
-            if ("equity" in tl and "liabilit" in tl):
+            if "equity" in tl and "liabilit" in tl:
                 return "EQUITY_AND_LIAB"
-            # When nested inside a concrete Asset/Equity/Liability section, inherit parent nature unless clearly overridden
-            if ("equity" in tl and "liabilit" not in tl) or "comprehensive" in tl or bool(re.search(r"\boci\b", tl)):
+            # When already inside a concrete Asset/Equity/Liability section, preserve parent accounting nature
+            if parent_bucket in ("Asset", "Equity", "Liability"):
+                return parent_bucket
+            if (
+                ("equity" in tl and "liabilit" not in tl and "equity accounted" not in tl and "equity instrument" not in tl)
+                or "comprehensive" in tl
+                or bool(re.search(r"\boci\b", tl))
+            ):
                 return "Equity"
             if "liabilit" in tl:
                 return "Liability"
             if "asset" in tl:
                 return "Asset"
-            if parent_bucket in ("Asset", "Equity", "Liability"):
-                return parent_bucket
             if cls_str in ("Equity", "Liability", "Asset"):
                 return cls_str
             return "Asset"
@@ -966,8 +970,20 @@ class FinancialStatementBuilder:
                 "values": {k: round(v, 2) for k, v in total_eq_liab_vals.items()},
             })
 
-        total_assets = round(l3_totals_by_type["Asset"]["consolidated_net"], 2)
-        total_eq_liab = round(total_eq_liab_vals["consolidated_net"], 2)
+        ta_row = next((r for r in computed_rows if r.get("tag") == "TOTAL_ASSETS"), None)
+        tel_row = next((r for r in computed_rows if r.get("tag") == "TOTAL_EQUITY_LIAB"), None)
+        total_assets = round(
+            float((ta_row.get("values") or {}).get("consolidated_net", 0.0) or 0.0)
+            if ta_row is not None
+            else l3_totals_by_type["Asset"]["consolidated_net"],
+            2,
+        )
+        total_eq_liab = round(
+            float((tel_row.get("values") or {}).get("consolidated_net", 0.0) or 0.0)
+            if tel_row is not None
+            else total_eq_liab_vals["consolidated_net"],
+            2,
+        )
         variance = round(abs(total_assets - total_eq_liab), 2)
         return {
             "period": conso_tb.period,
@@ -2616,24 +2632,205 @@ class FinancialStatementBuilder:
             + (["Total Eliminations", "Pre-Audit", "Trans. Adj", "Reclass", "Consolidated Net"] if has_pa else ["Total Eliminations", "Consolidated Net"])
         )
 
-        bp_rows = list(blueprint.get_rows("BS" if stmt_type == "BS" else "PL"))
+        from fs_conso.core.format_ingestor import StatementFormatIngestor
+        from fs_conso.models.statement_format import FormatRowFormulaComponent, FormatRowSpec, FormatRowStyle
+
+        repaired_bp = StatementFormatIngestor.repair_blueprint_structure(blueprint)
+        bp_rows = list(repaired_bp.get_rows("BS" if stmt_type == "BS" else "PL"))
         row_index = cls._build_tb_row_index(conso_tb)
         eff_coa = coa or ChartOfAccounts()
-        line_meta_map = cls._resolve_blueprint_line_item_meta(
-            coa, blueprint, stmt_type, note_number_overrides=note_number_overrides, legacy_note_mode=legacy_note_mode
-        )
 
-        # Precompute PAT ownership values when needed for BS pat_link or PL PAT/NCI/Owners
+        # Dynamically slot any non-zero Consolidated_TB accounts omitted from blueprint l0_codes
+        all_bp_codes: Set[str] = {
+            str(lc).strip()
+            for r_any in (repaired_bp.bs_rows + repaired_bp.pl_rows)
+            for lc in (r_any.l0_codes or [])
+            if str(lc).strip()
+        }
+        for tb_row in (conso_tb.rows or []):
+            t_code = (tb_row.account_code or "").strip()
+            if not t_code or t_code in all_bp_codes:
+                continue
+            has_nonzero = (
+                abs(float(tb_row.consolidated_total or 0.0)) >= 0.005
+                or abs(float(tb_row.total_entities or 0.0)) >= 0.005
+                or abs(float(tb_row.eliminations or 0.0)) >= 0.005
+                or abs(float(tb_row.adjustments or 0.0)) >= 0.005
+                or any(abs(float(v or 0.0)) >= 0.005 for v in (tb_row.entity_balances or {}).values())
+            )
+            if not has_nonzero:
+                continue
+            eff_cls = eff_coa.get_effective_classification(t_code)
+            if eff_cls is None:
+                eff_cls, _ = ChartOfAccounts._infer_classification_from_labels(
+                    tb_row.account_description or "", None, t_code
+                )
+            if stmt_type == "BS" and eff_cls in (AccountClassification.INCOME, AccountClassification.EXPENSE):
+                continue
+            if stmt_type == "PL" and eff_cls in (
+                AccountClassification.ASSET, AccountClassification.LIABILITY, AccountClassification.EQUITY
+            ):
+                continue
+
+            t_desc_l = (tb_row.account_description or "").lower()
+            t_code_l = t_code.lower()
+            desired_natures = (
+                ("Income",) if eff_cls == AccountClassification.INCOME
+                else (("Expense", "Tax") if eff_cls == AccountClassification.EXPENSE
+                      else ((eff_cls.value,) if eff_cls else ("Equity",)))
+            )
+            best_leaf: Optional[FormatRowSpec] = None
+            best_score = -1000
+            for cand in bp_rows:
+                if cand.row_kind != "line_item":
+                    continue
+                cnat = (cand.account_nature or "").strip()
+                if cnat and cnat not in desired_natures and not (
+                    stmt_type == "PL" and cnat == "OCI" and eff_cls == AccountClassification.EQUITY
+                ):
+                    continue
+                score = 0
+                ct_l = (cand.title or "").lower()
+                if "goodwill" in t_desc_l and "goodwill" in ct_l:
+                    score += 50
+                if ("fctr" in t_desc_l or "translation" in t_desc_l) and ("other equity" in ct_l or "fctr" in ct_l or "reserve" in ct_l):
+                    score += 40
+                if ("non-controlling" in t_desc_l or re.search(r"\bnci\b", t_desc_l)) and ("non-controlling" in ct_l or "nci" in ct_l):
+                    score += 50
+                if ("capital reserve" in t_desc_l or "retained" in t_desc_l) and ("other equity" in ct_l or "retained" in ct_l):
+                    score += 40
+                if any(lc.lower()[:5] == t_code_l[:5] for lc in (cand.l0_codes or []) if len(lc) >= 5):
+                    score += 20
+                if any(k in ct_l for k in ("other equity", "other non-current", "other current", "other expense", "other income", "other")):
+                    score += 5
+                if score > best_score:
+                    best_score = score
+                    best_leaf = cand
+            if best_leaf is not None:
+                best_leaf.l0_codes.append(t_code)
+                all_bp_codes.add(t_code)
+
+        # Precompute PAT ownership values when needed for BS PAT folding/pat_link or PL PAT/NCI/Owners
         pat_total, pat_owners, pat_nci = cls._compute_coa_pat_ownership_vals(
             conso_tb, eff_coa, entity_hierarchy=entity_hierarchy
+        )
+        has_nonzero_nci_pat = any(abs(float(v or 0.0)) >= 0.005 for v in pat_nci.values())
+
+        def _is_pat_l0_name(l0_code: str, target_role: str) -> bool:
+            it = eff_coa.get_item(l0_code) if eff_coa else None
+            nm = ((it.account_name if it else "") or "").lower()
+            if not nm:
+                return False
+            if target_role == "NCI":
+                return ("profit" in nm or "loss" in nm) and ("nci" in nm or "non-controlling" in nm or "non controlling" in nm)
+            return ("profit" in nm or "loss" in nm) and ("year" in nm or "period" in nm) and ("owner" in nm or "attributable" in nm) and "nci" not in nm and "non-controlling" not in nm
+
+        folded_pat_meta: Dict[str, Dict[str, Any]] = {}
+        if stmt_type == "BS":
+            has_explicit_pat_link = any(r.row_kind == "pat_link" for r in bp_rows)
+            if not has_explicit_pat_link:
+                eq_leaves = [r for r in bp_rows if r.row_kind == "line_item" and (r.account_nature or "") == "Equity"]
+                owners_target = next(
+                    (r for r in eq_leaves if any(_is_pat_l0_name(c, "OWNERS") for c in (r.l0_codes or []))),
+                    None,
+                )
+                if owners_target is None:
+                    owners_target = next(
+                        (r for r in eq_leaves if any(k in (r.title or "").lower() for k in ("other equity", "retained earning", "reserves and surplus", "accumulated profit"))),
+                        None,
+                    )
+                if owners_target is not None:
+                    matched_l0 = next((c for c in (owners_target.l0_codes or []) if _is_pat_l0_name(c, "OWNERS")), "")
+                    folded_pat_meta[owners_target.row_id] = {
+                        "pat_folded_into_row": True,
+                        "pat_folded_role": "PAT_OWNERS",
+                        "pat_folded_amount": round(float(pat_owners.get("consolidated_net", 0.0) or 0.0), 2),
+                        "pat_folded_l0_code": matched_l0,
+                        "pat_folded_note": (
+                            f"No dedicated Current Year Profit row in reference format — Profit/(Loss) for the year attributable to owners"
+                            f"{f' ({matched_l0})' if matched_l0 else ''} is automatically linked into {owners_target.title}."
+                        ),
+                    }
+                else:
+                    # Insert dedicated pat_link row before Total equity / Total equity and liabilities
+                    ins_idx = next(
+                        (i for i, r in enumerate(bp_rows) if r.row_kind in ("subtotal", "grand_total") and ("total equity" in (r.title or "").lower() or ("equity" in (r.title or "").lower() and "liabilit" in (r.title or "").lower()))),
+                        len(bp_rows),
+                    )
+                    auto_pat_row = FormatRowSpec(
+                        row_id="bs_auto_pat",
+                        statement_type="BS",
+                        order=ins_idx,
+                        row_kind="pat_link",
+                        title="Current Year Profit / (Loss)",
+                        level=1,
+                        section_path=["EQUITY AND LIABILITIES", "Equity"],
+                        account_nature="Equity",
+                        pat_role="PAT_OWNERS",
+                        style=FormatRowStyle(indent_level=2),
+                    )
+                    bp_rows.insert(ins_idx, auto_pat_row)
+                    for tot_r in bp_rows[ins_idx + 1 :]:
+                        if tot_r.row_kind in ("subtotal", "grand_total") and ("equity" in (tot_r.title or "").lower()):
+                            if auto_pat_row.row_id not in tot_r.rollup_children_ids:
+                                tot_r.rollup_children_ids.append(auto_pat_row.row_id)
+                            if not tot_r.formula_expression and all(fc.row_id != auto_pat_row.row_id for fc in tot_r.formula_components):
+                                tot_r.formula_components.append(FormatRowFormulaComponent(row_id=auto_pat_row.row_id, sign=1))
+
+                if has_nonzero_nci_pat:
+                    nci_target = next(
+                        (r for r in eq_leaves if any(_is_pat_l0_name(c, "NCI") for c in (r.l0_codes or []))),
+                        None,
+                    )
+                    if nci_target is None:
+                        nci_target = next(
+                            (r for r in eq_leaves if any(k in (r.title or "").lower() for k in ("non-controlling", "non controlling", "minority")) or re.search(r"\bnci\b", (r.title or "").lower())),
+                            None,
+                        )
+                    if nci_target is not None:
+                        matched_nci_l0 = next((c for c in (nci_target.l0_codes or []) if _is_pat_l0_name(c, "NCI")), "")
+                        folded_pat_meta[nci_target.row_id] = {
+                            "pat_folded_into_row": True,
+                            "pat_folded_role": "PAT_NCI",
+                            "pat_folded_amount": round(float(pat_nci.get("consolidated_net", 0.0) or 0.0), 2),
+                            "pat_folded_l0_code": matched_nci_l0,
+                            "pat_folded_note": (
+                                f"NCI share of current year Profit/(Loss)"
+                                f"{f' ({matched_nci_l0})' if matched_nci_l0 else ''} is automatically linked into {nci_target.title}."
+                            ),
+                        }
+                    else:
+                        ins_idx_nci = next(
+                            (i for i, r in enumerate(bp_rows) if r.row_kind in ("subtotal", "grand_total") and ("total equity" in (r.title or "").lower() or ("equity" in (r.title or "").lower() and "liabilit" in (r.title or "").lower()))),
+                            len(bp_rows),
+                        )
+                        auto_nci_row = FormatRowSpec(
+                            row_id="bs_auto_pat_nci",
+                            statement_type="BS",
+                            order=ins_idx_nci,
+                            row_kind="pat_link",
+                            title="Current Year Profit / (Loss) - NCI",
+                            level=1,
+                            section_path=["EQUITY AND LIABILITIES", "Equity"],
+                            account_nature="Equity",
+                            pat_role="PAT_NCI",
+                            style=FormatRowStyle(indent_level=2),
+                        )
+                        bp_rows.insert(ins_idx_nci, auto_nci_row)
+                        for tot_r in bp_rows[ins_idx_nci + 1 :]:
+                            if tot_r.row_kind in ("subtotal", "grand_total") and ("equity" in (tot_r.title or "").lower()):
+                                if auto_nci_row.row_id not in tot_r.rollup_children_ids:
+                                    tot_r.rollup_children_ids.append(auto_nci_row.row_id)
+                                if not tot_r.formula_expression and all(fc.row_id != auto_nci_row.row_id for fc in tot_r.formula_components):
+                                    tot_r.formula_components.append(FormatRowFormulaComponent(row_id=auto_nci_row.row_id, sign=1))
+
+        line_meta_map = cls._resolve_blueprint_line_item_meta(
+            coa, repaired_bp, stmt_type, note_number_overrides=note_number_overrides, legacy_note_mode=legacy_note_mode
         )
 
         def _row_negate_flag(r: FormatRowSpec) -> bool:
             nat = (r.account_nature or "").strip()
-            credit_nat = nat in ("Liability", "Equity", "Income", "OCI")
-            if r.sign_presentation in ("parentheses", "negated"):
-                return not credit_nat
-            return credit_nat
+            return nat in ("Liability", "Equity", "Income", "OCI")
 
         # 1. First pass: evaluate leaf line_items, pat_links, and attribution rows
         computed_by_id: Dict[str, Dict[str, float]] = {}
@@ -2647,6 +2844,10 @@ class FinancialStatementBuilder:
                     negate=_row_negate_flag(r),
                     row_index=row_index,
                 )
+                if r.row_id in folded_pat_meta:
+                    f_role = folded_pat_meta[r.row_id]["pat_folded_role"]
+                    cls._add_accum(vals, pat_nci if f_role == "PAT_NCI" else pat_owners, sign=1.0)
+                    vals = {k: round(float(v or 0.0), 2) for k, v in vals.items()}
                 computed_by_id[r.row_id] = vals
             elif r.row_kind == "pat_link":
                 if r.pat_role == "PAT_NCI" or "nci" in (r.title or "").lower():
@@ -2655,8 +2856,14 @@ class FinancialStatementBuilder:
                     computed_by_id[r.row_id] = dict(pat_owners)
             elif r.row_kind == "attribution_row":
                 tl = (r.title or "").lower()
+                pr = str(r.pat_role or "").upper()
+                if pr.startswith("OCI_") or "other comprehensive" in tl:
+                    # Wait until second pass if OCI subtotal exists; initialize zero here if no OCI rows
+                    continue
+                if pr.startswith("TOTAL_CI_"):
+                    continue
                 nci_v, own_v = cls._compute_nci_attribution(pat_total, entities, entity_hierarchy, conso_tb=conso_tb, coa=eff_coa)
-                if r.pat_role == "PAT_NCI" or "non-controlling" in tl or "nci" in tl:
+                if pr == "PAT_NCI" or "non-controlling" in tl or "nci" in tl:
                     computed_by_id[r.row_id] = dict(nci_v)
                 else:
                     computed_by_id[r.row_id] = dict(own_v)
@@ -2674,6 +2881,22 @@ class FinancialStatementBuilder:
                 return cls._empty_accum(entities)
             if r.row_kind in ("spacer", "statement_title", "section_header", "attribution_header"):
                 return cls._empty_accum(entities)
+            if r.row_kind == "attribution_row":
+                pr = str(r.pat_role or "").upper()
+                if pr.startswith("OCI_"):
+                    oci_tot_row = next((x for x in bp_rows if x.pat_role == "OCI_TOTAL"), None)
+                    oci_tot_vals = _eval_row(oci_tot_row.row_id) if oci_tot_row else cls._empty_accum(entities)
+                    oci_nci_v, oci_own_v = cls._compute_nci_attribution(oci_tot_vals, entities, entity_hierarchy, conso_tb=conso_tb, coa=eff_coa)
+                    res_attr = dict(oci_nci_v if pr == "OCI_NCI" else oci_own_v)
+                    computed_by_id[rid] = res_attr
+                    return res_attr
+                if pr.startswith("TOTAL_CI_"):
+                    tci_row = next((x for x in bp_rows if x.pat_role == "TOTAL_CI"), None)
+                    tci_vals = _eval_row(tci_row.row_id) if tci_row else dict(pat_total)
+                    tci_nci_v, tci_own_v = cls._compute_nci_attribution(tci_vals, entities, entity_hierarchy, conso_tb=conso_tb, coa=eff_coa)
+                    res_attr = dict(tci_nci_v if pr == "TOTAL_CI_NCI" else tci_own_v)
+                    computed_by_id[rid] = res_attr
+                    return res_attr
 
             evaluating.add(rid)
             acc = cls._empty_accum(entities)
@@ -2689,35 +2912,34 @@ class FinancialStatementBuilder:
                         stmt_type=stmt_type,
                     )
             elif r.formula_components:
+                has_pl_inc = stmt_type == "PL" and any(
+                    row_by_id.get(other.row_id) and row_by_id[other.row_id].account_nature == "Income"
+                    for other in r.formula_components
+                )
                 for fc in r.formula_components:
                     c_row = row_by_id.get(fc.row_id)
                     if c_row is None:
                         continue
                     c_vals = _eval_row(fc.row_id)
                     eff_sign = float(fc.sign)
-                    # Guard PL arithmetic sign consistency when expense is printed positive vs in brackets
+                    # Canonical P&L sign polarity depends strictly on account_nature (never visual brackets)
                     if stmt_type == "PL" and c_row.row_kind == "line_item" and c_row.account_nature in ("Expense", "Tax"):
-                        if c_row.sign_presentation == "positive" and eff_sign > 0 and any(
-                            row_by_id.get(other.row_id) and row_by_id[other.row_id].account_nature == "Income"
-                            for other in r.formula_components
-                        ):
+                        if eff_sign > 0 and has_pl_inc:
                             eff_sign = -1.0
-                        elif c_row.sign_presentation in ("parentheses", "negated") and eff_sign < 0:
-                            eff_sign = 1.0
                     cls._add_accum(acc, c_vals, sign=eff_sign)
             elif r.rollup_children_ids:
+                has_pl_inc = stmt_type == "PL" and any(
+                    row_by_id.get(ocid) and row_by_id[ocid].account_nature == "Income"
+                    for ocid in r.rollup_children_ids
+                )
                 for cid in r.rollup_children_ids:
                     c_row = row_by_id.get(cid)
                     if c_row is None:
                         continue
                     c_vals = _eval_row(cid)
                     eff_sign = 1.0
-                    if stmt_type == "PL" and c_row.account_nature in ("Expense", "Tax") and c_row.sign_presentation == "positive":
-                        if any(
-                            row_by_id.get(ocid) and row_by_id[ocid].account_nature == "Income"
-                            for ocid in r.rollup_children_ids
-                        ):
-                            eff_sign = -1.0
+                    if stmt_type == "PL" and c_row.account_nature in ("Expense", "Tax") and has_pl_inc:
+                        eff_sign = -1.0
                     cls._add_accum(acc, c_vals, sign=eff_sign)
             elif r.pat_role == "PAT":
                 acc = dict(pat_total)
@@ -2732,6 +2954,7 @@ class FinancialStatementBuilder:
         total_eq_liab_val: Optional[float] = None
         asset_sum = 0.0
         eq_liab_sum = 0.0
+        used_bp_tags: Set[str] = set()
 
         for r in bp_rows:
             is_hdr = r.row_kind in ("statement_title", "section_header", "inline_rollup_header", "subtotal", "grand_total", "attribution_header")
@@ -2743,6 +2966,21 @@ class FinancialStatementBuilder:
                 vals = dict(_eval_row(r.row_id))
 
             tl_low = (r.title or "").strip().lower()
+            is_bs_tot_assets = (
+                stmt_type == "BS"
+                and is_tot
+                and "asset" in tl_low
+                and "equity" not in tl_low
+                and "liabilit" not in tl_low
+                and "non-current" not in tl_low
+                and "non current" not in tl_low
+                and "current" not in tl_low
+            )
+            is_bs_tot_eq_liab = (
+                stmt_type == "BS"
+                and is_tot
+                and (("equity" in tl_low and "liabilit" in tl_low) or "liabilities and equity" in tl_low)
+            )
             if stmt_type == "BS":
                 if r.row_kind == "line_item" or r.row_kind == "pat_link":
                     c_net = float(vals.get("consolidated_net", 0.0) or 0.0)
@@ -2750,20 +2988,31 @@ class FinancialStatementBuilder:
                         asset_sum += c_net
                     elif r.account_nature in ("Liability", "Equity") or r.row_kind == "pat_link":
                         eq_liab_sum += c_net
-                if is_tot and "asset" in tl_low and "equity" not in tl_low and "liabilit" not in tl_low and "non-current" not in tl_low and "current" not in tl_low:
+                if is_bs_tot_assets:
                     total_assets_val = float(vals.get("consolidated_net", 0.0) or 0.0)
-                if is_tot and ("equity" in tl_low and "liabilit" in tl_low):
+                if is_bs_tot_eq_liab:
                     total_eq_liab_val = float(vals.get("consolidated_net", 0.0) or 0.0)
 
             negate_pres = _row_negate_flag(r) if r.row_kind == "line_item" else False
             if r.row_kind == "line_item" and r.row_id in line_meta_map:
                 tag_out, can_tag, row_coa_code, note_num = line_meta_map[r.row_id]
             else:
-                tag_out = r.pat_role or r.row_id
-                can_tag = r.pat_role or r.row_id
+                if is_bs_tot_assets and "TOTAL_ASSETS" not in used_bp_tags:
+                    tag_out = "TOTAL_ASSETS"
+                elif is_bs_tot_eq_liab and "TOTAL_EQUITY_LIAB" not in used_bp_tags:
+                    tag_out = "TOTAL_EQUITY_LIAB"
+                elif stmt_type == "BS" and is_tot and "total equity" in tl_low and "SUM_EQUITY" not in used_bp_tags:
+                    tag_out = "SUM_EQUITY"
+                elif stmt_type == "BS" and is_tot and "total liabilities" in tl_low and "TOTAL_LIAB" not in used_bp_tags:
+                    tag_out = "TOTAL_LIAB"
+                else:
+                    tag_out = r.pat_role or r.row_id
+                can_tag = tag_out
                 row_coa_code = ""
                 note_num = ""
+            used_bp_tags.add(tag_out)
 
+            f_meta = folded_pat_meta.get(r.row_id) or {}
             out_rows.append({
                 "row_id": r.row_id,
                 "row_kind": r.row_kind,
@@ -2780,6 +3029,11 @@ class FinancialStatementBuilder:
                 "is_statement_title": r.row_kind == "statement_title",
                 "is_pat_link": r.row_kind == "pat_link",
                 "pat_role": r.pat_role,
+                "pat_folded_into_row": bool(f_meta.get("pat_folded_into_row", False)),
+                "pat_folded_role": f_meta.get("pat_folded_role"),
+                "pat_folded_amount": f_meta.get("pat_folded_amount"),
+                "pat_folded_l0_code": f_meta.get("pat_folded_l0_code"),
+                "pat_folded_note": f_meta.get("pat_folded_note"),
                 "note": note_num,
                 "formula": "=SUM(BLUEPRINT_COMPONENTS)" if (is_tot or is_inline or is_calc) else ("=SUMIFS(Consolidated_TB!{col}, ...)" if r.row_kind == "line_item" else None),
                 "tag": tag_out,
@@ -2803,7 +3057,7 @@ class FinancialStatementBuilder:
             "rows": out_rows,
             "is_coa_driven": True,
             "is_blueprint_driven": True,
-            "blueprint_id": blueprint.blueprint_id,
+            "blueprint_id": repaired_bp.blueprint_id,
         }
         if stmt_type == "BS":
             ta = round(total_assets_val if total_assets_val is not None else asset_sum, 2)

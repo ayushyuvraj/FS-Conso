@@ -816,9 +816,11 @@ def _lookup_statement_value(statement_data: Optional[Dict[str, Any]], tag: Optio
                 return v
     for row in rows:
         rtag = str(row.get("tag") or "").strip().lower()
+        rcan_tag = str(row.get("canonical_tag") or "").strip().lower()
+        rpat_role = str(row.get("pat_role") or "").strip().lower()
         rcoa_tag = str(row.get("coa_tag") or "").strip().lower()
         rcoa_code = f"coa_{str(row.get('coa_code') or '').strip().lower()}" if row.get("coa_code") else ""
-        if target_lower and target_lower in (rtag, rcoa_tag, rcoa_code):
+        if target_lower and target_lower in (rtag, rcan_tag, rpat_role, rcoa_tag, rcoa_code):
             v = _extract_val(row)
             if v is not None:
                 return v

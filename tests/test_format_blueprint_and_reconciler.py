@@ -312,7 +312,7 @@ def test_statement_builder_and_excel_writer_styles_and_formulas(tmp_path: Path):
     assert ppe_row["tag"]
     emp = next(r for r in pl["rows"] if "Employee" in r["title"])
     assert emp["sign_presentation"] == "parentheses"
-    assert emp["values"]["consolidated_net"] == -400.0
+    assert emp["values"]["consolidated_net"] == 400.0
     assert emp["note"] == "21"
     assert emp["tag"]
 

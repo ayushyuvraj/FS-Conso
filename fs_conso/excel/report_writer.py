@@ -1729,6 +1729,8 @@ class ExcelReportWriter:
                     "l0_codes": l0_codes,
                     "negate_presentation": bool(row.get("negate_presentation", False)),
                     "canonical_tag": row.get("canonical_tag") or tag,
+                    "pat_folded_role": row.get("pat_folded_role"),
+                    "pat_folded_l0_code": row.get("pat_folded_l0_code"),
                 })
         return specs
 
@@ -4134,6 +4136,31 @@ class ExcelReportWriter:
                     ws.cell(row=curr_row, column=ci).border = self.thin_border
                 curr_row += 1
 
+            folded_role = spec.get("pat_folded_role")
+            if folded_role in ("PAT_OWNERS", "PAT_NCI") and "Profit_and_Loss" in wb.sheetnames:
+                pl_tgt_r = (
+                    (pl_row_map.get("PAT_NCI") or pl_row_map.get("PAT"))
+                    if folded_role == "PAT_NCI"
+                    else (pl_row_map.get("PAT_OWNERS") or pl_row_map.get("PAT"))
+                )
+                if pl_tgt_r:
+                    f_code = str(spec.get("pat_folded_l0_code") or ("PAT_NCI" if folded_role == "PAT_NCI" else "PAT"))
+                    f_desc = (
+                        "NCI - Share of current year profit/(loss) [Linked from P&L]"
+                        if folded_role == "PAT_NCI"
+                        else "Profit/(loss) for the year attributable to owners [Linked from P&L]"
+                    )
+                    ws.cell(row=curr_row, column=1, value=escape_csv_formula_injection(f_code)).alignment = Alignment(horizontal="center")
+                    ws.cell(row=curr_row, column=2, value=escape_csv_formula_injection(f_desc))
+                    for ci in range(3, total_cols + 1):
+                        col_l = get_column_letter(ci)
+                        cell = ws.cell(row=curr_row, column=ci, value=f"=Profit_and_Loss!{col_l}{pl_tgt_r}")
+                        cell.number_format = "#,##0.00"
+                        cell.font = self.font_formula
+                    for ci in range(1, total_cols + 1):
+                        ws.cell(row=curr_row, column=ci).border = self.thin_border
+                    curr_row += 1
+
             tot_row = curr_row
             ws.cell(row=tot_row, column=2, value=f"Total Note {note_num}").font = self.font_bold
             for ci in range(3, total_cols + 1):
@@ -5026,10 +5053,13 @@ class ExcelReportWriter:
             is_inline = bool(r_meta.get("is_inline_total", False))
             is_calc = rkind == "calculated" or bool(r_meta.get("is_calculated", False))
             pat_role = r_meta.get("pat_role")
+            pat_folded_role = r_meta.get("pat_folded_role")
             tag = str(r_meta.get("tag") or rid)
             can_tag = str(r_meta.get("canonical_tag") or tag)
             style_dict = r_meta.get("style") if isinstance(r_meta.get("style"), dict) else {}
             num_fmt = str(r_meta.get("number_format") or '#,##0.00;(#,##0.00);"-"')
+            if r_meta.get("sign_presentation") == "parentheses" and num_fmt == '#,##0.00;(#,##0.00);"-"':
+                num_fmt = '(#,##0.00);(#,##0.00);"-"'
 
             if rid:
                 rid_to_excel_row[rid] = curr_row
@@ -5107,36 +5137,52 @@ class ExcelReportWriter:
                     else:
                         tgt_r = pl_pat_owners_row or pl_pat_row
                     cell.value = f"=Profit_and_Loss!{col_letter}{tgt_r}" if tgt_r else "=0.00"
-                elif rkind == "attribution_row" and (pat_role == "PAT_NCI" or "non-controlling" in title.lower() or "nci" in title.lower()):
-                    pat_r = row_map.get("PAT")
-                    if col_idx < elim_tot_col and pat_r:
-                        ent_idx = (col_idx - ent_start_col) if col_idx <= ent_end_col else (col_idx - elim_start_col)
-                        ent_code = str(entity_display[ent_idx]).replace('"', "")
-                        ent_obj = self.hierarchy.get_entity(ent_code) if self.hierarchy else None
-                        if ent_obj is not None and ent_obj.is_parent:
-                            cell.value = "=0.00"
-                        elif has_scale:
-                            cell.value = f'={col_letter}{pat_r}*IFERROR(INDEX(Entity_Structure!$E:$E, MATCH("{ent_code}", Entity_Structure!$A:$A, 0)), 0)'
-                        else:
-                            cell.value = "=0.00"
-                    elif col_idx == elim_tot_col:
-                        cell.value = f"=SUM({first_elim_letter}{curr_row}:{last_elim_letter}{curr_row})"
-                    elif has_acq_col and col_idx == acq_col:
-                        cell.value = "=0.00"
-                    elif col_idx == conso_col:
-                        if has_je_cols and pre_audit_letter and trans_letter and reclass_letter:
-                            cell.value = f"={pre_audit_letter}{curr_row}+{trans_letter}{curr_row}+{reclass_letter}{curr_row}"
-                        else:
-                            base_s = f"=SUM({first_ent_letter}{curr_row}:{last_ent_letter}{curr_row})+{elim_tot_letter}{curr_row}"
-                            if has_acq_col and acq_letter:
-                                base_s = f"{base_s}+{acq_letter}{curr_row}"
-                            cell.value = base_s
-                    elif col_idx == net_col:
-                        cell.value = f"={conso_letter}{curr_row}"
                 elif rkind == "attribution_row":
-                    pat_r = row_map.get("PAT")
-                    nci_r = row_map.get("PAT_NCI")
-                    cell.value = f"={col_letter}{pat_r}-{col_letter}{nci_r}" if (pat_r and nci_r) else "=0.00"
+                    pr_u = str(pat_role or "").upper()
+                    is_nci_attr = pr_u.endswith("_NCI") or "non-controlling" in title.lower() or "nci" in title.lower()
+                    base_tag = "OCI_TOTAL" if pr_u.startswith("OCI_") else ("TOTAL_CI" if pr_u.startswith("TOTAL_CI_") else "PAT")
+                    base_r = row_map.get(base_tag) or row_map.get("PAT")
+                    if is_nci_attr:
+                        if col_idx < elim_tot_col and base_r:
+                            ent_idx = (col_idx - ent_start_col) if col_idx <= ent_end_col else (col_idx - elim_start_col)
+                            ent_code = str(entity_display[ent_idx]).replace('"', "")
+                            ent_obj = self.hierarchy.get_entity(ent_code) if self.hierarchy else None
+                            if ent_obj is not None and ent_obj.is_parent:
+                                cell.value = "=0.00"
+                            elif has_scale:
+                                cell.value = f'={col_letter}{base_r}*IFERROR(INDEX(Entity_Structure!$E:$E, MATCH("{ent_code}", Entity_Structure!$A:$A, 0)), 0)'
+                            elif ent_obj is not None and float(ent_obj.nci_percentage or 0.0) > 0:
+                                nci_pct_v = float(ent_obj.nci_percentage or 0.0)
+                                if nci_pct_v > 1.0:
+                                    nci_pct_v /= 100.0
+                                cell.value = f"={col_letter}{base_r}*{nci_pct_v}"
+                            else:
+                                cell.value = "=0.00"
+                        elif col_idx == elim_tot_col:
+                            cell.value = f"=SUM({first_elim_letter}{curr_row}:{last_elim_letter}{curr_row})"
+                        elif has_acq_col and col_idx == acq_col:
+                            cell.value = "=0.00"
+                        elif col_idx == conso_col:
+                            if has_je_cols and pre_audit_letter and trans_letter and reclass_letter:
+                                cell.value = f"={pre_audit_letter}{curr_row}+{trans_letter}{curr_row}+{reclass_letter}{curr_row}"
+                            else:
+                                base_s = f"=SUM({first_ent_letter}{curr_row}:{last_ent_letter}{curr_row})+{elim_tot_letter}{curr_row}"
+                                if has_acq_col and acq_letter:
+                                    base_s = f"{base_s}+{acq_letter}{curr_row}"
+                                cell.value = base_s
+                        elif col_idx == net_col:
+                            cell.value = f"={conso_letter}{curr_row}"
+                        elif col_idx < input_cols_end:
+                            cell.value = "=0.00"
+                    else:
+                        nci_tag = f"{base_tag.replace('_TOTAL', '')}_NCI" if base_tag != "PAT" else "PAT_NCI"
+                        nci_r = row_map.get(nci_tag)
+                        if base_r and nci_r:
+                            cell.value = f"={col_letter}{base_r}-{col_letter}{nci_r}"
+                        elif base_r:
+                            cell.value = f"={col_letter}{base_r}"
+                        else:
+                            cell.value = "=0.00"
                 elif col_idx == elim_tot_col:
                     cell.value = f"=SUM({first_elim_letter}{curr_row}:{last_elim_letter}{curr_row})"
                 elif has_acq_col and acq_col is not None and col_idx == acq_col and first_acq_ent_letter and last_acq_ent_letter:
@@ -5155,7 +5201,18 @@ class ExcelReportWriter:
                     l0_codes = list(r_meta.get("l0_codes") or [])
                     negate = bool(r_meta.get("negate_presentation", False))
                     ctb_col_l = get_column_letter(col_idx + ctb_offset)
-                    cell.value = self._sum_codes_formula(ctb_col_l, l0_codes, negate=negate, use_scale=has_scale)
+                    base_formula = self._sum_codes_formula(ctb_col_l, l0_codes, negate=negate, use_scale=has_scale)
+                    if pat_folded_role in ("PAT_OWNERS", "PAT_NCI"):
+                        tgt_r = (pl_pat_nci_row or pl_pat_row) if pat_folded_role == "PAT_NCI" else (pl_pat_owners_row or pl_pat_row)
+                        if tgt_r:
+                            if base_formula == "=0.00":
+                                cell.value = f"=Profit_and_Loss!{col_letter}{tgt_r}"
+                            else:
+                                cell.value = f"{base_formula}+Profit_and_Loss!{col_letter}{tgt_r}"
+                        else:
+                            cell.value = base_formula
+                    else:
+                        cell.value = base_formula
 
             curr_row += 1
 
@@ -5207,6 +5264,10 @@ class ExcelReportWriter:
             cids = r_meta.get("rollup_children_ids") or []
             resolved_terms: List[Tuple[int, int]] = []
             if fcs:
+                has_pl_inc = stmt_type == "PL" and any(
+                    (by_id_meta.get(str(o.get("row_id") or "")) or {}).get("account_nature") == "Income"
+                    for o in fcs
+                )
                 for fc in fcs:
                     cid = str(fc.get("row_id") or "")
                     c_r = rid_to_excel_row.get(cid)
@@ -5214,23 +5275,20 @@ class ExcelReportWriter:
                         sgn = -1 if int(fc.get("sign") or 1) < 0 else 1
                         c_meta = by_id_meta.get(cid) or {}
                         if stmt_type == "PL" and c_meta.get("row_kind") == "line_item" and c_meta.get("account_nature") in ("Expense", "Tax"):
-                            if c_meta.get("sign_presentation") == "positive" and sgn > 0 and any(
-                                (by_id_meta.get(str(o.get("row_id") or "")) or {}).get("account_nature") == "Income"
-                                for o in fcs
-                            ):
+                            if sgn > 0 and has_pl_inc:
                                 sgn = -1
-                            elif c_meta.get("sign_presentation") in ("parentheses", "negated") and sgn < 0:
-                                sgn = 1
                         resolved_terms.append((c_r, sgn))
             elif cids:
+                has_pl_inc = stmt_type == "PL" and any(
+                    (by_id_meta.get(str(oc)) or {}).get("account_nature") == "Income" for oc in cids
+                )
                 for cid in cids:
                     c_r = rid_to_excel_row.get(str(cid))
                     if c_r and c_r != target_r:
                         c_meta = by_id_meta.get(str(cid)) or {}
                         sgn = 1
-                        if stmt_type == "PL" and c_meta.get("account_nature") in ("Expense", "Tax") and c_meta.get("sign_presentation") == "positive":
-                            if any((by_id_meta.get(str(oc)) or {}).get("account_nature") == "Income" for oc in cids):
-                                sgn = -1
+                        if stmt_type == "PL" and c_meta.get("account_nature") in ("Expense", "Tax") and has_pl_inc:
+                            sgn = -1
                         resolved_terms.append((c_r, sgn))
 
             all_pos = bool(resolved_terms) and all(s > 0 for _, s in resolved_terms)
@@ -5258,6 +5316,20 @@ class ExcelReportWriter:
                         else:
                             parts.append(f"+{ref}" if s_val >= 0 else f"-{ref}")
                     cell.value = "=" + "".join(parts)
+
+        if stmt_type == "BS" and "TOTAL_ASSETS" in row_map and "TOTAL_EQUITY_LIAB" in row_map:
+            ta_r = row_map["TOTAL_ASSETS"]
+            tel_r = row_map["TOTAL_EQUITY_LIAB"]
+            ws.cell(row=curr_row, column=1, value="Balance Check (Total Assets - Total Equity & Liabilities)").font = self.font_bold
+            ws.cell(row=curr_row, column=1).fill = self.fill_subtle
+            for col_idx in range(3, total_cols + 1):
+                c_let = get_column_letter(col_idx)
+                chk_c = ws.cell(row=curr_row, column=col_idx, value=f"={c_let}{ta_r}-{c_let}{tel_r}")
+                chk_c.number_format = '#,##0.00;(#,##0.00);"-"'
+                chk_c.font = self.font_bold
+                chk_c.fill = self.fill_subtle
+                chk_c.border = self.thin_border
+            curr_row += 1
 
         return row_map, curr_row
 

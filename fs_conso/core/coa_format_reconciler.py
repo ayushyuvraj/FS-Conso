@@ -107,11 +107,13 @@ class FormatCompletenessVerifier:
         nature_violations: List[str] = []
         cycle_errors: List[str] = []
 
+        empty_total_errors: List[str] = []
+
         for stmt_key in ("BS", "PL"):
             rows = blueprint.get_rows(stmt_key)
             by_id = {r.row_id: r for r in rows}
 
-            # 1. Formula DAG cycle check
+            # 1. Formula DAG cycle check & empty total check
             adj: Dict[str, List[str]] = {}
             for r in rows:
                 deps = [
@@ -120,6 +122,8 @@ class FormatCompletenessVerifier:
                     if did in by_id
                 ]
                 adj[r.row_id] = deps
+                if r.row_kind in ("subtotal", "grand_total") and not r.formula_expression and not (r.formula_components or []) and not (r.rollup_children_ids or []):
+                    empty_total_errors.append(f"{stmt_key}:{r.title or r.row_id}")
 
             visiting: Set[str] = set()
             visited: Set[str] = set()
@@ -158,6 +162,8 @@ class FormatCompletenessVerifier:
 
         if cycle_errors:
             issues.append(f"Circular subtotal reference(s) detected: {', '.join(cycle_errors[:5])}.")
+        if empty_total_errors:
+            issues.append(f"Total row(s) missing formula definition: {', '.join(empty_total_errors[:5])}.")
         if duplicate_l0s:
             issues.append(f"Duplicate L0 GL mapping(s): {', '.join(duplicate_l0s[:5])}.")
         if nature_violations:
@@ -171,6 +177,7 @@ class FormatCompletenessVerifier:
             "mapped_l0_count": mapped_l0_count,
             "unmapped_l0_count": len(unmapped_l0s),
             "cycle_errors": cycle_errors,
+            "empty_total_errors": empty_total_errors,
             "duplicate_l0s": duplicate_l0s,
             "nature_violations": nature_violations,
             "issues": issues,
@@ -214,7 +221,8 @@ class COAFormatReconciler:
                 rep_copy["cache_hit"] = True
                 return bp_c.model_copy(deep=True), coa_c.model_copy(deep=True), rep_copy
 
-        bp = blueprint.model_copy(deep=True)
+        from fs_conso.core.format_ingestor import StatementFormatIngestor
+        bp = StatementFormatIngestor.repair_blueprint_structure(blueprint)
         # Clear existing L0 assignments before clean reconciliation
         for r in bp.bs_rows + bp.pl_rows:
             r.l0_codes = []

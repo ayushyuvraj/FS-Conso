@@ -514,7 +514,123 @@ class StatementFormatIngestor:
         return bs_rows, pl_rows, bs_title, pl_title
 
     @staticmethod
-    def _postprocess_rows(rows: List[FormatRowSpec], stmt: str) -> None:
+    def _repair_empty_bs_totals(rows: List[FormatRowSpec]) -> None:
+        """Deterministically populates missing rollup_children_ids/formula_components on empty BS totals without double-counting."""
+        covered: Set[str] = set()
+        for idx, r in enumerate(rows):
+            if r.row_kind in ("inline_rollup_header", "subtotal", "grand_total"):
+                existing_kids = list(r.rollup_children_ids or []) or [
+                    fc.row_id for fc in (r.formula_components or [])
+                ]
+                if r.formula_expression or existing_kids:
+                    covered.update(existing_kids)
+                    continue
+
+                tl = re.sub(r"\s+", " ", (r.title or "").strip().lower())
+                is_eq_liab = ("equity" in tl and "liabilit" in tl) or ("liabilities and equity" in tl)
+                is_tot_assets = (
+                    "asset" in tl
+                    and "equity" not in tl
+                    and "liabilit" not in tl
+                    and "non-current" not in tl
+                    and "non current" not in tl
+                    and "current" not in tl
+                )
+                is_tot_liab = (
+                    "liabilit" in tl
+                    and "equity" not in tl
+                    and "non-current" not in tl
+                    and "non current" not in tl
+                    and "current" not in tl
+                )
+                is_tot_eq = "equity" in tl and "liabilit" not in tl and "attributable" not in tl
+
+                eligible_kinds = ("line_item", "pat_link", "inline_rollup_header", "subtotal", "calculated")
+                targets: List[str] = []
+                for cand in rows[:idx]:
+                    if cand.row_kind not in eligible_kinds or cand.row_id in covered:
+                        continue
+                    cnat = (cand.account_nature or "").strip()
+                    if is_eq_liab:
+                        if cnat in ("Equity", "Liability") or cand.row_kind == "pat_link":
+                            targets.append(cand.row_id)
+                    elif is_tot_assets:
+                        if cnat == "Asset":
+                            targets.append(cand.row_id)
+                    elif is_tot_liab:
+                        if cnat == "Liability":
+                            targets.append(cand.row_id)
+                    elif is_tot_eq:
+                        if cnat == "Equity" or cand.row_kind == "pat_link":
+                            targets.append(cand.row_id)
+                    else:
+                        r_path = list(r.section_path or [])
+                        c_path = list(cand.section_path or [])
+                        same_scope = (not r_path) or (c_path[: len(r_path)] == r_path)
+                        same_nat = (not r.account_nature) or (cnat == r.account_nature)
+                        if same_scope and same_nat:
+                            targets.append(cand.row_id)
+
+                if targets:
+                    r.rollup_children_ids = list(targets)
+                    r.formula_components = [FormatRowFormulaComponent(row_id=cid, sign=1) for cid in targets]
+                    covered.update(targets)
+
+    @staticmethod
+    def _repair_pl_roles(rows: List[FormatRowSpec]) -> None:
+        """Detects canonical PAT/PBT/OCI roles and converts unmapped 'attributable to' lines into attribution_row."""
+        attr_prefix: Optional[str] = None
+        for r in rows:
+            tl = re.sub(r"\s+", " ", (r.title or "").strip().lower())
+            if r.row_kind in ("section_header", "attribution_header"):
+                if "attributable to" in tl:
+                    if "total comprehensive" in tl:
+                        attr_prefix = "TOTAL_CI"
+                    elif "other comprehensive" in tl or re.search(r"\boci\b", tl):
+                        attr_prefix = "OCI"
+                    else:
+                        attr_prefix = "PAT"
+                else:
+                    attr_prefix = None
+                continue
+
+            if r.row_kind in ("subtotal", "grand_total", "calculated"):
+                attr_prefix = None
+                if not r.pat_role:
+                    if (
+                        "profit" in tl
+                        and ("for the year" in tl or "for the period" in tl or tl in ("net profit", "net profit/(loss)"))
+                        and "attributable" not in tl
+                        and "before" not in tl
+                        and "comprehensive" not in tl
+                    ):
+                        r.pat_role = "PAT"
+                    elif tl in ("profit before tax", "profit / (loss) before tax", "profit/(loss) before tax", "pbt"):
+                        r.pat_role = "PBT"
+                    elif tl.startswith("other comprehensive income") and "attributable" not in tl:
+                        r.pat_role = "OCI_TOTAL"
+                    elif tl.startswith("total comprehensive income") and "attributable" not in tl:
+                        r.pat_role = "TOTAL_CI"
+                continue
+
+            if attr_prefix and r.row_kind in ("line_item", "attribution_row") and not (r.l0_codes or []):
+                if any(k in tl for k in ("owner", "equity holder", "parent", "shareholder", "company")):
+                    r.row_kind = "attribution_row"
+                    r.pat_role = f"{attr_prefix}_OWNERS"
+                elif any(k in tl for k in ("non-controlling", "non controlling", "minority")) or re.search(r"\bnci\b", tl):
+                    r.row_kind = "attribution_row"
+                    r.pat_role = f"{attr_prefix}_NCI"
+
+    @classmethod
+    def repair_blueprint_structure(cls, blueprint: StatementFormatBlueprint) -> StatementFormatBlueprint:
+        """Non-destructively repairs missing BS totals and P&L PAT/attribution roles on a blueprint copy."""
+        bp = blueprint.model_copy(deep=True)
+        cls._postprocess_rows(bp.bs_rows, "BS")
+        cls._postprocess_rows(bp.pl_rows, "PL")
+        return bp
+
+    @classmethod
+    def _postprocess_rows(cls, rows: List[FormatRowSpec], stmt: str) -> None:
         """Normalizes orders, levels (N..1), inline_rollup_header bindings, and P&L PAT/PBT links."""
         max_depth = max((len(r.section_path or []) + 1 for r in rows if r.row_kind != "spacer"), default=3)
         max_depth = max(3, min(10, max_depth))
@@ -548,6 +664,11 @@ class StatementFormatIngestor:
             # Clean dangling formula component IDs
             r.rollup_children_ids = [cid for cid in r.rollup_children_ids if cid in by_id and cid != r.row_id]
             r.formula_components = [fc for fc in r.formula_components if fc.row_id in by_id and fc.row_id != r.row_id]
+
+        if stmt == "BS":
+            cls._repair_empty_bs_totals(rows)
+        elif stmt == "PL":
+            cls._repair_pl_roles(rows)
 
     @classmethod
     def _extract_via_gemini_multimodal(
@@ -755,6 +876,17 @@ Return strictly valid JSON (no markdown fences) matching:
                     style=style,
                     is_custom_subtotal=bool(r.get("is_custom_subtotal", False)),
                 ))
+            if stmt == "PL":
+                pos_exp = sum(
+                    1 for x in out
+                    if x.row_kind == "line_item" and x.account_nature == "Expense" and x.sign_presentation == "positive"
+                )
+                par_exp = [
+                    x for x in out
+                    if x.row_kind == "line_item" and x.account_nature == "Expense" and x.sign_presentation == "parentheses"
+                ]
+                if pos_exp >= 2 and len(par_exp) == 1:
+                    par_exp[0].sign_presentation = "positive"
             cls._postprocess_rows(out, stmt)
             return out
 

@@ -412,7 +412,7 @@ class StatementFormulaEngine:
             v = float(resolve_fn(rid) or 0.0)
             if apply_pl_exp_flip and has_pl_income:
                 cr = by_id.get(rid)
-                if cr and cr.row_kind == "line_item" and cr.account_nature in ("Expense", "Tax") and cr.sign_presentation == "positive":
+                if cr and cr.row_kind == "line_item" and cr.account_nature in ("Expense", "Tax"):
                     return -v
             return v
 
@@ -482,7 +482,7 @@ class StatementFormulaEngine:
             sgn = 1
             if allow_pl_flip and has_pl_income:
                 cr = by_id.get(rid)
-                if cr and cr.row_kind == "line_item" and cr.account_nature in ("Expense", "Tax") and cr.sign_presentation == "positive":
+                if cr and cr.row_kind == "line_item" and cr.account_nature in ("Expense", "Tax"):
                     sgn = -1
             return f"{col_letter}{ex_r}", sgn
 

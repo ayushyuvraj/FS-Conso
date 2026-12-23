@@ -1041,6 +1041,44 @@ def excel_builder_node(state: ConsolidationState) -> ConsolidationState:
     _shared_pl_d = FinancialStatementBuilder.build_profit_and_loss(
         state.consolidated_tb, coa=coa, entity_hierarchy=hierarchy, rollup_total_placement=_placement, format_blueprint=_bp_exp
     )
+    state.financial_statements = {"balance_sheet": _shared_bs_d, "profit_and_loss": _shared_pl_d}
+
+    if not _shared_bs_d.get("is_balanced", False):
+        _ta = float(_shared_bs_d.get("total_assets") or 0.0)
+        _tel = float(_shared_bs_d.get("total_equity_and_liabilities") or 0.0)
+        _var = float(_shared_bs_d.get("variance") or abs(_ta - _tel))
+        t1 = time.perf_counter()
+        elapsed_ms = round((t1 - t0) * 1000, 2)
+        end_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        state.is_blocked = True
+        state.current_step = 7
+        state.completed_steps = [s for s in state.completed_steps if s < 7]
+        state.halted_node = "excel_builder"
+        state.halted_stage = "Financial Statements & Balance Verification"
+        state.error_message = (
+            f"Balance Sheet does not tally: Total Assets ({_ta:,.2f}) vs Total Equity & Liabilities ({_tel:,.2f}), "
+            f"Variance = {_var:,.2f}."
+        )
+        state.remediation_items = [
+            "Inspect Balance Sheet totals, Format Blueprint formula definitions, or unmapped Consolidated TB accounts.",
+            f"Verify Consolidated Trial Balance net sum ({state.consolidated_tb.total_consolidated:,.2f}) equals 0.00.",
+        ]
+        _log_event(state, "Financial Statements", "FormulaBuilderAgent", "Balance Sheet Verification Failed", "FAILED", state.error_message, "DETERMINISTIC")
+        state.agent_traces = [t for t in state.agent_traces if t.node_id != "excel_builder"]
+        state.agent_traces.append(AgentNodeTrace(
+            node_id="excel_builder",
+            agent_role="DeliverableBuilderAgent",
+            status="FAILED",
+            start_time=start_ts,
+            end_time=end_ts,
+            execution_time_ms=elapsed_ms,
+            input_summary={"total_assets": _ta, "total_equity_and_liabilities": _tel},
+            output_summary={"variance": _var, "is_balanced": False},
+            decisions_count=0,
+            state_mutations=["financial_statements"],
+            details=state.error_message,
+        ))
+        return state
     _shared_note_g: Dict[str, Any] = {}
     for d_item in merged_disclosures:
         _tag = d_item.get("line_item_tag")

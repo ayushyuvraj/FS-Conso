@@ -961,10 +961,7 @@ function formatStatementNumber(val, signPres = "positive") {
         num = num / activeDenominationFactor;
     }
     if (Math.abs(num) < 0.005) return "-";
-    if (signPres === "parentheses" && num < 0) {
-        return `(${Math.abs(num).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`;
-    }
-    if (num < 0 && signPres !== "negated") {
+    if (signPres === "parentheses" || (num < 0 && signPres !== "negated")) {
         return `(${Math.abs(num).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`;
     }
     return num.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -15395,6 +15392,9 @@ async function renderStep7(el, renderOpts = {}) {
             <td class="col-pinned-line-item py-2 ${bpIndentPx !== null ? '' : `pl-${isTotal ? '3 font-bold text-kpmg-navy' : '6 text-gray-800'}`} text-xs" style="position: sticky; left: 0px; width: 260px; min-width: 260px; max-width: 260px; z-index: 20; background-color: ${titleBg}; ${bpIndentPx !== null ? `padding-left: ${bpIndentPx}px;` : ''} ${bpRowCss}">
                 <div class="flex items-center justify-between group">
                     <span class="truncate" title="${escapeHtml(r.title)}">${escapeHtml(r.title)}</span>
+                    ${r.pat_folded_into_row ? `
+                        <span class="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-semibold uppercase tracking-wide shrink-0" title="${escapeHtml(r.pat_folded_note || 'Current Year Profit / (Loss) automatically linked here')}">+ PAT Linked</span>
+                    ` : ''}
                     ${(!isTotal && !isCalcRow) ? `
                         <button type="button" data-trace-title="${escapeHtml(r.title)}" onclick="inspectLineageFromStatement(this.dataset.traceTitle)" class="opacity-0 group-hover:opacity-100 text-[10px] text-kpmg-blue hover:text-kpmg-navy font-semibold px-1.5 py-0.5 rounded bg-blue-100 transition shrink-0 ml-2" title="Inspect complete lineage in Audit Console">
                             Trace &rarr;

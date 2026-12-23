@@ -6,6 +6,20 @@ This document tracks all autonomous verification runs, edge-case hardening audit
 
 ## Event Log
 
+### [2026-12-23 11:20] Eliminated Balance Sheet, P&L & Blueprint Statement Imbalances
+- **Branch**: `feature/ambient-copilot`
+- **Root Causes Identified & Eliminated**:
+  1. **Blueprint BS Missing Current Year PAT (`₹5,992,412,000` variance in `mhel_run_7_20250331`)**: `_build_blueprint_driven_statement` and `_write_blueprint_sheet_rows` now identify the `Other equity` / Retained Earnings row (prioritizing L0s like `E21000205` *"Profit/(loss) for the year attributable to owners"*) and `Non-controlling interest` (`E22000003`) to fold in Owners' and NCI Current Year PAT with an explicit `+ PAT Linked` indicator and provenance note, or auto-insert a `pat_link` row if absent.
+  2. **Blueprint Empty Grand Totals & Missing P&L Attribution Roles**: Added `StatementFormatIngestor.repair_blueprint_structure()` (and invoked it in `COAFormatReconciler.reconcile`, `FormatCompletenessVerifier`, and `_build_blueprint_driven_statement`) to deterministically wire empty `Total assets` / `Total equity and liabilities` / section subtotals without double-counting, and tag `PAT`, `PBT`, `OCI_TOTAL`, `TOTAL_CI`, and `PAT_OWNERS` / `PAT_NCI` / `OCI_*` / `TOTAL_CI_*` attribution rows. Added `Balance Check (Total Assets - Total Equity & Liabilities)` to Blueprint Excel output.
+  3. **Visual Brackets (`sign_presentation: "parentheses"`) Corrupting Arithmetic (`₹2,441,672,000` P&L distortion)**: Decoupled `sign_presentation` from `_row_negate_flag`, `StatementFormulaEngine`, and Excel subtotal signs so brackets are strictly visual formatting and never invert underlying TB numbers or arithmetic. Guarded isolated-expense bracket false positives during multimodal ingestion.
+  4. **COA-Driven BS `"equity"` Substring Bug (`₹11,097,200,000` variance in `mhel_run_6_20250331`)**: Fixed `_classify_bs_node` in `fs_conso/core/statement_builder.py` to honor `parent_bucket` first and exclude `"equity accounted"` / `"equity instrument"` from matching `"Equity"` under Assets, and computed `total_assets` / `total_equity_and_liabilities` from rendered `TOTAL_ASSETS` / `TOTAL_EQUITY_LIAB` rows.
+  5. **Dynamic TB Slotting, Cross-Statement Lookups & Hard Balance Gate**: Auto-slotted non-zero dynamic Step 3/5 `Consolidated_TB` accounts omitted from blueprints, extended `_lookup_statement_value` in `fs_conso/core/cash_flow_engine.py` to match `canonical_tag` and `pat_role`, and added a hard Step 7 Balance Sheet verification gate in `fs_conso/agent/nodes.py` (`excel_builder_node`).
+- **Verification**:
+  - `node --check fs_conso\web\static\js\app.js`: Passed (`0` errors).
+  - `pytest tests/test_balance_sheet_tally_invariants.py tests/test_format_blueprint_and_reconciler.py tests/test_statement_format_formulas.py tests/test_step6_journal_entries_and_versioning.py tests/test_step7_and_matrix_enhancements.py tests/test_step7_cash_flow.py tests/test_step7_equity_changes.py tests/test_step6_pat_routing_and_statements.py tests/test_workstreams_v2_features.py -q`: **49 passed** (`0` failed).
+  - Excel LibreOffice recalculation on `mhel_run_7_20250331`: `Total Assets == Total Eq & Liab == 162486.2`, `Balance Check == 0.0` across every entity, elimination, `Elim Total`, `Acq / GW Adj`, `Consolidation`, and `Net Total` column.
+  - Live Chrome E2E (`http://127.0.0.1:8000` on `mhel` / `mhel_run_7_20250331`, Step 7): Verified `Total assets == Total equity and liabilities` (`1,76,326.12`M), `Other equity` displays `+ PAT Linked`, `Profit for the year` and `Owners of the Company` both match `5,992.41`M (`5,99,24,12,000.00`), Cash Flow & SOCIE (`All 2 Checks Satisfied`) render cleanly at `1440px` and `768px` with `0` JS console errors and `0` unexpected HTTP 4xx/5xx responses.
+
 ### [2026-12-23 01:02] Simplified Disclosure Reasoning Agent Modal UI (Step 7)
 - **Branch**: `feature/ambient-copilot` (strictly scoped to Step 7 Disclosure Reasoning Agent modal)
 - **Changes**:
